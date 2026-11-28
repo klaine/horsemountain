@@ -60,7 +60,7 @@ import { readRunMap, type RunMap } from '../src/core/runMap';
 import { RunMapView } from './slopeMap';
 import { type Arm, armAfter, type ArmKind, Bolts, Flames, LADDER, Rockets, Sparks, Sweep } from './slopeArms';
 import { Drops, type Item, kindOf, linesOf, LootCard, type Maps, type Mods, NO_MODS, Pack, packView, RARITY, rollLoot, type Slot, type Source, WARD_COLOUR, WardRing } from './slopeLoot';
-import { type Station, Town } from './slopeTown';
+import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
 import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageClear, villageFile, VillageLook, VILLAGES } from './slopeVillage';
 import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand } from './slopeLand';
@@ -919,8 +919,8 @@ async function start() {
         // (And walked, at the foot where its runs end: `slopeTown.ts`.)
         try {
           const street = Object.values(VILLAGES).find((e) => e.name === village.name)?.valley ?? [];
-          const town = new Town(look.list(), { x: village.foot[0] - vx, z: village.foot[1] - vz }, street.map(([x, z]) => ({ x: x - vx, z: z - vz })), (x, z) => made!.height(x, z), (x, z, y, r) => look.wall(x, z, y, r), village.name);
-          made.group.add(town.group);
+          const town = new Town(look.list(), { x: village.foot[0] - vx, z: village.foot[1] - vz }, street.map(([x, z]) => ({ x: x - vx, z: z - vz })), (x, z) => made!.height(x, z), (x, z, y, r) => look.wall(x, z, y, r), village.name, [caveLights.lantern, caveLights.fire, ...caveLights.glows]);
+          made.group.add(town.group, town.roomsGroup);
           (made as VillageLand).town = town;
         } catch (e) { console.error('the town', e); }
         const letGo = made.dispose;
@@ -1742,7 +1742,7 @@ async function start() {
    * a horse's stride, which of the dungeon's rooms it was last in, and whether it has been told where it is. Riding into the cave's
    * camp, the skier brakes to a stop (`stopping`), and the skis come off.
    */
-  let foot: { deep?: { s: number; piece: number }; x: number; y: number; z: number; heading: number; speed: number; dx: number; dz: number; turn: number; phase: number; room: number; told: boolean; slide?: { vx: number; vz: number }; town?: boolean; crypt?: boolean } | null = null;
+  let foot: { deep?: { s: number; piece: number }; x: number; y: number; z: number; heading: number; speed: number; dx: number; dz: number; turn: number; phase: number; room: number; told: boolean; slide?: { vx: number; vz: number }; town?: boolean; crypt?: boolean; indoor?: RoomKind } | null = null;
   let stopping = false;
   /**
    * Whether the camp's braking has let go, the ride brought to a stop at the camp's edge, short of where the skis come off (asked: "I
@@ -5230,7 +5230,7 @@ async function start() {
   // puts on the slope.
   // (Its sound woken by the click that chose it, as a browser lets a page make sound only after one.)
   const showButton = button('modes', 'Showcase', () => { setDemoKind('show'); setMode('watch'); }, 'Watch the showcase: tricks off the kickers, a run off the piste in deep snow, every arm against the orcs, and the robot arm at the end');
-  const orcHuntButton = button('modes', 'Orc hunt', () => { gunSound.wake(); setDemoKind('orcs'); setMode('watch'); }, 'Watch the horse and its rider take crazy tricks off the kickers and shoot down the orcs coming up the run (O)');
+  const orcHuntButton = button('modes', 'Orc hunt', () => { wakeSound(); setDemoKind('orcs'); setMode('watch'); }, 'Watch the horse and its rider take crazy tricks off the kickers and shoot down the orcs coming up the run (O)');
   orcHuntButton.id = 'orcHunt';
   /**
    * Orcs and the tommy gun, a choice of the menu's, on a computer, and not made at first (asked: "lets make the gun and orcs mode an option
@@ -5356,9 +5356,20 @@ async function start() {
     infoButtons.forEach((b, k) => b.classList.toggle('on', (k === 1) === on));
     document.body.classList.toggle('info', on);
   };
-  const orcsButtons = (['Off', 'On'] as const).map((label, k) => button('orcsSeg', label, () => { if (k === 1) gunSound.wake(); setOrcs(k === 1); }, k ? 'The skier, or the horse\'s rider, carries arms in place of its poles, and orcs, goblins, wolves, the frozen dead and yetis come up the run: a sword first, then a pistol, a shotgun, a flamethrower, a tommy gun, a lightning gun and a bazooka as more are brought down; adds the orc hunt to watch (O)' : 'No orcs, and poles in the hands'));
+  const orcsButtons = (['Off', 'On'] as const).map((label, k) => button('orcsSeg', label, () => { if (k === 1) wakeSound(); setOrcs(k === 1); }, k ? 'The skier, or the horse\'s rider, carries arms in place of its poles, and orcs, goblins, wolves, the frozen dead and yetis come up the run: a sword first, then a pistol, a shotgun, a flamethrower, a tommy gun, a lightning gun and a bazooka as more are brought down; adds the orc hunt to watch (O)' : 'No orcs, and poles in the hands'));
+  type SoundMode = 'arms' | 'always' | 'never';
+  let soundMode: SoundMode = 'arms';
+  const soundButtons = ([['arms', 'With arms', 'Heard while the arms are carried, as it always was'], ['always', 'Always', 'The caves, the town and everything else heard, arms or none'], ['never', 'Never', 'Nothing heard']] as [SoundMode, string, string][])
+    .map(([m, label, title]) => button('soundSeg', label, () => setSound(m), title));
+  const setSound = (m: SoundMode) => {
+    soundMode = m;
+    keep('sound', m);
+    soundButtons.forEach((b, k) => b.classList.toggle('on', (['arms', 'always', 'never'] as SoundMode[])[k] === m));
+    if (soundHeard()) wakeSound(); else hush();
+  };
   const setOrcs = (on: boolean) => {
     orcsOn = on;
+    if (!soundHeard()) hush();
     keep('orcs', on ? '1' : '0');
     // (The orcs' body dressed now, before any are wanted: dressing it takes a moment, which riding along would feel.)
     // (And made ready to be drawn, and the gun with them.)
@@ -5943,7 +5954,7 @@ async function start() {
     const k = e.key.toLowerCase(), v = views.find((x) => x[2].toLowerCase() === k);
     if (e.target instanceof HTMLInputElement) return;
     if (k === ' ') { togglePause(); e.preventDefault(); } else if (k === 'r') setMode(mode === 'ride' ? 'watch' : 'ride'); else if (k === 'h') setMenu(!menuOpen); else if (k === 'm') $('openMap').click(); else if (k === 'n') setMini(!miniOn); else if (k === 'i') setInfo(!infoOn); else if (v && !e.repeat) setView(v[1]);
-    else if (k === 'o' && orcsOn) { gunSound.wake(); setDemoKind('orcs'); setMode('watch'); }
+    else if (k === 'o' && orcsOn) { wakeSound(); setDemoKind('orcs'); setMode('watch'); }
   });
   window.addEventListener('keyup', (e) => { if (e.key === ' ') attackUp(); if (ARROWS[e.key]) want.keys[ARROWS[e.key]] = false; if (WASD[e.code]) want.keys[WASD[e.code]] = false; if (e.key === 'Shift') want.brakeKey = false; if (e.key.toLowerCase() === 'z') holdSkate(false); });
   // (The window left, as another is clicked or the page put aside: every key and button let go of, and the ride paused, said so, for
@@ -6037,7 +6048,7 @@ async function start() {
     // after it; a tap with nothing carried walks to where it is.)
     if (footMouse(e)) {
       if (e.button === 2 || (e.button === 0 && !armed())) footPad.walk = true;
-      else if (e.button === 0) { if (rolling()) lockNear(e.clientX, e.clientY); firing = true; shotClock = SHOT; pull(); gunSound.wake(); footPad.facing = performance.now() + 700; }
+      else if (e.button === 0) { if (rolling()) lockNear(e.clientX, e.clientY); firing = true; shotClock = SHOT; pull(); wakeSound(); footPad.facing = performance.now() + 700; }
       canvas.setPointerCapture(e.pointerId);
       return;
     }
@@ -6051,7 +6062,7 @@ async function start() {
       // (The arms aiming themselves: a foe touched is locked on, and attacked.)
       if (rolling()) lockNear(e.clientX, e.clientY);
       finger.id = e.pointerId; fingerAt(e);
-      firing = true; shotClock = SHOT; pull(); gunSound.wake();
+      firing = true; shotClock = SHOT; pull(); wakeSound();
       canvas.setPointerCapture(e.pointerId);
       return;
     }
@@ -6060,7 +6071,7 @@ async function start() {
     // (Held onto while the button is down, so that the brake, or the trigger, is not let go of where the pointer crosses a control.)
     // (With the tommy gun, the button is its trigger, and Shift brakes.)
     // (The arms aiming themselves: a foe clicked on is locked on, and attacked.)
-    if (armed()) { if (rolling()) lockNear(e.clientX, e.clientY); firing = true; shotClock = SHOT; pull(); gunSound.wake(); } else aim.brake = true;
+    if (armed()) { if (rolling()) lockNear(e.clientX, e.clientY); firing = true; shotClock = SHOT; pull(); wakeSound(); } else aim.brake = true;
     canvas.setPointerCapture(e.pointerId);
     aimAt(e);
   });
@@ -6200,7 +6211,7 @@ async function start() {
    * *Attack*, beside ◀ ▶ at the lower right (and Space): pressed, as the button on the picture is, the trigger pulled, a cut begun;
    * held, firing on (or the cut held drawn up); let go, let go of. ◀ ▶ lock on the foe to the left or the right (`cycleLock`).
    */
-  const attackDown = () => { if (!armed() || mode !== 'ride' || cat) return; firing = true; shotClock = SHOT; pull(); gunSound.wake(); };
+  const attackDown = () => { if (!armed() || mode !== 'ride' || cat) return; firing = true; shotClock = SHOT; pull(); wakeSound(); };
   const attackUp = () => { firing = false; };
   {
     const attack = $('attack');
@@ -7055,7 +7066,14 @@ async function start() {
     swing = null; pulls = 0;
   };
   // (With the orcs on, the sound woken by any click or key, the first that a browser lets wake it: not left to the first shot.)
-  const wakeSound = () => { if (orcsOn) { gunSound.wake(); echo.wake(); } };
+  /**
+   * Whether the game is heard (asked, of the dungeons' sound being heard only with the arms carried: "continue with those"): with the
+   * arms (as it always was, `arms`), always, or never; kept in the browser. Woken only from a click, as browsers require.
+   */
+  const soundHeard = () => soundMode === 'always' || (soundMode === 'arms' && orcsOn);
+  /** Heard no more: the arms' sound (whose context is its own, `slopeGun.ts`) and the caves'. */
+  const hush = () => { try { void (gunSound as unknown as { ctx?: AudioContext | null }).ctx?.suspend(); } catch { /* (none to hush) */ } echo.hush(); };
+  const wakeSound = () => { if (soundHeard()) { gunSound.wake(); echo.wake(); } };
   // The bar toward the next arm (`#armBar`), riding with the arms, drawn as the tricks' meter is: a block for each `ARM_BLOCK` orcs
   // toward it, filled as each is brought down; full and gilt for a moment (`ARM_WON` seconds, the page's own) as an arm is taken up,
   // then empty toward the one after it, or put away when there is none left to take up.
@@ -7794,6 +7812,7 @@ async function start() {
   const leaveFoot = () => {
     if (!foot) return;
     seeThrough.on.value = 0;
+    roomView(false);
     const c = caveNow();
     if (c) underground(c, false, false, 0);
     foot = null; stopping = false;
@@ -7953,7 +7972,7 @@ async function start() {
     return true;
   };
   /** The way the view from above looks across the land, level: across the cave's lattice at forty-five degrees, as such views are. */
-  const isoYaw = () => { if (foot?.town) return townNow()?.yaw ?? 0; const cave = caveNow(); return cave ? Math.atan2(cave.site.ax, cave.site.az) + Math.PI / 4 : 0; };
+  const isoYaw = () => { if (foot?.indoor) return Math.PI / 4; if (foot?.town) return townNow()?.yaw ?? 0; const cave = caveNow(); return cave ? Math.atan2(cave.site.ax, cave.site.az) + Math.PI / 4 : 0; };
   /**
    * On foot a moment on (asked, of the view from above: "with similar controls"): W A S D (or the arrows, the stick, the tilt) go up,
    * down, left and right across the picture, running (Shift, walking); or a click (with nothing carried, or the right button whatever is
@@ -8198,6 +8217,7 @@ async function start() {
     if (!f) return;
     closeTown();
     seeThrough.on.value = 0;
+    if (f.indoor) { roomView(false); f.indoor = undefined; }
     const sp = c.spot('gate');
     Object.assign(f, { town: false, crypt: true, x: sp.x + o.x, z: sp.z + o.z, y: c.floorUnder(sp.x, sp.z) ?? f.y, heading: sp.heading, speed: 0, room: -1, told: false, slide: undefined });
     tell('Down the stair', 'under the church, where the Frost Court lies', false, 3.5);
@@ -8212,6 +8232,41 @@ async function start() {
     f.y = land.height(f.x, f.z);
     town.forget();
     tell('Back up the stair', 'out of the crypt, at the church door', false, 3);
+    placed = false;
+  };
+  /**
+   * Into a room out of the town (`Interior`; asked: "continue with those", of the keepers standing out before their doors): in at its
+   * door, its keeper within; the land not drawn while it is walked, it being laid deep under the village (`roomView`). Out by its door,
+   * back before the house's.
+   */
+  const roomHid: Object3D[] = [];
+  const roomView = (on: boolean) => {
+    if (on) { for (const c of land.group.children) if (c.visible && c !== townNow()?.roomsGroup) { c.visible = false; roomHid.push(c); } }
+    else { for (const c of roomHid.splice(0)) c.visible = true; }
+  };
+  const enterRoom = (kind: RoomKind) => {
+    const town = townNow(), f = foot, o = land.group.position;
+    if (!town || !f) return;
+    const room = town.rooms[kind];
+    closeTown();
+    room.enter();
+    room.cryptOpen = (pack?.laid ?? 0) >= 3;
+    Object.assign(f, { indoor: kind, x: room.door.x + o.x, z: room.door.z + 0.6 + o.z, y: room.at.y + o.y, heading: 0, speed: 0 });
+    roomView(true);
+    seeThrough.on.value = 0;
+    tell(kind === 'inn' ? 'The Frozen Hoof' : 'The church', kind === 'inn' ? "Ashbridge's inn: warm, loud, and smelling of wet wool" : 'cold stone, and candles burning by the altar', false, 3);
+    placed = false;
+  };
+  const exitRoom = () => {
+    const town = townNow(), f = foot, o = land.group.position;
+    if (!town || !f?.indoor) return;
+    const s = town.stations.find((q) => q.kind === f.indoor)!;
+    closeTown();
+    roomView(false);
+    Object.assign(f, { indoor: undefined, x: s.at.x + o.x, z: s.at.z + o.z, speed: 0 });
+    f.y = land.height(f.x, f.z);
+    // (Out before the door, facing away from it, and not to be taken back in until it has been walked away from.)
+    s.met = true;
     placed = false;
   };
   /** On foot in the town a moment on: walked as in a dungeon, round the houses and the stalls; its folk come up to, and spoken to. */
@@ -8234,9 +8289,10 @@ async function start() {
     const was = f.heading, face = amount > 0.05 ? Math.atan2(move.x, move.z) : f.heading;
     f.heading = wrapAngle(f.heading + clamp(wrapAngle(face - f.heading), -14 * dt, 14 * dt));
     f.turn += ((dt > 0 ? wrapAngle(f.heading - was) / dt / 3 : 0) - f.turn) * ease(dt, 8);
-    const r = person ? FOOT.person : FOOT.horse, [nx, nz] = town.walk(f.x - o.x, f.z - o.z, f.x - o.x + f.dx * f.speed * dt, f.z - o.z + f.dz * f.speed * dt, r, f.y);
+    const room = f.indoor ? town.rooms[f.indoor] : null, r = person ? FOOT.person : FOOT.horse, tx = f.x - o.x + f.dx * f.speed * dt, tz = f.z - o.z + f.dz * f.speed * dt;
+    const [nx, nz] = room ? room.walk(f.x - o.x, f.z - o.z, tx, tz, r) : town.walk(f.x - o.x, f.z - o.z, tx, tz, r, f.y);
     f.x = nx + o.x; f.z = nz + o.z;
-    const floor = land.height(f.x, f.z);
+    const floor = room ? room.at.y + o.y : land.height(f.x, f.z);
     f.y = Math.abs(floor - f.y) > 1 ? floor : f.y + (floor - f.y) * ease(dt, 18);
     const ahead = f.speed * (f.dx * Math.sin(f.heading) + f.dz * Math.cos(f.heading));
     if (person) walkerNow()?.update(dt, Math.abs(ahead) < 0.3 * f.speed ? f.speed : ahead);
@@ -8249,9 +8305,18 @@ async function start() {
     here = land.frame(f.x, f.z, ride.down);
     ride.down = here.s; ride.left = here.left;
     town.update(dt, ride.time, new Vector3(nx, f.y, nz));
-    for (const e of town.tread(nx, nz)) openTown(e.at, e.name);
-    // (Walked away from whoever was being spoken to: their panel shut.)
-    if (townAt) { const s = town.stations.find((q: Town['stations'][number]) => q.kind === townAt); if (s && Math.hypot(nx - s.at.x, nz - s.at.z) > 5) closeTown(); }
+    if (room) {
+      // In a room: its keeper spoken to, its door gone out by, its stair (the church's, the crypt open) gone down.
+      room.update(dt, ride.time, new Vector3(nx, f.y - o.y, nz));
+      const name = town.stations.find((q) => q.kind === f.indoor)?.name ?? '';
+      for (const e of room.tread(nx, nz)) { if (e.kind === 'keeper') openTown(f.indoor!, name); else if (e.kind === 'door') exitRoom(); else void enterCrypt(); }
+      if (townAt && foot?.indoor && Math.hypot(nx - room.keeperAt.x, nz - room.keeperAt.z) > 4) closeTown();
+    } else {
+      // (The inn's and the church's doors go in; the rest are spoken to where they stand.)
+      for (const e of town.tread(nx, nz)) { if (e.at === 'inn' || e.at === 'church') enterRoom(e.at); else openTown(e.at, e.name); }
+      // (Walked away from whoever was being spoken to: their panel shut.)
+      if (townAt) { const s = town.stations.find((q: Town['stations'][number]) => q.kind === townAt); if (s && Math.hypot(nx - s.at.x, nz - s.at.z) > 5) closeTown(); }
+    }
     const dir = new Vector3(Math.sin(f.heading), 0, Math.cos(f.heading)), way = Math.atan2(dir.dot(runLeft(here)), dir.dot(runDir(here)));
     return { down: here.s, left: here.left, speed: Math.abs(f.speed), way, ski: way, skid: 0, tuck: 0, brake: 0 };
   };
@@ -8524,7 +8589,7 @@ async function start() {
   const placeIsoView = (dt: number) => {
     // (Sliding fast down the ice, further out, and ahead of it by where it is going: what comes at it seen in time.)
     // (Walking the town, further out: a street and its houses, not a dungeon's passage.)
-    const f = foot!, yaw = isoYaw(), lead = f.slide ? 0.45 : 0, d = ISO.far * distance * (f.town ? 1.6 : 1) * (1 + clamp(f.speed / 30, 0, 0.45) * (f.slide ? 1 : 0));
+    const f = foot!, yaw = isoYaw(), lead = f.slide ? 0.45 : 0, d = ISO.far * distance * (f.town && !f.indoor ? 1.6 : 1) * (1 + clamp(f.speed / 30, 0, 0.45) * (f.slide ? 1 : 0));
     const target = new Vector3(f.x + (f.slide?.vx ?? 0) * lead, f.y + 1, f.z + (f.slide?.vz ?? 0) * lead);
     if (!placed) { iso.at.copy(target); iso.from.copy(camera.position); iso.turn.copy(camera.quaternion); iso.since = 0; }
     iso.at.lerp(target, ease(dt, 9));
@@ -8546,7 +8611,7 @@ async function start() {
     sun.position.copy(target).addScaledVector(sunFrom, 50);
     sun.target.position.copy(target);
     // (Walking the town: its houses between the eye and the one on foot cut away, `seeThrough`.)
-    seeThrough.on.value = f.town ? 1 : 0;
+    seeThrough.on.value = f.town && !f.indoor ? 1 : 0;
     if (f.town) { seeThrough.eye.value.copy(camera.position); seeThrough.at.value.set(f.x, f.y + 1, f.z); }
   };
   /** On foot or not, shown: the guide's and the stick's up and down said as walking and stepping back, and the skis' own buttons put away. */
@@ -8605,6 +8670,18 @@ async function start() {
   const stepCave = (dt: number, seconds: number) => {
     // (Held for the picture: only the deeps' flames turned to the eye.)
     if (cutaway) { caveDark = 1; (land as DeepsLand).deeps?.update(seconds, camera.position.clone().sub(land.group.position)); return; }
+    // (In a room out of the town: dark about it as under the mountain, lit by the lantern carried and its fire, `Interior.fire`.)
+    const roomIn = foot?.indoor ? townNow()?.rooms[foot.indoor] : null;
+    if (roomIn && foot) {
+      const o = land.group.position, ahead = new Vector3(Math.sin(foot.heading), 0, Math.cos(foot.heading));
+      caveDark = 1; uUnder.value = 1;
+      caveLights.lantern.position.set(foot.x, foot.y + 2.5, foot.z).addScaledVector(ahead, 1.4);
+      caveLights.lantern.intensity = 3.5 * (0.94 + 0.06 * Math.sin(seconds * 23));
+      caveLights.fire.position.copy(roomIn.fire).add(o);
+      caveLights.fire.intensity = roomIn.firePower * (0.86 + 0.08 * Math.sin(seconds * 11.3) + 0.06 * Math.sin(seconds * 17.1));
+      for (const g of caveLights.glows) g.intensity = 0;
+      return;
+    }
     const deeps = (land as DeepsLand).deeps, inDeeps = !!(foot?.deep && deeps && mode === 'ride');
     if (deeps) deeps.group.visible = inDeeps;
     if (inDeeps && deeps && foot) {
@@ -9394,6 +9471,7 @@ async function start() {
     setDistance(Number(kept('distance') ?? 1) || 1);
     setOffPiste(query.has('offpiste') ? query.get('offpiste') !== '0' : kept('offpiste') !== '0');
     setOrcs(query.has('orcs') ? query.get('orcs') !== '0' : kept('orcs') === '1');
+    setSound((['arms', 'always', 'never'] as SoundMode[]).find((m) => m === kept('sound')) ?? 'arms');
     setAiming(query.has('aim') ? query.get('aim') !== 'free' : kept('aiming') !== 'free');
     setInfo(query.has('info') ? query.get('info') !== '0' : kept('info') === '1');
     setGuide(query.has('guide') ? query.get('guide') !== '0' : kept('guide') === '1');
@@ -9575,7 +9653,7 @@ async function start() {
   $('watchDemo').onclick = () => { heldRide = false; playing = true; chosen(); setDemoKind('tricks'); setMode('watch'); };
   $('watchShow').onclick = () => { heldRide = false; playing = true; chosen(); setDemoKind('show'); setMode('watch'); };
   // (The orc hunt has the orcs and the tommy gun, which it turns on, as *Orcs & tommy gun* in the menu does.)
-  $('watchHunt').onclick = () => { heldRide = false; playing = true; chosen(); gunSound.wake(); if (!orcsOn) unsaved(() => setOrcs(true)); setMode('watch'); setDemoKind('orcs'); };
+  $('watchHunt').onclick = () => { heldRide = false; playing = true; chosen(); wakeSound(); if (!orcsOn) unsaved(() => setOrcs(true)); setMode('watch'); setDemoKind('orcs'); };
   $('rideGroomed').onclick = () => rideOn('groomed');
   $('chooseClose').onclick = () => chosen();
   $('openMap').onclick = () => showMap();
@@ -10256,7 +10334,7 @@ async function start() {
     town: () => {
       const t = townNow(), o = land.group.position;
       if (!t) return null;
-      return { square: [+(t.square.x + o.x).toFixed(1), +(t.square.z + o.z).toFixed(1)], stations: t.stations.map((q) => ({ kind: q.kind, name: q.name, at: [+(q.at.x + o.x).toFixed(1), +(q.at.z + o.z).toFixed(1)] })), open: townAt, offers: townAt ? [...townWays.querySelectorAll('button')].map((b) => `${b.disabled ? '(x) ' : ''}${b.querySelector('b')?.textContent}`) : [], gold: pack?.gold ?? 0, shards: pack?.shards ?? 0, laid: pack?.laid ?? 0, onFoot: !!foot?.town };
+      return { square: [+(t.square.x + o.x).toFixed(1), +(t.square.z + o.z).toFixed(1)], stations: t.stations.map((q) => ({ kind: q.kind, name: q.name, at: [+(q.at.x + o.x).toFixed(1), +(q.at.z + o.z).toFixed(1)] })), open: townAt, offers: townAt ? [...townWays.querySelectorAll('button')].map((b) => `${b.disabled ? '(x) ' : ''}${b.querySelector('b')?.textContent}`) : [], gold: pack?.gold ?? 0, shards: pack?.shards ?? 0, laid: pack?.laid ?? 0, onFoot: !!foot?.town, indoor: foot?.indoor ?? null, rooms: Object.fromEntries((['inn', 'church'] as RoomKind[]).map((k) => { const r = t.rooms[k], w = (v: Vector3 | null) => v && [+(v.x + o.x).toFixed(1), +(v.z + o.z).toFixed(1)]; return [k, { keeper: w(r.keeperAt), door: w(r.door), stair: w(r.stair) }]; })) };
     },
     gold: (n: number) => { pack?.pay(n); return pack?.gold ?? 0; },
     // (Shards of the Frost Court's crown given, as from great ones felled under the mountain.)

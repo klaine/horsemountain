@@ -75,6 +75,9 @@ export class CaveEcho {
     } catch { /* (no sound where there is none to be had) */ }
   }
 
+  /** Heard no more, until woken again. */
+  hush(): void { try { void this.ctx?.suspend(); } catch { /* (none to hush) */ } }
+
   /**
    * A moment on: `inside`, how far into the dark one is (0 out on the snow, 1 deep in); `mouth`, how near the cave's mouth (1 at it);
    * `dread`, 0 to 1, how near the great one's fight is (its room come into, or it up); `quake`, how hard the place is coming down about

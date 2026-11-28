@@ -9,13 +9,15 @@
  *
  * Everything here is in the land's frame (the world's, less the run's top), as the village's own houses are (`VillageLook`).
  */
-import { AdditiveBlending, BufferGeometry, BoxGeometry, CylinderGeometry, DoubleSide, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, Vector3, CanvasTexture, SRGBColorSpace } from 'three';
+import { AdditiveBlending, type BufferAttribute, BufferGeometry, BoxGeometry, CylinderGeometry, DoubleSide, Group, InstancedMesh, type Light, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, Vector3, CanvasTexture, SRGBColorSpace } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
-import { sin, texture, time, uv, vec3 } from 'three/tsl';
+import { attribute, float, lights as tslLights, positionWorld, select, sin, texture, time, uv, vec3 } from 'three/tsl';
 import { Rng } from '../src/core/rng';
 import { Folk } from './slopeFolk';
 import { type PropKind, Props } from './slopeProps';
-import { paintsOf, STUFF_LOOK, STUFF_PAINT } from './slopeDungeon';
+import { paintsOf, STUFF_LOOK, STUFF_PAINT, themePaints } from './slopeDungeon';
+
+type V3 = ReturnType<typeof vec3>;
 
 /** The places in the town walked up to. */
 export type Station = 'inn' | 'smith' | 'trader' | 'church' | 'board' | 'rack';
@@ -34,6 +36,9 @@ export class Town {
   readonly yaw: number;
   /** Each station: what, its name as said, where one stands to be spoken to, its keeper (none for the board and the rack), and whether come to and not yet left. */
   readonly stations: { kind: Station; name: string; at: Vector3; keeper: Folk | null; met: boolean }[] = [];
+  /** The rooms walked into, and the group they are drawn in (apart from the town's, the land not drawn while one is walked). */
+  readonly rooms: Record<RoomKind, Interior>;
+  readonly roomsGroup = new Group();
   /** Where a horse is left while its rider walks the town: by the rack. */
   readonly post: { x: number; z: number; heading: number };
   /** What stands in the way of one walking: round, (x, z, r). */
@@ -47,6 +52,7 @@ export class Town {
     private readonly ground: (x: number, z: number) => number,
     private readonly wallOf: (x: number, z: number, y: number, r: number) => { nx: number; nz: number; into: number } | null,
     seed: string,
+    lights: Light[] = [],
   ) {
     this.group.name = 'town';
     const rng = new Rng(`town ${seed}`);
@@ -95,8 +101,8 @@ export class Town {
       put('bench', d.p.clone().addScaledVector(d.side, 1.8).addScaledVector(d.f, 0.3), facing(d.f) + Math.PI / 2, 1);
       put('barrel', d.p.clone().addScaledVector(d.side, -1.7), rng.range(0, 6.3));
       put('lantern', d.p.clone().addScaledVector(d.side, -1.7).setY(0), 0, 1, 0);
-      const k = keeper({ robe: 0x7a5a3a, hood: 0xd8cbb0, skin: 0xd4a888 }, d.p, facing(d.f));
-      this.stations.push({ kind: 'inn', name: 'Brannoc at the Frozen Hoof', at: d.p.clone().addScaledVector(d.f, 1.5), keeper: k, met: false });
+      // (Its keeper within: its door walked up to, its room come into, `rooms`.)
+      this.stations.push({ kind: 'inn', name: 'Brannoc at the Frozen Hoof', at: d.p.clone().addScaledVector(d.f, 0.4), keeper: null, met: false });
     }
     if (smithy) {
       const d = door(smithy, 2.2), forge = d.p.clone().addScaledVector(d.side, 2.4);
@@ -110,10 +116,13 @@ export class Town {
     if (church) {
       const d = door(church, 1.2);
       for (const sgn of [-1, 1]) put('standingTorch', d.p.clone().addScaledVector(d.side, sgn * 1.9), 0, 1, 0.3);
-      const k = keeper({ robe: 0x1c1c22, hood: 0xe6e2d8, skin: 0xd4b098 }, d.p, facing(d.f));
-      this.stations.push({ kind: 'church', name: 'Mother Edda at the church', at: d.p.clone().addScaledVector(d.f, 1.6), keeper: k, met: false });
+      this.stations.push({ kind: 'church', name: 'Mother Edda at the church', at: d.p.clone().addScaledVector(d.f, 0.4), keeper: null, met: false });
     }
     this.drawProps(props);
+    // The rooms walked into, laid deep under the square, apart: the inn's, the church's.
+    const below = this.square.clone().setY(this.square.y - 34);
+    this.rooms = { inn: new Interior('inn', below.clone(), lights, seed), church: new Interior('church', below.clone().addScaledVector(u, 30), lights, seed) };
+    this.roomsGroup.add(this.rooms.inn.group, this.rooms.church.group);
     // Villagers, walking the street up the valley and back, each at its own pace, and across the square.
     const path = street.map((p) => new Vector3(p.x, 0, p.z));
     const looks = [{ robe: 0x5a4a6a, hood: 0x3a3048 }, { robe: 0x6a3a2a, hood: 0xc8b890 }, { robe: 0x3a5a3a, hood: 0x2a3a28 }, { robe: 0x8a7a5a, hood: 0x6a5a3a }, { robe: 0x2a3a5a, hood: 0xa04030 }];
@@ -238,4 +247,180 @@ export class Town {
     }
   }
   dispose(): void { this.group.removeFromParent(); }
+}
+
+/** The rooms walked into out of the town: the inn's and the church's. */
+export type RoomKind = 'inn' | 'church';
+/** What came of a step through a room: its keeper come up to; its door (out); the crypt's stair (the church's, once open). */
+export type RoomEvent = { kind: 'keeper' | 'door' | 'stair' };
+
+/**
+ * A room walked into out of the town (asked, of the town's keepers standing out before their doors: "continue with those", proper
+ * interiors): the inn's, a long low room of boards, its hearth burning at its back, a counter along one side with the innkeeper behind
+ * it and barrels and shelves behind him, tables with villagers sat at them; or the church's, a nave of stone, pews down it, the altar on
+ * its dais at its end with candles burning, the priest by it, and, once the crypt is open, the stair down to it in the floor.
+ *
+ * Laid deep under the village (`at`, its floor's middle, in the land's frame), out of the land's way, the land not drawn while it is
+ * walked (`slope.ts`); lit by the light carried in, and the light the dungeons' fire is given, set on its hearth or its candles
+ * (`fire`). Its front, with its door, at its own -z; its keeper, its door and its stair where one stands to come to them.
+ */
+export class Interior {
+  readonly group = new Group();
+  readonly w: number;
+  readonly d: number;
+  readonly keeper: Folk;
+  readonly keeperAt: Vector3;
+  readonly door: Vector3;
+  readonly stair: Vector3 | null = null;
+  /** Where its fire's light stands, and how strong it is. */
+  readonly fire: Vector3;
+  readonly firePower: number;
+  private readonly posts: [number, number, number][] = [];
+  private readonly sitting: Folk[] = [];
+  private readonly stairMesh: Mesh | null = null;
+  private met = { keeper: false, door: true, stair: false };
+
+  constructor(readonly kind: RoomKind, readonly at: Vector3, lights: Light[], seed: string) {
+    const P = paintsOf(), rng = new Rng(`${kind} ${seed}`), inn = kind === 'inn';
+    this.w = inn ? 11 : 9; this.d = inn ? 9 : 15;
+    const w = this.w, d = this.d, H = inn ? 3.4 : 6.5, y = at.y;
+    // (Lit by the lights given, the lantern, the fire and those that move; and a little of itself, warm, that its corners are not black.)
+    const litOf = (m: MeshStandardNodeMaterial, warmth: number) => {
+      m.lightsNode = lights.length ? tslLights(lights) : m.lightsNode;
+      const base = (m.map ? (texture(m.map, uv()).rgb as unknown as V3).mul(vec3(m.color.r, m.color.g, m.color.b)) : vec3(m.color.r, m.color.g, m.color.b)) as unknown as V3;
+      m.emissiveNode = base.mul(vec3(warmth, warmth * 0.8, warmth * 0.62));
+      return m;
+    };
+    const T = paintsOf(), stone = themePaints('temple');
+    const wallM = litOf(new MeshStandardNodeMaterial(inn ? { map: T.wood.map, normalMap: T.wood.normal, color: 0xc49a70, roughness: 0.85 } : { map: stone.wall.map, normalMap: stone.wall.normal, roughness: 0.9 }), inn ? 0.3 : 0.16);
+    const floorM = litOf(new MeshStandardNodeMaterial(inn ? { map: T.wood.map, normalMap: T.wood.normal, color: 0xa07a54, roughness: 0.8 } : { map: stone.floor.map, normalMap: stone.floor.normal, roughness: 0.85 }), inn ? 0.26 : 0.14);
+    // (Seen from above, as a dungeon's are: its walls cut away over a height above its floor, that what is in it is seen.)
+    wallM.opacityNode = select(positionWorld.y.greaterThan(y + 2.6), float(0), float(1));
+    wallM.alphaTestNode = float(0.5);
+    const uvScale = (g: BufferGeometry, su: number, sv: number) => { const u = g.getAttribute('uv') as BufferAttribute; for (let k = 0; k < u.count; k++) u.setXY(k, u.getX(k) * su, u.getY(k) * sv); return g; };
+    const floor = new Mesh(uvScale(new PlaneGeometry(w, d).rotateX(-Math.PI / 2), w / 2, d / 2), floorM);
+    floor.position.set(at.x, y, at.z);
+    floor.receiveShadow = true;
+    this.group.add(floor);
+    // (Its walls, each a box, the front's with the doorway left open in its middle.)
+    const wall = (cx: number, cz: number, lx: number, lz: number) => { const m = new Mesh(uvScale(new BoxGeometry(lx, H, lz), Math.max(lx, lz) / 2, H / 2), wallM); m.position.set(at.x + cx, y + H / 2, at.z + cz); m.receiveShadow = m.castShadow = true; this.group.add(m); };
+    const t = 0.3, dw = 1.6;
+    wall(0, d / 2 + t / 2, w + 2 * t, t);
+    wall(-w / 2 - t / 2, 0, t, d);
+    wall(w / 2 + t / 2, 0, t, d);
+    wall(-(w / 2 + dw / 2) / 2 - dw / 4, -d / 2 - t / 2, w / 2 - dw / 2 + t, t);
+    wall((w / 2 + dw / 2) / 2 + dw / 4, -d / 2 - t / 2, w / 2 - dw / 2 + t, t);
+    // (The doorway's dark, the day beyond it not drawn: a door standing open onto the street.)
+    const out = new Mesh(new PlaneGeometry(dw, 2.3), new MeshBasicNodeMaterial({ color: 0xd8e0ea }));
+    out.position.set(at.x, y + 1.15, at.z - d / 2 - t - 0.01);
+    this.group.add(out);
+    this.door = new Vector3(at.x, y, at.z - d / 2 + 0.8);
+    const props = new Props(), put = (k: PropKind, x: number, z: number, yaw = 0, scale: number | [number, number, number] = 1, py = 0, block = true) => {
+      const r = props.put(k, new Vector3(at.x + x, y + py, at.z + z), yaw, scale);
+      if (block && r > 0) this.posts.push([at.x + x, at.z + z, r]);
+    };
+    const folkM = litOf(new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.9 }), 0.0);
+    folkM.emissiveNode = (attribute('color', 'vec3') as unknown as V3).mul(0.14);
+    const sit = (look: { robe: number; hood?: number }, x: number, z: number, yaw: number) => {
+      const f = new Folk(look, 'sit', folkM);
+      f.group.position.set(at.x + x, y - 0.06, at.z + z);
+      f.group.rotation.y = yaw;
+      this.group.add(f.group);
+      this.sitting.push(f);
+      this.posts.push([at.x + x, at.z + z, 0.4]);
+    };
+    if (inn) {
+      // The hearth at the back; the counter down the right, the innkeeper behind it, his barrels and shelves behind him; tables.
+      put('cookingFire', 0, d / 2 - 0.9, 0, 1.3);
+      put('firewood', 1.5, d / 2 - 0.5, 0, 1);
+      put('rug', 0, d / 2 - 2.6, 0, 1, 0, false);
+      for (let k = 0; k < 3; k++) put('table', w / 2 - 2.0, -d / 2 + 2.6 + k * 1.6, Math.PI / 2, [1, 1.15, 0.6]);
+      for (let k = 0; k < 4; k++) put(k % 2 ? 'barrel' : 'barrel', w / 2 - 0.5, -d / 2 + 2.2 + k * 1.1, rng.range(0, 6.3));
+      put('jarShelf', w / 2 - 0.25, d / 2 - 1.2, -Math.PI / 2, 1, 0, false);
+      put('lantern', w / 2 - 2.0, -d / 2 + 4.2, 0, 1, 0.82, false);
+      this.keeperAt = new Vector3(at.x + w / 2 - 1.2, y, at.z - d / 2 + 4.2);
+      for (const [x, z] of [[-2.8, -1.2], [-2.8, 2.2], [0.4, 0.6]] as [number, number][]) {
+        put('table', x, z, rng.range(-0.2, 0.2), [0.7, 1, 1]);
+        put('lantern', x + 0.3, z, 0, 0.8, 0.82, false);
+        put('candlestick', x - 0.35, z + 0.1, 0, 1, 0.82, false);
+      }
+      const looks = [{ robe: 0x5a4a6a, hood: 0x3a3048 }, { robe: 0x6a3a2a, hood: 0xc8b890 }, { robe: 0x3a5a3a, hood: 0x2a3a28 }, { robe: 0x2a3a5a, hood: 0xa04030 }];
+      sit(looks[0], -2.8, -2.2, 0); sit(looks[1], -2.8, -0.2, Math.PI); sit(looks[2], -2.8, 3.2, Math.PI); sit(looks[3], 1.5, 0.6, -Math.PI / 2);
+      put('stool', -2.8, 1.2, 0); put('stool', -0.6, 0.6, 0);
+      this.fire = new Vector3(at.x, y + 1.6, at.z + d / 2 - 2.0); this.firePower = 14;
+    } else {
+      // The nave: pews down either side of the aisle; the altar on its dais at the far end, candles, banners; the crypt's stair beside it.
+      put('dais', 0, d / 2 - 2.2, Math.PI, [1.3, 1, 0.9]);
+      put('altar', 0, d / 2 - 1.8, Math.PI, 1, 0.34);
+      for (let k = 0; k < 5; k++) put('candlestick', -0.7 + k * 0.35, d / 2 - 1.8, 0, 1, 1.32, false);
+      for (const s of [-1, 1]) { put('candelabrum', s * 1.9, d / 2 - 2.6, Math.PI, 1); put('banner', s * (w / 2 - 0.05), d / 2 - 3.5, s > 0 ? -Math.PI / 2 : Math.PI / 2, 1, 0, false); }
+      for (let k = 0; k < 5; k++) for (const s of [-1, 1]) put('bench', s * 2.3, -d / 2 + 3 + k * 1.8, 0, [1.25, 1, 1]);
+      this.keeperAt = new Vector3(at.x - 1.6, y, at.z + d / 2 - 3.6);
+      for (const [x, z, look] of [[-2.3, -d / 2 + 4.6, { robe: 0x6a3a2a, hood: 0xc8b890 }], [2.3, -d / 2 + 8.2, { robe: 0x2a3a5a, hood: 0x3a4a6a }]] as [number, number, { robe: number; hood: number }][]) sit(look, x, z + 0.35, Math.PI);
+      this.fire = new Vector3(at.x, y + 2.2, at.z + d / 2 - 2.2); this.firePower = 6;
+      // (The crypt's stair: a dark well in the floor by the altar, shown once it is open.)
+      this.stair = new Vector3(at.x + 2.8, y, at.z + d / 2 - 4.8);
+      const well = new Mesh(new PlaneGeometry(1.4, 2.2).rotateX(-Math.PI / 2), new MeshBasicNodeMaterial({ color: 0x050505 }));
+      well.position.copy(this.stair).setY(y + 0.012);
+      well.visible = false;
+      this.group.add(well);
+      this.stairMesh = well;
+    }
+    this.keeper = new Folk(inn ? { robe: 0x7a5a3a, hood: 0xd8cbb0, skin: 0xd4a888 } : { robe: 0x1c1c22, hood: 0xe6e2d8, skin: 0xd4b098 }, 'stand', folkM);
+    this.keeper.group.position.copy(this.keeperAt);
+    this.keeper.group.rotation.y = inn ? -Math.PI / 2 : Math.PI;
+    this.group.add(this.keeper.group);
+    this.posts.push([this.keeperAt.x, this.keeperAt.z, 0.45]);
+    // (Where one stands to speak to the keeper: before them, across the counter, or before the altar's step.)
+    this.keeperAt = inn ? this.keeperAt.clone().add(new Vector3(-1.6, 0, 0)) : this.keeperAt.clone().add(new Vector3(0, 0, -1.6));
+    for (const { stuff, shape, at: list } of props.parts()) {
+      const paint = STUFF_PAINT[stuff], m = new MeshStandardNodeMaterial({ vertexColors: true, ...STUFF_LOOK[stuff] });
+      if (paint) { m.map = P[paint].map; m.normalMap = P[paint].normal; }
+      litOf(m, 0.12);
+      m.emissiveNode = (m.map ? (texture(m.map, uv()).rgb as unknown as V3).mul(attribute('color', 'vec3') as unknown as V3) : (attribute('color', 'vec3') as unknown as V3)).mul(0.14);
+      const mesh = new InstancedMesh(shape, m, list.length);
+      list.forEach((x, i) => mesh.setMatrixAt(i, x));
+      mesh.castShadow = mesh.receiveShadow = true;
+      this.group.add(mesh);
+    }
+    flamesOf(this.group, props);
+  }
+  /** The crypt's stair shown, or not. */
+  set cryptOpen(on: boolean) { if (this.stairMesh) this.stairMesh.visible = on; }
+  get cryptOpen(): boolean { return !!this.stairMesh?.visible; }
+  /** One on foot `r` across moved from (`x`, `z`) toward (`tx`, `tz`), within the walls, round what stands in the room. */
+  walk(x: number, z: number, tx: number, tz: number, r: number): [number, number] {
+    const a = this.at, free = (px: number, pz: number) => Math.abs(px - a.x) < this.w / 2 - r && pz - a.z < this.d / 2 - r && (pz - a.z > -this.d / 2 + r || Math.abs(px - a.x) < 0.8 - r * 0.3) && pz - a.z > -this.d / 2 - 0.5 && this.posts.every(([px2, pz2, q]) => Math.hypot(px - px2, pz - pz2) > q + r);
+    if (free(tx, tz)) return [tx, tz];
+    if (free(tx, z)) return [tx, z];
+    if (free(x, tz)) return [x, tz];
+    return [x, z];
+  }
+  /** What one on foot at (`x`, `z`) comes to: its keeper, its door (out through it), its stair (when open); each once, until left. */
+  tread(x: number, z: number): RoomEvent[] {
+    const out: RoomEvent[] = [], near = (p: Vector3, r: number) => Math.hypot(x - p.x, z - p.z) < r;
+    const k = near(this.keeperAt, 1.6), d = z - this.at.z < -this.d / 2 + 0.2, s = !!this.stair && this.cryptOpen && near(this.stair, 1.0);
+    if (k && !this.met.keeper) out.push({ kind: 'keeper' });
+    if (d && !this.met.door) out.push({ kind: 'door' });
+    if (s && !this.met.stair) out.push({ kind: 'stair' });
+    this.met = { keeper: k || (this.met.keeper && near(this.keeperAt, 3)), door: d, stair: s };
+    return out;
+  }
+  /** Come in by its door: its keeper not yet come to, and its door not to be gone out by at once. */
+  enter(): void { this.met = { keeper: false, door: true, stair: false }; }
+  update(dt: number, seconds: number, me: Vector3 | null): void {
+    this.keeper.update(dt, seconds, me);
+    for (const f of this.sitting) f.update(dt, seconds, me);
+  }
+}
+
+/** The flames props hold (candles, lanterns, a hearth): two tongues of fire across each other, added to what is behind. */
+function flamesOf(group: Group, props: Props): void {
+  const P = paintsOf(), flames = props.flames();
+  if (!flames.length) return;
+  const fire = new MeshBasicNodeMaterial({ map: P.flame, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide });
+  fire.colorNode = (texture(P.flame, uv()).rgb as unknown as V3).mul(vec3(2.2, 1.5, 1.0)).mul(sin(time.mul(9)).mul(0.08).add(0.92));
+  const shape = new PlaneGeometry(1, 1).translate(0, 0.42, 0), m = new InstancedMesh(shape, fire, flames.length * 2), q = new Quaternion(), M = new Matrix4();
+  flames.forEach((f, i) => { for (const k of [0, 1]) { q.setFromAxisAngle(new Vector3(0, 1, 0), (k * Math.PI) / 2); const size = 0.3 + 0.9 * f.power; m.setMatrixAt(i * 2 + k, M.compose(f.at.clone().setY(f.at.y - 0.05), q, new Vector3(size * 0.55, size, 1))); } });
+  group.add(m);
 }
