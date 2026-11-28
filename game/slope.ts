@@ -2337,7 +2337,7 @@ async function start() {
       // (A great one leaves something behind it.)
       if (foe.titles) findLoot('boss', p, `left by ${horde.lastGreat || 'a great one'}`);
       // (A great one felled under the mountain: its gold, and a shard of the Frost Court's crown, for the church in Ashbridge.)
-      if (foe.titles && foe.den && foot && !foot.town) { pack?.pay(120); pack?.shard(); bountyDone('boss'); raidDue = true; tell('A shard of the crown', `${horde.lastGreat || 'the great one'} carried it · 120 gold · lay it on the altar in Ashbridge`, false, 4.5); }
+      if (foe.titles && foe.den && foot && !foot.town) { pack?.pay(120); pack?.shard(); bountyDone('boss'); raidDue = true; sledDue = true; tell('A shard of the crown', `${horde.lastGreat || 'the great one'} carried it · 120 gold · lay it on the altar in Ashbridge`, false, 4.5); }
       runStats.foes.set(foe.name, (runStats.foes.get(foe.name) ?? 0) + 1);
       earnWild(WILD.foe * foe.worth + (foe.titles ? WILD.great : 0));
     }
@@ -7676,7 +7676,16 @@ async function start() {
       horde.within(going, den(cave), { at: rider.position, down: now.down, left: now.left, v, reach: 0.9 }, struck);
       if (bossDue && horde.summon('barrow-king', bossDue.at.x, bossDue.at.z, bossDue.at.y, bossDue.title, bossDue.strong)) bossDue = null;
     }
-    else ranDown = horde.update(going, { ground, at: land.at, edges: land.edges, length: land.length, ...hordeWays() }, { at: rider.position, down: now.down, left: now.left, v, reach: who === 'person' ? 0.9 : 1.5 });
+    else {
+      const hg = { ground, at: land.at, edges: land.edges, length: land.length, ...hordeWays() }, quarry = { at: rider.position, down: now.down, left: now.left, v, reach: who === 'person' ? 0.9 : 1.5 };
+      // (Goblins on tea trays, due since a great one fell under the mountain, sent down after the skier once it is going fast again.)
+      if (sledDue && !watching && !air && !crash && ride.speed > 6 && mode === 'ride' && horde.sleds(5, hg, quarry)) {
+        sledDue = false;
+        tell('Goblins on tea trays!', 'down the piste after your gold: ride them down, or cut them down', true, 4);
+        gunSound.hear('boost');
+      }
+      ranDown = horde.update(going, hg, quarry);
+    }
     for (const r of ranDown) orcDowned(rider.position.clone().addScaledVector(UP, 1.6), 'run', r.kind);
     showWindups();
     wardStep(going, !watching);
@@ -8099,6 +8108,17 @@ async function start() {
   horde.onRise = (at) => { const s = overPictureAt(at.clone().addScaledVector(UP, 1.5)); if (s) popUp(s, 'Rises again!', 'run', 'the dead do not stay down'); gunSound.grunt(); };
   horde.onPhase = (at, _kind, phase, title) => { tell(title || 'The great one', phase === 1 ? 'calls up the dead about it!' : 'rages, quicker and harder!', true, 3); bladeJolt = Math.max(bladeJolt, 0.9); gunSound.hear('boom'); };
   horde.onLoose = () => gunSound.hear('swish');
+  // (A goblin on a tray snatching gold, and dropping it as it is brought down.)
+  horde.onSteal = (at) => {
+    const take = Math.min(15, pack?.gold ?? 0);
+    if (take > 0) pack?.pay(-take);
+    const s = overPictureAt(at.clone().addScaledVector(UP, 1));
+    if (s) popUp(s, take ? `−${take} gold` : 'nothing to take', 'run', 'snatched');
+    if (take) tell('Snatched!', `a goblin is off down the piste with ${take} gold`, true, 2.5);
+    gunSound.hear('swish');
+    return take;
+  };
+  horde.onRecover = (at, gold) => { pack?.pay(gold); const s = overPictureAt(at.clone().addScaledVector(UP, 1)); if (s) popUp(s, `+${gold} gold`, 'trick', 'got it back'); gunSound.hear('ring'); };
   horde.onWhiff = (at) => dmgPop(at.clone().addScaledVector(UP, 1.6), 'missed', 'miss');
   horde.onPit = (at, kind) => { orcDowned(at, 'slain', kind); const s = overPictureAt(at.clone().addScaledVector(UP, 1)); if (s) popUp(s, 'Into the pit!', 'trick', 'knocked into the chasm'); gunSound.grunt(); };
   horde.onTrap = (at, down, kind) => { dmgPop(at.clone().addScaledVector(UP, 1.8), down ? 'skewered' : 'darts', 'hurt'); gunSound.hear('swish'); if (down) orcDowned(at, 'slain', kind); };
@@ -8117,6 +8137,8 @@ async function start() {
    * counts them as they fall.
    */
   let raidDue = false, raid: { downed: number; of: number; told: boolean } | null = null, dusk = 0;
+  /** Goblins on tea trays due down the run (`Horde.sleds`), since a great one fell under the mountain. */
+  let sledDue = false;
   const raidOf = 12;
   const raidRng = new Rng('raid');
   /** The village as a raid's foes come through it (`Horde.within`): out of the dusk about the square, straight at the one on foot round the houses. */
@@ -10340,6 +10362,8 @@ async function start() {
     // (Shards of the Frost Court's crown given, as from great ones felled under the mountain.)
     // (A raid on the village called, to come as it is next walked into, or at once if it is being walked; and how it stands.)
     raid: () => { if (!raid) { if (foot?.town && armed()) raid = { downed: 0, of: raidOf, told: false }; else raidDue = true; } return raid ? { ...raid, dusk: +dusk.toFixed(2) } : { due: raidDue }; },
+    // (Goblins on tea trays sent down after the skier, riding, at once; how many came.)
+    sleds: (n = 5) => { const v = along(ride.way, here).multiplyScalar(ride.speed); return horde.sleds(n, { ground, at: land.at, edges: land.edges, length: land.length, ...hordeWays() }, { at: rider.position, down: ride.down, left: ride.left, v, reach: 1.5 }); },
     giveShards: (n = 1) => { for (let i = 0; i < n; i++) pack?.shard(); return pack?.shards ?? 0; },
     // (Something offered in the open panel taken, by its place in the list.)
     take: (n: number) => { const b = townWays.querySelectorAll('button')[n] as HTMLButtonElement | undefined; if (!b || b.disabled) return false; b.click(); return true; },

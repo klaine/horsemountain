@@ -110,7 +110,9 @@ interface Foe {
    * (`shield`, an orc, a shield on its arm, `gear`); gets up again once, a while after it falls (`riser`, one of the dead; `rise`, how
    * long until it does, and whether it has); and a great one's phase, as its strength goes (`phase`).
    */
-  role: 'brute' | 'archer' | 'shield' | 'riser'; gear: Object3D | null; rise: number; risen: boolean; phase: number;
+  role: 'brute' | 'archer' | 'shield' | 'riser' | 'sled'; gear: Object3D | null; rise: number; risen: boolean; phase: number;
+  /** On a tea tray down the run (`sleds`): how much gold it has snatched, and is making off with. */
+  stole: number;
   /** How many times as strong as its kind it is (a crypt's lord, `summon`). */
   strong: number;
 }
@@ -142,17 +144,44 @@ export class Horde {
   onWhiff: ((at: Vector3, kind: FoeKind) => void) | null = null;
   onPit: ((at: Vector3, kind: FoeKind, who: number) => void) | null = null;
   onTrap: ((at: Vector3, down: boolean, kind: FoeKind, who: number) => void) | null = null;
+  /**
+   * A raid of goblins on tea trays (asked: "Goblins raiding on tea-tray sleds and you chase them down the piste"): `n` of them, out on the
+   * run some way up behind the skier (`q`), coming down after it (`update`). Gives back how many came (none while too few bodies are made).
+   */
+  sleds(n: number, g: HordeGround, q: Quarry): number {
+    const k = FOES.find((f) => f.name === 'goblin');
+    if (!k) return 0;
+    const waiting = this.foes.filter((b) => b.kind === k && b.state === 'gone').slice(0, n);
+    waiting.forEach((b, i) => {
+      Object.assign(b, { state: 'come', since: 1, pace: 0, next: 0, hp: k.hp, reel: 0, bumped: 0, penned: false, met: false, comes: b.comes + 1, kneeling: false, wind: 0, kb: new Vector3(), way: g.way ?? 0, sunk: 0 });
+      this.roleOf(b, 'sled');
+      b.s = q.down - 26 - i * 5 - this.rng.range(0, 4); b.left = q.left + this.rng.range(-5, 5);
+      const at = g.at(b.s, b.left);
+      b.p.set(at.x, g.ground(at.x, at.z), at.z);
+      b.gait.go(0, this.rng.range(0, 1));
+      b.gait.model.visible = true;
+    });
+    return waiting.length;
+  }
+  /** Told of a snatch at the skier's gold (gives back how much was taken), and of gold dropped by a thief brought down. */
+  onSteal: ((at: Vector3) => number) | null = null;
+  onRecover: ((at: Vector3, gold: number) => void) | null = null;
   /** Told of a blow turned aside by a shield, of one of the dead got up again, and of a great one's phase (its strength going). */
   onBlock: ((at: Vector3, kind: FoeKind) => void) | null = null;
   onRise: ((at: Vector3, kind: FoeKind) => void) | null = null;
   onPhase: ((at: Vector3, kind: FoeKind, phase: number, title: string) => void) | null = null;
   /** One given its role in a den, and what it carries for it: a shield on its arm, a bow in its hand; nothing else. */
   private roleOf(b: Foe, role: Foe['role']): void {
-    b.role = role; b.risen = false; b.rise = 0; b.phase = 0; b.strong = 1;
+    b.role = role; b.risen = false; b.rise = 0; b.phase = 0; b.strong = 1; b.stole = 0;
     if (b.gear) { b.gear.removeFromParent(); b.gear = null; }
-    if (role !== 'shield' && role !== 'archer') return;
+    if (role !== 'shield' && role !== 'archer' && role !== 'sled') return;
     const g = new Group(), wood = new MeshStandardMaterial({ color: 0x6a4a2c, roughness: 0.85 }), iron = new MeshStandardMaterial({ color: 0x55555c, roughness: 0.5, metalness: 0.7 });
-    if (role === 'shield') {
+    if (role === 'sled') {
+      // (A tea tray, its rim turned up, under its feet.)
+      const tray = new MeshStandardMaterial({ color: 0xc0c4c8, roughness: 0.25, metalness: 0.85 });
+      g.add(new Mesh(new CylinderGeometry(0.55, 0.5, 0.05, 20), tray), new Mesh(new TorusGeometry(0.53, 0.025, 4, 24).rotateX(Math.PI / 2).translate(0, 0.04, 0), tray));
+      g.position.set(0, 0.02, 0);
+    } else if (role === 'shield') {
       g.add(new Mesh(new CylinderGeometry(0.4, 0.4, 0.06, 16).rotateX(Math.PI / 2), wood), new Mesh(new TorusGeometry(0.4, 0.03, 4, 20), iron), new Mesh(new SphereGeometry(0.08, 8, 6), iron));
       g.position.set(0.28, 0.95, 0.38);
     } else {
@@ -269,7 +298,7 @@ export class Horde {
     this.dress(gait.model);
     gait.model.visible = false;
     this.scene.add(gait.model);
-    this.foes.push({ kind, gait, size, s: 0, left: 0, way: 0, sunk: 0, p: new Vector3(), pace: 1, yaw: 0, hp: kind.hp, state: 'gone', since: 0, v: new Vector3(), reel: 0, bumped: 0, casts: true, title: '', met: false, comes: 0, penned: false, next: 0, kneeling: false, wind: 0, windOf: 0, kb: new Vector3(), role: 'brute', gear: null, rise: 0, risen: false, phase: 0, strong: 1 });
+    this.foes.push({ kind, gait, size, s: 0, left: 0, way: 0, sunk: 0, p: new Vector3(), pace: 1, yaw: 0, hp: kind.hp, state: 'gone', since: 0, v: new Vector3(), reel: 0, bumped: 0, casts: true, title: '', met: false, comes: 0, penned: false, next: 0, kneeling: false, wind: 0, windOf: 0, kb: new Vector3(), role: 'brute', gear: null, rise: 0, risen: false, phase: 0, strong: 1, stole: 0 });
   }
   /** The kind fewest of which have been made, against how many there may be; none, when there are enough of each. */
   private wanting(): FoeKind | null {
@@ -340,6 +369,25 @@ export class Horde {
         b.p.y = g.ground(b.p.x, b.p.z);
         const want = Math.atan2(q.at.x - b.p.x, q.at.z - b.p.z);
         b.yaw += Math.max(-dt, Math.min(dt, ((want - b.yaw + 3 * Math.PI) % (2 * Math.PI)) - Math.PI));
+      } else if (b.state === 'come' && b.role === 'sled') {
+        // On a tea tray, down the run after the skier from behind, quicker than it and drawing in to its line; come up to it, a snatch at
+        // its gold (`onSteal`), then away on down ahead of it with it, quicker still, and off to one side: brought down, it drops it
+        // (`onRecover`). Ridden into before it has snatched anything, run down. Far behind or far ahead, let go of.
+        b.reel = Math.max(0, b.reel - dt); b.bumped = Math.max(0, b.bumped - dt);
+        const speed = q.v.length(), behind = q.down - b.s, chase = b.stole ? speed + 6 : speed + (behind > 4 ? 5 : behind > -1 ? 2 : -1);
+        const was = g.at(b.s, b.left);
+        b.s += Math.max(4, chase) * (b.reel > 0 ? 0.4 : 1) * dt;
+        const toward = b.stole ? q.left + (b.left > q.left ? 9 : -9) : q.left;
+        b.left += Math.max(-3.5 * dt, Math.min(3.5 * dt, toward - b.left));
+        const at = g.at(b.s, b.left), mx = at.x - was.x, mz = at.z - was.z;
+        if (Math.hypot(mx, mz) > 1e-5) b.yaw = Math.atan2(mx, mz);
+        b.p.set(at.x, g.ground(at.x, at.z) + 0.05, at.z);
+        if (b.s < q.down - 70 || b.s > q.down + 60 || b.s > g.length - 30) { this.letGo(b); continue; }
+        if (b.bumped <= 0 && Math.hypot(b.p.x - q.at.x, b.p.z - q.at.z) < q.reach + 0.5 && Math.abs(b.p.y - q.at.y) < 2) {
+          b.bumped = 1;
+          if (!b.stole && behind > -1.5) { b.stole = this.onSteal?.(this.middleOf(b)) ?? 0; }
+          else { const at2 = this.middleOf(b), struck = this.strike(b, q.v.clone().multiplyScalar(0.6).add(new Vector3(0, 4, 0)), RUN_DOWN); if (struck?.down) ran.push({ at: at2, kind: b.kind }); }
+        }
       } else if (b.state === 'come') {
         // Up the run, and across towards the skier's line, the nearer the more; hardly at all while it reels from a blow.
         b.reel = Math.max(0, b.reel - dt); b.bumped = Math.max(0, b.bumped - dt);
@@ -655,6 +703,8 @@ export class Horde {
     }
     // (A yeti's weight thrown less far.)
     b.state = 'down'; b.since = 0; b.v.copy(push).multiplyScalar(Math.min(1, 1.6 / b.size));
+    // (A goblin making off with gold: dropped as it falls.)
+    if (b.stole) { this.onRecover?.(this.middleOf(b), b.stole); b.stole = 0; }
     // (One of the dead, the first time, to get up again: `within`.)
     b.rise = this.den && b.role === 'riser' && !b.risen ? 3.4 : 0;
     b.gait.fall();
