@@ -563,8 +563,9 @@ async function start() {
   // cave setting them where it wants them as it is stepped, and out where there is none (`Cave`): a light's own number is part of what
   // every lit thing's shaders are made for, and a pair of each cave's own, come with each run and gone as the land was turned inside out,
   // had every shader in the scene made again each time.
-  const caveLights = { lantern: new PointLight(0xffc690, 0, 20, 1.6), fire: new PointLight(0xff9440, 0, 24, 2) };
-  scene.add(caveLights.lantern, caveLights.fire);
+  // (And the lights that move, `Cave.glows`: two, set where what matters most near the one on foot is, `placeGlows`.)
+  const caveLights = { lantern: new PointLight(0xffc690, 0, 20, 1.6), fire: new PointLight(0xff9440, 0, 24, 2), glows: [new PointLight(0xffffff, 0, 16, 1.8), new PointLight(0xffffff, 0, 16, 1.8)] };
+  scene.add(caveLights.lantern, caveLights.fire, ...caveLights.glows);
   const camera = new PerspectiveCamera(50, 1, 0.1, 1200);
   const controls = new OrbitControls(camera, canvas);
   controls.enabled = false;
@@ -8577,6 +8578,26 @@ async function start() {
     for (const k of kicks) if (k.group) k.group.visible = !dark;
     for (const m of watchTracks) m.visible = !dark && ((m.geometry.drawRange.count ?? 0) > 0);
   };
+  /**
+   * The lights that move set, inside a cave (`into`): the braziers lit and the tunnel's day as the cave has them, a great one's cold
+   * glow, the flamethrower's fire burning on the floor; the two nearest the one on foot given a light each, flickering as fire does;
+   * the rest, and all of them out of the cave, dark.
+   */
+  const placeGlows = (cave: Cave, into: boolean, seconds: number) => {
+    const o = land.group.position, want: { at: Vector3; color: Color; power: number }[] = [];
+    if (into && foot) {
+      for (const g of cave.glowsWanted()) want.push({ ...g, at: g.at.clone().add(o) });
+      const great = horde.greatNear(rider.position);
+      if (great) want.push({ at: great.addScaledVector(UP, 1.2), color: new Color(0.45, 0.7, 1), power: 7 });
+      for (const p of flames.pools) if (p.p.distanceTo(rider.position) < 25) want.push({ at: p.p.clone().addScaledVector(UP, 0.8), color: new Color(1, 0.5, 0.18), power: 9 });
+      want.sort((a, b) => a.at.distanceToSquared(rider.position) - b.at.distanceToSquared(rider.position));
+    }
+    caveLights.glows.forEach((g, i) => {
+      const w = want[i];
+      g.intensity = w ? w.power * (0.88 + 0.08 * Math.sin(seconds * 13 + i * 2) + 0.04 * Math.sin(seconds * 29 + i)) : 0;
+      if (w) { g.position.copy(w.at); g.color.copy(w.color); }
+    });
+  };
   /** How far into the cave's dark the eye is (0 to 1): the sun and the sky dimmed by as much, and the picture drawn brighter. */
   let caveDark = 0;
   /** Held for a picture of what lies under the snow (`__slope.cutaway`): what it hid, and the sky and the haze it took away, to give back. */
@@ -8604,6 +8625,7 @@ async function start() {
       caveLights.lantern.position.set(foot.x, foot.y + 2.5, foot.z).addScaledVector(ahead, 1.4);
       caveLights.lantern.intensity = 5 * (0.92 + 0.08 * Math.sin(seconds * 23));
       caveLights.fire.intensity = 0;
+      for (const g of caveLights.glows) g.intensity = 0;
       deeps.update(seconds, eye, at);
       wasDeep = true;
       return;
@@ -8611,7 +8633,7 @@ async function start() {
     // (Back out of them: the land's other things shown again, and how dark it is worked out afresh, as the cave there has it.)
     if (wasDeep) { wasDeep = false; under = false; for (const c of deeps?.group.parent?.children ?? []) if (c !== deeps?.group) c.visible = true; }
     const cave = caveNow();
-    if (!cave) { caveDark = 0; uUnder.value = 0; under = false; caveLights.lantern.intensity = caveLights.fire.intensity = 0; echo.step(dt, 0, 0, 0); return; }
+    if (!cave) { caveDark = 0; uUnder.value = 0; under = false; caveLights.lantern.intensity = caveLights.fire.intensity = 0; for (const g of caveLights.glows) g.intensity = 0; echo.step(dt, 0, 0, 0); return; }
     const o = land.group.position, eye = camera.position.clone().sub(o), at = foot ? new Vector3(foot.x - o.x, foot.y, foot.z - o.z) : null;
     // (On foot the view is from above, out in the air over the snow: how dark it is, is how dark it is where the one on foot is.)
     caveDark = cave.darkness(at && mode === 'ride' ? at : eye);
@@ -8621,6 +8643,7 @@ async function start() {
     if (deeps && at && into) { const door = cave.deepDoor(), near = !!door && Math.hypot(at.x - door.x, at.z - door.z) < 26; deeps.group.visible = near; if (near) { deeps.cutOver.value = 3; deeps.under.value = at.y; } }
     const ahead = foot ? new Vector3(Math.sin(foot.heading), 0, Math.cos(foot.heading)) : undefined;
     cave.update(dt, seconds, eye, at, at ? Math.max(0.15 * smooth(1 - cave.fireSpot.distanceTo(at) / 12), cave.darkness(at)) : 0, ahead);
+    placeGlows(cave, into, seconds);
     // (What is heard there: the wind at its mouth, the drips in the dark, the drone as its great one rises.)
     const heard = at ?? eye, fromMouth = Math.hypot(heard.x - cave.site.mouth.x, heard.z - cave.site.mouth.z);
     echo.step(dt, at && mode === 'ride' ? cave.darkness(at) : 0, Math.max(0, 1 - fromMouth / 22), at && mode === 'ride' ? cave.dread(at.x, at.z) : 0, cave.quaking);

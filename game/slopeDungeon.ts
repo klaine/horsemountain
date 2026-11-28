@@ -1181,6 +1181,12 @@ export class Cave {
    */
   readonly lantern: PointLight;
   readonly fireLight: PointLight;
+  /**
+   * The lights that move (asked: "a small pool of lights reused near the player for fireballs, explosions and the boss's glow"): a few,
+   * the same few for every cave (as the lantern is, so that no shader is made again for them), set each frame by the page where what
+   * matters most near the one on foot is (`slope.ts`); dark while unused. The stone and all in it take them.
+   */
+  readonly glows: PointLight[];
   private readonly sharedLights: boolean;
   /** Where the fire's light and the lantern stand in the cave's own frame, set into the land as it is stepped when the lights are shared. */
   private readonly fireLocal = new Vector3();
@@ -1320,11 +1326,12 @@ export class Cave {
    * out on the snow; whoever it was made for named (`who`).
    */
   readonly crypt: boolean;
-  constructor(readonly site: CaveSite, private readonly base: BaseHeight, readonly seed: string, asked: string[] = [], shared?: { lantern: PointLight; fire: PointLight }, toward?: { x: number; z: number }, opts: { crypt?: boolean; who?: string; name?: string } = {}) {
+  constructor(readonly site: CaveSite, private readonly base: BaseHeight, readonly seed: string, asked: string[] = [], shared?: { lantern: PointLight; fire: PointLight; glows?: PointLight[] }, toward?: { x: number; z: number }, opts: { crypt?: boolean; who?: string; name?: string } = {}) {
     this.crypt = !!opts.crypt;
     this.sharedLights = !!shared;
     this.lantern = shared?.lantern ?? new PointLight(0xffc690, 0, 20, 1.6);
     this.fireLight = shared?.fire ?? new PointLight(0xff9440, 0, 24, 2);
+    this.glows = shared?.glows ?? [];
     const P = paintsOf();
     this.rng = new Rng(`dungeon ${seed}`);
     this.layout = layDungeon(this.rng.fork('layout'), tagsFor(this.rng.fork('tags'), asked));
@@ -1364,6 +1371,7 @@ export class Cave {
     if (!this.crypt) this.layCamp(tc);
     this.glow = this.layThings();
     this.layPlot();
+    this.makeMotes();
 
     // ---- The cave's own stone, lit by its torches (worked out here, `bake`) and the day at the mouth, and by nothing in the scene but
     // the light carried in and the campfire.
@@ -1384,7 +1392,7 @@ export class Cave {
       const m = new MeshStandardNodeMaterial({ map: paint.map, normalMap: paint.normal, roughness, metalness: 0 }), look = weathered(paint);
       m.colorNode = look;
       m.emissiveNode = look.mul(attribute('aLight', 'vec3')).mul(this.flicker);
-      m.lightsNode = lights([this.lantern, this.fireLight]);
+      m.lightsNode = lights([this.lantern, this.fireLight, ...this.glows]);
       // (Seen from above, gone over the height it is cut at: its roof and the tops of its walls.)
       m.opacityNode = select(positionWorld.y.greaterThan((attribute('aFloor', 'float') as N).add(this.cutOver)), float(0), float(1)).mul(this.fog());
       m.alphaTestNode = float(0.5);
@@ -1755,7 +1763,7 @@ export class Cave {
     shape.setAttribute('aThing', new InstancedBufferAttribute(light, 3));
     const plain = paint ? (texture(paint, uv()).rgb as N).mul(m.color) : vec3(m.color.r, m.color.g, m.color.b), albedo = tinted ? (plain as N).mul(attribute('color', 'vec3')) : plain;
     m.emissiveNode = (albedo as N).mul(attribute('aThing', 'vec3')).mul(this.flicker).add(m.userData.glow ?? vec3(0, 0, 0));
-    m.lightsNode = lights([this.lantern]);
+    m.lightsNode = lights([this.lantern, ...this.glows]);
     this.cutAway(m);
     return m;
   }
@@ -2290,7 +2298,7 @@ export class Cave {
   private glowing(m: MeshStandardNodeMaterial, c: Color, paint?: Texture): MeshStandardNodeMaterial {
     const albedo = paint ? (texture(paint, uv()).rgb as N).mul(m.color) : vec3(m.color.r, m.color.g, m.color.b);
     m.emissiveNode = (albedo as N).mul(vec3(c.r, c.g, c.b)).mul(0.8).mul(this.flicker);
-    m.lightsNode = lights([this.lantern]);
+    m.lightsNode = lights([this.lantern, ...this.glows]);
     this.cutAway(m);
     return m;
   }
@@ -2433,7 +2441,7 @@ export class Cave {
       const m = new MeshStandardNodeMaterial({ color: new Color(...tone), roughness, metalness: 0.05 });
       const grain = (texture(P.rock.map, uv().mul(0.6)) as N).r, glint = smoothstep(0.6, 0.66, (texture(P.rock.map, uv().mul(2.3)) as N).r);
       m.emissiveNode = vec3(0.14, 0.3, 0.42).mul(grain.mul(0.8).add(0.4)).mul(glow).add(vec3(0.6, 0.85, 1).mul(glint).mul(0.5));
-      m.lightsNode = lights([this.lantern]);
+      m.lightsNode = lights([this.lantern, ...this.glows]);
       m.opacityNode = select(positionWorld.y.greaterThan((attribute('aFloor', 'float') as N).add(this.cutOver)), float(0), float(1));
       m.alphaTestNode = float(0.5);
       return m;
@@ -2494,7 +2502,7 @@ export class Cave {
     // (The rocks that fall as it comes down, and the rings of dust on the floor that tell where; the dust of the collapse behind.)
     const rockMat = new MeshStandardNodeMaterial({ map: P.rock.map, normalMap: P.rock.normal, roughness: 0.95, color: 0x9a8f84 });
     rockMat.emissiveNode = (texture(P.rock.map, uv()).rgb as N).mul(0.12);
-    rockMat.lightsNode = lights([this.lantern]);
+    rockMat.lightsNode = lights([this.lantern, ...this.glows]);
     this.cutAway(rockMat);
     this.rockMesh = new InstancedMesh(new DodecahedronGeometry(0.45, 0), rockMat, 14);
     const ringPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending });
@@ -2529,6 +2537,9 @@ export class Cave {
       for (const k of this.plot.escape!.cells) this.hidden.delete(k);
       this.field = null; this.lookedAt = -1;
       e.tube.visible = e.glow.visible = true;
+      // (Dust thrown up where the wall burst, and at the portcullises as they came down.)
+      const half = CAVE.cell / 2;
+      for (const s of this.shuts) if (s.kind === 'sealed' || s.kind === 'locked') { const d = this.layout.doors[s.door]; this.puff(new Vector3(this.latOf(d.c) + d.dc * half, this.site.deep + this.edgeFloor(d.c, d.r, d.dc, d.dr), this.tOf(d.r) + d.dr * half), s.kind === 'sealed' ? 24 : 10, 1.5, 1.6); }
       out.push({ kind: 'quake' }, { kind: 'say', title: 'The mountain groans', text: 'the portcullis crashes down behind you, and the far wall bursts open onto ice: get out!' });
     }
     const tn = this.tunnelAt(lat, t), tube = !!tn && tn.i > 0.6;
@@ -2559,7 +2570,7 @@ export class Cave {
     for (const rock of q.rocks) {
       if (rock.fall > 0) {
         rock.fall -= dt;
-        if (rock.fall <= 0 && !rock.hit) { rock.hit = true; if (Math.hypot(rock.at.x - lat, rock.at.z - t) < 1.1 && Math.abs(rock.at.y - y) < 2) out.push({ kind: 'rock', at: this.toLand(rock.at.x, rock.at.y, rock.at.z) }); }
+        if (rock.fall <= 0 && !rock.hit) { rock.hit = true; this.puff(rock.at, 5, 0.6, 1); if (Math.hypot(rock.at.x - lat, rock.at.z - t) < 1.1 && Math.abs(rock.at.y - y) < 2) out.push({ kind: 'rock', at: this.toLand(rock.at.x, rock.at.y, rock.at.z) }); }
       } else rock.lain += dt;
     }
     q.rocks = q.rocks.filter((rock) => rock.lain < 3);
@@ -2640,7 +2651,7 @@ export class Cave {
   private litByVertex(c: Color, roughness = 0.9): MeshStandardNodeMaterial {
     const m = new MeshStandardNodeMaterial({ vertexColors: true, roughness });
     m.emissiveNode = (attribute('color', 'vec3') as N).mul(vec3(c.r, c.g, c.b)).mul(0.8).mul(this.flicker);
-    m.lightsNode = lights([this.lantern]);
+    m.lightsNode = lights([this.lantern, ...this.glows]);
     this.cutAway(m);
     return m;
   }
@@ -2946,6 +2957,94 @@ export class Cave {
       this.folk.push({ who: 'ghost', figure: ghost, fade: 0 });
     }
   }
+  /**
+   * What drifts in the air (asked: "dust from the collapsing wall, embers from the braziers, mist over the pit and the water"): motes of
+   * dust thrown up where stone falls (`puff`), and mist hanging over the chasm's pit and the flooded room's water, grey, drawn over what is
+   * behind; and embers rising from the braziers burning, added to it. Each a little picture turned to the eye, rising, drifting, growing,
+   * fading; so many at once at the most, the oldest given up for a new one.
+   */
+  private readonly motes: { dust: { p: Vector3; v: Vector3; age: number; life: number; size: number; grow: number; alpha: number }[]; embers: { p: Vector3; v: Vector3; age: number; life: number; size: number }[] } = { dust: [], embers: [] };
+  private dustMesh: InstancedMesh | null = null;
+  private emberMesh: InstancedMesh | null = null;
+  private dustFade: InstancedBufferAttribute | null = null;
+  private emberFade: InstancedBufferAttribute | null = null;
+  private readonly moteRng = new Rng('motes');
+  private makeMotes(): void {
+    const P = paintsOf(), make = (n: number, additive: boolean) => {
+      const g = new PlaneGeometry(1, 1), fade = new InstancedBufferAttribute(new Float32Array(n), 1);
+      g.setAttribute('aFade', fade);
+      const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: additive ? AdditiveBlending : undefined });
+      m.colorNode = additive ? vec3(1.0, 0.55, 0.2).mul(attribute('aFade', 'float') as N).mul(2.2) : vec3(0.2, 0.19, 0.18);
+      m.opacityNode = (texture(P.puff, uv()) as N).a.mul(additive ? 1 : (attribute('aFade', 'float') as N));
+      const mesh = new InstancedMesh(g, m, n);
+      mesh.count = 0; mesh.frustumCulled = false;
+      this.inner.add(mesh);
+      return { mesh, fade };
+    };
+    const d = make(96, false), e = make(64, true);
+    this.dustMesh = d.mesh; this.dustFade = d.fade; this.emberMesh = e.mesh; this.emberFade = e.fade;
+  }
+  /** Dust thrown up at a point of the cave's own frame: `n` motes, out to `r` metres, as high as `up`. */
+  private puff(at: Vector3, n: number, r = 1.2, up = 1.5): void {
+    const rr = this.moteRng;
+    for (let i = 0; i < n; i++) {
+      const a = rr.range(0, Math.PI * 2), d = rr.range(0, r);
+      if (this.motes.dust.length >= 96) this.motes.dust.shift();
+      this.motes.dust.push({ p: at.clone().add(new Vector3(Math.cos(a) * d, rr.range(0, 0.6), Math.sin(a) * d)), v: new Vector3(Math.cos(a) * rr.range(0.3, 1.4), rr.range(0.2, 1) * up, Math.sin(a) * rr.range(0.3, 1.4)), age: 0, life: rr.range(1.2, 2.4), size: rr.range(0.5, 1), grow: rr.range(0.8, 1.6), alpha: 0.55 });
+    }
+  }
+  /** The motes a moment on, turned to the eye (`eye`, in the cave's own frame); mist and embers come about one on foot at `me`. */
+  private stepMotes(dt: number, eye: Vector3, me: Vector3 | null): void {
+    if (!this.dustMesh || !this.emberMesh || !this.dustFade || !this.emberFade) return;
+    const rr = this.moteRng, near = (v: Vector3, r: number) => !!me && Math.hypot(v.x - me.x, v.z - me.z) < r;
+    if (me && dt > 0) {
+      // (Mist over the pit, below its ledges, and over the water.)
+      const ch = this.plot.chasm;
+      if (ch && rr.chance(dt * 1.6)) {
+        const k = ch.band[rr.int(0, ch.band.length - 1)], at = new Vector3(this.latOf(k % this.layout.cols) + rr.range(-1.2, 1.2), this.site.deep + this.layout.floor[k] - PIT + rr.range(0.6, 2.4), this.tOf((k / this.layout.cols) | 0) + rr.range(-1.2, 1.2));
+        if (near(at, 30) && this.overPitSquare(k)) this.motes.dust.push({ p: at, v: new Vector3(rr.range(-0.15, 0.15), rr.range(0.05, 0.2), rr.range(-0.15, 0.15)), age: 0, life: rr.range(4, 6), size: rr.range(1.6, 2.6), grow: 0.6, alpha: 0.14 });
+      }
+      const w = this.water;
+      if (w && rr.chance(dt * 1.2)) {
+        const at = new Vector3(rr.range(w.x0 + 0.5, w.x1 - 0.5), w.y + rr.range(0.1, 0.5), rr.range(w.t0 + 0.5, w.t1 - 0.5));
+        if (near(at, 30)) this.motes.dust.push({ p: at, v: new Vector3(rr.range(-0.1, 0.1), rr.range(0.02, 0.1), rr.range(-0.1, 0.1)), age: 0, life: rr.range(4, 6), size: rr.range(1.4, 2.2), grow: 0.5, alpha: 0.11 });
+      }
+      // (Embers off the braziers burning near, and the cold braziers once lit.)
+      const fires = [...this.torches.filter((q) => q.kind === 'brazier').map((q) => q.at), ...this.braziers.filter((b) => b.lit).map((b) => b.at.clone().setY(b.at.y + 1.05))];
+      for (const at of fires) if (near(at, 20) && rr.chance(dt * 3)) {
+        if (this.motes.embers.length >= 64) this.motes.embers.shift();
+        this.motes.embers.push({ p: at.clone().add(new Vector3(rr.range(-0.2, 0.2), 0.1, rr.range(-0.2, 0.2))), v: new Vector3(rr.range(-0.25, 0.25), rr.range(0.8, 1.5), rr.range(-0.25, 0.25)), age: 0, life: rr.range(1, 1.9), size: rr.range(0.05, 0.09) });
+      }
+      while (this.motes.dust.length > 96) this.motes.dust.shift();
+    }
+    const m4 = new Matrix4(), q = new Quaternion(), sc = new Vector3(), face = (p: Vector3) => q.setFromAxisAngle(UP, Math.atan2(eye.x - p.x, eye.z - p.z));
+    this.motes.dust = this.motes.dust.filter((d) => (d.age += dt) < d.life);
+    this.motes.dust.forEach((d, i) => {
+      d.p.addScaledVector(d.v, dt); d.v.multiplyScalar(Math.exp(-1.2 * dt));
+      const k = d.age / d.life, size = d.size * (1 + d.grow * k);
+      this.dustMesh!.setMatrixAt(i, m4.compose(d.p, face(d.p), sc.set(size, size, 1)));
+      this.dustFade!.array[i] = d.alpha * smooth(k / 0.15) * (1 - smooth((k - 0.5) / 0.5));
+    });
+    this.motes.embers = this.motes.embers.filter((e) => (e.age += dt) < e.life);
+    this.motes.embers.forEach((e, i) => {
+      e.p.addScaledVector(e.v, dt); e.v.x += Math.sin(e.age * 7 + i) * dt * 0.6;
+      const k = e.age / e.life;
+      this.emberMesh!.setMatrixAt(i, m4.compose(e.p, face(e.p), sc.set(e.size, e.size, 1)));
+      this.emberFade!.array[i] = (1 - k) * (0.7 + 0.3 * Math.sin(e.age * 20 + i));
+    });
+    this.dustMesh.count = this.motes.dust.length; this.emberMesh.count = this.motes.embers.length;
+    for (const [mesh, fade] of [[this.dustMesh, this.dustFade], [this.emberMesh, this.emberFade]] as const) { mesh.instanceMatrix.needsUpdate = true; fade.needsUpdate = true; }
+  }
+  /**
+   * What would have a light that moves near one on foot (`glows`): each lit brazier of the three, and the ice tunnel's day as it is
+   * come near; where (in the land), what light, how strong.
+   */
+  glowsWanted(): { at: Vector3; color: Color; power: number }[] {
+    const out: { at: Vector3; color: Color; power: number }[] = [];
+    for (const b of this.braziers) if (b.lit) out.push({ at: this.toLand(b.at.x, b.at.y + 1.2, b.at.z), color: new Color(1, 0.6, 0.25), power: 6 });
+    if (this.escape && this.quake && !this.quake.done) { const p = this.escape.pts[this.escape.out]; out.push({ at: this.toLand(p.x, p.y + 2.5, p.z), color: new Color(0.8, 0.9, 1), power: 10 }); }
+    return out;
+  }
   /** How bright the ghost is: whole, until it has spoken, then gone. */
   private readonly ghostFade = uniform(1);
   /** How long the one on foot has pressed against the cracked wall. */
@@ -3018,6 +3117,7 @@ export class Cave {
           this.pushing += dt;
           if (this.pushing > 0.8) {
             s.going = true; for (const k of plot.secret!.cells) this.hidden.delete(k); this.field = null; this.lookedAt = -1;
+            this.puff(new Vector3(ex, f, et), 22, 1.6, 1.8);
             out.push({ kind: 'secret' });
             say('The wall gives way', 'a room no one has stood in for an age');
           }
@@ -3119,6 +3219,7 @@ export class Cave {
   /** What has opened and moved a moment on: the ways opening, the darts flying, the fires lit, the snow falling, the folk stirring. */
   private stepPlot(dt: number, seconds: number, eye: Vector3, me: Vector3 | null): void {
     this.stepEscape(eye, seconds);
+    this.stepMotes(dt, eye, me);
     for (const s of this.shuts) {
       if (!s.going || s.open >= 1) continue;
       s.open = Math.min(1, s.open + dt * (s.kind === 'secret' || s.kind === 'sealed' ? 4 : s.kind === 'locked' ? 0.45 : 1.1));

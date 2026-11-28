@@ -199,6 +199,12 @@ export class Horde {
     this.arrowMesh.count = Math.min(16, this.arrows.length);
     this.arrowMesh.instanceMatrix.needsUpdate = true;
   }
+  /** The middle of the nearest great one still coming within `r` metres of `at`, for a light to be set on it; none. */
+  greatNear(at: Vector3, r = 30): Vector3 | null {
+    let best: Foe | null = null, d = r;
+    for (const b of this.foes) if (b.state === 'come' && b.kind.titles && b.p.distanceTo(at) < d) { d = b.p.distanceTo(at); best = b; }
+    return best ? this.middleOf(best) : null;
+  }
   /** Each winding up to a blow in a den: where it stands, how far into its wind-up (0 to 1), and how large it is. */
   windups(): { at: Vector3; k: number; size: number }[] { return this.foes.filter((b) => b.state === 'come' && b.wind > 0).map((b) => ({ at: b.p.clone(), k: 1 - b.wind / b.windOf, size: b.size })); }
   /** The den last gone through (`within`): for a script calling a pack out at a place in it (`comeAt`). */
