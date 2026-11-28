@@ -2351,10 +2351,17 @@ export class Cave {
       const curve = new CatmullRomCurve3([start, ...route, T].map((p) => p.clone().setY(0)), false, 'centripetal'), pts = curve.getSpacedPoints(Math.max(10, Math.round(curve.getLength())));
       const grade = (y0 - yT) / (pts.length - 1);
       if (grade < 0.012 || grade > 0.5) { why.push(`${ahead}: grade ${grade.toFixed(2)}`); continue; }
+      // (Its floor falling evenly; but under ground lower than that on the way, down under it, kept a metre and more below the snow, and
+      // smoothed, the slide carried up again over the rise after; until the last stretch to the piste, which falls evenly to it.)
+      const n = pts.length, surface = pts.map((p) => { const q = sitePoint(this.site, p.z, p.x); return this.base(q.x, q.z); }), last = Math.max(0, n - 30);
+      const want = pts.map((_, i) => (i < last ? Math.min(y0 - grade * i, surface[i] - ICE.tall - 1.2) : y0 - grade * i));
+      const floors = want.map((_, i) => { let sum = 0, k = 0; for (let j = Math.max(0, i - 4); j <= Math.min(n - 1, i + 4); j++) { sum += want[j]; k++; } return Math.min(want[i], sum / k); });
+      floors[0] = y0;
+      // (Every point given its floor before any is looked at: those past where it breaks out are drawn too, a little way.)
+      pts.forEach((p, i) => { p.y = floors[i]; });
       let out = -1, ok = true, bad = '';
       for (let i = 0; i < pts.length && ok; i++) {
         const p = pts[i];
-        p.y = y0 - grade * i;
         if (i >= 3 && p.x > lattice[0] && p.x < lattice[2] && p.z > lattice[1] && p.z < lattice[3]) { ok = false; bad = 'through the dungeon'; }
         if ((p.z < this.site.holeTo + 8 && Math.abs(p.x) < MOUND_HALF + 4) || Math.hypot(p.x - cl, p.z - ct) < CAVE.campR + 6) { ok = false; bad = 'by the camp'; }
         const q = sitePoint(this.site, p.z, p.x);
@@ -3310,7 +3317,7 @@ export class Cave {
     if (this.braziers.length) out.braziers = [...this.braziers].sort((a, b) => a.order - b.order).map((b) => pt(b.at));
     for (const s of this.shuts) { const d = this.layout.doors[s.door]; out[s.kind] = pt(new Vector3(this.latOf(d.c) + d.dc * half, this.site.deep + this.edgeFloor(d.c, d.r, d.dc, d.dr), this.tOf(d.r) + d.dr * half)); }
     if (this.traps.length) out.traps = this.traps.map((t) => pt(t.at));
-    if (this.escape) out.ice = [pt(this.escape.pts[2]), pt(this.escape.pts[this.escape.out])];
+    if (this.escape) { out.ice = [pt(this.escape.pts[2]), pt(this.escape.pts[this.escape.out])]; out.iceLine = this.escape.pts.filter((_, i) => i % 6 === 0 && i <= this.escape!.out).map(pt); }
     // (The chasm's bridge, its near end and its far: the ledges either side.)
     const ch = this.plot.chasm;
     if (ch) {
