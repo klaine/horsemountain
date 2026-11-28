@@ -41,7 +41,7 @@
 import {
   ACESFilmicToneMapping, AdditiveBlending, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DirectionalLight, DoubleSide,
   Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
-  PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RepeatWrapping, Scene, SkinnedMesh, Sphere, SRGBColorSpace, Vector2, Vector3,
+  PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RepeatWrapping, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, Vector2, Vector3,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshStandardNodeMaterial, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { abs, attribute, cameraPosition, clamp as clampNode, diffuseColor, dot, float, fog as fogOf, fract, Fn, If, int, length, Loop, max, min, mix, mrt, normalize, normalView, normalWorld, output, pass, PCFShadowFilter, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, screenSize, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexStage } from 'three/tsl';
@@ -59,9 +59,10 @@ import { readSlice, type SkiSlice } from '../src/core/skiSlice';
 import { readRunMap, type RunMap } from '../src/core/runMap';
 import { RunMapView } from './slopeMap';
 import { type Arm, armAfter, type ArmKind, Bolts, Flames, LADDER, Rockets, Sparks, Sweep } from './slopeArms';
-import { Drops, type Item, LootCard, type Maps, type Mods, NO_MODS, Pack, packView, RARITY, rollLoot, type Slot, type Source, WARD_COLOUR, WardRing } from './slopeLoot';
+import { Drops, type Item, kindOf, linesOf, LootCard, type Maps, type Mods, NO_MODS, Pack, packView, RARITY, rollLoot, type Slot, type Source, WARD_COLOUR, WardRing } from './slopeLoot';
+import { type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
-import { levelVillage, narrowPistes, readVillage, type Village, villageClear, villageFile, VillageLook } from './slopeVillage';
+import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageClear, villageFile, VillageLook, VILLAGES } from './slopeVillage';
 import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand } from './slopeLand';
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
@@ -448,7 +449,7 @@ async function start() {
   /** A land with a forgotten slope a map shows on it (`slopeTrail.ts`): its cave, its way, and the way as it is seen. */
   type TrailLand = Land & { forgotten?: { cave: Cave; trail: Trail; look: TrailLook } };
   /** A run's land with the village where its ways part and meet again (`slopeVillage.ts`). */
-  type VillageLand = Land & { village?: VillageLook };
+  type VillageLand = Land & { village?: VillageLook; town?: Town };
   const hashed = location.hash.slice(1);
   // (Opened on what the address asks for: after a choice on the page, its end, `#groomed` or `#w2-3`, which the page sets.)
   const opensOn = query.get('land') === 'groomed' ? 'groomed' : asked ?? runs[0].id;
@@ -757,6 +758,9 @@ async function start() {
   };
   const dig = (made: Land, cave: Cave, way = 0) => {
     made.group.add(cave.group);
+    // (Its ice tunnel out, for when the place comes down, aimed at the piste of its own way below its camp. The kickers are laid as they
+    // were: one ridden out onto is a jump the more.)
+    try { cave.planEscape(made.ways?.[way] ?? made); } catch (e) { console.error('the way out', e); }
     // (On a run that parts, a cave on each way down (asked: "these combined runs could have two dungeons!"): the land's cave the one of
     // the way ridden, so that all that asks for the cave, `caveNow`, finds the one on the way it is on.)
     const caves = ((made as Land & { caves?: Cave[] }).caves ??= []);
@@ -901,6 +905,7 @@ async function start() {
       // (`?finish=0` lays none, to tell whether they are what a device's graphics cannot draw.)
       for (const w of made.ways ?? [made]) if (Number.isFinite(w.length) && query.get('finish') !== '0') {
         const marks = finishMarks(w, (x, z) => made!.height(x, z));
+        marks.group.name = 'finish';
         made.group.add(marks.group);
         const letGo = made.dispose;
         made.dispose = () => { letGo?.(); marks.dispose(); };
@@ -910,6 +915,13 @@ async function start() {
         const [vx, vz] = slice.run.points[0], look = new VillageLook(village, vx, vz, (x, z) => made!.height(x, z));
         made.group.add(look.group);
         (made as VillageLand).village = look;
+        // (And walked, at the foot where its runs end: `slopeTown.ts`.)
+        try {
+          const street = Object.values(VILLAGES).find((e) => e.name === village.name)?.valley ?? [];
+          const town = new Town(look.list(), { x: village.foot[0] - vx, z: village.foot[1] - vz }, street.map(([x, z]) => ({ x: x - vx, z: z - vz })), (x, z) => made!.height(x, z), (x, z, y, r) => look.wall(x, z, y, r), village.name);
+          made.group.add(town.group);
+          (made as VillageLand).town = town;
+        } catch (e) { console.error('the town', e); }
         const letGo = made.dispose;
         made.dispose = () => { letGo?.(); look.dispose(); };
         took('village built');
@@ -1727,7 +1739,7 @@ async function start() {
    * a horse's stride, which of the dungeon's rooms it was last in, and whether it has been told where it is. Riding into the cave's
    * camp, the skier brakes to a stop (`stopping`), and the skis come off.
    */
-  let foot: { deep?: { s: number; piece: number }; x: number; y: number; z: number; heading: number; speed: number; dx: number; dz: number; turn: number; phase: number; room: number; told: boolean } | null = null;
+  let foot: { deep?: { s: number; piece: number }; x: number; y: number; z: number; heading: number; speed: number; dx: number; dz: number; turn: number; phase: number; room: number; told: boolean; slide?: { vx: number; vz: number }; town?: boolean } | null = null;
   let stopping = false;
   /**
    * Whether the camp's braking has let go, the ride brought to a stop at the camp's edge, short of where the skis come off (asked: "I
@@ -2320,6 +2332,8 @@ async function start() {
       if (now !== was && weaponsFree() && wornWeapon()) tell(`${wornWeapon()!.name}!`, 'the weapon you found, carried now that the bazooka is yours', false, 3.5);
       // (A great one leaves something behind it.)
       if (foe.titles) findLoot('boss', p, `left by ${horde.lastGreat || 'a great one'}`);
+      // (A great one felled under the mountain: its gold, and a shard of the Frost Court's crown, for the church in Ashbridge.)
+      if (foe.titles && foe.den && foot) { pack?.pay(120); pack?.shard(); bountyDone('boss'); tell('A shard of the crown', `${horde.lastGreat || 'the great one'} carried it · 120 gold · lay it on the altar in Ashbridge`, false, 4.5); }
       runStats.foes.set(foe.name, (runStats.foes.get(foe.name) ?? 0) + 1);
       earnWild(WILD.foe * foe.worth + (foe.titles ? WILD.great : 0));
     }
@@ -2597,6 +2611,8 @@ async function start() {
     if (mapLaysOut === landKind && !trip?.swapped && mode === 'ride') { mapLaysOut = null; void setLand(landKind, true); return; }
     caveNow()?.shutChest();
     bossDue = null;
+    townLeft = false; closeTown(); stock = [];
+    for (const c of land.group.children) if (c.name === 'finish') c.visible = true;
     (land as DeepsLand).deeps?.restock();
     // (What was found and not yet come to the player, given it now: nothing found is lost.)
     giveLeft();
@@ -3948,6 +3964,10 @@ async function start() {
     cat = { ...begun, by: 'revert', ...NONE, flip: { on, from: facingNow(), to: runDir(base.frame(on.x, on.z)), side, off: 2 * (on.y - p) }, takes: 0.25, gather: [0.25, 0.9] };
   };
   const beginEnding = () => {
+    // (On foot, as in a village come into at the foot of the run, nothing ends until it is left.)
+    if (foot) return;
+    // (At the foot of a run that ends in a village: into it on foot first, once a run; the way back up asked once it is left, `leaveTown`.)
+    if (townNow() && !townLeft && !crash && mode === 'ride' && !flyingDemo && !quiet && ride.ended) { enterTown(); return; }
     if (inside) { beginRevert(); return; }
     // (Driven back up to the top: a new run there. Fallen off on the way: another cart brought down.)
     if (carting) { const top = ride.ended; unflip(); if (top) restart(); else beginCart(); return; }
@@ -5897,6 +5917,7 @@ async function start() {
     // (And seen from above on the snow, where they are its way to go as on foot: there A and S are not the views.)
     if (mode === 'ride' && (foot || view === 'iso') && WASD[e.code] && !(e.target instanceof HTMLInputElement)) { want.keys[WASD[e.code]] = true; e.preventDefault(); return; }
     if (mode === 'ride' && e.key === 'Shift') { want.brakeKey = true; return; }
+    if (mode === 'ride' && foot && e.key.toLowerCase() === 'c' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat) dodgeNow(); e.preventDefault(); return; }
     if (mode === 'ride' && e.key.toLowerCase() === 'x' && !(e.target instanceof HTMLInputElement)) { start180(); e.preventDefault(); return; }
     if (mode === 'ride' && e.key.toLowerCase() === 'z' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat) holdSkate(true); e.preventDefault(); return; }
     if (mode === 'ride' && e.key === 'Enter' && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLInputElement) && !menuOpen) { if (!e.repeat) askRestart(); e.preventDefault(); return; }
@@ -6398,7 +6419,7 @@ async function start() {
   const roundStrikes = (orc: number, dir: Vector3, arm: ArmKind, r: Roll | null) => {
     // (Aimed by hand, its blow the less for how far it went, as one rolled is.)
     const at = horde.middle(orc), b = r ? { dmg: r.dmg, crit: r.crit } : rollBlow(diceRng, arm, falloff(arm, at.distanceTo(rider.position), armStat('far'))), struck = horde.strike(orc, dir.clone().multiplyScalar(3).addScaledVector(UP, 1.6), b.dmg / HP);
-    if (struck) dmgSaid(at, b.dmg, b.crit);
+    if (struck && !struck.blocked) dmgSaid(at, b.dmg, b.crit);
     if (struck?.down) { gunSound.grunt(); orcDowned(at, 'shot', struck.kind); }
     else if (struck) { const on = overPictureAt(at); if (on) hitMark(on); }
     burst(at, 3, 10);
@@ -6690,11 +6711,13 @@ async function start() {
         } else ({ dmg, crit } = rollBlow(diceRng, 'sword', times));
         const push = out.clone().multiplyScalar(5 * (1 + 1.2 * power)).addScaledVector(ahead, 1.5).addScaledVector(vel, 0.35).addScaledVector(UP, 2.5 + 2 * power);
         const struck = horde.strike(o.orc, push, dmg / HP);
-        if (!struck) continue;
+        if (!struck || struck.blocked) continue;
         dmgSaid(o.at, dmg, crit);
         swing.blood = true;
         gunSound.hear('chop');
         bladeJolt = Math.max(bladeJolt, 0.25 + 0.45 * power);
+        // (On foot, the world held a few frames on the blow, the harder the longer.)
+        if (foot) hitStop = Math.max(hitStop, (struck.down ? 0.09 : 0.055) + 0.05 * power);
         if (struck.down) { gunSound.grunt(); orcDowned(o.at, power > 0.95 ? 'cleaved' : 'slain', struck.kind); }
         else { const on = overPictureAt(o.at); if (on) hitMark(on); }
       }
@@ -7084,6 +7107,7 @@ async function start() {
       walk: (x, z, tx, tz, r) => { const [a, b] = cave.walk(x - o.x, z - o.z, tx - o.x, tz - o.z, r); return [a + o.x, b + o.z]; },
       shows: (p) => !foot || cave.inSight({ x: foot.x - o.x, z: foot.z - o.z, y: 0 } as Vector3, new Vector3(p.x - o.x, p.y, p.z - o.z)),
       favour: (kind) => cave.favour(kind),
+      hazard: (x, z, y) => cave.hazard(x - o.x, z - o.z, y),
     };
   };
   /**
@@ -7122,6 +7146,8 @@ async function start() {
   /** Health lost, `by`: beaten if none is left, by `what`. */
   const hurt = (by: number, what: string) => {
     if (beaten || !foot) return;
+    // (Rested at the inn: blows a quarter softer, this dungeon.)
+    if (rested) by = Math.max(1, Math.round(by * 0.75));
     health = Math.max(0, health - by);
     sinceBlow = 0;
     showHealth();
@@ -7145,6 +7171,9 @@ async function start() {
   const struck = (from: Vector3, kind: FoeKind, who: number) => {
     const f = foot, cave = caveNow(), den = kind.den;
     if (!f || !cave || mode !== 'ride' || !den || beaten) return;
+    if (dodge.safe > 0) { dmgPop(rider.position.clone().addScaledVector(UP, 1.8), 'dodged', 'miss'); return; }
+    // (Blessed at the church: one blow in five turned aside, this dungeon.)
+    if (blessed && wardRng.chance(0.2)) { const s = overPictureAt(rider.position.clone().addScaledVector(UP, 1.8)); if (s) popUp(s, 'Blessed', 'trick', 'the blow turned aside'); gunSound.hear('ring'); return; }
     // (A barrow ward worn: the blow turned aside, as often as it says.)
     if (kit().shield && wardRng.chance(kit().shield)) {
       const s = overPictureAt(rider.position.clone().addScaledVector(UP, 1.8));
@@ -7178,6 +7207,7 @@ async function start() {
     const s = overPictureAt(head);
     if (s) popUp([s[0], s[1] + 30], `−${lost}`, 'run', 'struck');
     if (r.crit) hurtFlash();
+    hitStop = Math.max(hitStop, r.crit ? 0.1 : 0.05);
     const what = kind.titles ? name : `${/^[aeiou]/.test(kind.name) ? 'an' : 'a'} ${kind.name}`;
     tell(r.crit ? 'Crushing blow!' : 'Struck!', `${what} came at you`, true, 1.2);
     gunSound.hear('grunt');
@@ -7618,6 +7648,7 @@ async function start() {
     }
     else ranDown = horde.update(going, { ground, at: land.at, edges: land.edges, length: land.length, ...hordeWays() }, { at: rider.position, down: now.down, left: now.left, v, reach: who === 'person' ? 0.9 : 1.5 });
     for (const r of ranDown) orcDowned(rider.position.clone().addScaledVector(UP, 1.6), 'run', r.kind);
+    showWindups();
     wardStep(going, !watching);
     showBosses(horde.bosses(rider.position));
     arenaOn(going);
@@ -7730,7 +7761,7 @@ async function start() {
     cave.rackSkis(who === 'person' ? 'person' : horse.skis, who === 'person' ? 1.18 : who === 'mounted' ? 2.3 : 0);
     gearAt = cave; fetchTo = null; arrival = null;
     const mouse = document.body.classList.contains('mouse');
-    tell(who === 'mounted' ? 'Down off the horse' : 'Skis off', mouse ? 'W A S D to go, the mouse to aim, click to attack; right click to walk to a spot; Shift to walk' : 'the stick to go; tap to attack there, or to walk there', false, 3.5);
+    tell(who === 'mounted' ? 'Down off the horse' : 'Skis off', mouse ? 'W A S D to go, the mouse to aim, click to attack, C to dodge; right click to walk to a spot; Shift to walk' : 'the stick to go; tap to attack there, or to walk there', false, 3.5);
     placed = false;
   };
   /**
@@ -7750,6 +7781,7 @@ async function start() {
   /** On foot no more, quietly: the skier back as it was on its skis (the rider back in the saddle), the rack bare. */
   const leaveFoot = () => {
     if (!foot) return;
+    seeThrough.on.value = 0;
     const c = caveNow();
     if (c) underground(c, false, false, 0);
     foot = null; stopping = false;
@@ -7867,6 +7899,8 @@ async function start() {
   };
   const skisOn = () => {
     const f = foot!;
+    // (The inn's rest and the church's blessing last the one dungeon.)
+    if (!f.town) rested = blessed = false;
     leftCamp = caveNow();
     leaveFoot();
     ride.x = f.x; ride.z = f.z;
@@ -7907,7 +7941,7 @@ async function start() {
     return true;
   };
   /** The way the view from above looks across the land, level: across the cave's lattice at forty-five degrees, as such views are. */
-  const isoYaw = () => { const cave = caveNow(); return cave ? Math.atan2(cave.site.ax, cave.site.az) + Math.PI / 4 : 0; };
+  const isoYaw = () => { if (foot?.town) return townNow()?.yaw ?? 0; const cave = caveNow(); return cave ? Math.atan2(cave.site.ax, cave.site.az) + Math.PI / 4 : 0; };
   /**
    * On foot a moment on (asked, of the view from above: "with similar controls"): W A S D (or the arrows, the stick, the tilt) go up,
    * down, left and right across the picture, running (Shift, walking); or a click (with nothing carried, or the right button whatever is
@@ -7932,25 +7966,27 @@ async function start() {
       case 'unlock': case 'unbar': gunSound.hear('chop'); break;
       case 'secret': reward(1000, 'a hidden room'); gunSound.hear('boom'); bladeJolt = Math.max(bladeJolt, 0.4); break;
       case 'heal': healAll(); break;
-      case 'freed': reward(1000, `${e.name} freed`); break;
+      case 'freed': reward(1000, `${e.name} freed`); pack?.pay(20); break;
       case 'stash': case 'puzzle': {
         const at = e.at.clone().add(o);
         reward(2500, e.kind === 'stash' ? 'hidden treasure' : 'the fires lit');
+        pack?.pay(30);
         runStats.chest = true;
         findLoot('chest', at, e.kind === 'stash' ? `hidden in ${cave.title.name.replace(/^The /, 'the ')}` : 'under a stone in the floor', e.at.y - 0.5);
         break;
       }
       case 'trade': {
-        const price = 2500;
-        if (score < price) { tell('The hermit shakes his head', `"Come back with ${price.toLocaleString('en')} points' worth, and I'll have something for you."`, false, 4); break; }
-        score -= price;
+        // (In gold, as the town's trade is: what the dungeons give.)
+        const price = 60;
+        if (!pack || pack.gold < price) { tell('The hermit shakes his head', `"Come back with ${price} gold, and I'll have something for you."`, false, 4); break; }
+        pack.pay(-price);
         cave.traded();
-        scoreEl.textContent = score.toLocaleString('en');
-        tell('A trade with the hermit', `${price.toLocaleString('en')} points for something he has kept`, false, 4);
+        tell('A trade with the hermit', `${price} gold for something he has kept`, false, 4);
         findLoot('chest', e.at.clone().add(o), 'traded with the hermit by the fire');
         break;
       }
       case 'trap': {
+        if (dodge.safe > 0) { dmgPop(head(), 'dodged', 'miss'); gunSound.hear('swish'); break; }
         // (Rolled as a foe's blow is, against the guard of the one on foot: the darts' skill and their damage, `slopeDice.ts`.)
         const r = rollAt(diceRng, 4, { n: 1, d: 6, plus: 2 }, GUARD);
         gunSound.hear('swish');
@@ -7962,8 +7998,274 @@ async function start() {
         break;
       }
       case 'boss': bossDue = armed() ? { at: e.at.clone().add(o), title: e.title } : null; break;
+      case 'quake': gunSound.hear('boom'); bladeJolt = Math.max(bladeJolt, 1.1); break;
+      case 'rock': case 'crushed': {
+        if (dodge.safe > 0 && e.kind === 'rock') { dmgPop(head(), 'dodged', 'miss'); break; }
+        // (A rock come down on it, or the collapse caught up with it: rolled as a blow, hard, and felt.)
+        const r = rollAt(diceRng, e.kind === 'rock' ? 3 : 6, e.kind === 'rock' ? { n: 1, d: 8, plus: 2 } : { n: 2, d: 6, plus: 2 }, GUARD);
+        gunSound.hear('chop');
+        if (!r.hit) { dmgPop(head(), 'dodged', 'miss'); break; }
+        dmgPop(head().addScaledVector(UP, 0.3), String(r.dmg), r.crit ? 'hurt crit' : 'hurt', e.kind === 'rock' ? 'falling rock' : 'the collapse');
+        bladeJolt = Math.max(bladeJolt, 0.7);
+        hurt(r.dmg, e.kind === 'rock' ? 'A falling rock' : 'The collapse');
+        break;
+      }
+      case 'escaped': escapeOut(cave, e); break;
     }
   };
+  /**
+   * Out of the ice tunnel as the place comes down (`Cave.treadEscape`): burst out of the bank onto the piste below the camp, on the skis
+   * again and riding, as fast as the slide down the tunnel was (some fourteen metres a second at least), the way it was going; the horse
+   * come round to meet its rider (as from the other camp through the deeps); points for it.
+   */
+  const escapeOut = (cave: Cave, e: { x: number; y: number; z: number; dx: number; dz: number }) => {
+    const f = foot;
+    if (!f) return;
+    const o = land.group.position, fast = Math.max(14, f.slide ? Math.hypot(f.slide.vx, f.slide.vz) : 0);
+    f.x = e.x + o.x; f.z = e.z + o.z; f.y = e.y; f.heading = Math.atan2(e.dx, e.dz); f.slide = undefined;
+    skisOn();
+    ride.speed = fast;
+    leftCamp = cave;
+    addScore(3000);
+    pack?.pay(50);
+    bountyDone('escape');
+    const s = overPictureAt(rider.position.clone().addScaledVector(UP, 2));
+    if (s) popUp(s, '+3,000', 'trick', 'out alive');
+    snowBurst(rider.position.clone(), 3, 120, 9);
+    gunSound.hear('boom');
+    bladeJolt = Math.max(bladeJolt, 1);
+    tell('Out!', 'the mountain closes behind you', false, 3.5);
+  };
+  /**
+   * The dodge on foot (asked, of the dungeons' fights: a dodge, wind-ups that can be read, knockback into hazards, hit-stop): a quick burst
+   * of speed the way it was going (or back from the way it faces, standing), dust thrown up; for a moment nothing strikes it (`safe`: a
+   * foe's wind-up ending then falls on nothing, a rock or a trap's darts miss), and it may not dodge again for a moment more (`cool`).
+   */
+  const DODGE = { burst: 0.24, speed: 9.5, safe: 0.36, cool: 0.8 };
+  const dodge = { left: 0, safe: 0, cool: 0, dx: 0, dz: 1 };
+  const dodgeNow = () => {
+    const f = foot;
+    if (!f || mode !== 'ride' || beaten || arrival || dodge.cool > 0 || f.slide) return;
+    const moving = f.speed > 0.6, dx = moving ? f.dx : -Math.sin(f.heading), dz = moving ? f.dz : -Math.cos(f.heading);
+    Object.assign(dodge, { left: DODGE.burst, safe: DODGE.safe, cool: DODGE.burst + DODGE.cool, dx, dz });
+    snowBurst(rider.position.clone().addScaledVector(UP, 0.2), 0.9, 36, 3);
+    gunSound.hear('swish');
+  };
+  /** How long the world is held still on a blow landing, as a fight's blows are felt (seconds left). */
+  let hitStop = 0;
+  /** The rings under foes winding up to a blow in a dungeon, tightening as it comes (`Horde.windups`). */
+  const windRings = new InstancedMesh(new RingGeometry(0.8, 1.0, 32).rotateX(-Math.PI / 2), new MeshBasicMaterial({ color: 0xff3a1e, transparent: true, opacity: 0.85, depthWrite: false, blending: AdditiveBlending }), 12);
+  windRings.frustumCulled = false; windRings.count = 0;
+  scene.add(windRings);
+  const showWindups = () => {
+    const list = foot && !foot.deep ? horde.windups() : [], m = new Matrix4(), q = new Quaternion(), s = new Vector3();
+    list.slice(0, 12).forEach((w, i) => { const k = 1.7 - 0.9 * w.k; windRings.setMatrixAt(i, m.compose(w.at.clone().setY(w.at.y + 0.06), q, s.set(k * w.size, 1, k * w.size))); });
+    windRings.count = Math.min(12, list.length);
+    windRings.instanceMatrix.needsUpdate = true;
+  };
+  $('dodge').addEventListener('pointerdown', (e) => { dodgeNow(); e.preventDefault(); });
+  horde.onBlock = (at) => { dmgPop(at.clone().addScaledVector(UP, 0.8), 'blocked', 'miss'); gunSound.hear('ring'); bladeJolt = Math.max(bladeJolt, 0.25); };
+  horde.onRise = (at) => { const s = overPictureAt(at.clone().addScaledVector(UP, 1.5)); if (s) popUp(s, 'Rises again!', 'run', 'the dead do not stay down'); gunSound.grunt(); };
+  horde.onPhase = (at, _kind, phase, title) => { tell(title || 'The great one', phase === 1 ? 'calls up the dead about it!' : 'rages, quicker and harder!', true, 3); bladeJolt = Math.max(bladeJolt, 0.9); gunSound.hear('boom'); };
+  horde.onLoose = () => gunSound.hear('swish');
+  horde.onWhiff = (at) => dmgPop(at.clone().addScaledVector(UP, 1.6), 'missed', 'miss');
+  horde.onPit = (at, kind) => { orcDowned(at, 'slain', kind); const s = overPictureAt(at.clone().addScaledVector(UP, 1)); if (s) popUp(s, 'Into the pit!', 'trick', 'knocked into the chasm'); gunSound.grunt(); };
+  horde.onTrap = (at, down, kind) => { dmgPop(at.clone().addScaledVector(UP, 1.8), down ? 'skewered' : 'darts', 'hurt'); gunSound.hear('swish'); if (down) orcDowned(at, 'slain', kind); };
+  // ---------------------------------------------------------------- the town
+  /**
+   * The village walked (`slopeTown.ts`; asked: "The town can also be made walkable and explorable etc if needed"): come to at the foot of
+   * a run that ends in it, the ride stopped there, before the way back up is asked; on foot in its square, its keepers to be walked up to
+   * (their panels, `openTown`); left at the rack, the skis on again (`leaveTown`), and the way back asked then. Once a run.
+   */
+  const townNow = () => (land as VillageLand).town ?? null;
+  let townLeft = false;
+  /** For one dungeon visit after the inn's bed, blows a quarter softer; after the church's blessing, one in five turned aside. */
+  let rested = false, blessed = false;
+  const enterTown = () => {
+    const town = townNow()!, o = land.group.position, sq = town.square;
+    stopping = false;
+    healAll();
+    const x = sq.x + o.x, z = sq.z + o.z;
+    foot = { x, y: land.height(x, z), z, heading: town.yaw - Math.PI / 4, speed: 0, dx: 0, dz: 1, turn: 0, phase: 0, room: -1, told: false, town: true };
+    footPad.walk = false; footPad.to = null;
+    Object.assign(ride, { speed: 0, brake: 0, tuck: 0, tall: 0, skating: false, skate: 0, turn180: null, switch: false, back: 0 });
+    // (The horse tied by the rack, its rider down off it and on foot; the person's skis off its feet.)
+    if (who === 'mounted') {
+      horse.model.removeFromParent(); jockey.model.removeFromParent();
+      const p = town.post;
+      horse.model.position.set(p.x + o.x, land.height(p.x + o.x, p.z + o.z), p.z + o.z);
+      horse.model.quaternion.setFromAxisAngle(UP, p.heading);
+      scene.add(horse.model);
+      horse.setReins(null);
+      jockey.model.position.set(0, 0, 0); jockey.model.quaternion.identity(); rider.add(jockey.model);
+    }
+    if (who === 'person') for (const s of personSkis) s.visible = false;
+    horde.clear(true);
+    town.forget();
+    // (The finish's lines and banners, where the runs end by the square, put away while it is walked: from above they fill the picture.)
+    for (const c of land.group.children) if (c.name === 'finish') c.visible = false;
+    tell(land.short ?? 'The village', 'walk up to its folk: the inn, the smith, the trader, the church, the notice board; the rack to ride again', false, 6);
+    placed = false;
+  };
+  const leaveTown = () => {
+    const f = foot;
+    if (!f) return;
+    closeTown();
+    townLeft = true;
+    for (const c of land.group.children) if (c.name === 'finish') c.visible = true;
+    leaveFoot();
+    ride.x = f.x; ride.z = f.z;
+    here = land.frame(f.x, f.z, ride.down);
+    ride.down = here.s; ride.left = here.left;
+    ride.y = ground(f.x, f.z); ride.speed = 0;
+    placed = false;
+  };
+  /** On foot in the town a moment on: walked as in a dungeon, round the houses and the stalls; its folk come up to, and spoken to. */
+  const stepTown = (dt: number): Now => {
+    const f = foot!, town = townNow()!, person = walks(), o = land.group.position, k = want.keys;
+    let sx = (k.right ? 1 : 0) - (k.left ? 1 : 0), sy = (k.up ? 1 : 0) - (k.down ? 1 : 0);
+    if (!sx && !sy) { const by = stickHeld !== null ? stick : tilting() ? tilt : null; if (by) { sx = Math.abs(by.x) > 0.12 ? by.x : 0; sy = Math.abs(by.y) > 0.12 ? by.y : 0; } }
+    const yaw = isoYaw(), up = new Vector3(Math.sin(yaw), 0, Math.cos(yaw)), right = new Vector3(-Math.cos(yaw), 0, Math.sin(yaw));
+    const move = up.multiplyScalar(sy).addScaledVector(right, sx);
+    if (footPad.walk) { const g = footGround(footPad.ndc); if (g) footPad.to = g; }
+    heal(dt);
+    if (move.lengthSq() > 0.01) footPad.to = null;
+    else if (footPad.to) { const d = new Vector3(footPad.to.x - f.x, 0, footPad.to.z - f.z), l = d.length(); if (l < 0.3) footPad.to = null; else move.copy(d.divideScalar(l)); }
+    const amount = Math.min(1, move.length());
+    if (amount > 1e-3) { move.normalize(); f.dx = move.x; f.dz = move.z; }
+    dodge.left = Math.max(0, dodge.left - dt); dodge.safe = Math.max(0, dodge.safe - dt); dodge.cool = Math.max(0, dodge.cool - dt);
+    const top = want.brakeKey ? (person ? FOOT.walk : FOOT.horseWalk) : person ? FOOT.run : FOOT.horseRun, goal = amount * top;
+    f.speed += (goal - f.speed) * ease(dt, goal > f.speed ? 10 : 14);
+    if (dodge.left > 0) { f.dx = dodge.dx; f.dz = dodge.dz; f.speed = DODGE.speed; }
+    const was = f.heading, face = amount > 0.05 ? Math.atan2(move.x, move.z) : f.heading;
+    f.heading = wrapAngle(f.heading + clamp(wrapAngle(face - f.heading), -14 * dt, 14 * dt));
+    f.turn += ((dt > 0 ? wrapAngle(f.heading - was) / dt / 3 : 0) - f.turn) * ease(dt, 8);
+    const r = person ? FOOT.person : FOOT.horse, [nx, nz] = town.walk(f.x - o.x, f.z - o.z, f.x - o.x + f.dx * f.speed * dt, f.z - o.z + f.dz * f.speed * dt, r, f.y);
+    f.x = nx + o.x; f.z = nz + o.z;
+    const floor = land.height(f.x, f.z);
+    f.y = Math.abs(floor - f.y) > 1 ? floor : f.y + (floor - f.y) * ease(dt, 18);
+    const ahead = f.speed * (f.dx * Math.sin(f.heading) + f.dz * Math.cos(f.heading));
+    if (person) walkerNow()?.update(dt, Math.abs(ahead) < 0.3 * f.speed ? f.speed : ahead);
+    else { f.phase = (f.phase + horseCadence(ahead) * dt) % 1; horse.pose(horseWalk(f.phase, ahead, f.turn, ride.time)); }
+    if (who === 'mounted') horse.pose(horseWalk(0, 0, 0, ride.time));
+    rider.position.set(f.x, f.y, f.z);
+    rider.quaternion.setFromAxisAngle(UP, f.heading);
+    rider.updateMatrixWorld(true);
+    ride.x = f.x; ride.y = f.y; ride.z = f.z; ride.time += dt;
+    here = land.frame(f.x, f.z, ride.down);
+    ride.down = here.s; ride.left = here.left;
+    town.update(dt, ride.time, new Vector3(nx, f.y, nz));
+    for (const e of town.tread(nx, nz)) openTown(e.at, e.name);
+    // (Walked away from whoever was being spoken to: their panel shut.)
+    if (townAt) { const s = town.stations.find((q: Town['stations'][number]) => q.kind === townAt); if (s && Math.hypot(nx - s.at.x, nz - s.at.z) > 5) closeTown(); }
+    const dir = new Vector3(Math.sin(f.heading), 0, Math.cos(f.heading)), way = Math.atan2(dir.dot(runLeft(here)), dir.dot(runDir(here)));
+    return { down: here.s, left: here.left, speed: Math.abs(f.speed), way, ski: way, skid: 0, tuck: 0, brake: 0 };
+  };
+
+  // The keepers' panels.
+  const townEl = $('townPanel'), townWho = $('townWho'), townSays = townEl.querySelector('.says')!, townWays = townEl.querySelector('.ways')!, townPurse = townEl.querySelector('.purse')!;
+  townEl.querySelector<HTMLButtonElement>('.leave')!.onclick = () => closeTown();
+  /** Which station's panel is open, if any. */
+  let townAt: Station | null = null;
+  const closeTown = () => { townAt = null; townEl.hidden = true; };
+  /** An offer in a panel: what, a line about it, whether it can be had, and what it does. */
+  type Offer = { title: string; line: string; can?: boolean; take: () => void };
+  const RARITY_PRICE: Record<Item['rarity'], number> = { common: 40, fine: 90, rare: 180, ancient: 360 };
+  const RUMOURS = [
+    'They say the old kings under these mountains were one court once, the Frost Court, and each lies with a shard of its crown.',
+    'Mother Edda says lay the shards on the altar, and the crypt under the church will open of itself. I would not go down there.',
+    "A dungeon's gold holds its roof up, folk say. Take it, and run: the ice will carry you out, if you're quick.",
+    'The dead are slow to swing, but they hit like a falling tree. Step back as they wind up.',
+    'If there is a pit, knock them into it. Saves the blade.',
+    'Mind the stones in the passages that sit proud of the floor, with bones beside them.',
+    'Hrafn can put an edge on anything. For a price. He put one on my wife.',
+    'Ylva has things on her stall that came out of the mountain. Ask no questions.',
+    'The hermit up by the caves knows what is in them. Sit with him a while.',
+    'A horse came down the mountain on skis once, a rider on its back. Nobody believed it either.',
+    'Leaning on the wrong wall in those tombs, a man found a whole room behind it. And a skeleton who had found it first.',
+    'Light the cold fires in their order, and the floor gives up what it hides.',
+  ];
+  let rumour = 0;
+  /** The trader's stock, rolled once a town visit, and how it was rolled. */
+  let stock: Item[] = [], stockRng = new Rng('trader');
+  /** The bounties posted, each run's: done, and paid; kept in the browser. */
+  const bounties = (): { done: string[]; paid: string[] } => { try { const o = JSON.parse(kept('bounties') ?? ''); return { done: o.done ?? [], paid: o.paid ?? [] }; } catch { return { done: [], paid: [] }; } };
+  const bountyDone = (what: 'chest' | 'boss' | 'escape') => { const b = bounties(), key = `${landKind}:${what}`; if (!b.done.includes(key)) { b.done.push(key); keep('bounties', JSON.stringify(b)); tell('A bounty done', 'claim it at the notice board in Ashbridge', false, 3); } };
+  const BOUNTY: Record<'chest' | 'boss' | 'escape', { pay: number; say: (where: string) => string }> = {
+    chest: { pay: 60, say: (w) => `Open the chest at the bottom of the dungeon ${w}` },
+    boss: { pay: 120, say: (w) => `Lay to rest whoever rises in the dungeon ${w}` },
+    escape: { pay: 80, say: (w) => `Get out alive when the dungeon ${w} comes down` },
+  };
+  /** What the smith does to each kind of thing worn: what it adds, and how it is said. */
+  const TEMPER: Partial<Record<Slot, { more: Partial<Mods>; say: string }>> = {
+    weapon: { more: { might: 0.08 }, say: 'strikes 8% harder' }, skis: { more: { top: 0.03, turn: 0.03 }, say: '3% faster, 3% sharper' },
+    boots: { more: { landing: 1.5, pop: 0.2 }, say: 'softer landings, a higher pop' }, gloves: { more: { aim: 0.06, accuracy: 1 }, say: 'aims quicker, +1 to hit' },
+  };
+  const temperCost = (it: Item) => Math.round(40 * (1 + (it.tempered ?? 0)) * { common: 1, fine: 1.5, rare: 2, ancient: 3 }[it.rarity]);
+  const KEEPER_SAYS: Record<Station, () => string> = {
+    inn: () => '"Snow on your boots and the mountain in your eyes. A bed, a bowl of something hot, and all the talk you can stand."',
+    smith: () => '"Bring it here. Whatever came out of that mountain, I can make it bite harder, or slide truer."',
+    trader: () => '"Everything on this table came out of a hole in a mountain. Most of it still works."',
+    church: () => { const p = pack!; return p.laid >= 3 ? '"The crown is whole. Below us, the crypt stands open. God keep you down there."' : p.shards ? `"You carry ${p.shards === 1 ? 'a shard' : 'shards'} of the Frost Court's crown. I can feel the cold of ${p.shards === 1 ? 'it' : 'them'} from here. Lay ${p.shards === 1 ? 'it' : 'them'} on the altar."` : `"${p.laid ? `${p.laid} of the crown's three shards lie on the altar.` : "The Frost Court's crown was broken in three, and each shard buried with a king."} Bring me what the great ones under the mountain carry."`; },
+    board: () => 'Notices pinned up in the square: bounties on the dungeons under the runs, paid out of the village chest.',
+    rack: () => 'The ski rack, and your skis on it.',
+  };
+  const offersOf = (at: Station): Offer[] => {
+    const p = pack!, gold = p.gold;
+    switch (at) {
+      case 'inn': return [
+        { title: 'A bed and a hot meal · 15 gold', line: 'health in full, and blows a quarter softer in the next dungeon', can: gold >= 15, take: () => { p.pay(-15); healAll(); rested = true; townSays.textContent = '"Sleep well. The mountain will still be there."'; } },
+        { title: 'Hear the talk · 2 gold', line: 'what folk say about the mountain', can: gold >= 2, take: () => { p.pay(-2); townSays.textContent = `"${RUMOURS[rumour++ % RUMOURS.length]}"`; } },
+      ];
+      case 'smith': return (Object.keys(TEMPER) as Slot[]).flatMap((slot) => {
+        const it = p.wornIn(slot), t = TEMPER[slot]!;
+        if (!it) return [];
+        const cost = temperCost(it), done = (it.tempered ?? 0) >= 3;
+        return [{ title: `Temper the ${it.name} · ${done ? 'done all it can' : `${cost} gold`}`, line: t.say, can: !done && gold >= cost, take: () => { p.pay(-cost); p.improve(it.id, t.more); townSays.textContent = '"There. Try that against the dead."'; gunSound.hear('chop'); } }];
+      });
+      case 'trader': {
+        if (!stock.length) stock = [0, 1, 2].map((i) => rollLoot(stockRng.fork(`${Date.now()} ${i}`), i === 2 ? 'boss' : 'chest', p.read, "bought from Ylva's stall in Ashbridge", orcsOn, mapsNow()));
+        const sell = p.items.filter((it) => !it.book && !it.map && !Object.values(p.worn).includes(it.id)).slice(-4);
+        return [
+          ...stock.map((it) => ({ title: `${it.name} · ${RARITY_PRICE[it.rarity]} gold`, line: `${kindOf(it)}: ${linesOf(it).slice(0, 2).join('; ')}`, can: gold >= RARITY_PRICE[it.rarity], take: () => { p.pay(-RARITY_PRICE[it.rarity]); stock = stock.filter((x) => x !== it); const on = p.add(it); townSays.textContent = `"${on ? "It suits you. Wear it well." : "It's in your pack."}"`; } })),
+          ...sell.map((it) => { const price = Math.round(RARITY_PRICE[it.rarity] / 3); return { title: `Sell the ${it.name} · ${price} gold`, line: kindOf(it), take: () => { p.remove(it.id); p.pay(price); townSays.textContent = '"I know a man who will want that."'; } }; }),
+        ];
+      }
+      case 'church': return [
+        ...(p.shards ? [{ title: `Lay ${p.shards === 1 ? 'the shard' : `the ${p.shards} shards`} on the altar`, line: 'the Frost Court\'s crown made whole again, a piece at a time', take: () => { const was = p.laid; p.lay(); townSays.textContent = p.laid >= 3 && was < 3 ? '"The crown is whole. Listen: below us. The crypt door has unbarred itself."' : `"${p.laid} of three. The altar frosts over where they lie."`; gunSound.hear('ring'); } }] : []),
+        { title: 'A blessing · 10 gold', line: 'one blow in five turned aside, in the next dungeon', can: gold >= 10, take: () => { p.pay(-10); blessed = true; townSays.textContent = '"Go with God. And with your horse."'; } },
+      ];
+      case 'board': {
+        // (Those done and not yet paid first; then the run ridden's; then one of each other run's not yet done, the first of its three.)
+        const b = bounties(), list = runs.filter((r) => r.cave && r.trail !== false), all = list.flatMap((r) => (['chest', 'boss', 'escape'] as const).map((what) => ({ r, what, key: `${r.id}:${what}` })));
+        const claim = all.filter((x) => b.done.includes(x.key) && !b.paid.includes(x.key)), here = all.filter((x) => x.r.id === landKind && !b.done.includes(x.key));
+        const others = list.filter((r) => r.id !== landKind).map((r) => all.find((x) => x.r === r && !b.done.includes(x.key))).filter((x): x is (typeof all)[number] => !!x);
+        return [...claim, ...here, ...others].slice(0, 8).map(({ r, what, key }) => {
+          const done = b.done.includes(key), w = BOUNTY[what];
+          return { title: `${done ? 'Claim · ' : ''}${w.pay} gold`, line: `${w.say(r.where ?? r.label)}${done ? ' (done!)' : ''}`, can: done, take: () => { const now = bounties(); now.paid.push(key); keep('bounties', JSON.stringify(now)); p.pay(w.pay); townSays.textContent = '"Paid out of the village chest, with thanks."'; gunSound.hear('ring'); } };
+        });
+      }
+      case 'rack': return [{ title: 'Skis on, and back up the mountain', line: 'the way back up chosen as at the foot of any run', take: () => leaveTown() }];
+    }
+  };
+  /** A station's panel opened, or drawn again as it stands (after something was taken). */
+  const openTown = (at: Station, name: string, says?: string) => {
+    if (!pack) return;
+    townAt = at;
+    townWho.textContent = name;
+    townSays.textContent = says ?? KEEPER_SAYS[at]();
+    townWays.replaceChildren(...offersOf(at).map((o) => {
+      const b = document.createElement('button'), t = document.createElement('b'), l = document.createElement('span');
+      b.type = 'button'; t.textContent = o.title; l.textContent = o.line; b.append(t, l); b.disabled = o.can === false;
+      b.onclick = () => { o.take(); if (townAt === at) openTown(at, name, townSays.textContent ?? undefined); };
+      return b;
+    }));
+    townPurse.textContent = `You carry ${pack.gold} gold${pack.shards ? ` · ${pack.shards} shard${pack.shards > 1 ? 's' : ''} of the crown` : ''}`;
+    townEl.hidden = false;
+  };
+
+  /** The shaking of the view as a dungeon comes down: when it jolts hard. */
+  const quakeRng = new Rng('quake shake');
   /** Whoever a dungeon was made for, risen, to be raised by the horde as soon as it can (its bodies made, `Horde.summon`). */
   let bossDue: { at: Vector3; title: string } | null = null;
   const stepFoot = (dt: number): Now => {
@@ -7981,9 +8283,19 @@ async function start() {
     else if (footPad.to) { const d = new Vector3(footPad.to.x - f.x, 0, footPad.to.z - f.z), l = d.length(); if (l < 0.3) footPad.to = null; else move.copy(d.divideScalar(l)); }
     const amount = Math.min(1, move.length());
     if (amount > 1e-3) { move.normalize(); f.dx = move.x; f.dz = move.z; }
+    // (A dodge under way: its burst the way it was thrown, whatever is asked.)
+    dodge.left = Math.max(0, dodge.left - dt); dodge.safe = Math.max(0, dodge.safe - dt); dodge.cool = Math.max(0, dodge.cool - dt);
+    horde.dodging = dodge.safe > 0;
+    // (On ice, the ice tunnel out as the place comes down: the skis' own way of going, `slide`, from the way it was going as it came on.)
+    const icy = !f.deep && !beaten && cave.icy(f.x - o.x, f.z - o.z, f.y);
+    if (icy && !f.slide) f.slide = { vx: f.dx * f.speed, vz: f.dz * f.speed };
+    if (!icy && f.slide) { f.slide = undefined; f.speed = Math.min(f.speed, person ? FOOT.run : FOOT.horseRun); }
     // (Slowed wading the flooded room's water.)
     const top = want.brakeKey ? (person ? FOOT.walk : FOOT.horseWalk) : person ? FOOT.run : FOOT.horseRun, goal = amount * top * (f.deep ? 1 : cave.wading(f.x - o.x, f.z - o.z, f.y));
-    f.speed += (goal - f.speed) * ease(dt, goal > f.speed ? 10 : 14);
+    if (!f.slide) f.speed += (goal - f.speed) * ease(dt, goal > f.speed ? 10 : 14);
+    if (dodge.left > 0 && !f.slide) { f.dx = dodge.dx; f.dz = dodge.dz; f.speed = DODGE.speed; }
+    // (The place coming down: the view shaken, now and then hard.)
+    if (cave.quaking) bladeJolt = Math.max(bladeJolt, 0.16 * cave.quaking + (quakeRng.chance(dt * 1.5) ? 0.6 : 0));
     // (Facing what it attacks while it attacks; else the way it goes.)
     const attacking = firing || performance.now() < footPad.facing || fingerAims();
     let face = f.heading;
@@ -8016,6 +8328,23 @@ async function start() {
         const piece = deeps.pieceAt(f.deep.s), at = piece ? deeps.plan.pieces.indexOf(piece) : -1;
         if (at !== f.deep.piece) { f.deep.piece = at; if (piece?.name) tell(piece.name, piece.up ? 'up toward the other dungeon' : 'under the mountain', false, 3); }
       }
+    } else if (f.slide) {
+      // Sliding on the ice: pushed the way it is steered; down the floor's fall, as a run's snow pulls; held back a little by the ice and
+      // the air, and hard while braking; off a wall, with what of its way the wall let it keep, a little lost to the knock.
+      const sl = f.slide, x0 = f.x - o.x, z0 = f.z - o.z, fl = (x: number, z: number) => cave.floorUnder(x, z) ?? f.y, e = 0.7;
+      const gx = (fl(x0 - e, z0) - fl(x0 + e, z0)) / (2 * e), gz = (fl(x0, z0 - e) - fl(x0, z0 + e)) / (2 * e);
+      sl.vx += (move.x * amount * 6 + 9.8 * 0.85 * gx) * dt;
+      sl.vz += (move.z * amount * 6 + 9.8 * 0.85 * gz) * dt;
+      // (In a frozen room or on a chute, held back more than down the ice tunnel: a room's breadth, not a run's.)
+      const sp = Math.hypot(sl.vx, sl.vz), loose = icy === 'tunnel' ? 0.04 + 0.004 * sp : 0.85, keep = Math.exp(-(loose + (want.brakeKey ? 1.8 : 0)) * dt) * (sp > 22 ? 22 / sp : 1);
+      sl.vx *= keep; sl.vz *= keep;
+      [nx, nz] = cave.walk(x0, z0, x0 + sl.vx * dt, z0 + sl.vz * dt, r);
+      if (dt > 0) { const ax = (nx - x0) / dt, az = (nz - z0) / dt; if (Math.hypot(ax, az) < Math.hypot(sl.vx, sl.vz) * 0.9) { sl.vx = ax * 0.92; sl.vz = az * 0.92; } }
+      floor = fl(nx, nz);
+      f.speed = Math.hypot(sl.vx, sl.vz);
+      if (f.speed > 0.3) { f.dx = sl.vx / f.speed; f.dz = sl.vz / f.speed; }
+      // (Facing the way it slides, unless it is attacking.)
+      if (!attacking && f.speed > 1) f.heading = wrapAngle(f.heading + clamp(wrapAngle(Math.atan2(sl.vx, sl.vz) - f.heading), -10 * dt, 10 * dt));
     } else {
       [nx, nz] = cave.walk(f.x - o.x, f.z - o.z, f.x - o.x + f.dx * f.speed * dt, f.z - o.z + f.dz * f.speed * dt, r);
       floor = cave.floorUnder(nx, nz) ?? land.height(nx + o.x, nz + o.z);
@@ -8026,7 +8355,12 @@ async function start() {
     f.y = Math.abs(floor - f.y) > 1 || deeps?.carrying ? floor : f.y + (floor - f.y) * ease(dt, 18);
     // (Its body: the person by the clips, the horse by its gait, going forward or back as the way it goes lies to the way it faces.)
     const ahead = f.speed * (f.dx * Math.sin(f.heading) + f.dz * Math.cos(f.heading));
-    if (person) walkerNow()?.update(dt, Math.abs(ahead) < 0.3 * f.speed ? f.speed : ahead);
+    // (Sliding, its skis on its feet and posed as riding: the skier, or the horse; the rider got down from it slides on its boots, standing.)
+    if (who === 'person') for (const s of personSkis) s.visible = !!f.slide;
+    if (f.slide) {
+      const c: RideControls = { s: 0, ski: clamp(-f.turn * 0.5, -0.8, 0.8), tuck: clamp(f.speed / 15, 0, 0.85), brake: want.brakeKey ? 1 : 0, tall: 0, flickL: 0, flickR: 0 };
+      if (who === 'person') skiers.person.ride(c); else if (who === 'horse') skiers.horse.ride(c); else walkerNow()?.update(dt, 0);
+    } else if (person) walkerNow()?.update(dt, Math.abs(ahead) < 0.3 * f.speed ? f.speed : ahead);
     else {
       f.phase = (f.phase + horseCadence(ahead) * dt) % 1;
       horse.pose(horseWalk(f.phase, ahead, f.turn, ride.time));
@@ -8053,7 +8387,9 @@ async function start() {
       runStats.chest = true;
       const s = overPictureAt(new Vector3(chest.x + o.x, chest.y + 1, chest.z + o.z));
       if (s) popUp(s, '+5,000', 'trick', 'treasure');
-      tell('Treasure!', `the gold of ${cave.title.name.replace(/^The [A-Za-z]+ of /, '')} · 5,000 points`, false, 4);
+      tell('Treasure!', `the gold of ${cave.title.name.replace(/^The [A-Za-z]+ of /, '')} · 5,000 points · 60 gold`, false, 4);
+      pack?.pay(60);
+      bountyDone('chest');
       // (And something more in it: `slopeLoot.ts`.)
       findLoot('chest', new Vector3(chest.x + o.x, chest.y + 0.6, chest.z + o.z), `found in ${cave.title.name.replace(/^The /, 'the ')}`, chest.y);
     }
@@ -8071,9 +8407,11 @@ async function start() {
     });
     // (What the dungeon's plot has for it here, `Cave.tread`: told, and done.)
     if (!f.deep && !beaten) for (const e of cave.tread(nx, f.y, nz, dt)) dungeonEvent(e, cave);
+    // (Out of the ice tunnel and riding again, `escapeOut`: no longer on foot, this step is the ride's.)
+    if (!foot) return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski: ride.way, skid: 0, tuck: 0, brake: 0 };
     // (Never under the mountain, whatever else says it is out: where the cave's floor under it lies well under the snow, not out.)
     const under = cave.floorUnder(nx, nz), buried = under !== null && land.height(nx + o.x, nz + o.z) - under > 1.5;
-    if (!f.deep && caveNow() === cave && !cave.inCamp(nx, nz, 1.2) && !cave.inside(nx, nz) && !buried) { const lifted = cave === (land as TrailLand).forgotten?.cave; skisOn(); if (lifted) liftHome(); }
+    if (!f.deep && caveNow() === cave && !cave.quaking && !cave.inCamp(nx, nz, 1.2) && !cave.inside(nx, nz) && !buried) { const lifted = cave === (land as TrailLand).forgotten?.cave; skisOn(); if (lifted) liftHome(); }
     // (Its way against the run's, as riding has it, for what it carries to be aimed from.)
     const dir = new Vector3(Math.sin(f.heading), 0, Math.cos(f.heading)), way = Math.atan2(dir.dot(runLeft(here)), dir.dot(runDir(here)));
     return { down: here.s, left: here.left, speed: Math.abs(f.speed), way, ski: way, skid: 0, tuck: 0, brake: 0 };
@@ -8087,7 +8425,10 @@ async function start() {
   const ISO = { pitch: deg(56), far: 18, fov: 38, swing: 0.9 };
   const iso = { at: new Vector3(), from: new Vector3(), turn: new Quaternion(), since: Infinity };
   const placeIsoView = (dt: number) => {
-    const f = foot!, yaw = isoYaw(), d = ISO.far * distance, target = new Vector3(f.x, f.y + 1, f.z);
+    // (Sliding fast down the ice, further out, and ahead of it by where it is going: what comes at it seen in time.)
+    // (Walking the town, further out: a street and its houses, not a dungeon's passage.)
+    const f = foot!, yaw = isoYaw(), lead = f.slide ? 0.45 : 0, d = ISO.far * distance * (f.town ? 1.6 : 1) * (1 + clamp(f.speed / 30, 0, 0.45) * (f.slide ? 1 : 0));
+    const target = new Vector3(f.x + (f.slide?.vx ?? 0) * lead, f.y + 1, f.z + (f.slide?.vz ?? 0) * lead);
     if (!placed) { iso.at.copy(target); iso.from.copy(camera.position); iso.turn.copy(camera.quaternion); iso.since = 0; }
     iso.at.lerp(target, ease(dt, 9));
     iso.since += dt;
@@ -8107,6 +8448,9 @@ async function start() {
     placed = true;
     sun.position.copy(target).addScaledVector(sunFrom, 50);
     sun.target.position.copy(target);
+    // (Walking the town: its houses between the eye and the one on foot cut away, `seeThrough`.)
+    seeThrough.on.value = f.town ? 1 : 0;
+    if (f.town) { seeThrough.eye.value.copy(camera.position); seeThrough.at.value.set(f.x, f.y + 1, f.z); }
   };
   /** On foot or not, shown: the guide's and the stick's up and down said as walking and stepping back, and the skis' own buttons put away. */
   let footShown = false;
@@ -8183,7 +8527,7 @@ async function start() {
     cave.update(dt, seconds, eye, at, at ? Math.max(0.15 * smooth(1 - cave.fireSpot.distanceTo(at) / 12), cave.darkness(at)) : 0, ahead);
     // (What is heard there: the wind at its mouth, the drips in the dark, the drone as its great one rises.)
     const heard = at ?? eye, fromMouth = Math.hypot(heard.x - cave.site.mouth.x, heard.z - cave.site.mouth.z);
-    echo.step(dt, at && mode === 'ride' ? cave.darkness(at) : 0, Math.max(0, 1 - fromMouth / 22), at && mode === 'ride' ? cave.dread(at.x, at.z) : 0);
+    echo.step(dt, at && mode === 'ride' ? cave.darkness(at) : 0, Math.max(0, 1 - fromMouth / 22), at && mode === 'ride' ? cave.dread(at.x, at.z) : 0, cave.quaking);
   };
 
   // ---------------------------------------------------------------- the cinematic camera
@@ -9205,7 +9549,9 @@ async function start() {
     }
     const realDt = fixedDt || Math.min(0.1, (now - then) / 1000);
     stepSlowmo(mode === 'ride' && playing && !menuOpen ? realDt : 0);
-    const dt = realDt * (mode === 'ride' ? timeScale : 1);
+    // (A blow landed: the world held all but still a few frames, `hitStop`.)
+    const dt = realDt * (mode === 'ride' ? timeScale : 1) * (hitStop > 0 ? 0.06 : 1);
+    hitStop = Math.max(0, hitStop - realDt);
     stepIntro(now);
     if (drawnFrames >= 0 && ++drawnFrames > 2) { drawnFrames = -1; loading.done(); openedAt = performance.now(); }
     // (Not while the ride is held: its frames, mostly not drawn (`heldStill`), would read as room to spare.)
@@ -9234,7 +9580,7 @@ async function start() {
       const p = focus(), f = land.frame(p.x, p.z, ride.down);
       at = { down: f.s, left: f.left, speed: crash ? 0 : ride.speed, way: ride.way, ski: ride.way, skid: 0, tuck: ride.tuck, brake: ride.brake };
       // (Until the arm has it in its claw, the ride goes on: lain in the snow, or stood at the foot of the run.)
-      if (foot) at = stepFoot(playing && !menuOpen ? dt : 0);
+      if (foot) at = foot.town ? stepTown(playing && !menuOpen ? dt : 0) : stepFoot(playing && !menuOpen ? dt : 0);
       else if (!cat?.held) {
         for (let i = 0; i < steps; i++) { poseLater = i < steps - 1; askRide(); at = stepRide(dt / steps); checkStep(); }
         poseLater = false; unposed = 0;
@@ -9777,6 +10123,25 @@ async function start() {
     // (The dungeon's plot, `Cave.plotState`: its locked way and key, its barred door, its hidden room, its traps, the rooms given over,
     // and how far each has gone; on foot in it, put by any of them with `goCave`: 'locked', 'barred', 'secret', 'key', 'captive',
     // 'puzzle', 'stash', 'water', 'shaft', 'trap'.)
+    // (The village walked, on a run that ends in one (`slopeTown.ts`): put in its square on foot; where its stations are, which panel is
+    // open and what it offers, the gold carried and the crown's shards; gold given.)
+    goTown: (at?: Station) => {
+      const t = townNow(), o = land.group.position;
+      if (!t) return false;
+      if (mode !== 'ride') setMode('ride');
+      if (!foot?.town) { leaveFoot(); townLeft = false; enterTown(); }
+      const s = at && t.stations.find((q) => q.kind === at);
+      if (s && foot) { foot.x = s.at.x + o.x + 0.8; foot.z = s.at.z + o.z + 0.8; foot.y = land.height(foot.x, foot.z); placed = false; }
+      return true;
+    },
+    town: () => {
+      const t = townNow(), o = land.group.position;
+      if (!t) return null;
+      return { square: [+(t.square.x + o.x).toFixed(1), +(t.square.z + o.z).toFixed(1)], stations: t.stations.map((q) => ({ kind: q.kind, name: q.name, at: [+(q.at.x + o.x).toFixed(1), +(q.at.z + o.z).toFixed(1)] })), open: townAt, offers: townAt ? [...townWays.querySelectorAll('button')].map((b) => `${b.disabled ? '(x) ' : ''}${b.querySelector('b')?.textContent}`) : [], gold: pack?.gold ?? 0, shards: pack?.shards ?? 0, laid: pack?.laid ?? 0, onFoot: !!foot?.town };
+    },
+    gold: (n: number) => { pack?.pay(n); return pack?.gold ?? 0; },
+    // (Something offered in the open panel taken, by its place in the list.)
+    take: (n: number) => { const b = townWays.querySelectorAll('button')[n] as HTMLButtonElement | undefined; if (!b || b.disabled) return false; b.click(); return true; },
     dungeon: () => {
       const c = caveNow(), o = land.group.position;
       if (!c) return null;

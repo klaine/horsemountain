@@ -14,6 +14,7 @@ export class CaveEcho {
   private wet: GainNode | null = null;
   private wind: GainNode | null = null;
   private drone: GainNode | null = null;
+  private rumble: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private readonly rng = new Rng('cave echo');
   private nextDrip = 1;
@@ -56,6 +57,16 @@ export class CaveEcho {
           o.connect(og).connect(this.drone);
           o.start();
         }
+        // (The mountain coming down: noise, very low, rising and falling.)
+        const deep = c.createBufferSource(), low = c.createBiquadFilter(), roll = c.createOscillator(), rollBy = c.createGain();
+        deep.buffer = buf; deep.loop = true; deep.playbackRate.value = 0.5;
+        low.type = 'lowpass'; low.frequency.value = 140;
+        roll.frequency.value = 0.7; rollBy.gain.value = 60;
+        roll.connect(rollBy).connect(low.frequency);
+        this.rumble = c.createGain();
+        this.rumble.gain.value = 0;
+        deep.connect(low).connect(this.rumble).connect(this.out);
+        deep.start(); roll.start();
         const soft = c.createBiquadFilter();
         soft.type = 'lowpass'; soft.frequency.value = 300;
         this.drone.connect(soft).connect(this.out);
@@ -66,12 +77,14 @@ export class CaveEcho {
 
   /**
    * A moment on: `inside`, how far into the dark one is (0 out on the snow, 1 deep in); `mouth`, how near the cave's mouth (1 at it);
-   * `dread`, 0 to 1, how near the great one's fight is (its room come into, or it up). Silent until woken, and while not in a cave.
+   * `dread`, 0 to 1, how near the great one's fight is (its room come into, or it up); `quake`, how hard the place is coming down about
+   * it. Silent until woken, and while not in a cave.
    */
-  step(dt: number, inside: number, mouth: number, dread: number): void {
+  step(dt: number, inside: number, mouth: number, dread: number, quake = 0): void {
     const c = this.ctx;
-    if (!c || c.state !== 'running' || !this.wind || !this.drone || !this.wet || !this.noise) return;
+    if (!c || c.state !== 'running' || !this.wind || !this.drone || !this.wet || !this.noise || !this.rumble) return;
     const t = c.currentTime;
+    this.rumble.gain.setTargetAtTime(1.6 * quake, t, 0.3);
     this.wind.gain.setTargetAtTime(0.16 * mouth * (0.4 + 0.6 * Math.min(1, inside * 3)), t, 0.5);
     this.drone.gain.setTargetAtTime(0.22 * dread, t, 1.2);
     if (inside < 0.3) return;

@@ -22,7 +22,9 @@
  * narrowed through it as the slice is read (`narrowPistes`), alike in both, which carry the same two lines; the caves and the
  * forgotten slope's way are then found clear of it (`villageClear`), and its ground levelled (`levelVillage`).
  */
-import { BufferGeometry, Group, Material, Mesh } from 'three';
+import { BufferGeometry, Group, Material, Mesh, Vector3 } from 'three';
+import type { MeshStandardNodeMaterial } from 'three/webgpu';
+import { float, positionWorld, select, uniform } from 'three/tsl';
 import { dealChapel, footprintOf } from '../src/core/building';
 import { clearOfWays, type GivenWay, type GrowLand, type GrowOptions, growWays, lineWays, type Pt } from '../src/core/grown';
 import { Rng } from '../src/core/rng';
@@ -504,6 +506,25 @@ function kitOf(size: number) {
 }
 
 /**
+ * The way kept open to one walking the village, seen from above (`slope.ts`, on foot in the town): whatever of its houses stands
+ * between the eye (`eye`) and it (`at`), within a few metres of the line between them, not drawn while `on`, as such a game cuts away
+ * the roof one would otherwise walk under.
+ */
+export const seeThrough = { on: uniform(0), at: uniform(new Vector3()), eye: uniform(new Vector3()) };
+/** The village's materials given the cut, once each. */
+function seeThroughOf(m: MeshStandardNodeMaterial): void {
+  if (m.userData.seeThrough) return;
+  m.userData.seeThrough = true;
+  type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const C = seeThrough.eye as N, d = (seeThrough.at as N).sub(C), u = (positionWorld as N).sub(C).dot(d).div(d.dot(d));
+  const off = (positionWorld as N).sub(C.add(d.mul(u.clamp(0, 1)))).length(), between = u.greaterThan(0.05).and(u.lessThan(0.93)).and(off.lessThan(float(2.2).add(u.mul(2.4))));
+  const keep = select(between.and(seeThrough.on.greaterThan(0.5)), float(0), float(1));
+  const was = (m as N).opacityNode;
+  (m as N).opacityNode = was ? was.mul(keep) : keep;
+  (m as N).alphaTestNode = (m as N).alphaTestNode ?? float(0.5);
+}
+
+/**
  * The village drawn, laid in a run's land, whose top is at (`ox`, `oz`) in the world: its houses built by dungeons' builders and set
  * on their ground (`placeHouse`), with a footing of stone under each where the ground falls away below its floor; and what a skier
  * runs into (`wall`).
@@ -536,6 +557,7 @@ export class VillageLook {
     for (const [name, b] of into) {
       if (!b.triangleCount) continue;
       const g = b.build(), m = new Mesh(g, materials[name] ?? materials.plaster);
+      if ((m.material as MeshStandardNodeMaterial).isNodeMaterial) seeThroughOf(m.material as MeshStandardNodeMaterial);
       if (!materials[name]) console.warn(`the village: no material "${name}", drawn as plaster`);
       m.castShadow = true; m.receiveShadow = true; m.name = `village ${name}`;
       this.geometries.push(g);
