@@ -111,6 +111,8 @@ interface Foe {
    * long until it does, and whether it has); and a great one's phase, as its strength goes (`phase`).
    */
   role: 'brute' | 'archer' | 'shield' | 'riser'; gear: Object3D | null; rise: number; risen: boolean; phase: number;
+  /** How many times as strong as its kind it is (a crypt's lord, `summon`). */
+  strong: number;
 }
 /** How long each kind winds up to a blow in a den, in seconds: a goblin quick, the dead slow, the barrow-king slowest; seen, to be stepped out of. */
 const WIND: Partial<Record<string, number>> = { goblin: 0.42, orc: 0.58, draugr: 0.72, 'barrow-king': 0.9 };
@@ -146,7 +148,7 @@ export class Horde {
   onPhase: ((at: Vector3, kind: FoeKind, phase: number, title: string) => void) | null = null;
   /** One given its role in a den, and what it carries for it: a shield on its arm, a bow in its hand; nothing else. */
   private roleOf(b: Foe, role: Foe['role']): void {
-    b.role = role; b.risen = false; b.rise = 0; b.phase = 0;
+    b.role = role; b.risen = false; b.rise = 0; b.phase = 0; b.strong = 1;
     if (b.gear) { b.gear.removeFromParent(); b.gear = null; }
     if (role !== 'shield' && role !== 'archer') return;
     const g = new Group(), wood = new MeshStandardMaterial({ color: 0x6a4a2c, roughness: 0.85 }), iron = new MeshStandardMaterial({ color: 0x55555c, roughness: 0.5, metalness: 0.7 });
@@ -261,7 +263,7 @@ export class Horde {
     this.dress(gait.model);
     gait.model.visible = false;
     this.scene.add(gait.model);
-    this.foes.push({ kind, gait, size, s: 0, left: 0, way: 0, sunk: 0, p: new Vector3(), pace: 1, yaw: 0, hp: kind.hp, state: 'gone', since: 0, v: new Vector3(), reel: 0, bumped: 0, casts: true, title: '', met: false, comes: 0, penned: false, next: 0, kneeling: false, wind: 0, windOf: 0, kb: new Vector3(), role: 'brute', gear: null, rise: 0, risen: false, phase: 0 });
+    this.foes.push({ kind, gait, size, s: 0, left: 0, way: 0, sunk: 0, p: new Vector3(), pace: 1, yaw: 0, hp: kind.hp, state: 'gone', since: 0, v: new Vector3(), reel: 0, bumped: 0, casts: true, title: '', met: false, comes: 0, penned: false, next: 0, kneeling: false, wind: 0, windOf: 0, kb: new Vector3(), role: 'brute', gear: null, rise: 0, risen: false, phase: 0, strong: 1 });
   }
   /** The kind fewest of which have been made, against how many there may be; none, when there are enough of each. */
   private wanting(): FoeKind | null {
@@ -412,7 +414,7 @@ export class Horde {
    * A great one of `kind` raised at a point of the den last gone through, under a name of its own (`title`): whoever a dungeon was made
    * for, risen as one comes into their room (`slopeDungeon.ts`, `Cave.tread`). None while none of that kind is made yet, or all are out.
    */
-  summon(kind: string, x: number, z: number, y: number, title: string): boolean {
+  summon(kind: string, x: number, z: number, y: number, title: string, strong = 1): boolean {
     const k = FOES.find((f) => f.name === kind && f.den && f.titles), den = this.den, b = k && den ? this.foes.find((q) => q.kind === k && q.state === 'gone') : undefined;
     if (!k || !den || !b) return false;
     this.roleOf(b, 'brute');
@@ -422,6 +424,7 @@ export class Horde {
     b.gait.go(b.pace * 0.9, this.rng.range(0, 1));
     b.gait.model.visible = true;
     this.greatAt = this.denClock;
+    b.strong = strong; b.hp = k.hp * strong;
     return true;
   }
 
@@ -495,7 +498,7 @@ export class Horde {
         }
         // (A great one, as its strength goes: at three fifths, it calls the dead up about it; at three tenths, it rages, quicker.)
         if (b.kind.titles && b.phase < 2) {
-          const left = b.hp / b.kind.hp;
+          const left = b.hp / (b.kind.hp * b.strong);
           if ((b.phase === 0 && left < 0.6) || (b.phase === 1 && left < 0.3)) {
             b.phase++;
             if (b.phase === 1) for (const a of [1.2, -1.2]) this.comeAt('draugr', b.p.x + Math.cos(b.yaw) * 2.5 * a, b.p.z - Math.sin(b.yaw) * 2.5 * a, b.p.y, 1);
@@ -690,7 +693,7 @@ export class Horde {
       .map((b, i) => ({ b, i, far: Math.hypot(b.p.x - at.x, b.p.z - at.z) }))
       .filter(({ b }) => b.kind.titles && b.met && (b.state === 'come' || b.state === 'taken' || (b.state === 'down' && b.since < FELLED)))
       .sort((x, y) => x.far - y.far).slice(0, 2)
-      .map(({ b, i }) => ({ id: `${i}.${b.comes}`, title: b.title, kind: b.kind.name, hp: Math.max(0, b.hp), most: b.kind.hp, down: b.state === 'down', kneeling: b.kneeling || b.state === 'taken' }));
+      .map(({ b, i }) => ({ id: `${i}.${b.comes}`, title: b.title, kind: b.kind.name, hp: Math.max(0, b.hp), most: b.kind.hp * b.strong, down: b.state === 'down', kneeling: b.kneeling || b.state === 'taken' }));
   }
   /** Whether one is still coming (to be struck, or locked on). */
   coming(i: number): boolean { return this.foes[i]?.state === 'come'; }

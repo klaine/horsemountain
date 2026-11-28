@@ -203,6 +203,19 @@ export class Town {
     }
     return out;
   }
+  /**
+   * Where a foe of a raid on the village comes from, for one at (`x`, `z`): out of the dusk some twelve to twenty metres off, along the street
+   * or across the square, clear of the houses; none if nowhere near is.
+   */
+  raidFrom(rng: Rng, x: number, z: number): { x: number; z: number } | null {
+    for (let k = 0; k < 16; k++) {
+      const a = rng.range(0, Math.PI * 2), r = rng.range(12, 20), p = new Vector3(x + Math.cos(a) * r, 0, z + Math.sin(a) * r);
+      if (this.houses.every((h) => Math.hypot(p.x - h.x, p.z - h.z) > Math.max(h.w, h.d) / 2 + 3) && Math.hypot(p.x - this.square.x, p.z - this.square.z) < 120) return { x: p.x, z: p.z };
+    }
+    return null;
+  }
+  /** The villagers in the street, or indoors (a raid on). */
+  set indoors(on: boolean) { for (const w of this.walkers) w.folk.group.visible = !on; }
   /** Each station let go of, as if walked away from (the town come into again). */
   forget(): void { for (const s of this.stations) s.met = false; }
 

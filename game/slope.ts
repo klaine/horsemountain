@@ -80,7 +80,7 @@ import { SNOWMAN, Snowman } from './slopeSnowman';
 import { type Fold, Folding, heightIn } from './slopeInvert';
 import { CART_DECK, RocketCart } from './slopeCart';
 import { CaveEcho } from './slopeEcho';
-import { carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT } from './slopeDungeon';
+import { CAVE, DROP, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT } from './slopeDungeon';
 import { PROP_KINDS, Props } from './slopeProps';
 import { forkSign } from './slopeSign';
 import { finishMarks } from './slopeFinish';
@@ -449,7 +449,7 @@ async function start() {
   /** A land with a forgotten slope a map shows on it (`slopeTrail.ts`): its cave, its way, and the way as it is seen. */
   type TrailLand = Land & { forgotten?: { cave: Cave; trail: Trail; look: TrailLook } };
   /** A run's land with the village where its ways part and meet again (`slopeVillage.ts`). */
-  type VillageLand = Land & { village?: VillageLook; town?: Town };
+  type VillageLand = Land & { village?: VillageLook; town?: Town; crypt?: Cave };
   const hashed = location.hash.slice(1);
   // (Opened on what the address asks for: after a choice on the page, its end, `#groomed` or `#w2-3`, which the page sets.)
   const opensOn = query.get('land') === 'groomed' ? 'groomed' : asked ?? runs[0].id;
@@ -1054,6 +1054,8 @@ async function start() {
    * is the nearer, or while it is the one walked into.
    */
   const caveNow = (): Cave | null => {
+    // (Down in the crypt under the village's church: that.)
+    if (foot?.crypt) { const c = (land as VillageLand).crypt; if (c) return c; }
     const own = (land as CaveLand).cave ?? null, hid = (land as TrailLand).forgotten?.cave;
     if (!hid) return own;
     if (foot) return gearAt === hid ? hid : own;
@@ -1739,7 +1741,7 @@ async function start() {
    * a horse's stride, which of the dungeon's rooms it was last in, and whether it has been told where it is. Riding into the cave's
    * camp, the skier brakes to a stop (`stopping`), and the skis come off.
    */
-  let foot: { deep?: { s: number; piece: number }; x: number; y: number; z: number; heading: number; speed: number; dx: number; dz: number; turn: number; phase: number; room: number; told: boolean; slide?: { vx: number; vz: number }; town?: boolean } | null = null;
+  let foot: { deep?: { s: number; piece: number }; x: number; y: number; z: number; heading: number; speed: number; dx: number; dz: number; turn: number; phase: number; room: number; told: boolean; slide?: { vx: number; vz: number }; town?: boolean; crypt?: boolean } | null = null;
   let stopping = false;
   /**
    * Whether the camp's braking has let go, the ride brought to a stop at the camp's edge, short of where the skis come off (asked: "I
@@ -2313,6 +2315,7 @@ async function start() {
   /** How an orc was brought down: shot, run down, cut down with the sword (or cleft, by a cut held and let go full), burnt, struck by lightning, or blown up by a rocket. */
   type Downed = 'shot' | 'run' | 'slain' | 'cleaved' | 'burnt' | 'zapped' | 'blown';
   const orcDowned = (p: Vector3, how: Downed, foe: FoeKind) => {
+    if (raid && foot?.town) raid.downed++;
     const clock = mode === 'ride' ? ride.time : t;
     downedRun = clock < downedUntil ? downedRun + 1 : 1;
     downedUntil = clock + 1.5;
@@ -2333,7 +2336,7 @@ async function start() {
       // (A great one leaves something behind it.)
       if (foe.titles) findLoot('boss', p, `left by ${horde.lastGreat || 'a great one'}`);
       // (A great one felled under the mountain: its gold, and a shard of the Frost Court's crown, for the church in Ashbridge.)
-      if (foe.titles && foe.den && foot) { pack?.pay(120); pack?.shard(); bountyDone('boss'); tell('A shard of the crown', `${horde.lastGreat || 'the great one'} carried it · 120 gold · lay it on the altar in Ashbridge`, false, 4.5); }
+      if (foe.titles && foe.den && foot && !foot.town) { pack?.pay(120); pack?.shard(); bountyDone('boss'); raidDue = true; tell('A shard of the crown', `${horde.lastGreat || 'the great one'} carried it · 120 gold · lay it on the altar in Ashbridge`, false, 4.5); }
       runStats.foes.set(foe.name, (runStats.foes.get(foe.name) ?? 0) + 1);
       earnWild(WILD.foe * foe.worth + (foe.titles ? WILD.great : 0));
     }
@@ -2612,6 +2615,7 @@ async function start() {
     caveNow()?.shutChest();
     bossDue = null;
     townLeft = false; closeTown(); stock = [];
+    if (raid) { raid = null; townNow() && (townNow()!.indoors = false); }
     for (const c of land.group.children) if (c.name === 'finish') c.visible = true;
     (land as DeepsLand).deeps?.restock();
     // (What was found and not yet come to the player, given it now: nothing found is lost.)
@@ -4140,8 +4144,10 @@ async function start() {
     thump *= Math.exp(-dt / 0.15);
     const flash = Math.max(blast.group.visible ? blast.flash : 0, thump);
     // (Into the cave, the sun and the sky's light left outside, and the picture drawn brighter, as the eye takes to the dark.)
-    sun.intensity = SUN * (1 - 0.5 * g) * (1 + 2.5 * flash) * (1 - caveDark);
-    sky.intensity = land.sky * (1 - 0.3 * g) * (1 + 1.5 * flash) * (1 - 0.94 * caveDark);
+    // (A raid on the village: dusk falling while it lasts.)
+    dusk += ((raid ? 1 : 0) - dusk) * (1 - Math.exp(-dt / 2.5));
+    sun.intensity = SUN * (1 - 0.5 * g) * (1 + 2.5 * flash) * (1 - caveDark) * (1 - 0.65 * dusk);
+    sky.intensity = land.sky * (1 - 0.3 * g) * (1 + 1.5 * flash) * (1 - 0.94 * caveDark) * (1 - 0.55 * dusk);
     renderer.toneMappingExposure = 0.92 * (1 + 0.3 * caveDark);
     uGloom.value = g;
   };
@@ -7200,7 +7206,8 @@ async function start() {
     const deeps = (land as DeepsLand).deeps, r0 = walks() ? FOOT.person : FOOT.horse;
     // (In the deeps, along their line and kept to it; in the dungeon, round its walls.)
     const w = f.deep && deeps ? deeps.walk(f.x - o.x, f.z - o.z, f.x - o.x + away.x, f.z - o.z + away.z, f.y - o.y, f.deep.s, r0) : null;
-    const [x, z] = w ? (w.out === undefined ? [w.x, w.z] : [f.x - o.x, f.z - o.z]) : cave.walk(f.x - o.x, f.z - o.z, f.x - o.x + away.x, f.z - o.z + away.z, r0);
+    const t = f.town ? townNow() : null;
+    const [x, z] = w ? (w.out === undefined ? [w.x, w.z] : [f.x - o.x, f.z - o.z]) : t ? t.walk(f.x - o.x, f.z - o.z, f.x - o.x + away.x, f.z - o.z + away.z, r0, f.y) : cave.walk(f.x - o.x, f.z - o.z, f.x - o.x + away.x, f.z - o.z + away.z, r0);
     if (w && w.out === undefined && f.deep) f.deep.s = w.s;
     f.x = x + o.x; f.z = z + o.z;
     dmgPop(head.clone().addScaledVector(UP, 0.3), String(r.dmg), r.crit ? 'hurt crit' : 'hurt', r.crit ? 'crushing blow' : '');
@@ -7642,9 +7649,13 @@ async function start() {
     let ranDown: { at: Vector3; kind: FoeKind }[] = [];
     const deepsHere = foot?.deep && (land as DeepsLand).deeps;
     if (foot && deepsHere) horde.within(going, deepDen(deepsHere, foot.deep!.s), { at: rider.position, down: now.down, left: now.left, v, reach: 0.9 }, struck);
-    else if (foot && cave) {
+    else if (foot?.town) {
+      // (In the village: only a raid's foes, as many as are still to come.)
+      const t = townNow();
+      if (t && raid) { horde.within(going, townDen(t), { at: rider.position, down: now.down, left: now.left, v, reach: 0.9 }, struck, raid.downed + horde.where().length < raid.of ? 9 : 0); stepRaid(); }
+    } else if (foot && cave) {
       horde.within(going, den(cave), { at: rider.position, down: now.down, left: now.left, v, reach: 0.9 }, struck);
-      if (bossDue && horde.summon('barrow-king', bossDue.at.x, bossDue.at.z, bossDue.at.y, bossDue.title)) bossDue = null;
+      if (bossDue && horde.summon('barrow-king', bossDue.at.x, bossDue.at.z, bossDue.at.y, bossDue.title, bossDue.strong)) bossDue = null;
     }
     else ranDown = horde.update(going, { ground, at: land.at, edges: land.edges, length: land.length, ...hordeWays() }, { at: rider.position, down: now.down, left: now.left, v, reach: who === 'person' ? 0.9 : 1.5 });
     for (const r of ranDown) orcDowned(rider.position.clone().addScaledVector(UP, 1.6), 'run', r.kind);
@@ -7997,7 +8008,7 @@ async function start() {
         hurt(r.dmg, 'A dart trap');
         break;
       }
-      case 'boss': bossDue = armed() ? { at: e.at.clone().add(o), title: e.title } : null; break;
+      case 'boss': bossDue = armed() ? { at: e.at.clone().add(o), title: e.title, strong: cave.crypt ? 2.2 : 1 } : null; break;
       case 'quake': gunSound.hear('boom'); bladeJolt = Math.max(bladeJolt, 1.1); break;
       case 'rock': case 'crushed': {
         if (dodge.safe > 0 && e.kind === 'rock') { dmgPop(head(), 'dodged', 'miss'); break; }
@@ -8079,6 +8090,37 @@ async function start() {
    */
   const townNow = () => (land as VillageLand).town ?? null;
   let townLeft = false;
+  /**
+   * A raid on the village (asked: town events, "the dead come up the valley at dusk and you defend the village"): due once a great one
+   * has been felled under the mountain (its shard taken), and come as the village is next walked into: dusk falling, the villagers gone
+   * indoors, the dead and the orcs out of the dusk about the square, as many as `raidOf` all told; beaten, the village pays. `downed`
+   * counts them as they fall.
+   */
+  let raidDue = false, raid: { downed: number; of: number; told: boolean } | null = null, dusk = 0;
+  const raidOf = 12;
+  const raidRng = new Rng('raid');
+  /** The village as a raid's foes come through it (`Horde.within`): out of the dusk about the square, straight at the one on foot round the houses. */
+  const townDen = (town: Town): Den => {
+    const o = land.group.position;
+    return {
+      spawn: (rng, from) => { const p = town.raidFrom(rng, from.x - o.x, from.z - o.z); return p && new Vector3(p.x + o.x, 0, p.z + o.z); },
+      way: (p, to) => new Vector3(to.x - p.x, 0, to.z - p.z).normalize(),
+      floor: (x, z) => land.height(x, z),
+      walk: (x, z, tx, tz, r, y) => { const [a, b] = town.walk(x - o.x, z - o.z, tx - o.x, tz - o.z, r, y ?? land.height(x, z)); return [a + o.x, b + o.z]; },
+      favour: (k) => ({ draugr: 3, orc: 1.2, goblin: 0.8, 'barrow-king': 0 } as Record<string, number>)[k] ?? 1,
+    };
+  };
+  /** The raid a moment on: done once as many as come have fallen and none are left coming; the village pays. */
+  const stepRaid = () => {
+    if (!raid) return;
+    if (!raid.told) { raid.told = true; tell('The dead have followed you down', 'out of the dusk into Ashbridge: hold the square!', true, 4.5); gunSound.hear('boom'); townNow()!.indoors = true; }
+    if (raid.downed >= raid.of && !horde.where().length) {
+      raid = null; townNow()!.indoors = false;
+      pack?.pay(80);
+      tell('Ashbridge is saved', 'the village chest pays 80 gold, with thanks', false, 4.5);
+      gunSound.hear('ring');
+    }
+  };
   /** For one dungeon visit after the inn's bed, blows a quarter softer; after the church's blessing, one in five turned aside. */
   let rested = false, blessed = false;
   const enterTown = () => {
@@ -8102,22 +8144,73 @@ async function start() {
     if (who === 'person') for (const s of personSkis) s.visible = false;
     horde.clear(true);
     town.forget();
+    // (A raid due, the arms carried to meet it: it comes now.)
+    if (raidDue && armed()) { raidDue = false; raid = { downed: 0, of: raidOf, told: false }; }
     // (The finish's lines and banners, where the runs end by the square, put away while it is walked: from above they fill the picture.)
     for (const c of land.group.children) if (c.name === 'finish') c.visible = false;
     tell(land.short ?? 'The village', 'walk up to its folk: the inn, the smith, the trader, the church, the notice board; the rack to ride again', false, 6);
     placed = false;
   };
   const leaveTown = () => {
-    const f = foot;
-    if (!f) return;
+    const f = foot, town = townNow();
+    if (!f || !town) return;
     closeTown();
     townLeft = true;
+    // (Fled from a raid: it is over, and nothing paid.)
+    if (raid) { raid = null; town.indoors = false; }
     for (const c of land.group.children) if (c.name === 'finish') c.visible = true;
     leaveFoot();
     ride.x = f.x; ride.z = f.z;
     here = land.frame(f.x, f.z, ride.down);
     ride.down = here.s; ride.left = here.left;
     ride.y = ground(f.x, f.z); ride.speed = 0;
+    placed = false;
+  };
+  /**
+   * The crypt under the church (asked: "Church crypt dungeon"): opened once the Frost Court's crown lies whole on the altar; laid the
+   * first time it is gone down into, deep under the village from the church's door, a great tomb whose last room is the Frost King's;
+   * gone down into by the stair, and come back up out of to the church's door.
+   */
+  const enterCrypt = async () => {
+    const v = land as VillageLand, town = v.town, o = land.group.position, made = land;
+    if (!town || !foot) return;
+    if (!v.crypt) {
+      await loading.busy('Down the stair under the church');
+      const church = town.stations.find((q) => q.kind === 'church');
+      if (!church?.keeper || land !== made) { loading.idle(); return; }
+      const door = church.keeper.group.position, into = door.clone().sub(church.at).setY(0).normalize(), base = (x: number, z: number) => land.height(x + o.x, z + o.z);
+      const mouth = { x: door.x + into.x * 1.2, z: door.z + into.z * 1.2 }, ax = into.x, az = into.z, y0 = base(mouth.x, mouth.z) - 3.5;
+      // (Deep enough under all the land over it, its levels below with it, wherever it lies.)
+      let low = Infinity;
+      for (let t = 0; t <= 150; t += 5) for (let lat = -36; lat <= 36; lat += 6) low = Math.min(low, base(mouth.x + ax * t + az * lat, mouth.z + az * t - ax * lat));
+      const deep = Math.min(y0 - 6, low - CAVE.room - 2 * DROP - CAVE.cover - 1), length = CAVE.levelIn + CAVE.levelOut + (y0 - deep) / CAVE.grade;
+      const site: CaveSite = { s: 0, side: 1, mouth, ax, az, y0, deep, camp: { x: mouth.x - ax * 6, z: mouth.z - az * 6 }, length, holeTo: 0 };
+      const crypt = new Cave(site, base, `${dungeonSeed}-crypt`, ['tomb', 'large', 'multi-level'], caveLights, undefined, { crypt: true, who: 'the Frost King', name: 'The Crypt of the Frost Court' });
+      land.group.add(crypt.group);
+      v.crypt = crypt;
+      const letGo = land.dispose;
+      land.dispose = () => { letGo?.(); crypt.dispose(); };
+      warmSoon(crypt.group);
+      loading.idle();
+    }
+    const f = foot, c = v.crypt!;
+    if (!f) return;
+    closeTown();
+    seeThrough.on.value = 0;
+    const sp = c.spot('gate');
+    Object.assign(f, { town: false, crypt: true, x: sp.x + o.x, z: sp.z + o.z, y: c.floorUnder(sp.x, sp.z) ?? f.y, heading: sp.heading, speed: 0, room: -1, told: false, slide: undefined });
+    tell('Down the stair', 'under the church, where the Frost Court lies', false, 3.5);
+    placed = false;
+  };
+  /** Back up out of the crypt, at the church's door. */
+  const leaveCrypt = () => {
+    const f = foot, town = townNow(), o = land.group.position;
+    if (!f || !town) return;
+    const church = town.stations.find((q) => q.kind === 'church')!;
+    Object.assign(f, { town: true, crypt: false, x: church.at.x + o.x, z: church.at.z + o.z, speed: 0, slide: undefined });
+    f.y = land.height(f.x, f.z);
+    town.forget();
+    tell('Back up the stair', 'out of the crypt, at the church door', false, 3);
     placed = false;
   };
   /** On foot in the town a moment on: walked as in a dungeon, round the houses and the stalls; its folk come up to, and spoken to. */
@@ -8234,6 +8327,7 @@ async function start() {
       case 'church': return [
         ...(p.shards ? [{ title: `Lay ${p.shards === 1 ? 'the shard' : `the ${p.shards} shards`} on the altar`, line: 'the Frost Court\'s crown made whole again, a piece at a time', take: () => { const was = p.laid; p.lay(); townSays.textContent = p.laid >= 3 && was < 3 ? '"The crown is whole. Listen: below us. The crypt door has unbarred itself."' : `"${p.laid} of three. The altar frosts over where they lie."`; gunSound.hear('ring'); } }] : []),
         { title: 'A blessing · 10 gold', line: 'one blow in five turned aside, in the next dungeon', can: gold >= 10, take: () => { p.pay(-10); blessed = true; townSays.textContent = '"Go with God. And with your horse."'; } },
+        ...(p.laid >= 3 ? [{ title: 'Down into the crypt', line: 'the stair under the church, where the Frost King lies', take: () => void enterCrypt() }] : []),
       ];
       case 'board': {
         // (Those done and not yet paid first; then the run ridden's; then one of each other run's not yet done, the first of its three.)
@@ -8267,7 +8361,7 @@ async function start() {
   /** The shaking of the view as a dungeon comes down: when it jolts hard. */
   const quakeRng = new Rng('quake shake');
   /** Whoever a dungeon was made for, risen, to be raised by the horde as soon as it can (its bodies made, `Horde.summon`). */
-  let bossDue: { at: Vector3; title: string } | null = null;
+  let bossDue: { at: Vector3; title: string; strong: number } | null = null;
   const stepFoot = (dt: number): Now => {
     const f = foot!, cave = caveNow()!, person = walks(), o = land.group.position, k = want.keys;
     let sx = (k.right ? 1 : 0) - (k.left ? 1 : 0), sy = (k.up ? 1 : 0) - (k.down ? 1 : 0);
@@ -8388,8 +8482,8 @@ async function start() {
       const s = overPictureAt(new Vector3(chest.x + o.x, chest.y + 1, chest.z + o.z));
       if (s) popUp(s, '+5,000', 'trick', 'treasure');
       tell('Treasure!', `the gold of ${cave.title.name.replace(/^The [A-Za-z]+ of /, '')} · 5,000 points · 60 gold`, false, 4);
-      pack?.pay(60);
-      bountyDone('chest');
+      pack?.pay(cave.crypt ? 300 : 60);
+      if (cave.crypt) tell("The Frost Court's hoard", 'the crypt\'s treasure · 5,000 points · 300 gold', false, 5); else bountyDone('chest');
       // (And something more in it: `slopeLoot.ts`.)
       findLoot('chest', new Vector3(chest.x + o.x, chest.y + 0.6, chest.z + o.z), `found in ${cave.title.name.replace(/^The /, 'the ')}`, chest.y);
     }
@@ -8409,6 +8503,8 @@ async function start() {
     if (!f.deep && !beaten) for (const e of cave.tread(nx, f.y, nz, dt)) dungeonEvent(e, cave);
     // (Out of the ice tunnel and riding again, `escapeOut`: no longer on foot, this step is the ride's.)
     if (!foot) return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski: ride.way, skid: 0, tuck: 0, brake: 0 };
+    // (Up out of the crypt's stair: at the church door, in the town.)
+    if (f.crypt && !cave.inside(nx, nz)) { leaveCrypt(); return { down: ride.down, left: ride.left, speed: 0, way: ride.way, ski: ride.way, skid: 0, tuck: 0, brake: 0 }; }
     // (Never under the mountain, whatever else says it is out: where the cave's floor under it lies well under the snow, not out.)
     const under = cave.floorUnder(nx, nz), buried = under !== null && land.height(nx + o.x, nz + o.z) - under > 1.5;
     if (!f.deep && caveNow() === cave && !cave.quaking && !cave.inCamp(nx, nz, 1.2) && !cave.inside(nx, nz) && !buried) { const lifted = cave === (land as TrailLand).forgotten?.cave; skisOn(); if (lifted) liftHome(); }
@@ -10140,6 +10236,10 @@ async function start() {
       return { square: [+(t.square.x + o.x).toFixed(1), +(t.square.z + o.z).toFixed(1)], stations: t.stations.map((q) => ({ kind: q.kind, name: q.name, at: [+(q.at.x + o.x).toFixed(1), +(q.at.z + o.z).toFixed(1)] })), open: townAt, offers: townAt ? [...townWays.querySelectorAll('button')].map((b) => `${b.disabled ? '(x) ' : ''}${b.querySelector('b')?.textContent}`) : [], gold: pack?.gold ?? 0, shards: pack?.shards ?? 0, laid: pack?.laid ?? 0, onFoot: !!foot?.town };
     },
     gold: (n: number) => { pack?.pay(n); return pack?.gold ?? 0; },
+    // (Shards of the Frost Court's crown given, as from great ones felled under the mountain.)
+    // (A raid on the village called, to come as it is next walked into, or at once if it is being walked; and how it stands.)
+    raid: () => { if (!raid) { if (foot?.town && armed()) raid = { downed: 0, of: raidOf, told: false }; else raidDue = true; } return raid ? { ...raid, dusk: +dusk.toFixed(2) } : { due: raidDue }; },
+    giveShards: (n = 1) => { for (let i = 0; i < n; i++) pack?.shard(); return pack?.shards ?? 0; },
     // (Something offered in the open panel taken, by its place in the list.)
     take: (n: number) => { const b = townWays.querySelectorAll('button')[n] as HTMLButtonElement | undefined; if (!b || b.disabled) return false; b.click(); return true; },
     dungeon: () => {

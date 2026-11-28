@@ -373,7 +373,8 @@ interface Layout {
   exit?: { c: number; r: number; dc: number; dr: number };
 }
 /** How far each level below lies under the one above; and the ways out of a square, by number (as `Layout.down`). */
-const DROP = 2.6, WAYS: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+export const DROP = 2.6;
+const WAYS: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
 /**
  * The tags a dungeon is made by, as One Page Dungeon's are (watabou's generator; asked: "the dungeon generator uses the tags similar to
@@ -1313,7 +1314,14 @@ export class Cave {
   private readonly folk: { who: 'hermit' | 'captive' | 'ghost'; figure: Folk; fade: number }[] = [];
   private met = { hermit: false, hermitAway: true, by: 0, traded: false, captive: false, ghost: false, boss: false, locked: false, barred: false, draught: false, near: 0 };
 
-  constructor(readonly site: CaveSite, private readonly base: BaseHeight, readonly seed: string, asked: string[] = [], shared?: { lantern: PointLight; fire: PointLight }, toward?: { x: number; z: number }) {
+  /**
+   * A crypt (asked, of the town: a crypt under the church, the way down opened once the Frost Court's crown is whole on its altar): a
+   * dungeon laid wholly under the land, come into from above by a stair (`slope.ts`), with no camp before it, no mound and no rock face
+   * out on the snow; whoever it was made for named (`who`).
+   */
+  readonly crypt: boolean;
+  constructor(readonly site: CaveSite, private readonly base: BaseHeight, readonly seed: string, asked: string[] = [], shared?: { lantern: PointLight; fire: PointLight }, toward?: { x: number; z: number }, opts: { crypt?: boolean; who?: string; name?: string } = {}) {
+    this.crypt = !!opts.crypt;
     this.sharedLights = !!shared;
     this.lantern = shared?.lantern ?? new PointLight(0xffc690, 0, 20, 1.6);
     this.fireLight = shared?.fire ?? new PointLight(0xff9440, 0, 24, 2);
@@ -1324,6 +1332,13 @@ export class Cave {
     if (toward) { const [t, lat] = siteLocal(site, toward.x, toward.z); cutDeepDoor(this.layout, [lat, t - (site.length + (this.layout.rows * CAVE.cell) / 2)]); }
     // (Which side, across, the land falls away to down the run: the side the ice tunnel out leaves the dungeon by, `planEscape`.)
     const fall = (lat: number) => { const p = sitePoint(site, -12, lat); return base(p.x, p.z); };
+    // (Named as asked: the crypt's own lord, in every line said of the place.)
+    if (opts.who) {
+      const was = this.layout.who;
+      this.layout.who = opts.who;
+      if (opts.name) this.layout.name = opts.name;
+      for (const r of this.layout.rooms) r.note = r.note.split(was).join(opts.who);
+    }
     this.plot = plotDungeon(this.layout, this.rng.fork('plot'), Math.sign(fall(-45) - fall(45)));
     this.notePlot();
     this.torchLight = THEME_TORCH[this.layout.tags.theme];
@@ -1346,7 +1361,7 @@ export class Cave {
     const tc = -(CAVE.campR - 0.5);
     this.fireAt = new Vector3(2.7, 0, tc + 0.8);
     this.fireAt.y = this.groundAt(this.fireAt.x, this.fireAt.z);
-    this.layCamp(tc);
+    if (!this.crypt) this.layCamp(tc);
     this.glow = this.layThings();
     this.layPlot();
 
@@ -1395,8 +1410,8 @@ export class Cave {
     const outside = new MeshStandardNodeMaterial({ map: P.rock.map, normalMap: P.rock.normal, roughness: 0.93 });
     outside.colorNode = mix(texture(P.rock.map, uv()).rgb, vec3(0.93, 0.95, 0.99), attribute('aSnow', 'float'));
     const mound = new Shape(), face = new Shape();
-    this.layMound(mound, face);
-    for (const s of [mound, face]) {
+    if (!this.crypt) this.layMound(mound, face);
+    for (const s of this.crypt ? [] : [mound, face]) {
       const mesh = new Mesh(s.geometry(false, true), outside);
       mesh.castShadow = mesh.receiveShadow = true;
       this.frame.add(mesh);
@@ -1405,12 +1420,12 @@ export class Cave {
     // (From far off, where the run's snow is drawn at four metres and the hole in it is cut wider, the snow under it all, plain: shown
     // only then.)
     const plug = new Shape(), nl = 2 * Math.round(MOUND_HALF + 4) + 1;
-    for (let t = -5; t <= site.holeTo + 7; t += 1) for (let j = 0; j < nl; j++) {
+    for (let t = -5; t <= site.holeTo + 7 && !this.crypt; t += 1) for (let j = 0; j < nl; j++) {
       const lat = -Math.round(MOUND_HALF + 4) + j, p = sitePoint(site, t, lat);
       plug.point(lat, this.base(p.x, p.z) - 0.15, t, 0, 1, 0, 0, 0);
     }
     for (let i = 0; i < plug.count / nl - 1; i++) for (let j = 0; j < nl - 1; j++) { const a = i * nl + j, b = a + 1, c = a + nl, d = c + 1; plug.tri(a, c, b); plug.tri(b, c, d); }
-    plug.smoothNormals();
+    if (plug.count) plug.smoothNormals();
     this.plug = new Mesh(plug.geometry(false), new MeshStandardNodeMaterial({ color: 0xeef2f8, roughness: 0.95 }));
     this.plug.receiveShadow = true;
     this.plug.visible = false;
@@ -2900,13 +2915,15 @@ export class Cave {
         this.inner.add(m);
       }
     }
-    // The folk. The hermit, sitting on the log by the fire, turned to it; lit as the camp is, by the day and the fire.
+    // The folk. The hermit, sitting on the log by the fire, turned to it; lit as the camp is, by the day and the fire. (A crypt has no camp.)
     const f = this.fireAt, hx = f.x + 1.75, hz = f.z - 0.4;
-    const hermit = new Folk({ robe: 0x3d4a3a, hood: 0x7a3328, skin: 0xb98c70 }, 'sit', new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.95 }));
-    hermit.group.position.set(hx, this.groundAt(hx, hz) - 0.06, hz);
-    hermit.group.rotation.y = Math.atan2(f.x - hx, f.z - hz);
-    this.frame.add(hermit.group);
-    this.folk.push({ who: 'hermit', figure: hermit, fade: 0 });
+    if (!this.crypt) {
+      const hermit = new Folk({ robe: 0x3d4a3a, hood: 0x7a3328, skin: 0xb98c70 }, 'sit', new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.95 }));
+      hermit.group.position.set(hx, this.groundAt(hx, hz) - 0.06, hz);
+      hermit.group.rotation.y = Math.atan2(f.x - hx, f.z - hz);
+      this.frame.add(hermit.group);
+      this.folk.push({ who: 'hermit', figure: hermit, fade: 0 });
+    }
     if (!Number.isNaN(this.captiveLocal.x)) {
       const at = this.captiveLocal;
       this.lightAt(at.clone().setY(at.y + 1), UP, c, true);
@@ -3658,7 +3675,7 @@ export class Cave {
     (this.toFrame.value as Matrix4).copy(this.inner.matrixWorld).invert();
     this.fogOn.value = this.seenFromAbove && player ? 1 : 0;
     if (player && this.inside(player.x, player.z)) this.lookAbout(player, seconds);
-    this.plug.visible = far > 118;
+    this.plug.visible = far > 118 && !this.crypt;
     // (Each flame turned about the upright to face the eye, tall and narrow, flickering.)
     const local = new Vector3(lat, eye.y, t), q = new Quaternion(), s = new Vector3(), p = new Vector3();
     const face = (at: Vector3) => q.setFromAxisAngle(UP, Math.atan2(local.x - at.x, local.z - at.z));
@@ -3690,7 +3707,8 @@ export class Cave {
       this.smoke.instanceMatrix.needsUpdate = true;
       this.smokeFade.needsUpdate = true;
     }
-    this.fireLight.intensity = 9 * flick(50) * (0.85 + 0.15 * Math.sin(seconds * 11.3));
+    this.fireLight.intensity = this.crypt ? 0 : 9 * flick(50) * (0.85 + 0.15 * Math.sin(seconds * 11.3));
+    this.fire.visible = this.smoke.visible = !this.crypt;
     // (Held up a little ahead of whoever carries it, the way it looks: what comes at it out of the dark is lit as it comes.)
     if (player) { const at = ahead ? player.clone().addScaledVector(ahead, 1.4) : player; this.lanternLocal.set(...this.localOf(at)).setY(player.y + 2.5); }
     this.lantern.intensity = 5 * carried * flick(60);
