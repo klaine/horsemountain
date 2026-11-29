@@ -62,7 +62,7 @@ import { type Arm, armAfter, type ArmKind, Bolts, Flames, LADDER, Rockets, Spark
 import { Drops, type Item, kindOf, linesOf, LootCard, type Maps, type Mods, NO_MODS, Pack, packView, RARITY, rollLoot, type Slot, type Source, WARD_COLOUR, WardRing } from './slopeLoot';
 import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
-import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
+import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageCheer, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
 import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand } from './slopeLand';
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
@@ -920,8 +920,12 @@ async function start() {
         try {
           const street = Object.values(VILLAGES).find((e) => e.name === village.name)?.valley ?? [];
           // (Laid about its square, where it has one; walked over its bridge.)
-          const sq = village.square, plan = { ...(sq ? { square: { ...sq, x: sq.x - vx, z: sq.z - vz } } : {}), deckAt: (x: number, z: number) => look.deckAt(x, z), railAt: (x: number, z: number, r: number) => look.railAt(x, z, r) };
-          const town = new Town(look.list(), { x: village.foot[0] - vx, z: village.foot[1] - vz }, street.map(([x, z]) => ({ x: x - vx, z: z - vz })), (x, z) => made!.height(x, z), (x, z, y, r) => look.wall(x, z, y, r), village.name, [caveLights.lantern, caveLights.fire, ...caveLights.glows], plan);
+          // (And walked into its inn and its shop, `VillageLook.insides`.)
+          const sq = village.square, lk = village.lake, plan = {
+            ...(sq ? { square: { ...sq, x: sq.x - vx, z: sq.z - vz } } : {}), deckAt: (x: number, z: number, y?: number) => look.deckAt(x, z, y), railAt: (x: number, z: number, r: number, y?: number) => look.railAt(x, z, r, y), insides: look.insides(), insideOf: (x: number, z: number) => look.insideOf(x, z),
+            ...(lk ? { lake: { level: lk.level, rink: [lk.rink[0] - vx, lk.rink[1] - vz, lk.rink[2]] as [number, number, number], bridge: lk.bridge.map(([x, z]) => [x - vx, z - vz]) as [[number, number], [number, number]] } } : {}),
+          };
+          const town = new Town(look.list(), { x: village.foot[0] - vx, z: village.foot[1] - vz }, street.map(([x, z]) => ({ x: x - vx, z: z - vz })), (x, z) => made!.height(x, z), (x, z, y, r) => look.walkWall(x, z, y, r), village.name, [caveLights.lantern, caveLights.fire, ...caveLights.glows], plan);
           made.group.add(town.group, town.roomsGroup);
           (made as VillageLand).town = town;
         } catch (e) { console.error('the town', e); }
@@ -2346,7 +2350,7 @@ async function start() {
       // (A great one leaves something behind it.)
       if (foe.titles) findLoot('boss', p, `left by ${horde.lastGreat || 'a great one'}`);
       // (A great one felled under the mountain: its gold, and a shard of the Frost Court's crown, for the church in Ashbridge.)
-      if (foe.titles && foe.den && foot && !foot.town) { pack?.pay(120); pack?.shard(); bountyDone('boss'); raidDue = true; sledDue = true; tell('A shard of the crown', `${horde.lastGreat || 'the great one'} carried it · 120 gold · lay it on the altar in Ashbridge`, false, 4.5); }
+      if (foe.titles && foe.den && foot && !foot.town) { trophies = [...trophies, horde.lastGreat || 'a great one'].slice(-8); keep('trophies', JSON.stringify(trophies)); pack?.pay(120); pack?.shard(); bountyDone('boss'); raidDue = true; sledDue = true; tell('A shard of the crown', `${horde.lastGreat || 'the great one'} carried it · 120 gold · lay it on the altar in Ashbridge`, false, 4.5); }
       runStats.foes.set(foe.name, (runStats.foes.get(foe.name) ?? 0) + 1);
       earnWild(WILD.foe * foe.worth + (foe.titles ? WILD.great : 0));
     }
@@ -4155,7 +4159,7 @@ async function start() {
     const flash = Math.max(blast.group.visible ? blast.flash : 0, thump);
     // (Into the cave, the sun and the sky's light left outside, and the picture drawn brighter, as the eye takes to the dark.)
     // (A raid on the village: dusk falling while it lasts.)
-    dusk += ((raid ? 1 : 0) - dusk) * (1 - Math.exp(-dt / 2.5));
+    dusk += ((raid || nightfall ? 1 : 0) - dusk) * (1 - Math.exp(-dt / 2.5));
     sun.intensity = SUN * (1 - 0.5 * g) * (1 + 2.5 * flash) * (1 - caveDark) * (1 - 0.65 * dusk);
     sky.intensity = land.sky * (1 - 0.3 * g) * (1 + 1.5 * flash) * (1 - 0.94 * caveDark) * (1 - 0.55 * dusk);
     renderer.toneMappingExposure = 0.92 * (1 + 0.3 * caveDark);
@@ -7841,6 +7845,8 @@ async function start() {
   const leaveFoot = () => {
     if (!foot) return;
     seeThrough.on.value = 0;
+    seeThrough.room.value.set(0, 0, 0, 0);
+    townInside = null;
     roomView(false);
     const c = caveNow();
     if (c) underground(c, false, false, 0);
@@ -8026,7 +8032,7 @@ async function start() {
       case 'unlock': case 'unbar': gunSound.hear('chop'); break;
       case 'secret': reward(1000, 'a hidden room'); gunSound.hear('boom'); bladeJolt = Math.max(bladeJolt, 0.4); break;
       case 'heal': healAll(); break;
-      case 'freed': reward(1000, `${e.name} freed`); pack?.pay(20); break;
+      case 'freed': reward(1000, `${e.name} freed`); pack?.pay(20); if (!freedFolk.some((q) => q.name === e.name)) { freedFolk = [...freedFolk, { name: e.name, line: FREED_SAY[freedFolk.length % FREED_SAY.length] }]; keep('freed', JSON.stringify(freedFolk)); } break;
       case 'stash': case 'puzzle': {
         const at = e.at.clone().add(o);
         reward(2500, e.kind === 'stash' ? 'hidden treasure' : 'the fires lit');
@@ -8070,7 +8076,7 @@ async function start() {
         hurt(r.dmg, e.kind === 'rock' ? 'A falling rock' : 'The collapse');
         break;
       }
-      case 'escaped': escapeOut(cave, e); break;
+      case 'escaped': escapeOut(cave, e); cleared += 1; keep('cleared', String(cleared)); villageCheer.value = Math.min(1, cleared / 5); bellDue = true; break;
     }
   };
   /**
@@ -8305,6 +8311,17 @@ async function start() {
    * counts them as they fall.
    */
   let raidDue = false, raid: { downed: number; of: number; told: boolean } | null = null, dusk = 0;
+  /** A night taken at the inn: dusk over the village until it is ridden out of (`offersOf`, the inn's). */
+  let nightfall = false;
+  /**
+   * What the village keeps of the dungeons (asked: "a village that remembers your play"), kept in this browser: those freed from under
+   * the mountain, come to live in it; the great ones felled, whose trophies hang in the inn; how many dungeons have been got out of, the
+   * more of its windows lit; and whether the bell is to toll, one having been got out of since it was last walked.
+   */
+  const remembered = <T,>(k: string, none: T): T => { try { return JSON.parse(kept(k) ?? '') as T; } catch { return none; } };
+  let freedFolk = remembered<{ name: string; line: string }[]>('freed', []), trophies = remembered<string[]>('trophies', []), cleared = remembered<number>('cleared', 0), bellDue = false;
+  villageCheer.value = Math.min(1, cleared / 5);
+  const FREED_SAY = ['"You came back for me. I will not forget it."', '"I swore I would never see snow again. Look at it all."', '"Buy me an ale sometime, and I will tell you what I saw down there."', '"They kept me in the dark so long. The light hurts. I do not mind."', '"If you go under the mountain again, mind the stones that sit proud."', '"Ashbridge took me in. I have you to thank for that."'];
   /** Goblins on tea trays due down the run (`Horde.sleds`), since a great one fell under the mountain. */
   let sledDue = false;
   const raidOf = 12;
@@ -8359,7 +8376,11 @@ async function start() {
     if (raidDue && armed()) { raidDue = false; raid = { downed: 0, of: raidOf, told: false }; }
     // (The finish's lines and banners, where the runs end by the square, put away while it is walked: from above they fill the picture.)
     for (const c of land.group.children) if (c.name === 'finish') c.visible = false;
-    tell(land.short ?? 'The village', 'walk up to its folk: the inn, the smith, the trader, the church, the notice board; the rack to ride again', false, 6);
+    tell(land.short ?? 'The village', 'walk up to its folk: the inn, the smith, the trader, the church, the notice board; the lift to ride again', false, 6);
+    town.setFreed(freedFolk); town.setTrophies(trophies);
+    villageCheer.value = Math.min(1, cleared / 5);
+    // (Back from under the mountain: the church's bell tolled, three times.)
+    if (bellDue) { bellDue = false; for (let k = 0; k < 3; k++) setTimeout(() => echo.bell(), 400 + k * 2200); }
     placed = false;
   };
   const leaveTown = () => {
@@ -8367,6 +8388,7 @@ async function start() {
     if (!f || !town) return;
     closeTown();
     townLeft = true;
+    nightfall = false;
     // (Fled from a raid: it is over, and nothing paid.)
     if (raid) { raid = null; town.indoors = false; }
     for (const c of land.group.children) if (c.name === 'finish') c.visible = true;
@@ -8460,6 +8482,12 @@ async function start() {
     s.met = true;
     placed = false;
   };
+  /** How the rink's ice is slid on: so much push a second as it is steered, held back so little a second. */
+  const RINK = { push: 3.2, loose: 0.3 };
+  /** When the smith's hammer next falls. */
+  let hammerIn = 0;
+  /** The house walked into in the town that the one on foot is in, if any. */
+  let townInside: ReturnType<Town['insideOf']> = null;
   /** On foot in the town a moment on: walked as in a dungeon, round the houses and the stalls; its folk come up to, and spoken to. */
   const stepTown = (dt: number): Now => {
     const f = foot!, town = townNow()!, person = walks(), o = land.group.position, k = want.keys;
@@ -8480,11 +8508,21 @@ async function start() {
     const was = f.heading, face = amount > 0.05 ? Math.atan2(move.x, move.z) : f.heading;
     f.heading = wrapAngle(f.heading + clamp(wrapAngle(face - f.heading), -14 * dt, 14 * dt));
     f.turn += ((dt > 0 ? wrapAngle(f.heading - was) / dt / 3 : 0) - f.turn) * ease(dt, 8);
-    const room = f.indoor ? town.rooms[f.indoor] : null, r = person ? FOOT.person : FOOT.horse, tx = f.x - o.x + f.dx * f.speed * dt, tz = f.z - o.z + f.dz * f.speed * dt;
+    const room = f.indoor ? town.rooms[f.indoor] : null, r = person ? FOOT.person : FOOT.horse;
+    let tx = f.x - o.x + f.dx * f.speed * dt, tz = f.z - o.z + f.dz * f.speed * dt;
+    // (On the rink's ice (asked: "skating on the lake"): sliding, pushed the way it is steered and slowing only a little, as on the ice
+    // tunnel; off it, walking again.)
+    if (!room && town.onRink(f.x - o.x, f.z - o.z)) {
+      const sl = (f.slide ??= { vx: f.dx * f.speed, vz: f.dz * f.speed }), keep = Math.exp(-RINK.loose * dt);
+      sl.vx = (sl.vx + move.x * amount * RINK.push * dt) * keep; sl.vz = (sl.vz + move.z * amount * RINK.push * dt) * keep;
+      tx = f.x - o.x + sl.vx * dt; tz = f.z - o.z + sl.vz * dt;
+      f.speed = Math.hypot(sl.vx, sl.vz);
+      if (f.speed > 0.2) { f.dx = sl.vx / f.speed; f.dz = sl.vz / f.speed; }
+    } else if (f.slide) f.slide = undefined;
     const [nx, nz] = room ? room.walk(f.x - o.x, f.z - o.z, tx, tz, r) : town.walk(f.x - o.x, f.z - o.z, tx, tz, r, f.y);
     f.x = nx + o.x; f.z = nz + o.z;
     // (On the bridge, its deck; else the land.)
-    const deck = room ? null : town.floorAt(nx, nz), floor = room ? room.at.y + o.y : deck !== null ? deck + o.y : land.height(f.x, f.z);
+    const deck = room ? null : town.floorAt(nx, nz, f.y - o.y), floor = room ? room.at.y + o.y : deck !== null ? deck + o.y : land.height(f.x, f.z);
     f.y = Math.abs(floor - f.y) > 1.6 ? floor : f.y + (floor - f.y) * ease(dt, 18);
     const ahead = f.speed * (f.dx * Math.sin(f.heading) + f.dz * Math.cos(f.heading));
     if (person) walkerNow()?.update(dt, Math.abs(ahead) < 0.3 * f.speed ? f.speed : ahead);
@@ -8504,8 +8542,15 @@ async function start() {
       for (const e of room.tread(nx, nz)) { if (e.kind === 'keeper') openTown(f.indoor!, name); else if (e.kind === 'door') exitRoom(); else void enterCrypt(); }
       if (townAt && foot?.indoor && Math.hypot(nx - room.keeperAt.x, nz - room.keeperAt.z) > 4) closeTown();
     } else {
-      // (The inn's and the church's doors go in; the rest are spoken to where they stand.)
-      for (const e of town.tread(nx, nz)) { if (e.at === 'inn' || e.at === 'church') enterRoom(e.at); else openTown(e.at, e.name); }
+      // (The church's door goes in, and the inn's where it has a room apart; the rest, and Brannoc in his own house, are spoken to where they stand.)
+      // (And those freed from under the mountain, who live here now, say a word as they are walked up to.)
+      for (const e of town.tread(nx, nz)) { if (e.kind === 'greet') tell(e.name, e.line, false, 4); else if (e.at === 'church' || (e.at === 'inn' && !town.innInside)) enterRoom(e.at); else openTown(e.at, e.name); }
+      // (The villagers about the brazier at dusk; the smith's hammer heard as the forge is come near.)
+      town.dusk = nightfall || !!raid;
+      if (town.smithAt) { const d = Math.hypot(nx - town.smithAt.x, nz - town.smithAt.z); hammerIn -= dt; if (hammerIn <= 0) { hammerIn = d < 22 ? 1.25 + 0.3 * Math.sin(ride.time * 3) : 1; if (d < 22) echo.clang(Math.max(0, 1 - d / 22) ** 1.5); } }
+      // (In a house walked into: all of it over its ground storey cut away, `seeThrough.room`; its lamps lit, `stepCave`.)
+      townInside = town.insideOf(nx, nz);
+      if (townInside) seeThrough.room.value.set(townInside.x + o.x, townInside.z + o.z, townInside.reach, townInside.top + o.y); else seeThrough.room.value.set(0, 0, 0, 0);
       // (Walked away from whoever was being spoken to: their panel shut.)
       if (townAt) { const s = town.stations.find((q: Town['stations'][number]) => q.kind === townAt); if (s && Math.hypot(nx - s.at.x, nz - s.at.z) > 5) closeTown(); }
     }
@@ -8559,7 +8604,7 @@ async function start() {
     trader: () => '"Everything on this table came out of a hole in a mountain. Most of it still works."',
     church: () => { const p = pack!; return p.laid >= 3 ? '"The crown is whole. Below us, the crypt stands open. God keep you down there."' : p.shards ? `"You carry ${p.shards === 1 ? 'a shard' : 'shards'} of the Frost Court's crown. I can feel the cold of ${p.shards === 1 ? 'it' : 'them'} from here. Lay ${p.shards === 1 ? 'it' : 'them'} on the altar."` : `"${p.laid ? `${p.laid} of the crown's three shards lie on the altar.` : "The Frost Court's crown was broken in three, and each shard buried with a king."} Bring me what the great ones under the mountain carry."`; },
     board: () => 'Notices pinned up in the square: bounties on the dungeons under the runs, paid out of the village chest.',
-    rack: () => 'The ski rack, and your skis on it.',
+    rack: () => 'The lift hums, its wheel turning, chairs going up into the white. Your skis are on the rack beside it.',
   };
   const offersOf = (at: Station): Offer[] => {
     const p = pack!, gold = p.gold;
@@ -8567,6 +8612,9 @@ async function start() {
       case 'inn': return [
         { title: 'A bed and a hot meal · 15 gold', line: 'health in full, and blows a quarter softer in the next dungeon', can: gold >= 15, take: () => { p.pay(-15); healAll(); rested = true; townSays.textContent = '"Sleep well. The mountain will still be there."'; } },
         { title: 'Hear the talk · 2 gold', line: 'what folk say about the mountain', can: gold >= 2, take: () => { p.pay(-2); townSays.textContent = `"${RUMOURS[rumour++ % RUMOURS.length]}"`; } },
+        // (A room for the night (asked: "a bed at the inn to sleep through to dusk"): slept through to dusk, the lamps lit and the village
+        // gathered about its brazier; and if a raid is due, it comes.)
+        { title: nightfall ? 'Dusk has fallen' : 'A room till dusk · 10 gold', line: 'sleep the day away, and wake to the lamps lit and the village by its fire', can: !nightfall && gold >= 10, take: () => { p.pay(-10); healAll(); nightfall = true; townSays.textContent = '"Up the stair, second door. I will wake you when the lamps are lit."'; if (raidDue && armed()) { raidDue = false; raid = { downed: 0, of: raidOf, told: false }; } } },
       ];
       case 'smith': return (Object.keys(TEMPER) as Slot[]).flatMap((slot) => {
         const it = p.wornIn(slot), t = TEMPER[slot]!;
@@ -8597,7 +8645,16 @@ async function start() {
           return { title: `${done ? 'Claim · ' : ''}${w.pay} gold`, line: `${w.say(r.where ?? r.label)}${done ? ' (done!)' : ''}`, can: done, take: () => { const now = bounties(); now.paid.push(key); keep('bounties', JSON.stringify(now)); p.pay(w.pay); townSays.textContent = '"Paid out of the village chest, with thanks."'; gunSound.hear('ring'); } };
         });
       }
-      case 'rack': return [{ title: 'Skis on, and back up the mountain', line: 'the way back up chosen as at the foot of any run', take: () => leaveTown() }];
+      // (The lift (asked: "a lift station on the square: you'd choose your next run there"): up to the top of any of the runs that end in the
+      // village, laid at once; the map of them all; or the skis on, the way back up chosen as at the foot of any run.)
+      case 'rack': {
+        const here_ = runs.find((r) => r.id === landKind), area = here_?.area, ours = runs.filter((r) => r.area && (r.area === area || (area === 'ashbridge' && r.area === 'lake-wall') || (area === 'lake-wall' && r.area === 'ashbridge')));
+        return [
+          ...ours.map((r) => ({ title: `Up the lift to ${r.label}`, line: r.detail, take: () => { leaveTown(); if (r.id === landKind) restart(); else void setLand(r.id); } })),
+          { title: 'The map of the runs', line: 'any run in the Garway mountains, ridden off to', take: () => { leaveTown(); setMenu(true); } },
+          { title: 'Skis on, and back up the mountain', line: 'the way back up chosen as at the foot of any run', take: () => leaveTown() },
+        ];
+      }
     }
   };
   /** A station's panel opened, or drawn again as it stands (after something was taken). */
@@ -8893,6 +8950,14 @@ async function start() {
   const stepCave = (dt: number, seconds: number) => {
     // (Held for the picture: only the deeps' flames turned to the eye.)
     if (cutaway) { caveDark = 1; (land as DeepsLand).deeps?.update(seconds, camera.position.clone().sub(land.group.position)); return; }
+    // (Walking the town: no cave about it, the day as it is; in a house walked into, its lamps lit, warm.)
+    if (foot?.town && !foot.indoor) {
+      const o = land.group.position;
+      caveDark = 0; uUnder.value = 0; caveLights.lantern.intensity = caveLights.fire.intensity = 0;
+      caveLights.glows.forEach((g, i) => { const l = townInside?.lamps[i]; g.intensity = l ? 9 * (0.95 + 0.05 * Math.sin(seconds * 9 + i)) : 0; if (l) { g.position.set(l[0] + o.x, l[1] + o.y, l[2] + o.z); g.color.setHex(0xffd7a6); } });
+      echo.step(dt, 0, 0, 0);
+      return;
+    }
     // (In a room out of the town: dark about it as under the mountain, lit by the lantern carried and its fire, `Interior.fire`.)
     const roomIn = foot?.indoor ? townNow()?.rooms[foot.indoor] : null;
     if (roomIn && foot) {
@@ -10586,6 +10651,17 @@ async function start() {
     burst: () => {
       const m = caveNow()?.escapeMouth, o = land.group.position, b = m ? planBurst({ ...m, x: m.x + o.x, y: m.y + o.y, z: m.z + o.z }) : null, r = (v: Vector3) => v.toArray().map((n) => +n.toFixed(2));
       return { plan: b && { from: r(b.from), at: r(b.at), T: +b.T.toFixed(2), speed: +b.v.length().toFixed(1), rise: Math.round((Math.atan2(b.v.y, Math.hypot(b.v.x, b.v.z)) * 180) / Math.PI) }, why: burstWhy, mouth: m && r(new Vector3(m.x + o.x, m.y + o.y, m.z + o.z)), snow: m && (() => { const was = foot; foot = null; try { return [0, 3, 6, 10, 15].map((d) => +ground(m.x + o.x + m.dx * d, m.z + o.z + m.dz * d).toFixed(2)); } finally { foot = was; } })(), flying: !!air && air === burstAir, trick: air && air === burstAir ? air.name : null, scale: +timeScale.toFixed(2), view };
+    },
+    // (What the village remembers of the dungeons, given for a script: one freed, a great one felled, a dungeon got out of; the town, if
+    // walked, shown it at once. Gives back what it remembers.)
+    remember: (o: { freed?: string; trophy?: string; cleared?: boolean } = {}) => {
+      if (o.freed && !freedFolk.some((q) => q.name === o.freed)) freedFolk = [...freedFolk, { name: o.freed, line: FREED_SAY[freedFolk.length % FREED_SAY.length] }];
+      if (o.trophy) trophies = [...trophies, o.trophy].slice(-8);
+      if (o.cleared) { cleared += 1; bellDue = true; }
+      villageCheer.value = Math.min(1, cleared / 5);
+      const t = townNow();
+      if (t && foot?.town) { t.setFreed(freedFolk); t.setTrophies(trophies); }
+      return { freed: freedFolk.map((q) => q.name), trophies, cleared };
     },
     dungeon: () => {
       const c = caveNow(), o = land.group.position;

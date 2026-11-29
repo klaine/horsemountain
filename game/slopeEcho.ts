@@ -75,6 +75,28 @@ export class CaveEcho {
     } catch { /* (no sound where there is none to be had) */ }
   }
 
+  /**
+   * The smith's hammer on his anvil, `near` how near it is (0 far, 1 beside it): a bright ring over a short knock, heard in the town
+   * (asked: "the smith's hammer, talk near the inn, and the church bell when you come back from a dungeon").
+   */
+  clang(near: number): void {
+    const c = this.ctx;
+    if (!c || c.state !== 'running' || !this.out || near <= 0.01) return;
+    const at = c.currentTime + 0.01, g = c.createGain();
+    g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.22 * near, at + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.9);
+    g.connect(this.out);
+    for (const [f, k] of [[1180, 1], [2730, 0.5], [4310, 0.3]] as const) { const o = c.createOscillator(), og = c.createGain(); o.type = 'sine'; o.frequency.value = f * this.rng.range(0.98, 1.02); og.gain.value = k; o.connect(og).connect(g); o.start(at); o.stop(at + 1); }
+  }
+  /** The church's bell, tolled once: a low note and its strange overtones, dying slowly. */
+  bell(): void {
+    const c = this.ctx;
+    if (!c || c.state !== 'running' || !this.out) return;
+    const at = c.currentTime + 0.02, g = c.createGain();
+    g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.3, at + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, at + 4.5);
+    g.connect(this.out);
+    for (const [f, k] of [[196, 1], [392, 0.5], [466, 0.35], [588, 0.3], [784, 0.2]] as const) { const o = c.createOscillator(), og = c.createGain(); o.type = 'sine'; o.frequency.value = f; og.gain.value = k; o.connect(og).connect(g); o.start(at); o.stop(at + 4.6); }
+  }
+
   /** Heard no more, until woken again. */
   hush(): void { try { void this.ctx?.suspend(); } catch { /* (none to hush) */ } }
 

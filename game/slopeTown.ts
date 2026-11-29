@@ -9,7 +9,7 @@
  *
  * Everything here is in the land's frame (the world's, less the run's top), as the village's own houses are (`VillageLook`).
  */
-import { AdditiveBlending, type BufferAttribute, BufferGeometry, BoxGeometry, CylinderGeometry, DoubleSide, Group, InstancedMesh, type Light, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, Vector3, CanvasTexture, SRGBColorSpace } from 'three';
+import { AdditiveBlending, type BufferAttribute, BufferGeometry, BoxGeometry, CircleGeometry, CylinderGeometry, DoubleSide, Group, InstancedMesh, type Light, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, TorusGeometry, Vector3, CanvasTexture, SRGBColorSpace } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { attribute, float, lights as tslLights, positionWorld, select, sin, texture, time, uv, vec3 } from 'three/tsl';
 import { Rng } from '../src/core/rng';
@@ -30,9 +30,18 @@ export interface TownHouse { style: string; x: number; z: number; y: number; w: 
  * What else of the village the town is laid by (in the land's frame): its square (`VillageSquare`), where it has one; the bridge's deck
  * under a point, and its rails, as walked (`VillageLook.deckAt`, `railAt`).
  */
-export interface TownPlan { square?: { x: number; z: number; ax: number; az: number; along: number; across: number }; deckAt?: (x: number, z: number) => number | null; railAt?: (x: number, z: number, r: number) => boolean }
+export interface TownPlan {
+  square?: { x: number; z: number; ax: number; az: number; along: number; across: number };
+  deckAt?: (x: number, z: number, y?: number) => number | null;
+  railAt?: (x: number, z: number, r: number, y?: number) => boolean;
+  /** The houses walked into (`VillageLook.insides`, `insideOf`): where things stand in them, and which one a point is in. */
+  insides?: { role?: 'inn' | 'smithy' | 'shop'; keeper: { x: number; z: number; face: number }; counter: { x: number; z: number; yaw: number; length: number }; served: { x: number; z: number }; seats: { x: number; z: number; face: number }[]; back: { x: number; z: number; yaw: number }[]; floor: number }[];
+  insideOf?: (x: number, z: number) => { role?: 'inn' | 'smithy' | 'shop'; x: number; z: number; reach: number; top: number; floor: number; lamps: [number, number, number][] } | null;
+  /** By the lake: its ice's height, and its rink (`Lakeside`), and the bridge's ends. */
+  lake?: { level: number; rink: [number, number, number]; bridge: [[number, number], [number, number]] };
+}
 /** What came of a step through the town: a keeper (or the board, or the rack) come up to. */
-export type TownEvent = { kind: 'station'; at: Station; name: string };
+export type TownEvent = { kind: 'station'; at: Station; name: string } | { kind: 'greet'; name: string; line: string };
 
 /** How near one must come to a station for its keeper to speak (metres), and how far away again before they will a second time. */
 const NEAR = 2.4, AWAY = 5;
@@ -49,6 +58,8 @@ export class Town {
   readonly yaw: number;
   /** Each station: what, its name as said, where one stands to be spoken to, its keeper (none for the board and the rack), and whether come to and not yet left. */
   readonly stations: { kind: Station; name: string; at: Vector3; keeper: Folk | null; met: boolean }[] = [];
+  /** Whether the inn is walked into in its own house (its keeper within, behind his counter), rather than its room apart (`rooms`). */
+  readonly innInside: boolean;
   /** The rooms walked into, and the group they are drawn in (apart from the town's, the land not drawn while one is walked). */
   readonly rooms: Record<RoomKind, Interior>;
   readonly roomsGroup = new Group();
@@ -56,7 +67,26 @@ export class Town {
   readonly post: { x: number; z: number; heading: number };
   /** What stands in the way of one walking: round, (x, z, r). */
   private readonly posts: [number, number, number][] = [];
-  private readonly walkers: { folk: Folk; path: Vector3[]; at: number; pace: number; dir: number }[] = [];
+  private readonly walkers: { folk: Folk; pos: Vector3; path: Vector3[]; k: number; wait: number; pace: number; rng: Rng }[] = [];
+  /** The folk sat at the inn's tables. */
+  private readonly sitting: Folk[] = [];
+  /** Where the smith works, to be heard at his anvil (`slope.ts`); where the village gathers, about its brazier. */
+  readonly smithAt: Vector3 | null = null;
+  private gather: Vector3;
+  /** The rink swept on the lake, and the skaters going round it. */
+  private rink: { x: number; z: number; r: number; y: number } | null = null;
+  private readonly skaters: { folk: Folk; r: number; a: number; w: number }[] = [];
+  /** Where the villagers go to and stand about: doors, the square, the well, the bridge. */
+  private readonly spots: Vector3[] = [];
+  private readonly streetPath: Vector3[] = [];
+  /** Dusk: the villagers gathered about the brazier. */
+  private gathering = false;
+  /** Those freed from under the mountain, come to live in the village, where they stand; the great ones' trophies, behind the inn's bar. */
+  private readonly freedGroup = new Group();
+  private freed: { folk: Folk; name: string; line: string; at: Vector3; met: boolean }[] = [];
+  private readonly trophyGroup = new Group();
+  private innBack: { x: number; z: number; yaw: number }[] = [];
+  private innFloor = 0;
 
   constructor(
     private readonly houses: TownHouse[],
@@ -96,7 +126,11 @@ export class Town {
     rack.y = ground(rack.x, rack.z);
     put('workbench', rack, facing(u), 1, 1.1);
     this.post = { x: rack.x + u.x * 2.5, z: rack.z + u.z * 2.5, heading: facing(v.clone().negate()) };
-    this.stations.push({ kind: 'rack', name: 'The ski rack', at: rack.clone().addScaledVector(v, -1.6), keeper: null, met: false });
+    this.stations.push({ kind: 'rack', name: 'The lift and the ski rack', at: rack.clone().addScaledVector(v, -1.6), keeper: null, met: false });
+    // The lift (asked: "a lift station on the square: you'd choose your next run there"): its hut beyond the rack, open to the forecourt,
+    // the great wheel its cable turns round standing beside it, and its board.
+    this.addLift(this.arrive.clone().addScaledVector(v, 9).addScaledVector(u, 1.5), facing(v.clone().negate()));
+    this.gather = this.square.clone();
     // The houses, as the village laid them about its square: its inn, its smithy, its shop (else, where it has no square, the nearest
     // timber house to the square for the inn, the nearest other for the smithy, and a stall for the trader in the square); the church.
     const near = (h: TownHouse) => Math.hypot(h.x - this.square.x, h.z - this.square.z);
@@ -105,6 +139,38 @@ export class Town {
     const smithy = houses.find((h) => h.role === 'smithy') ?? sorted.find((h) => h !== inn && h !== church), shop = houses.find((h) => h.role === 'shop') ?? null;
     /** Out of a house's door, `out` metres: where, the way out, and the way along its wall. */
     const door = (h: TownHouse, out: number) => { const f = new Vector3(h.door.nx, 0, h.door.nz), p = new Vector3(h.door.x, 0, h.door.z).addScaledVector(f, out); p.y = ground(p.x, p.z); return { p, f, side: new Vector3(f.z, 0, -f.x) }; };
+    // In the houses walked into (asked: "real interiors in the inn, smithy and shop"): their keepers behind their counters along the
+    // back of the room, what they sell behind them, the inn's folk sat at its tables; where one stands to be served, their stations.
+    const inside = (role: 'inn' | 'shop') => plan.insides?.find((q) => q.role === role) ?? null, innIn = inside('inn'), shopIn = inside('shop');
+    this.innInside = !!innIn;
+    const putIn = (k: PropKind, x: number, z: number, y: number, yaw = 0, scale: number | [number, number, number] = 1, r = -1) => { const reach = props.put(k, new Vector3(x, y, z), yaw, scale); if (r !== 0) this.posts.push([x, z, r > 0 ? r : reach]); };
+    const indoor = (look: { robe: number; hood?: number; skin?: number }, x: number, z: number, y: number, face: number, pose: 'stand' | 'sit') => {
+      const f = new Folk(look, pose, outdoor);
+      f.group.position.set(x, y - (pose === 'sit' ? 0.06 : 0), z);
+      f.group.rotation.y = face;
+      this.group.add(f.group);
+      this.posts.push([x, z, 0.42]);
+      return f;
+    };
+    const counter = (q: NonNullable<typeof innIn>) => {
+      const n = Math.max(2, Math.round(q.counter.length / 1.2)), dx = Math.sin(q.counter.yaw), dz = Math.cos(q.counter.yaw);
+      for (let k = 0; k < n; k++) { const t = (k + 0.5) / n - 0.5; putIn('table', q.counter.x + dx * t * q.counter.length, q.counter.z + dz * t * q.counter.length, q.floor, q.counter.yaw, [1, 1.15, 0.6], 0.55); }
+    };
+    if (innIn) {
+      this.innBack = innIn.back; this.innFloor = innIn.floor;
+      counter(innIn);
+      for (const b of innIn.back) { putIn('barrel', b.x, b.z, innIn.floor, b.yaw); putIn('barrel', b.x, b.z, innIn.floor + 0.92, b.yaw + 0.6, 0.8, 0); }
+      putIn('candlestick', innIn.counter.x, innIn.counter.z, innIn.floor + 0.82, 0, 1, 0);
+      const k = indoor({ robe: 0x7a5a3a, hood: 0xd8cbb0, skin: 0xd4a888 }, innIn.keeper.x, innIn.keeper.z, innIn.floor, innIn.keeper.face, 'stand');
+      const looks = [{ robe: 0x5a4a6a, hood: 0x3a3048 }, { robe: 0x6a3a2a, hood: 0xc8b890 }, { robe: 0x3a5a3a, hood: 0x2a3a28 }, { robe: 0x2a3a5a, hood: 0xa04030 }];
+      innIn.seats.forEach((s, i) => { if (i !== 1) this.sitting.push(indoor(looks[i % looks.length], s.x, s.z, innIn.floor, s.face, 'sit')); });
+      this.stations.push({ kind: 'inn', name: 'Brannoc at the Frozen Hoof', at: new Vector3(innIn.served.x, innIn.floor, innIn.served.z), keeper: k, met: false });
+    }
+    if (shopIn) {
+      counter(shopIn);
+      shopIn.back.forEach((b, i) => putIn(i % 2 ? 'jarShelf' : 'bookcase', b.x, b.z, shopIn.floor, b.yaw, 1, 0.5));
+      putIn('crate', shopIn.counter.x, shopIn.counter.z, shopIn.floor + 0.82, 0.4, 0.5, 0);
+    }
     // Their signs, by their doors.
     for (const [h, kind] of [[inn, 'inn'], [smithy, 'smith'], [shop, 'shop']] as [TownHouse | null | undefined, 'inn' | 'smith' | 'shop'][]) if (h) { const d = door(h, 0); this.addSign(d.p.clone().addScaledVector(d.f, -0.9), d.f, d.side, kind); }
     // The trader's stall: before the shop's door, its awning over a table of what came out of the mountain; or in the square.
@@ -113,8 +179,9 @@ export class Town {
     put('table', stall.clone().addScaledVector(out, 1.6), facing(along_), 1);
     for (const [k, du] of [['crate', -1.6], ['barrel', 1.7], ['sack', 2.3], ['amphora', -2.4]] as [PropKind, number][]) put(k, stall.clone().addScaledVector(along_, du).addScaledVector(out, 0.8), rng.range(0, 6.3));
     put('pots', stall.clone().addScaledVector(out, 1.6).setY(0), 0, 0.8, 0);
-    const trader = keeper({ robe: 0x2e6b6b, hood: 0xa8392c, skin: 0xd0a080 }, stall.clone().addScaledVector(out, 0.4), facing(out));
-    this.stations.push({ kind: 'trader', name: 'Ylva the trader', at: stall.clone().addScaledVector(out, 3.2), keeper: trader, met: false });
+    // (Ylva behind her counter in the shop, where it is walked into; else at her stall.)
+    const trader = shopIn ? indoor({ robe: 0x2e6b6b, hood: 0xa8392c, skin: 0xd0a080 }, shopIn.keeper.x, shopIn.keeper.z, shopIn.floor, shopIn.keeper.face, 'stand') : keeper({ robe: 0x2e6b6b, hood: 0xa8392c, skin: 0xd0a080 }, stall.clone().addScaledVector(out, 0.4), facing(out));
+    this.stations.push({ kind: 'trader', name: 'Ylva the trader', at: shopIn ? new Vector3(shopIn.served.x, shopIn.floor, shopIn.served.z) : stall.clone().addScaledVector(out, 3.2), keeper: trader, met: false });
     // The notice board at the square's foot, where it is come into from the finish, turned to those coming; a well and a brazier with
     // benches about it in the square, where the village gathers; barrels and firewood by the houses.
     const board = at(-half.along + 2.5, half.across - 3);
@@ -123,7 +190,9 @@ export class Town {
     this.stations.push({ kind: 'board', name: 'The notice board', at: board.clone().addScaledVector(u, -1.8), keeper: null, met: false });
     if (sq) {
       put('well', at(-5, -6), 0, 1.2);
-      const fire = at(5, -5);
+      // (On the smithy's side of the street, clear of the inn's door: the town's `v` runs the other way across from the village's.)
+      const fire = at(6, 5.5);
+      this.gather = fire.clone();
       put('brazier', fire, 0, 1.6);
       for (const [a, turn] of [[0, 0], [2.1, 2.1], [4.2, 4.2]] as [number, number][]) put('bench', fire.clone().add(new Vector3(Math.sin(a) * 2.6, 0, Math.cos(a) * 2.6)), turn + Math.PI / 2, 1);
       for (const [du, dv] of [[-12, -8.5], [11, 8.5], [12, -8.8]] as [number, number][]) { put('firewood', at(du, dv), facing(v), 1); put('barrel', at(du + 1.6, dv), rng.range(0, 6.3)); }
@@ -133,8 +202,8 @@ export class Town {
       put('bench', d.p.clone().addScaledVector(d.side, 1.8).addScaledVector(d.f, 0.3), facing(d.f) + Math.PI / 2, 1);
       put('barrel', d.p.clone().addScaledVector(d.side, -1.7), rng.range(0, 6.3));
       put('lantern', d.p.clone().addScaledVector(d.side, -1.7).setY(0), 0, 1, 0);
-      // (Its keeper within: its door walked up to, its room come into, `rooms`.)
-      this.stations.push({ kind: 'inn', name: 'Brannoc at the Frozen Hoof', at: d.p.clone(), keeper: null, met: false });
+      // (Its keeper within: its door walked up to, its room come into, `rooms`; or, walked into, behind his counter, above.)
+      if (!innIn) this.stations.push({ kind: 'inn', name: 'Brannoc at the Frozen Hoof', at: d.p.clone(), keeper: null, met: false });
     }
     if (smithy) {
       const d = door(smithy, 1.8), forge = d.p.clone().addScaledVector(d.side, 2.4);
@@ -143,6 +212,7 @@ export class Town {
       put('grindstone', d.p.clone().addScaledVector(d.side, -1.6), facing(d.f), 1);
       put('toolRack', d.p.clone().addScaledVector(d.f, -1.5).addScaledVector(d.side, -0.4), facing(d.f), 1, 0.5);
       const k = keeper({ robe: 0x3c3028, hood: 0x2a221c, skin: 0xc09070 }, d.p.clone().addScaledVector(d.side, -0.2), facing(d.f));
+      this.smithAt = d.p.clone().addScaledVector(d.side, 0.9);
       this.stations.push({ kind: 'smith', name: 'Hrafn the smith', at: d.p.clone().addScaledVector(d.f, 1.6), keeper: k, met: false });
     }
     if (church) {
@@ -150,19 +220,87 @@ export class Town {
       for (const sgn of [-1, 1]) put('standingTorch', d.p.clone().addScaledVector(d.side, sgn * 1.9).addScaledVector(d.f, 0.6), 0, 1, 0.3);
       this.stations.push({ kind: 'church', name: 'Mother Edda at the church', at: d.p.clone(), keeper: null, met: false });
     }
+    // The rink (asked: "the lake frozen over, with ice-fishing huts and a rink to skate on"): a round of the ice swept smooth, the snow banked
+    // about it, torches at its edge, and skaters going round it.
+    if (plan.lake) {
+      // (Swept to the ice, blue and glossy, a hand over the snow lying on the lake about it, which would otherwise cover it.)
+      const [rx, rz, rr] = plan.lake.rink, y = Math.max(plan.lake.level, this.ground(rx, rz)) + 0.1;
+      this.rink = { x: rx, z: rz, r: rr, y };
+      const ice = new Mesh(new CircleGeometry(rr, 48).rotateX(-Math.PI / 2), new MeshStandardNodeMaterial({ color: 0x9cc4dc, roughness: 0.04, metalness: 0.35, polygonOffset: true, polygonOffsetFactor: -2 }));
+      ice.position.set(rx, y, rz);
+      ice.receiveShadow = true;
+      const bank = new Mesh(new TorusGeometry(rr + 0.45, 0.5, 6, 48).rotateX(Math.PI / 2).scale(1, 0.5, 1), new MeshStandardNodeMaterial({ color: 0xf0f4f8, roughness: 0.92 }));
+      bank.position.set(rx, y, rz);
+      bank.receiveShadow = bank.castShadow = true;
+      this.group.add(ice, bank);
+      for (let k = 0; k < 4; k++) { const a = (k * Math.PI) / 2 + 0.4; put('standingTorch', new Vector3(rx + Math.cos(a) * (rr + 1.5), 0, rz + Math.sin(a) * (rr + 1.5)), 0, 1, 0.3); }
+      const skating = [{ robe: 0x8a2a2a, hood: 0xe8e0d0 }, { robe: 0x2a4a7a, hood: 0xd8c090 }, { robe: 0x4a6a3a, hood: 0x8a3a2a }];
+      skating.forEach((look, i) => { const f = new Folk(look, 'stand', outdoor); this.group.add(f.group); this.skaters.push({ folk: f, r: rr * (0.35 + 0.2 * i), a: rng.range(0, 6.3), w: (i % 2 ? -1 : 1) * rng.range(0.28, 0.42) }); });
+    }
     this.drawProps(props);
+    this.group.add(this.freedGroup, this.trophyGroup);
     // The rooms walked into, laid deep under the square, apart: the inn's, the church's.
     const below = this.square.clone().setY(this.square.y - 34);
     this.rooms = { inn: new Interior('inn', below.clone(), lights, seed), church: new Interior('church', below.clone().addScaledVector(u, 30), lights, seed) };
     this.roomsGroup.add(this.rooms.inn.group, this.rooms.church.group);
-    // Villagers, walking the street up the valley and back, each at its own pace, and across the square.
-    const path = street.map((p) => new Vector3(p.x, 0, p.z));
-    const looks = [{ robe: 0x5a4a6a, hood: 0x3a3048 }, { robe: 0x6a3a2a, hood: 0xc8b890 }, { robe: 0x3a5a3a, hood: 0x2a3a28 }, { robe: 0x8a7a5a, hood: 0x6a5a3a }, { robe: 0x2a3a5a, hood: 0xa04030 }];
-    if (path.length >= 2) looks.forEach((look, i) => {
-      const f = new Folk(look, 'stand', outdoor);
+    // Villagers going about the village (asked: "villagers who go somewhere: they'd walk in and out of doors, stand chatting in pairs,
+    // carry wood or shovel snow, gather at the fire at dusk"): each walks to a door, a corner of the square, the well, the bridge, by
+    // the street, waits there a while, and goes on to another; at dusk, to the brazier, to stand about it.
+    this.streetPath.push(...street.map((p) => new Vector3(p.x, 0, p.z)));
+    for (const h of houses) if (h.style !== 'chapel' && this.streetPath.some((p) => Math.hypot(p.x - h.door.x, p.z - h.door.z) < 30)) this.spots.push(new Vector3(h.door.x + h.door.nx * 1.4, 0, h.door.z + h.door.nz * 1.4));
+    for (const [du, dv] of [[-half.along + 1, 0], [half.along - 1, 0], [0, half.across - 2], [0, -half.across + 2], [-6, -6]]) this.spots.push(at(du, dv));
+    if (plan.lake) for (const [x, z] of plan.lake.bridge) this.spots.push(new Vector3(x, 0, z));
+    const looks = [{ robe: 0x5a4a6a, hood: 0x3a3048 }, { robe: 0x6a3a2a, hood: 0xc8b890 }, { robe: 0x3a5a3a, hood: 0x2a3a28 }, { robe: 0x8a7a5a, hood: 0x6a5a3a }, { robe: 0x2a3a5a, hood: 0xa04030 }, { robe: 0x7a6a4a, hood: 0x4a3a2a }, { robe: 0x3a3a4a, hood: 0xb0a080 }];
+    const wr = rng.fork('villagers');
+    if (this.spots.length >= 2) looks.forEach((look) => {
+      const f = new Folk(look, 'stand', outdoor), from = wr.pick(this.spots).clone();
+      f.group.position.copy(from);
       this.group.add(f.group);
-      this.walkers.push({ folk: f, path, at: rng.range(0, Math.min(path.length - 1, 10)), pace: rng.range(0.9, 1.4), dir: i % 2 ? 1 : -1 });
+      this.walkers.push({ folk: f, pos: from, path: [], k: 0, wait: wr.range(0, 6), pace: wr.range(0.9, 1.3), rng: wr.fork(`${look.robe}`) });
     });
+  }
+
+  /** The way from `a` to `b` a villager walks: to the street, along it, and off it to where it goes. */
+  private wayBetween(a: Vector3, b: Vector3): Vector3[] {
+    const S = this.streetPath;
+    if (S.length < 2) return [b.clone()];
+    const nearest = (p: Vector3) => { let k = 0, d = Infinity; S.forEach((q, i) => { const e = Math.hypot(q.x - p.x, q.z - p.z); if (e < d) { d = e; k = i; } }); return k; };
+    const i = nearest(a), j = nearest(b), along = i <= j ? S.slice(i, j + 1) : S.slice(j, i + 1).reverse();
+    // (Straight there if it is nearer than the street.)
+    if (Math.hypot(a.x - b.x, a.z - b.z) < Math.hypot(a.x - S[i].x, a.z - S[i].z) + Math.hypot(b.x - S[j].x, b.z - S[j].z)) return [b.clone()];
+    return [...along.map((p) => p.clone()), b.clone()];
+  }
+
+  /**
+   * The lift's hut: of boards, open to the forecourt, its roof pitched; the great wheel its cable turns round, on a frame beside it; and
+   * its board, LIFT, over its opening. At `p`, its opening facing `yaw`.
+   */
+  private addLift(p: Vector3, yaw: number): void {
+    const g = new Group(), P = paintsOf(), wood = new MeshStandardNodeMaterial({ map: P.wood.map, color: 0x8a6448, roughness: 0.9 }), iron = new MeshStandardNodeMaterial({ color: 0x26262a, roughness: 0.5, metalness: 0.6 });
+    const box = (w: number, h: number, d: number, x: number, y: number, z: number, m = wood, rx = 0) => { const b = new Mesh(new BoxGeometry(w, h, d), m); b.position.set(x, y, z); b.rotation.x = rx; g.add(b); return b; };
+    box(4.2, 2.6, 0.15, 0, 1.3, -1.6); box(0.15, 2.6, 3.2, -2.05, 1.3, 0); box(0.15, 2.6, 3.2, 2.05, 1.3, 0);
+    box(4.6, 0.12, 2.2, 0, 3.05, -0.75, wood, 0.42); box(4.6, 0.12, 2.2, 0, 3.05, 0.75, wood, -0.42);
+    const wheel = new Mesh(new TorusGeometry(1.5, 0.11, 6, 28), iron);
+    wheel.position.set(3.4, 3.4, 0); wheel.rotation.x = Math.PI / 2;
+    g.add(wheel);
+    box(0.25, 3.4, 0.25, 3.4, 1.7, 0, iron); box(0.12, 0.12, 3.0, 3.4, 3.4, 0, iron);
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 96;
+    const x = c.getContext('2d')!;
+    x.fillStyle = '#2a3a55'; x.fillRect(0, 0, 256, 96); x.strokeStyle = '#d4a84a'; x.lineWidth = 8; x.strokeRect(6, 6, 244, 84);
+    x.fillStyle = '#f0e6cc'; x.font = 'bold 54px Georgia, serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('LIFT', 128, 52);
+    const t = new CanvasTexture(c);
+    t.colorSpace = SRGBColorSpace;
+    const board = new Mesh(new PlaneGeometry(1.8, 0.66), new MeshStandardNodeMaterial({ map: t, roughness: 0.8 }));
+    board.position.set(0, 2.85, 1.62);
+    g.add(board);
+    g.position.copy(p).setY(this.ground(p.x, p.z));
+    g.rotation.y = yaw;
+    g.traverse((o) => { o.castShadow = o.receiveShadow = true; });
+    this.group.add(g);
+    // (Its walls in the way of one walking: round, as what stands in the square is.)
+    for (const [dx, dz] of [[-1.4, -1.2], [0, -1.4], [1.4, -1.2], [-1.9, 0], [1.9, 0]]) { const q = new Vector3(dx, 0, dz).applyAxisAngle(new Vector3(0, 1, 0), yaw).add(p); this.posts.push([q.x, q.z, 0.5]); }
+    this.posts.push([p.x + Math.sin(yaw + Math.PI / 2) * 3.4, p.z + Math.cos(yaw + Math.PI / 2) * 3.4, 0.4]);
   }
 
   /** A spot near `p` at least `clear` metres from every house, looked for round it. */
@@ -234,7 +372,7 @@ export class Town {
   }
 
   /** The props laid, drawn as the dungeon's are made but lit as the land is (the day, the sun's shadows). */
-  private drawProps(props: Props): void {
+  private drawProps(props: Props, into: Group = this.group): void {
     const P = paintsOf();
     for (const { stuff, shape, at } of props.parts()) {
       const paint = STUFF_PAINT[stuff], m = new MeshStandardNodeMaterial({ vertexColors: true, ...STUFF_LOOK[stuff] });
@@ -242,7 +380,7 @@ export class Town {
       const mesh = new InstancedMesh(shape as BufferGeometry, m, at.length);
       at.forEach((x, i) => mesh.setMatrixAt(i, x));
       mesh.castShadow = mesh.receiveShadow = true;
-      this.group.add(mesh);
+      into.add(mesh);
     }
     // (The flames they hold, the forge's and the torches': two tongues of fire across each other, added to what is behind.)
     const flames = props.flames();
@@ -251,7 +389,7 @@ export class Town {
     fire.colorNode = (texture(P.flame, uv()).rgb as unknown as ReturnType<typeof vec3>).mul(vec3(2.2, 1.5, 1.0)).mul(sin(time.mul(9)).mul(0.08).add(0.92));
     const shape = new PlaneGeometry(1, 1).translate(0, 0.42, 0), m = new InstancedMesh(shape, fire, flames.length * 2), q = new Quaternion(), M = new Matrix4();
     flames.forEach((f, i) => { for (const k of [0, 1]) { q.setFromAxisAngle(new Vector3(0, 1, 0), k * Math.PI / 2); const size = 0.35 + 0.9 * f.power; m.setMatrixAt(i * 2 + k, M.compose(f.at.clone().setY(f.at.y - 0.05), q, new Vector3(size * 0.55, size, 1))); } });
-    this.group.add(m);
+    into.add(m);
   }
 
   /**
@@ -260,7 +398,7 @@ export class Town {
    * metres of the square, which takes in the lake.
    */
   walk(x: number, z: number, tx: number, tz: number, r: number, y: number): [number, number] {
-    const free = (px: number, pz: number) => !this.wallOf(px, pz, y, r) && !this.plan.railAt?.(px, pz, r) && this.posts.every(([a, b, q]) => Math.hypot(px - a, pz - b) > q + r) && Math.hypot(px - this.square.x, pz - this.square.z) < 260;
+    const free = (px: number, pz: number) => !this.wallOf(px, pz, y, r) && !this.plan.railAt?.(px, pz, r, y) && this.posts.every(([a, b, q]) => Math.hypot(px - a, pz - b) > q + r) && Math.hypot(px - this.square.x, pz - this.square.z) < 260;
     if (free(tx, tz)) return [tx, tz];
     if (free(tx, z)) return [tx, z];
     if (free(x, tz)) return [x, tz];
@@ -270,6 +408,11 @@ export class Town {
   /** What one on foot at (`x`, `z`) comes to: each station once as it is come up to, again only once it has been left. */
   tread(x: number, z: number): TownEvent[] {
     const out: TownEvent[] = [];
+    for (const f of this.freed) {
+      const d = Math.hypot(x - f.at.x, z - f.at.z);
+      if (!f.met && d < 1.9) { f.met = true; out.push({ kind: 'greet', name: f.name, line: f.line }); }
+      else if (f.met && d > 4.5) f.met = false;
+    }
     for (const s of this.stations) {
       const d = Math.hypot(x - s.at.x, z - s.at.z);
       if (!s.met && d < NEAR) { s.met = true; out.push({ kind: 'station', at: s.kind, name: s.name }); }
@@ -288,8 +431,10 @@ export class Town {
     }
     return null;
   }
-  /** The floor under one walking at a point: the bridge's deck, where it is on it; else the land's (`null`). */
-  floorAt(x: number, z: number): number | null { return this.plan.deckAt?.(x, z) ?? null; }
+  /** The floor under one walking at a point: a house's walked into, the bridge's deck, where it is on them; else the land's (`null`). */
+  floorAt(x: number, z: number, y?: number): number | null { return this.plan.insideOf?.(x, z)?.floor ?? this.plan.deckAt?.(x, z, y) ?? null; }
+  /** The house walked into that a point is in, if any (`VillageLook.insideOf`). */
+  insideOf(x: number, z: number) { return this.plan.insideOf?.(x, z) ?? null; }
   /** The villagers in the street, or indoors (a raid on). */
   set indoors(on: boolean) { for (const w of this.walkers) w.folk.group.visible = !on; }
   /** Each station let go of, as if walked away from (the town come into again). */
@@ -298,20 +443,67 @@ export class Town {
   /** A moment on: the keepers breathing and turning to one who comes near (`me`, in the land); the villagers walking the street. */
   update(dt: number, seconds: number, me: Vector3 | null): void {
     for (const s of this.stations) s.keeper?.update(dt, seconds, me);
+    for (const f of this.sitting) f.update(dt, seconds, me);
     for (const w of this.walkers) {
-      const n = w.path.length - 1;
-      w.at += (w.dir * w.pace * dt) / Math.max(0.5, w.path[Math.min(n, Math.floor(w.at) + 1)].distanceTo(w.path[Math.floor(w.at)]) || 1);
-      if (w.at >= n) { w.at = n - 0.001; w.dir = -1; }
-      if (w.at <= 0) { w.at = 0; w.dir = 1; }
-      const k = Math.floor(w.at), a = w.path[k], b = w.path[Math.min(n, k + 1)], p = a.clone().lerp(b, w.at - k);
-      // (Kept to their own side of the street, as people keep to the right.)
-      const along = b.clone().sub(a).normalize().multiplyScalar(w.dir), side = new Vector3(along.z, 0, -along.x);
-      p.addScaledVector(side, -1.6);
-      p.y = this.ground(p.x, p.z) + 0.03 * Math.abs(Math.sin(seconds * 6 * w.pace));
-      w.folk.group.position.copy(p);
-      w.folk.group.rotation.y = Math.atan2(along.x, along.z);
+      if (w.wait > 0) {
+        w.wait -= dt;
+        if (w.wait <= 0) {
+          // (Off to another place; at dusk, to the brazier.)
+          const to = this.gathering ? this.gather.clone().add(new Vector3(w.rng.range(-3.2, 3.2), 0, w.rng.range(-3.2, 3.2))) : w.rng.pick(this.spots).clone().add(new Vector3(w.rng.range(-0.8, 0.8), 0, w.rng.range(-0.8, 0.8)));
+          w.path = this.wayBetween(w.pos, to); w.k = 0;
+        }
+        w.folk.group.position.set(w.pos.x, this.ground(w.pos.x, w.pos.z), w.pos.z);
+      } else if (w.k < w.path.length) {
+        const to = w.path[w.k], dx = to.x - w.pos.x, dz = to.z - w.pos.z, l = Math.hypot(dx, dz), step = w.pace * dt;
+        if (l <= step) { w.pos.set(to.x, 0, to.z); w.k++; if (w.k >= w.path.length) w.wait = this.gathering ? w.rng.range(20, 40) : w.rng.range(4, 14); }
+        else {
+          // (Kept a little to their own side of the way, as people keep to the right.)
+          w.pos.x += (dx / l) * step; w.pos.z += (dz / l) * step;
+          w.folk.group.rotation.y = Math.atan2(dx, dz);
+        }
+        w.folk.group.position.set(w.pos.x + (dz / Math.max(l, 1e-3)) * 0.8, this.ground(w.pos.x, w.pos.z) + 0.03 * Math.abs(Math.sin(seconds * 6 * w.pace)), w.pos.z - (dx / Math.max(l, 1e-3)) * 0.8);
+      } else w.wait = 1;
       w.folk.update(dt, seconds, me);
     }
+    // (The skaters going round the rink, each its own way and pace.)
+    const rk = this.rink;
+    if (rk) for (const s of this.skaters) {
+      s.a += s.w * dt;
+      s.folk.group.position.set(rk.x + Math.cos(s.a) * s.r, rk.y, rk.z + Math.sin(s.a) * s.r);
+      s.folk.group.rotation.y = Math.atan2(-Math.sin(s.a) * Math.sign(s.w), Math.cos(s.a) * Math.sign(s.w));
+      s.folk.update(dt, seconds, null);
+    }
+    for (const f of this.freed) f.folk.update(dt, seconds, me);
+  }
+  /** Whether a point is on the rink's ice, where one on foot slides (`slope.ts`). */
+  onRink(x: number, z: number): boolean { const r = this.rink; return !!r && Math.hypot(x - r.x, z - r.z) < r.r; }
+  /** Dusk falling, or lifting: the villagers gathering to the brazier, or going about again. */
+  set dusk(on: boolean) { if (on !== this.gathering) { this.gathering = on; this.walkers.forEach((w, i) => { w.wait = Math.min(w.wait, 0.5 + (i % 4) * 0.6); }); } }
+  /**
+   * Those freed from under the mountain, come to live in the village (asked: "freed captives and the hermit move in"): each stood about
+   * the brazier, facing it, to be walked up to and say a word (`tread`). Six at the most.
+   */
+  setFreed(list: { name: string; line: string }[]): void {
+    for (const f of this.freed) f.folk.group.removeFromParent();
+    this.freed = list.slice(-6).map((q, i) => {
+      const a = 0.6 + i * 1.05, at = this.gather.clone().add(new Vector3(Math.sin(a) * 3.6, 0, Math.cos(a) * 3.6));
+      const folk = new Folk({ robe: [0x6a4a8a, 0x8a5a2a, 0x2a6a6a, 0x7a2a3a, 0x4a5a2a, 0x5a5a6a][i % 6], hood: 0xd0c0a0, skin: 0xd4a888 }, 'stand', new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.92 }));
+      folk.group.position.copy(at).setY(this.ground(at.x, at.z));
+      folk.group.rotation.y = Math.atan2(this.gather.x - at.x, this.gather.z - at.z);
+      this.freedGroup.add(folk.group);
+      return { folk, name: q.name, line: q.line, at, met: false };
+    });
+  }
+  /**
+   * The great ones' trophies (asked: "the great ones' trophies hang in the inn"): behind the inn's bar, on its kegs, a skull, a shield, a
+   * war idol, a heap of gems, one for each great one felled under the mountain; four at the most.
+   */
+  setTrophies(titles: string[]): void {
+    this.trophyGroup.clear();
+    if (!this.innBack.length || !titles.length) return;
+    const props = new Props(), kinds: PropKind[] = ['skull', 'shield', 'idol', 'gemPile'];
+    titles.slice(0, 4).forEach((_, i) => { const b = this.innBack[i % this.innBack.length]; props.put(kinds[i], new Vector3(b.x + (i >= 2 ? 0.3 : -0.3) * Math.cos(b.yaw), this.innFloor + 1.84, b.z - (i >= 2 ? 0.3 : -0.3) * Math.sin(b.yaw)), b.yaw, kinds[i] === 'shield' ? 0.7 : 0.9); });
+    this.drawProps(props, this.trophyGroup);
   }
   dispose(): void { this.group.removeFromParent(); }
 }

@@ -22,10 +22,10 @@
  * narrowed through it as the slice is read (`narrowPistes`), alike in both, which carry the same two lines; the caves and the
  * forgotten slope's way are then found clear of it (`villageClear`), and its ground levelled (`levelVillage`).
  */
-import { BufferAttribute, BufferGeometry, CanvasTexture, Color, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh, Material, Matrix4, Mesh, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3 } from 'three';
+import { BufferAttribute, BufferGeometry, CanvasTexture, Color, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh, Material, Matrix4, Mesh, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3, Vector4 } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
-import { attribute, float, fract, mix, positionWorld, select, sin, smoothstep, texture, uniform, uv, vec2, vec3 } from 'three/tsl';
-import { dealChapel, footprintOf } from '../src/core/building';
+import { attribute, float, fract, mix, positionWorld, select, sin, smoothstep, texture, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { dealChapel, footprintOf, planTimber, TIMBER, timberFloor, timberStair } from '../src/core/building';
 import { clearOfWays, type GivenWay, type GrowLand, type GrowOptions, growWays, lineWays, type Pt } from '../src/core/grown';
 import { Rng } from '../src/core/rng';
 import type { Building } from '../src/core/site';
@@ -412,7 +412,8 @@ export function layVillage(slice: SkiSlice, id: string, others: SkiSlice[] = [])
     };
     stand(timber(9.6, 7.8, 3, WASHES[1], 0.24), 1, 3, 'inn');
     stand(timber(7.6, 7, 2, WASHES[3], 0.76), 1, -9, 'shop');
-    stand({ style: 'wooden', w: 9.4, d: 7.6, storeys: 1, heights: [3.5], bays: 4, colour: BOARDS[2], basement: 0.8, endDoor: 1, dormers: 0 }, -1, -6, 'smithy');
+    // (The smithy a low timber house, its door in its front to the square, its forge before it: a wooden house's door is in its end wall.)
+    stand(timber(9, 7.4, 1, WASHES[6], 0.5), -1, -6, 'smithy');
     // (And houses to close its sides, where they fit: each tried, and left out if it does not.)
     for (const [side, along, k] of [[-1, 10, 4], [-1, -12, 6], [1, 13, 0], [-1, 6, 2]] as [number, number, number][]) stand(timber(round(7.2 + (k % 3) * 0.6), 7, 2, WASHES[k], k % 2 ? 0.76 : 0.24), side, along);
     // (The church: its tower nearest the street, on whichever side of it it fits, as far along as it must be.)
@@ -621,7 +622,7 @@ export const writeVillage = (v: Village): string => JSON.stringify(v);
 export const readVillage = (text: string): Village => JSON.parse(text) as Village;
 
 /** What the village is made of: the textures dungeons paints for what is built, and the materials it makes of them. */
-let kit: { textures: Record<'stone' | 'wood' | 'moss' | 'plaster' | 'tile' | 'castle', TextureSet>; materials: Record<string, Material> } | null = null;
+let kit: { textures: Record<'stone' | 'wood' | 'moss' | 'plaster' | 'tile' | 'castle', TextureSet>; materials: Record<string, Material>; indoors: Record<string, Material> } | null = null;
 function kitOf(size: number) {
   if (kit) return kit;
   const textures = {
@@ -631,9 +632,17 @@ function kitOf(size: number) {
   // (No brick is built here: the brick materials, which `makeBuiltMaterials` always makes, are made on the plaster and never drawn.)
   const materials = makeBuiltMaterials({ ...textures, redBrick: textures.plaster, buffBrick: textures.plaster }, { weathered: true, snowed: true });
   materials.window = makeWindowFor(0, textures);
+  // (The glass of the houses walked into, seen through both ways: clear, and lit (`litWindows`). The builders name it so for a house
+  // with its insides built, `buildBuilding`.)
+  const pane = new MeshStandardNodeMaterial({ color: 0xa8bccb, roughness: 0.06, metalness: 0.1, transparent: true, opacity: 0.22, depthWrite: false });
+  const paneLit = new MeshStandardNodeMaterial({ color: 0xa8bccb, roughness: 0.06, metalness: 0.1, transparent: true, opacity: 0.3, depthWrite: false });
+  litWindows(paneLit);
+  Object.assign(materials, { pane, paneLit });
   // (Every run is in winter: the snow on its roofs as on the land, which the game's look of the land says, and the plain look did not.)
   snowUniforms.uSnow.value = 1;
-  kit = { textures, materials };
+  // (And the same without the snow, for what is indoors in the houses walked into: snowed, every floor and table in them lay under snow.)
+  const indoors = makeBuiltMaterials({ ...textures, redBrick: textures.plaster, buffBrick: textures.plaster }, { weathered: true, snowed: false });
+  kit = { textures, materials, indoors };
   return kit;
 }
 
@@ -642,15 +651,20 @@ function kitOf(size: number) {
  * between the eye (`eye`) and it (`at`), within a few metres of the line between them, not drawn while `on`, as such a game cuts away
  * the roof one would otherwise walk under.
  */
-export const seeThrough = { on: uniform(0), at: uniform(new Vector3()), eye: uniform(new Vector3()) };
+export const seeThrough = { on: uniform(0), at: uniform(new Vector3()), eye: uniform(new Vector3()), room: uniform(new Vector4(0, 0, 0, 0)) };
 /** The village's materials given the cut, once each. */
 function seeThroughOf(m: MeshStandardNodeMaterial): void {
   if (m.userData.seeThrough) return;
   m.userData.seeThrough = true;
   type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
   const C = seeThrough.eye as N, d = (seeThrough.at as N).sub(C), u = (positionWorld as N).sub(C).dot(d).div(d.dot(d));
-  const off = (positionWorld as N).sub(C.add(d.mul(u.clamp(0, 1)))).length(), between = u.greaterThan(0.05).and(u.lessThan(0.93)).and(off.lessThan(float(2.2).add(u.mul(2.4))));
-  const keep = select(between.and(seeThrough.on.greaterThan(0.5)), float(0), float(1));
+  // (Narrower toward the eye than at the one walking: cut as broad as it had been, the view lower over the houses cut great rings out of them.)
+  // (Nor what is under the one walking's knees: the floor of a house walked into was cut out about its feet, the snow under it showing.)
+  const off = (positionWorld as N).sub(C.add(d.mul(u.clamp(0, 1)))).length(), between = u.greaterThan(0.05).and(u.lessThan(0.93)).and(off.lessThan(float(1.4).add(u.mul(1.7)))).and((positionWorld as N).y.greaterThan((seeThrough.at as N).y.sub(0.55)));
+  // (And walking in a house (asked: "you'd walk in through the house's own door ... and the cut-away from above"): all of it over its
+  // ground storey's ceiling not drawn, within its reach (`room`: its middle, its reach, the height cut over), as the dungeons' rooms are.)
+  const R = seeThrough.room as N, inRoom = (positionWorld as N).xz.sub(R.xy).length().lessThan(R.z).and((positionWorld as N).y.greaterThan(R.w)).and(R.z.greaterThan(0));
+  const keep = select(between.and(seeThrough.on.greaterThan(0.5)).or(inRoom), float(0), float(1));
   const was = (m as N).opacityNode;
   (m as N).opacityNode = was ? was.mul(keep) : keep;
   (m as N).alphaTestNode = (m as N).alphaTestNode ?? float(0.5);
@@ -670,17 +684,24 @@ export class VillageLook {
   private smoke: { spots: { x: number; y: number; z: number; w: number }[]; mesh: InstancedMesh; fade: InstancedBufferAttribute } | null = null;
   /** The lakeside's bridge, as walked: its two ends and its deck's height along it (`deckAt`). */
   private bridge: { a: Pt; b: Pt; y: (t: number) => number } | null = null;
+  /** The houses walked into: their rooms and what is in the way in them (`walkedHouse`). */
+  private readonly entered: Walked[] = [];
 
   constructor(v: Village, ox: number, oz: number, ground: (x: number, z: number) => number, texSize = 512) {
     this.group.name = 'village';
     this.houses = v.houses.map((b) => ({ ...b, x: b.x - ox, z: b.z - oz }));
     this.lanes = v.lanes.map((l) => l.map(([x, z]): Pt => [x - ox, z - oz]));
     const { materials } = kitOf(texSize), into = new Map<string, MeshBuilder>(), mesh = (m: string) => { let b = into.get(m); if (!b) into.set(m, (b = new MeshBuilder())); return b; };
-    const stone: Colour = [0.62, 0.6, 0.56], rng = new Rng(`${v.name} village look`), inn = this.houses.findIndex((b) => b.style === 'timber');
+    // (The inn, which its builder gives a second table: the house the square gives it, else the first timber house.)
+    const stone: Colour = [0.62, 0.6, 0.56], rng = new Rng(`${v.name} village look`), inn = Math.max(this.houses.findIndex((b) => b.role === 'inn'), this.houses.some((b) => b.role === 'inn') ? -1 : this.houses.findIndex((b) => b.style === 'timber'));
     this.houses.forEach((b, n) => {
       const local = new Map<string, MeshBuilder>();
+      // (The inn and the shop with their insides, to be walked into (asked: "real interiors ... walk in through the house's own door"):
+      // a timber house's plan, its hall and stair and the room beside it, chambers over them, `planTimber`, built by its builder.)
+      const entered = b.style === 'timber' && (b.role === 'inn' || b.role === 'shop'), plan = entered ? planTimber(b) : undefined;
+      if (entered && plan) this.entered.push(walkedHouse(b, plan));
       // (Built facing west at the middle, as the builders make them, and turned to face its bearing: by that bearing less a half turn.)
-      buildBuilding({ ...b, x: 0, z: 0, faces: 'w', turn: undefined }, b.y, (m) => { let l = local.get(m); if (!l) local.set(m, (l = new MeshBuilder(4096))); return l; }, rng.fork(`house${n}`), stone, n === inn);
+      buildBuilding({ ...b, x: 0, z: 0, faces: 'w', turn: undefined, ...(plan ? { plan } : {}) }, b.y, (m) => { let l = local.get(m); if (!l) local.set(m, (l = new MeshBuilder(4096))); return l; }, rng.fork(`house${n}`), stone, n === inn);
       const turn = (b.turn ?? Math.PI) - Math.PI;
       placeHouse(b, b.y, local, mesh, { facing: b.turn ?? Math.PI, foot: ground, turn: { angle: turn, x: b.x, z: b.z } });
       // The footing: from its floor down below the lowest ground under it, under each part of it.
@@ -721,10 +742,16 @@ export class VillageLook {
     }
     if (lake) for (const [x, z] of lake.huts) spots.push({ x: x + 0.7, y: lake.level + 3.1, z, w: sr.next() });
     if (spots.length) this.smoke = smokeOf(spots, this.group);
+    const { indoors } = kitOf(texSize);
     for (const [name, b] of into) {
       if (!b.triangleCount) continue;
-      const g = b.build(), m = new Mesh(g, materials[name] ?? materials.plaster);
-      if ((m.material as MeshStandardNodeMaterial).isNodeMaterial) seeThroughOf(m.material as MeshStandardNodeMaterial);
+      // (What is indoors, as its builder marks it, the sky not seen from it, drawn without the snow that lies on all else built facing
+      // up: what is wholly so, a group of its own after what is not.)
+      const g = b.build(), outdoor = materials[name] ?? materials.plaster, inner = indoors[name], idx = g.index!.array, outT: number[] = [], inT: number[] = [];
+      for (let t = 0; t < idx.length; t += 3) (b.openAt(idx[t]) < 0.5 && b.openAt(idx[t + 1]) < 0.5 && b.openAt(idx[t + 2]) < 0.5 ? inT : outT).push(idx[t], idx[t + 1], idx[t + 2]);
+      if (inner && inT.length) { g.setIndex([...outT, ...inT]); g.addGroup(0, outT.length, 0); g.addGroup(outT.length, inT.length, 1); }
+      const m = new Mesh(g, inner && inT.length ? [outdoor, inner] : outdoor);
+      for (const q of Array.isArray(m.material) ? m.material : [m.material]) if ((q as MeshStandardNodeMaterial).isNodeMaterial) seeThroughOf(q as MeshStandardNodeMaterial);
       if (!materials[name]) console.warn(`the village: no material "${name}", drawn as plaster`);
       m.castShadow = true; m.receiveShadow = true; m.name = `village ${name}`;
       this.geometries.push(g);
@@ -755,23 +782,60 @@ export class VillageLook {
     return null;
   }
 
-  /** The bridge's deck under a point (in the land's frame), if the point is on it: for one walking it (`slopeTown.ts`). */
-  deckAt(x: number, z: number): number | null {
+  /**
+   * What one walking `r` across its middle at (`x`, `z`), `y` high, is into (`slopeTown.ts`): as `wall` for the houses that are shut; in a
+   * house walked into, its walls but at its door and its doorways, its stair, and what stands in its room (its tables and benches, its
+   * stove, as its builder lays them).
+   */
+  walkWall(x: number, z: number, y: number, r: number): { nx: number; nz: number; into: number } | null {
+    for (const e of this.entered) {
+      const [u, v] = ownPoint(e.b, x, z);
+      if (u < -e.b.w / 2 - r || u > e.b.w / 2 + r || v < -r || v > e.b.d + r) continue;
+      return walkedFree(e, u, v, r) ? null : { nx: 0, nz: 0, into: r };
+    }
+    return this.wall(x, z, y, r);
+  }
+  /**
+   * The house walked into that a point is in (in the land's frame), if any: what it is, its middle and how far it reaches, and the height
+   * its ground storey's ceiling is cut away over (`seeThrough.room`); where its lamps hang; and its floor's height.
+   */
+  insideOf(x: number, z: number): { role: VillageHouse['role']; x: number; z: number; reach: number; top: number; floor: number; lamps: [number, number, number][] } | null {
+    for (const e of this.entered) {
+      const [u, v] = ownPoint(e.b, x, z);
+      if (u < -e.b.w / 2 || u > e.b.w / 2 || v < 0.15 || v > e.b.d) continue;
+      return { role: e.b.role, x: e.b.x, z: e.b.z, reach: Math.hypot(e.b.w, e.b.d) / 2 + 1.5, top: e.top, floor: e.floor, lamps: e.lamps };
+    }
+    return null;
+  }
+  /**
+   * Where things stand in the houses walked into, for the town to put its keepers and their furniture there and its folk at the tables
+   * (`slopeTown.ts`): by each house's role, in the land's frame: the keeper behind the counter along the back of the room, and the
+   * counter's middle, its way along and its length; the seats at the builder's tables, and the way each faces; where one stands to be
+   * served; the floor's height.
+   */
+  insides(): { role: VillageHouse['role']; keeper: { x: number; z: number; face: number }; counter: { x: number; z: number; yaw: number; length: number }; served: { x: number; z: number }; seats: { x: number; z: number; face: number }[]; back: { x: number; z: number; yaw: number }[]; floor: number }[] {
+    return this.entered.map((e) => ({ role: e.b.role, ...e.spots, floor: e.floor }));
+  }
+  /**
+   * The bridge's deck under a point (in the land's frame), if the point is on it, and one walking at `y` is up on it rather than under
+   * it, on the ice: for one walking it (`slopeTown.ts`).
+   */
+  deckAt(x: number, z: number, y = Infinity): number | null {
     const br = this.bridge;
     if (!br) return null;
     const [ax, az] = br.a, [bx, bz] = br.b, dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz, t = ((x - ax) * dx + (z - az) * dz) / l2;
     if (t < 0 || t > 1) return null;
     const off = Math.abs((x - ax) * dz - (z - az) * dx) / Math.sqrt(l2);
-    return off < BRIDGE.half - 0.15 ? br.y(t) : null;
+    return off < BRIDGE.half - 0.15 && y > br.y(t) - 1.2 ? br.y(t) : null;
   }
-  /** Whether a point is beside the bridge's deck, within its rails' reach, where one walking is kept off (`slopeTown.ts`): its rails. */
-  railAt(x: number, z: number, r: number): boolean {
+  /** Whether a point is beside the bridge's deck, within its rails' reach, where one walking up on it at `y` is kept on it: its rails. */
+  railAt(x: number, z: number, r: number, y = Infinity): boolean {
     const br = this.bridge;
     if (!br) return false;
     const [ax, az] = br.a, [bx, bz] = br.b, dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz, t = ((x - ax) * dx + (z - az) * dz) / l2;
     if (t < 0.03 || t > 0.97) return false;
     const off = Math.abs((x - ax) * dz - (z - az) * dx) / Math.sqrt(l2);
-    return Math.abs(off - BRIDGE.half) < r + 0.1;
+    return Math.abs(off - BRIDGE.half) < r + 0.1 && Math.abs(y - br.y(t)) < 1.2;
   }
   /**
    * Whether a point is in the village: on a lane or a few metres off it, or about a house. There a skier is off the piste but not out
@@ -849,6 +913,8 @@ type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
  * of them at dusk: the game's (`slope.ts`, the dusk a raid comes in).
  */
 export const villageDusk = uniform(0);
+/** How well the village is doing (0 to 1), more of its windows lit the more (asked: "houses light up as the town does well"): the game's, by the dungeons cleared. */
+export const villageCheer = uniform(0);
 
 /** The village's windows lit (asked: "lit windows"): warm, each pane its own by where it is, a third of them by day and most at dusk. */
 function litWindows(m: MeshStandardNodeMaterial): void {
@@ -856,7 +922,7 @@ function litWindows(m: MeshStandardNodeMaterial): void {
   m.userData.lit = true;
   const p = positionWorld as N, cell = p.xz.div(1.3).floor().add(p.y.div(2.6).floor().mul(7.31)) as N;
   const seed = fract(sin(cell.dot(vec2(12.9898, 78.233))).mul(43758.5453)) as N;
-  const on = smoothstep(float(0.66).sub((villageDusk as N).mul(0.5)), float(0.7).sub((villageDusk as N).mul(0.5)), seed) as N;
+  const on = smoothstep(float(0.66).sub((villageDusk as N).mul(0.5)).sub((villageCheer as N).mul(0.3)), float(0.7).sub((villageDusk as N).mul(0.5)).sub((villageCheer as N).mul(0.3)), seed) as N;
   m.emissiveNode = vec3(1.0, 0.62, 0.3).mul(on).mul(float(0.35).add((villageDusk as N).mul(1.6)));
 }
 
@@ -1081,4 +1147,46 @@ function boxInto(m: MeshBuilder, c: [number, number, number], h: [number, number
     const ids = q.map((p, i) => { const w = turn(...p); return m.addVertex(c[0] + w[0], c[1] + w[1], c[2] + w[2], nn[0], nn[1], nn[2], (i >= 2 ? la : 0) / 1.5, (i === 1 || i === 2 ? lb : 0) / 1.5, col[0], col[1], col[2]); });
     m.addTriangle(ids[0], ids[1], ids[2]); m.addTriangle(ids[0], ids[2], ids[3]);
   }
+}
+
+/** A rectangle in a building's own measures: across its front (`u`) and back from its front (`v`). */
+type Rect = { u0: number; u1: number; v0: number; v1: number };
+/**
+ * A house walked into, as its plan and its builder lay it: its ground storey's rooms; its front door's gap; the doorway through the wall
+ * between its hall and its room; what is in the way (its stair, its tables and benches and its stove, as `buildBuilding` lays them); its
+ * floor's and its ceiling's heights; its lamps; and where things stand in it, in the land's frame (`VillageLook.insides`).
+ */
+type Walked = {
+  b: VillageHouse; rooms: Rect[]; door: [number, number]; part: { u: number; c: number; w: number } | null; blocks: Rect[]; floor: number; top: number; lamps: [number, number, number][];
+  spots: { keeper: { x: number; z: number; face: number }; counter: { x: number; z: number; yaw: number; length: number }; served: { x: number; z: number }; seats: { x: number; z: number; face: number }[]; back: { x: number; z: number; yaw: number }[] };
+};
+function walkedHouse(b: VillageHouse, plan: NonNullable<Building['plan']>): Walked {
+  const st = timberStair(b), W = b.w, G = TIMBER.ground, rooms = plan.rooms.filter((r) => (r.storey ?? 0) === 0), d0 = plan.doors.find((d) => (d.storey ?? 0) === 0) ?? null;
+  const room = rooms.find((r) => r.kind === 'front') ?? rooms[0], away = -st.side, near = st.side < 0 ? room.u0 : room.u1, far = st.side < 0 ? room.u1 : room.u0;
+  const span = (a: number, c: number, v0: number, v1: number): Rect => ({ u0: Math.min(a, c), u1: Math.max(a, c), v0, v1 });
+  const first = b.role === 'inn', tables = first && room.v1 - room.v0 > 4.6 ? [room.v0 + 0.45, room.v1 - 2.1] : [room.v0 + 0.45], mid = (room.v0 + room.v1) / 2;
+  const blocks: Rect[] = [{ u0: st.u0, u1: st.u1, v0: st.v0, v1: st.v1 }, ...tables.map((t) => span(far, far - away * 1.72, t - 0.05, t + 1.55)), span(near, near + away * 0.75, mid + 0.24, mid + 1.16)];
+  const floor = b.y + timberFloor(b, 0), top = b.y + timberFloor(b, 1) - 0.12, door = -W / 2 + W * (b.door ?? 0.24);
+  const at = (u: number, v: number): Pt => turnedPoint(b, u, v), f = b.turn ?? Math.PI, fx = Math.cos(f), fz = Math.sin(f);
+  // (Facings in the land: back into the house, and across it the way `u` grows.)
+  const backFace = Math.atan2(-fx, -fz), uFace = Math.atan2(fz, -fx);
+  // The counter along the back of the room, from beside the stove to short of the back table; its keeper behind it, against the wall.
+  const c0 = near + away * 1.0, c1 = far - away * (first ? 1.95 : 0.6), cv = room.v1 - 1.25, [cx, cz] = at((c0 + c1) / 2, cv), [kx, kz] = at((c0 + c1) / 2, room.v1 - 0.6);
+  const [sx, sz] = at((c0 + c1) / 2, cv - 1.25), seats: { x: number; z: number; face: number }[] = [];
+  for (const t of tables) for (const du of [0.23, 1.51]) { const [x, z] = at(far - away * du, t + 0.75); seats.push({ x, z, face: du < 1 ? Math.atan2(-away * fz, away * fx) : Math.atan2(away * fz, -away * fx) }); }
+  const back = [0.25, 0.75].map((k) => { const [x, z] = at(c0 + (c1 - c0) * k, room.v1 - 0.22); return { x, z, yaw: backFace }; });
+  const [lx, lz] = at((room.u0 + room.u1) / 2, mid), [hx, hz] = at((rooms.find((r) => r.kind === 'hall') ?? room).u0 / 2 + (rooms.find((r) => r.kind === 'hall') ?? room).u1 / 2, mid);
+  return {
+    b, rooms: rooms.map((r) => ({ u0: r.u0, u1: r.u1, v0: r.v0, v1: r.v1 })), door: [door - 0.45, door + 0.45], part: d0 ? { u: d0.at, c: d0.c, w: d0.w } : null, blocks, floor, top,
+    lamps: [[lx, top - 0.5, lz], [hx, top - 0.5, hz]],
+    spots: { keeper: { x: kx, z: kz, face: Math.atan2(fx, fz) }, counter: { x: cx, z: cz, yaw: uFace, length: Math.abs(c1 - c0) }, served: { x: sx, z: sz }, seats, back },
+  };
+}
+/** Whether one walking `r` across may stand at (`u`, `v`) in or about a house walked into: in a room, or in its door or its doorway; not in what stands in the way. */
+function walkedFree(e: Walked, u: number, v: number, r: number): boolean {
+  const G = TIMBER.ground, P = TIMBER.partition;
+  const inRoom = e.rooms.some((q) => u > q.u0 + r && u < q.u1 - r && v > q.v0 + r && v < q.v1 - r);
+  const inDoor = u > e.door[0] + r * 0.4 && u < e.door[1] - r * 0.4 && v < G + r + 0.15;
+  const inPart = !!e.part && Math.abs(u - e.part.u) < P / 2 + r + 0.08 && Math.abs(v - e.part.c) < e.part.w / 2 - r * 0.3;
+  return (inRoom || inDoor || inPart) && !e.blocks.some((q) => u > q.u0 - r && u < q.u1 + r && v > q.v0 - r && v < q.v1 + r);
 }
