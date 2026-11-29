@@ -21,8 +21,16 @@ type V3 = ReturnType<typeof vec3>;
 
 /** The places in the town walked up to. */
 export type Station = 'inn' | 'smith' | 'trader' | 'church' | 'board' | 'rack';
-/** A house of the village as `VillageLook.list` gives it, in the land's frame: where, how high its floor, how broad and deep, which way its front faces. */
-export interface TownHouse { style: string; x: number; z: number; y: number; w: number; d: number; turn: number }
+/**
+ * A house of the village as `VillageLook.list` gives it, in the land's frame: where, how high its floor, how broad and deep, which way its
+ * front faces; what it is to the town, if anything (`VillageHouse.role`); and its door, the ground just out of it and the way out.
+ */
+export interface TownHouse { style: string; x: number; z: number; y: number; w: number; d: number; turn: number; role?: 'inn' | 'smithy' | 'shop'; door: { x: number; z: number; nx: number; nz: number } }
+/**
+ * What else of the village the town is laid by (in the land's frame): its square (`VillageSquare`), where it has one; the bridge's deck
+ * under a point, and its rails, as walked (`VillageLook.deckAt`, `railAt`).
+ */
+export interface TownPlan { square?: { x: number; z: number; ax: number; az: number; along: number; across: number }; deckAt?: (x: number, z: number) => number | null; railAt?: (x: number, z: number, r: number) => boolean }
 /** What came of a step through the town: a keeper (or the board, or the rack) come up to. */
 export type TownEvent = { kind: 'station'; at: Station; name: string };
 
@@ -31,8 +39,13 @@ const NEAR = 2.4, AWAY = 5;
 
 export class Town {
   readonly group = new Group();
-  /** The square, at the village's foot; the way up the street from it, and across it; the way the view from above is turned. */
+  /**
+   * The square (where the village has one laid, up its street where the valley's floor levels out; else some way up the street from
+   * the foot); the forecourt by the foot, where the runs end, and one riding into the village is set down on foot (`arrive`); the way
+   * the view from above is turned.
+   */
   readonly square: Vector3;
+  readonly arrive: Vector3;
   readonly yaw: number;
   /** Each station: what, its name as said, where one stands to be spoken to, its keeper (none for the board and the rack), and whether come to and not yet left. */
   readonly stations: { kind: Station; name: string; at: Vector3; keeper: Folk | null; met: boolean }[] = [];
@@ -53,17 +66,20 @@ export class Town {
     private readonly wallOf: (x: number, z: number, y: number, r: number) => { nx: number; nz: number; into: number } | null,
     seed: string,
     lights: Light[] = [],
+    private readonly plan: TownPlan = {},
   ) {
     this.group.name = 'town';
     const rng = new Rng(`town ${seed}`);
-    // (Up the street from the foot, the way its first stretch goes; across it, to its left.)
-    const s0 = street[0] ?? foot, s1 = street[Math.min(3, street.length - 1)] ?? { x: foot.x + 1, z: foot.z };
-    const ul = Math.hypot(s1.x - s0.x, s1.z - s0.z) || 1, u = new Vector3((s1.x - s0.x) / ul, 0, (s1.z - s0.z) / ul), v = new Vector3(u.z, 0, -u.x);
-    // (Some way up the street from the foot itself, where the runs end and their finish is marked.)
-    this.square = this.clearSpot(new Vector3(foot.x, 0, foot.z).addScaledVector(u, 30), 9);
+    // (Up the street from the foot, the way its first stretch goes, or the square's own way; across it, `v`.)
+    const s0 = street[0] ?? foot, s1 = street[Math.min(3, street.length - 1)] ?? { x: foot.x + 1, z: foot.z }, sq = plan.square;
+    const ul = Math.hypot(s1.x - s0.x, s1.z - s0.z) || 1, u = sq ? new Vector3(sq.ax, 0, sq.az) : new Vector3((s1.x - s0.x) / ul, 0, (s1.z - s0.z) / ul), v = new Vector3(u.z, 0, -u.x);
+    this.square = sq ? new Vector3(sq.x, 0, sq.z) : this.clearSpot(new Vector3(foot.x, 0, foot.z).addScaledVector(u, 30), 9);
     this.square.y = ground(this.square.x, this.square.z);
+    this.arrive = this.clearSpot(new Vector3(foot.x, 0, foot.z).addScaledVector(new Vector3((s1.x - s0.x) / ul, 0, (s1.z - s0.z) / ul), 10), 4);
+    this.arrive.y = ground(this.arrive.x, this.arrive.z);
     this.yaw = Math.atan2(u.x, u.z) + Math.PI / 4;
     const at = (du: number, dv: number) => { const p = this.square.clone().addScaledVector(u, du).addScaledVector(v, dv); p.y = ground(p.x, p.z); return p; };
+    const half = { along: sq?.along ?? 9, across: sq?.across ?? 7 };
     const props = new Props(), put = (k: PropKind, p: Vector3, yaw = 0, scale = 1, r = -1) => { const reach = props.put(k, p.clone().setY(ground(p.x, p.z)), yaw, scale); if (r !== 0) this.posts.push([p.x, p.z, r > 0 ? r : reach]); };
     const facing = (dir: Vector3) => Math.atan2(dir.x, dir.z);
     const outdoor = new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.92 });
@@ -75,37 +91,53 @@ export class Town {
       this.posts.push([p.x, p.z, 0.45]);
       return f;
     };
-    // The square: the rack and the post by it; the trader's stall across the street from the notice board.
-    const rack = at(-3, 5);
+    // The forecourt, at the foot where the runs end: the rack, and the post the horse is tied to by it.
+    const rack = this.arrive.clone().addScaledVector(v, 4.5);
+    rack.y = ground(rack.x, rack.z);
     put('workbench', rack, facing(u), 1, 1.1);
     this.post = { x: rack.x + u.x * 2.5, z: rack.z + u.z * 2.5, heading: facing(v.clone().negate()) };
     this.stations.push({ kind: 'rack', name: 'The ski rack', at: rack.clone().addScaledVector(v, -1.6), keeper: null, met: false });
-    const stall = at(7, 6.5);
-    put('tent', stall, facing(v.clone().negate()), 1, 1.7);
-    put('table', stall.clone().addScaledVector(v, -1.6), facing(v), 1);
-    for (const [k, du] of [['crate', -1.6], ['barrel', 1.7], ['sack', 2.3], ['amphora', -2.4]] as [PropKind, number][]) put(k, stall.clone().addScaledVector(u, du).addScaledVector(v, -0.8), rng.range(0, 6.3));
-    put('pots', stall.clone().addScaledVector(v, -1.6).setY(0), 0, 0.8, 0);
-    const trader = keeper({ robe: 0x2e6b6b, hood: 0xa8392c, skin: 0xd0a080 }, stall.clone().addScaledVector(v, -0.4), facing(v.clone().negate()));
-    this.stations.push({ kind: 'trader', name: 'Ylva the trader', at: stall.clone().addScaledVector(v, -3.2), keeper: trader, met: false });
-    const board = at(7, -6);
-    this.addBoard(board, facing(v));
-    this.posts.push([board.x, board.z, 1.1]);
-    this.stations.push({ kind: 'board', name: 'The notice board', at: board.clone().addScaledVector(v, 1.8), keeper: null, met: false });
-    // The houses: the inn, the nearest timber house to the square; the smithy, the nearest other house; the church.
+    // The houses, as the village laid them about its square: its inn, its smithy, its shop (else, where it has no square, the nearest
+    // timber house to the square for the inn, the nearest other for the smithy, and a stall for the trader in the square); the church.
     const near = (h: TownHouse) => Math.hypot(h.x - this.square.x, h.z - this.square.z);
     const sorted = [...houses].sort((a, b) => near(a) - near(b)), church = houses.find((h) => h.style === 'chapel');
-    const inn = sorted.find((h) => h.style === 'timber') ?? sorted.find((h) => h !== church), smithy = sorted.find((h) => h !== inn && h !== church);
-    const door = (h: TownHouse, out: number) => { const f = new Vector3(Math.cos(h.turn), 0, Math.sin(h.turn)), p = new Vector3(h.x, 0, h.z).addScaledVector(f, h.d / 2 + out); p.y = ground(p.x, p.z); return { p, f, side: new Vector3(f.z, 0, -f.x) }; };
+    const inn = houses.find((h) => h.role === 'inn') ?? sorted.find((h) => h.style === 'timber') ?? sorted.find((h) => h !== church);
+    const smithy = houses.find((h) => h.role === 'smithy') ?? sorted.find((h) => h !== inn && h !== church), shop = houses.find((h) => h.role === 'shop') ?? null;
+    /** Out of a house's door, `out` metres: where, the way out, and the way along its wall. */
+    const door = (h: TownHouse, out: number) => { const f = new Vector3(h.door.nx, 0, h.door.nz), p = new Vector3(h.door.x, 0, h.door.z).addScaledVector(f, out); p.y = ground(p.x, p.z); return { p, f, side: new Vector3(f.z, 0, -f.x) }; };
+    // Their signs, by their doors.
+    for (const [h, kind] of [[inn, 'inn'], [smithy, 'smith'], [shop, 'shop']] as [TownHouse | null | undefined, 'inn' | 'smith' | 'shop'][]) if (h) { const d = door(h, 0); this.addSign(d.p.clone().addScaledVector(d.f, -0.9), d.f, d.side, kind); }
+    // The trader's stall: before the shop's door, its awning over a table of what came out of the mountain; or in the square.
+    const sd = shop ? door(shop, 3.4) : null, stall = sd ? sd.p : at(7, 6.5), out = sd ? sd.f : v.clone().negate(), along_ = sd ? sd.side : u;
+    put('tent', stall, facing(out), 1, 1.7);
+    put('table', stall.clone().addScaledVector(out, 1.6), facing(along_), 1);
+    for (const [k, du] of [['crate', -1.6], ['barrel', 1.7], ['sack', 2.3], ['amphora', -2.4]] as [PropKind, number][]) put(k, stall.clone().addScaledVector(along_, du).addScaledVector(out, 0.8), rng.range(0, 6.3));
+    put('pots', stall.clone().addScaledVector(out, 1.6).setY(0), 0, 0.8, 0);
+    const trader = keeper({ robe: 0x2e6b6b, hood: 0xa8392c, skin: 0xd0a080 }, stall.clone().addScaledVector(out, 0.4), facing(out));
+    this.stations.push({ kind: 'trader', name: 'Ylva the trader', at: stall.clone().addScaledVector(out, 3.2), keeper: trader, met: false });
+    // The notice board at the square's foot, where it is come into from the finish, turned to those coming; a well and a brazier with
+    // benches about it in the square, where the village gathers; barrels and firewood by the houses.
+    const board = at(-half.along + 2.5, half.across - 3);
+    this.addBoard(board, facing(u.clone().negate()));
+    this.posts.push([board.x, board.z, 1.1]);
+    this.stations.push({ kind: 'board', name: 'The notice board', at: board.clone().addScaledVector(u, -1.8), keeper: null, met: false });
+    if (sq) {
+      put('well', at(-5, -6), 0, 1.2);
+      const fire = at(5, -5);
+      put('brazier', fire, 0, 1.6);
+      for (const [a, turn] of [[0, 0], [2.1, 2.1], [4.2, 4.2]] as [number, number][]) put('bench', fire.clone().add(new Vector3(Math.sin(a) * 2.6, 0, Math.cos(a) * 2.6)), turn + Math.PI / 2, 1);
+      for (const [du, dv] of [[-12, -8.5], [11, 8.5], [12, -8.8]] as [number, number][]) { put('firewood', at(du, dv), facing(v), 1); put('barrel', at(du + 1.6, dv), rng.range(0, 6.3)); }
+    }
     if (inn) {
-      const d = door(inn, 1.1);
+      const d = door(inn, 0.4);
       put('bench', d.p.clone().addScaledVector(d.side, 1.8).addScaledVector(d.f, 0.3), facing(d.f) + Math.PI / 2, 1);
       put('barrel', d.p.clone().addScaledVector(d.side, -1.7), rng.range(0, 6.3));
       put('lantern', d.p.clone().addScaledVector(d.side, -1.7).setY(0), 0, 1, 0);
       // (Its keeper within: its door walked up to, its room come into, `rooms`.)
-      this.stations.push({ kind: 'inn', name: 'Brannoc at the Frozen Hoof', at: d.p.clone().addScaledVector(d.f, 0.4), keeper: null, met: false });
+      this.stations.push({ kind: 'inn', name: 'Brannoc at the Frozen Hoof', at: d.p.clone(), keeper: null, met: false });
     }
     if (smithy) {
-      const d = door(smithy, 2.2), forge = d.p.clone().addScaledVector(d.side, 2.4);
+      const d = door(smithy, 1.8), forge = d.p.clone().addScaledVector(d.side, 2.4);
       put('anvil', d.p.clone().addScaledVector(d.side, 0.9), facing(d.side), 1);
       put('cookingFire', forge, 0, 1.2);
       put('grindstone', d.p.clone().addScaledVector(d.side, -1.6), facing(d.f), 1);
@@ -114,9 +146,9 @@ export class Town {
       this.stations.push({ kind: 'smith', name: 'Hrafn the smith', at: d.p.clone().addScaledVector(d.f, 1.6), keeper: k, met: false });
     }
     if (church) {
-      const d = door(church, 1.2);
-      for (const sgn of [-1, 1]) put('standingTorch', d.p.clone().addScaledVector(d.side, sgn * 1.9), 0, 1, 0.3);
-      this.stations.push({ kind: 'church', name: 'Mother Edda at the church', at: d.p.clone().addScaledVector(d.f, 0.4), keeper: null, met: false });
+      const d = door(church, 0.5);
+      for (const sgn of [-1, 1]) put('standingTorch', d.p.clone().addScaledVector(d.side, sgn * 1.9).addScaledVector(d.f, 0.6), 0, 1, 0.3);
+      this.stations.push({ kind: 'church', name: 'Mother Edda at the church', at: d.p.clone(), keeper: null, met: false });
     }
     this.drawProps(props);
     // The rooms walked into, laid deep under the square, apart: the inn's, the church's.
@@ -139,6 +171,38 @@ export class Town {
     if (ok(p)) return p;
     for (let r = 2; r <= 30; r += 2) for (let a = 0; a < 12; a++) { const q = p.clone().add(new Vector3(Math.cos((a / 12) * Math.PI * 2) * r, 0, Math.sin((a / 12) * Math.PI * 2) * r)); if (ok(q)) return q; }
     return p;
+  }
+
+  /**
+   * A trade's sign (asked: "hanging signs over the trades (the inn's board, an anvil, a pack), so each can be found from the air"): an
+   * iron bracket out from its wall beside its door, `p` at the wall, `out` the way out of it and `along` the way along it; and from it a
+   * board, painted both sides with what is sold within and edged in gilt, standing out square to the wall to be seen along the street.
+   */
+  private addSign(p: Vector3, out: Vector3, along: Vector3, kind: 'inn' | 'smith' | 'shop'): void {
+    const g = new Group(), iron = new MeshStandardNodeMaterial({ color: 0x1c1c1e, roughness: 0.6, metalness: 0.5 });
+    const arm = new Mesh(new BoxGeometry(0.05, 0.05, 1.15).translate(0, 0, 0.575), iron), brace = new Mesh(new BoxGeometry(0.035, 0.035, 0.75).translate(0, 0, 0.375), iron);
+    brace.position.y = -0.45; brace.rotation.x = -0.62;
+    g.add(arm, brace);
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 192;
+    const x = c.getContext('2d')!;
+    x.fillStyle = { inn: '#28482f', smith: '#5a2418', shop: '#22385a' }[kind]; x.fillRect(0, 0, 256, 192);
+    x.strokeStyle = '#d4a84a'; x.lineWidth = 10; x.strokeRect(8, 8, 240, 176);
+    x.fillStyle = '#e8d8b0'; x.strokeStyle = '#e8d8b0'; x.lineWidth = 9;
+    if (kind === 'inn') { x.fillRect(86, 62, 70, 88); x.beginPath(); x.arc(160, 104, 24, -Math.PI / 2, Math.PI / 2); x.stroke(); x.fillStyle = '#fff6e0'; x.beginPath(); x.ellipse(121, 60, 44, 16, 0, 0, Math.PI * 2); x.fill(); }
+    if (kind === 'smith') { x.beginPath(); x.moveTo(52, 92); x.lineTo(200, 92); x.lineTo(176, 116); x.lineTo(150, 116); x.lineTo(156, 150); x.lineTo(98, 150); x.lineTo(104, 116); x.lineTo(70, 116); x.closePath(); x.fill(); x.fillRect(150, 40, 14, 48); x.fillRect(132, 34, 50, 18); }
+    if (kind === 'shop') { x.beginPath(); x.ellipse(128, 110, 52, 46, 0, 0, Math.PI * 2); x.fill(); x.fillRect(108, 46, 40, 26); x.strokeStyle = '#7a5a30'; x.lineWidth = 7; x.beginPath(); x.moveTo(98, 76); x.lineTo(158, 76); x.stroke(); }
+    const t = new CanvasTexture(c);
+    t.colorSpace = SRGBColorSpace;
+    // (Thin across the way along the wall, out from it as far as the arm reaches: its two broad faces painted, seen from along the street
+    // either way.)
+    const paint = new MeshStandardNodeMaterial({ map: t, roughness: 0.8 }), board = new Mesh(new BoxGeometry(0.06, 0.62, 0.84), [paint, paint, iron, iron, iron, iron]);
+    board.position.set(0, -0.42, 0.72);
+    g.add(board);
+    g.position.copy(p).setY(this.ground(p.x, p.z) + 3.0).addScaledVector(along, 1.25);
+    g.rotation.y = Math.atan2(out.x, out.z);
+    g.traverse((o) => { o.castShadow = true; });
+    this.group.add(g);
   }
 
   /** The notice board: two posts, a board with a little roof over it, and notices pinned to it. */
@@ -192,10 +256,11 @@ export class Town {
 
   /**
    * One on foot `r` across its middle moved from (`x`, `z`) toward (`tx`, `tz`), `y` high: as far as the houses and what stands in the
-   * square let it, sliding along a wall rather than stopped by it; and kept within two hundred metres of the square.
+   * square let it, sliding along a wall rather than stopped by it, nor through the bridge's rails; and kept within two hundred and sixty
+   * metres of the square, which takes in the lake.
    */
   walk(x: number, z: number, tx: number, tz: number, r: number, y: number): [number, number] {
-    const free = (px: number, pz: number) => !this.wallOf(px, pz, y, r) && this.posts.every(([a, b, q]) => Math.hypot(px - a, pz - b) > q + r) && Math.hypot(px - this.square.x, pz - this.square.z) < 200;
+    const free = (px: number, pz: number) => !this.wallOf(px, pz, y, r) && !this.plan.railAt?.(px, pz, r) && this.posts.every(([a, b, q]) => Math.hypot(px - a, pz - b) > q + r) && Math.hypot(px - this.square.x, pz - this.square.z) < 260;
     if (free(tx, tz)) return [tx, tz];
     if (free(tx, z)) return [tx, z];
     if (free(x, tz)) return [x, tz];
@@ -223,6 +288,8 @@ export class Town {
     }
     return null;
   }
+  /** The floor under one walking at a point: the bridge's deck, where it is on it; else the land's (`null`). */
+  floorAt(x: number, z: number): number | null { return this.plan.deckAt?.(x, z) ?? null; }
   /** The villagers in the street, or indoors (a raid on). */
   set indoors(on: boolean) { for (const w of this.walkers) w.folk.group.visible = !on; }
   /** Each station let go of, as if walked away from (the town come into again). */
@@ -275,6 +342,13 @@ export class Interior {
   /** Where its fire's light stands, and how strong it is. */
   readonly fire: Vector3;
   readonly firePower: number;
+  /**
+   * The lights that fill it besides (asked, of the rooms: "the church room draws completely black", "the inn reads as one red box"): in
+   * the inn a lamp's warm light over its middle and the day's, cool, by its door; in the church the day's through its windows down the
+   * nave and the candles' warm by the altar. Lit by its fire and the lantern carried alone, the church was dark but at its altar, and the
+   * inn all one red.
+   */
+  readonly fills: { at: Vector3; color: number; power: number }[];
   private readonly posts: [number, number, number][] = [];
   private readonly sitting: Folk[] = [];
   private readonly stairMesh: Mesh | null = null;
@@ -292,8 +366,8 @@ export class Interior {
       return m;
     };
     const T = paintsOf(), stone = themePaints('temple');
-    const wallM = litOf(new MeshStandardNodeMaterial(inn ? { map: T.wood.map, normalMap: T.wood.normal, color: 0xc49a70, roughness: 0.85 } : { map: stone.wall.map, normalMap: stone.wall.normal, roughness: 0.9 }), inn ? 0.3 : 0.16);
-    const floorM = litOf(new MeshStandardNodeMaterial(inn ? { map: T.wood.map, normalMap: T.wood.normal, color: 0xa07a54, roughness: 0.8 } : { map: stone.floor.map, normalMap: stone.floor.normal, roughness: 0.85 }), inn ? 0.26 : 0.14);
+    const wallM = litOf(new MeshStandardNodeMaterial(inn ? { map: T.wood.map, normalMap: T.wood.normal, color: 0xd8c4a8, roughness: 0.85 } : { map: stone.wall.map, normalMap: stone.wall.normal, color: 0xd8d4cc, roughness: 0.9 }), inn ? 0.16 : 0.22);
+    const floorM = litOf(new MeshStandardNodeMaterial(inn ? { map: T.wood.map, normalMap: T.wood.normal, color: 0xa88a66, roughness: 0.8 } : { map: stone.floor.map, normalMap: stone.floor.normal, color: 0xc8c4bc, roughness: 0.85 }), inn ? 0.16 : 0.2);
     // (Seen from above, as a dungeon's are: its walls cut away over a height above its floor, that what is in it is seen.)
     wallM.opacityNode = select(positionWorld.y.greaterThan(y + 2.6), float(0), float(1));
     wallM.alphaTestNode = float(0.5);
@@ -347,7 +421,8 @@ export class Interior {
       const looks = [{ robe: 0x5a4a6a, hood: 0x3a3048 }, { robe: 0x6a3a2a, hood: 0xc8b890 }, { robe: 0x3a5a3a, hood: 0x2a3a28 }, { robe: 0x2a3a5a, hood: 0xa04030 }];
       sit(looks[0], -2.8, -2.2, 0); sit(looks[1], -2.8, -0.2, Math.PI); sit(looks[2], -2.8, 3.2, Math.PI); sit(looks[3], 1.5, 0.6, -Math.PI / 2);
       put('stool', -2.8, 1.2, 0); put('stool', -0.6, 0.6, 0);
-      this.fire = new Vector3(at.x, y + 1.6, at.z + d / 2 - 2.0); this.firePower = 14;
+      this.fire = new Vector3(at.x, y + 1.6, at.z + d / 2 - 2.0); this.firePower = 9;
+      this.fills = [{ at: new Vector3(at.x, y + 3.0, at.z), color: 0xffe0b8, power: 9 }, { at: new Vector3(at.x, y + 2.2, at.z - d / 2 + 1.2), color: 0xd8e4ff, power: 6 }];
     } else {
       // The nave: pews down either side of the aisle; the altar on its dais at the far end, candles, banners; the crypt's stair beside it.
       put('dais', 0, d / 2 - 2.2, Math.PI, [1.3, 1, 0.9]);
@@ -357,7 +432,8 @@ export class Interior {
       for (let k = 0; k < 5; k++) for (const s of [-1, 1]) put('bench', s * 2.3, -d / 2 + 3 + k * 1.8, 0, [1.25, 1, 1]);
       this.keeperAt = new Vector3(at.x - 1.6, y, at.z + d / 2 - 3.6);
       for (const [x, z, look] of [[-2.3, -d / 2 + 4.6, { robe: 0x6a3a2a, hood: 0xc8b890 }], [2.3, -d / 2 + 8.2, { robe: 0x2a3a5a, hood: 0x3a4a6a }]] as [number, number, { robe: number; hood: number }][]) sit(look, x, z + 0.35, Math.PI);
-      this.fire = new Vector3(at.x, y + 2.2, at.z + d / 2 - 2.2); this.firePower = 6;
+      this.fire = new Vector3(at.x, y + 2.2, at.z + d / 2 - 2.2); this.firePower = 7;
+      this.fills = [{ at: new Vector3(at.x, y + 4.5, at.z - d / 4), color: 0xdce6ff, power: 14 }, { at: new Vector3(at.x, y + 3.2, at.z + d / 4), color: 0xffdcaa, power: 10 }];
       // (The crypt's stair: a dark well in the floor by the altar, shown once it is open.)
       this.stair = new Vector3(at.x + 2.8, y, at.z + d / 2 - 4.8);
       const well = new Mesh(new PlaneGeometry(1.4, 2.2).rotateX(-Math.PI / 2), new MeshBasicNodeMaterial({ color: 0x050505 }));

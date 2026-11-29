@@ -62,7 +62,7 @@ import { type Arm, armAfter, type ArmKind, Bolts, Flames, LADDER, Rockets, Spark
 import { Drops, type Item, kindOf, linesOf, LootCard, type Maps, type Mods, NO_MODS, Pack, packView, RARITY, rollLoot, type Slot, type Source, WARD_COLOUR, WardRing } from './slopeLoot';
 import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
-import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageClear, villageFile, VillageLook, VILLAGES } from './slopeVillage';
+import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
 import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand } from './slopeLand';
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
@@ -919,7 +919,9 @@ async function start() {
         // (And walked, at the foot where its runs end: `slopeTown.ts`.)
         try {
           const street = Object.values(VILLAGES).find((e) => e.name === village.name)?.valley ?? [];
-          const town = new Town(look.list(), { x: village.foot[0] - vx, z: village.foot[1] - vz }, street.map(([x, z]) => ({ x: x - vx, z: z - vz })), (x, z) => made!.height(x, z), (x, z, y, r) => look.wall(x, z, y, r), village.name, [caveLights.lantern, caveLights.fire, ...caveLights.glows]);
+          // (Laid about its square, where it has one; walked over its bridge.)
+          const sq = village.square, plan = { ...(sq ? { square: { ...sq, x: sq.x - vx, z: sq.z - vz } } : {}), deckAt: (x: number, z: number) => look.deckAt(x, z), railAt: (x: number, z: number, r: number) => look.railAt(x, z, r) };
+          const town = new Town(look.list(), { x: village.foot[0] - vx, z: village.foot[1] - vz }, street.map(([x, z]) => ({ x: x - vx, z: z - vz })), (x, z) => made!.height(x, z), (x, z, y, r) => look.wall(x, z, y, r), village.name, [caveLights.lantern, caveLights.fire, ...caveLights.glows], plan);
           made.group.add(town.group, town.roomsGroup);
           (made as VillageLand).town = town;
         } catch (e) { console.error('the town', e); }
@@ -8332,7 +8334,8 @@ async function start() {
   /** For one dungeon visit after the inn's bed, blows a quarter softer; after the church's blessing, one in five turned aside. */
   let rested = false, blessed = false;
   const enterTown = () => {
-    const town = townNow()!, o = land.group.position, sq = town.square;
+    // (Set down on foot at the forecourt by the foot, where the runs end, the rack by it: the square up the street.)
+    const town = townNow()!, o = land.group.position, sq = town.arrive;
     stopping = false;
     healAll();
     const x = sq.x + o.x, z = sq.z + o.z;
@@ -8480,8 +8483,9 @@ async function start() {
     const room = f.indoor ? town.rooms[f.indoor] : null, r = person ? FOOT.person : FOOT.horse, tx = f.x - o.x + f.dx * f.speed * dt, tz = f.z - o.z + f.dz * f.speed * dt;
     const [nx, nz] = room ? room.walk(f.x - o.x, f.z - o.z, tx, tz, r) : town.walk(f.x - o.x, f.z - o.z, tx, tz, r, f.y);
     f.x = nx + o.x; f.z = nz + o.z;
-    const floor = room ? room.at.y + o.y : land.height(f.x, f.z);
-    f.y = Math.abs(floor - f.y) > 1 ? floor : f.y + (floor - f.y) * ease(dt, 18);
+    // (On the bridge, its deck; else the land.)
+    const deck = room ? null : town.floorAt(nx, nz), floor = room ? room.at.y + o.y : deck !== null ? deck + o.y : land.height(f.x, f.z);
+    f.y = Math.abs(floor - f.y) > 1.6 ? floor : f.y + (floor - f.y) * ease(dt, 18);
     const ahead = f.speed * (f.dx * Math.sin(f.heading) + f.dz * Math.cos(f.heading));
     if (person) walkerNow()?.update(dt, Math.abs(ahead) < 0.3 * f.speed ? f.speed : ahead);
     else { f.phase = (f.phase + horseCadence(ahead) * dt) % 1; horse.pose(horseWalk(f.phase, ahead, f.turn, ride.time)); }
@@ -8799,17 +8803,21 @@ async function start() {
    * so that it is nearly as a plan is; following it a little behind; as far off as *Distance* says (or the wheel). Swung there from the
    * view riding was in over the first moments; inside, the cave cut away over a height above its floors (`Cave.overhead`).
    */
-  const ISO = { pitch: deg(56), far: 18, fov: 38, swing: 0.9 };
+  // (And walking the town (asked: "a town camera on foot, lower and closer than the dungeon one"): lower, at `town.pitch`, and so far off
+  // as `town.far` of the dungeon's, so that the houses' fronts, their signs and the street are seen, not their roofs; it had looked down
+  // from half again as far, more steeply.)
+  const ISO = { pitch: deg(56), far: 18, fov: 38, swing: 0.9, town: { pitch: deg(34), far: 1.0 } };
   const iso = { at: new Vector3(), from: new Vector3(), turn: new Quaternion(), since: Infinity };
   const placeIsoView = (dt: number) => {
     // (Sliding fast down the ice, further out, and ahead of it by where it is going: what comes at it seen in time.)
     // (Walking the town, further out: a street and its houses, not a dungeon's passage.)
-    const f = foot!, yaw = isoYaw(), lead = f.slide ? 0.45 : 0, d = ISO.far * distance * (f.town && !f.indoor ? 1.6 : 1) * (1 + clamp(f.speed / 30, 0, 0.45) * (f.slide ? 1 : 0));
+    const f = foot!, walking = !!f.town && !f.indoor, pitch = walking ? ISO.town.pitch : ISO.pitch;
+    const yaw = isoYaw(), lead = f.slide ? 0.45 : 0, d = ISO.far * distance * (walking ? ISO.town.far : 1) * (1 + clamp(f.speed / 30, 0, 0.45) * (f.slide ? 1 : 0));
     const target = new Vector3(f.x + (f.slide?.vx ?? 0) * lead, f.y + 1, f.z + (f.slide?.vz ?? 0) * lead);
     if (!placed) { iso.at.copy(target); iso.from.copy(camera.position); iso.turn.copy(camera.quaternion); iso.since = 0; }
     iso.at.lerp(target, ease(dt, 9));
     iso.since += dt;
-    const eye = iso.at.clone().addScaledVector(new Vector3(Math.sin(yaw), 0, Math.cos(yaw)), -d * Math.cos(ISO.pitch)).addScaledVector(UP, d * Math.sin(ISO.pitch));
+    const eye = iso.at.clone().addScaledVector(new Vector3(Math.sin(yaw), 0, Math.cos(yaw)), -d * Math.cos(pitch)).addScaledVector(UP, d * Math.sin(pitch));
     camera.up.set(0, 1, 0);
     camera.position.copy(eye);
     camera.lookAt(iso.at);
@@ -8894,7 +8902,8 @@ async function start() {
       caveLights.lantern.intensity = 3.5 * (0.94 + 0.06 * Math.sin(seconds * 23));
       caveLights.fire.position.copy(roomIn.fire).add(o);
       caveLights.fire.intensity = roomIn.firePower * (0.86 + 0.08 * Math.sin(seconds * 11.3) + 0.06 * Math.sin(seconds * 17.1));
-      for (const g of caveLights.glows) g.intensity = 0;
+      // (And what fills it besides, the lights that move given to its lamp and its windows' day, `Interior.fills`.)
+      caveLights.glows.forEach((g, i) => { const w = roomIn.fills[i]; g.intensity = w ? w.power : 0; if (w) { g.position.copy(w.at).add(o); g.color.setHex(w.color); } });
       return;
     }
     const deeps = (land as DeepsLand).deeps, inDeeps = !!(foot?.deep && deeps && mode === 'ride');
@@ -10043,6 +10052,9 @@ async function start() {
     land.lod?.(camera.position.x, camera.position.z);
     land.trees?.(camera.position, now / 1000);
     if (kickersOn) { placeKickers(at.down); flutter(now / 1000); }
+    // (The village's smoke drifting, its windows and lamps as the light goes.)
+    const look = (land as VillageLand).village;
+    if (look) { villageDusk.value = dusk; look.update(realDt, now / 1000, camera.position.clone().sub(land.group.position)); }
     if (mode === 'ride' && cat) placeCatapultView(dt); else if (mode === 'ride' && foot) (arrival ? placeArrivalView : placeIsoView)(dt); else placeView(at, dt);
     shiftView(dt);
     reinsNow();
