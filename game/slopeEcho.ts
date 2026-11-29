@@ -81,14 +81,15 @@ export class CaveEcho {
   /**
    * A moment on: `inside`, how far into the dark one is (0 out on the snow, 1 deep in); `mouth`, how near the cave's mouth (1 at it);
    * `dread`, 0 to 1, how near the great one's fight is (its room come into, or it up); `quake`, how hard the place is coming down about
-   * it. Silent until woken, and while not in a cave.
+   * it; `blast`, how hard the air is driven down the ice tunnel ahead of the collapse, heard as the wind roaring past. Silent until
+   * woken, and while not in a cave.
    */
-  step(dt: number, inside: number, mouth: number, dread: number, quake = 0): void {
+  step(dt: number, inside: number, mouth: number, dread: number, quake = 0, blast = 0): void {
     const c = this.ctx;
     if (!c || c.state !== 'running' || !this.wind || !this.drone || !this.wet || !this.noise || !this.rumble) return;
     const t = c.currentTime;
     this.rumble.gain.setTargetAtTime(1.6 * quake, t, 0.3);
-    this.wind.gain.setTargetAtTime(0.16 * mouth * (0.4 + 0.6 * Math.min(1, inside * 3)), t, 0.5);
+    this.wind.gain.setTargetAtTime(Math.max(0.16 * mouth * (0.4 + 0.6 * Math.min(1, inside * 3)), 0.42 * blast), t, blast ? 0.25 : 0.5);
     this.drone.gain.setTargetAtTime(0.22 * dread, t, 1.2);
     if (inside < 0.3) return;
     // (Drips, every few seconds, some quick after one another, as water gathers and falls.)

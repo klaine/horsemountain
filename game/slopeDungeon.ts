@@ -36,6 +36,7 @@ import { Folk } from './slopeFolk';
 import type { PlanMark } from './slopeMini';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const smooth = (t: number) => { const u = clamp(t, 0, 1); return u * u * (3 - 2 * u); };
 const UP = new Vector3(0, 1, 0);
 /** Nothing drawn: an instance put away. */
@@ -1257,13 +1258,13 @@ export class Cave {
    * it breaks out of the bank onto the snow (`out`), and that point in the land with the way out; its tube, its glow, the arch it leaves
    * in the bank; the box its line lies in.
    */
-  private escape: { pts: Vector3[]; out: number; exit: { x: number; y: number; z: number; dx: number; dz: number }; tube: Group; glow: Mesh; arch: Group; box: [number, number, number, number] } | null = null;
+  private escape: { pts: Vector3[]; out: number; exit: { x: number; y: number; z: number; dx: number; dz: number }; tube: Group; glow: Mesh; arch: Group; box: [number, number, number, number]; bank: number[] } | null = null;
   /**
    * The place coming down, once the chest is opened (`openChest`): how long since; whether said; how far along the ice tunnel the
    * collapse behind has come (none until the one on foot is in it); the rocks falling (each where, and how long until it lands, then how
    * long it has lain); when the next falls; since the last blow of the collapse; whether out.
    */
-  private quake: { t: number; told: boolean; front: number; rocks: { at: Vector3; fall: number; lain: number; hit: boolean }[]; next: number; crush: number; done: boolean; last: number } | null = null;
+  private quake: { t: number; told: boolean; front: number; rocks: { at: Vector3; fall: number; lain: number; hit: boolean; lean: Quaternion }[]; next: number; crush: number; done: boolean; last: number } | null = null;
   private rockMesh: InstancedMesh | null = null;
   private ringMesh: InstancedMesh | null = null;
   private dust: InstancedMesh | null = null;
@@ -2357,6 +2358,11 @@ export class Cave {
       const want = pts.map((_, i) => (i < last ? Math.min(y0 - grade * i, surface[i] - ICE.tall - 1.2) : y0 - grade * i));
       const floors = want.map((_, i) => { let sum = 0, k = 0; for (let j = Math.max(0, i - 4); j <= Math.min(n - 1, i + 4); j++) { sum += want[j]; k++; } return Math.min(want[i], sum / k); });
       floors[0] = y0;
+      // (Asked of the gentler tunnels, "find way to make them more glidy": once down under low ground it keeps as low rather than climbing
+      // back to the even fall, a rise taking from the slide what the dip gave it; the last stretch then goes evenly from there to the
+      // piste, rising, if it must, only as far as it ends above where it had come down to.)
+      for (let i = 1; i < last; i++) floors[i] = Math.min(floors[i], floors[i - 1]);
+      if (last >= 1) for (let i = last; i < n; i++) floors[i] = floors[last - 1] + (want[n - 1] - floors[last - 1]) * ((i - last + 1) / (n - last));
       // (Every point given its floor before any is looked at: those past where it breaks out are drawn too, a little way.)
       pts.forEach((p, i) => { p.y = floors[i]; });
       let out = -1, ok = true, bad = '';
@@ -2381,9 +2387,10 @@ export class Cave {
   private iceHalf(i: number): number { return ICE.hw * (0.55 + 0.45 * smooth(i / 5)); }
   /**
    * Where a point of the cave's own frame is on the ice tunnel, while it is open (the place coming down): how far along (in metres,
-   * from its start), how far from its line, and its floor there; none away from it.
+   * from its start), how far from its line (`d`; and `a`, toward which side, as `buildEscape` has it), its floor's middle there (`y`),
+   * how it leans there (`bank`), and its floor right there, leant (`floor`); none away from it.
    */
-  private tunnelAt(lat: number, t: number): { i: number; d: number; y: number } | null {
+  private tunnelAt(lat: number, t: number): { i: number; d: number; a: number; y: number; bank: number; floor: number } | null {
     const e = this.escape;
     if (!e || !this.quake) return null;
     const [a0, b0, a1, b1] = e.box;
@@ -2398,9 +2405,23 @@ export class Cave {
       if (d <= fd + 1e-6) { fd = d; fi = j + u; }
     }
     if (fd > ICE.hw + 0.4) return null;
-    const k = Math.min(e.out - 1, Math.floor(fi)), y = e.pts[k].y + (e.pts[k + 1].y - e.pts[k].y) * (fi - k);
-    return { i: fi, d: fd, y };
+    const k = Math.min(e.out - 1, Math.floor(fi)), u = fi - k, p0 = e.pts[k], p1 = e.pts[k + 1], y = p0.y + (p1.y - p0.y) * u, bank = e.bank[k] + (e.bank[k + 1] - e.bank[k]) * u;
+    const vx = p1.x - p0.x, vz = p1.z - p0.z, l = Math.hypot(vx, vz) || 1, a = ((lat - (p0.x + vx * u)) * vz - (t - (p0.z + vz * u)) * vx) / l;
+    return { i: fi, d: fd, a, y, bank, floor: y + a * Math.tan(bank) };
   }
+  /**
+   * The ice tunnel's way at a point on it (in the land, about the land's own origin), for the slide down it (`slope.ts`): which way it
+   * goes on there; how far across it one is from its middle, in metres, to its left as it goes, and how far its wall is from its middle,
+   * as it leans there (`room`); and how many metres ahead of the collapse coming down it behind.
+   */
+  iceFlow(x: number, z: number): { dx: number; dz: number; across: number; room: number; ahead: number } | null {
+    const e = this.escape, q = this.quake, [t, lat] = siteLocal(this.site, x, z), tn = this.tunnelAt(lat, t);
+    if (!e || !q || q.done || !tn) return null;
+    const k = Math.min(e.out - 1, Math.floor(tn.i)), a = sitePoint(this.site, e.pts[k].z, e.pts[k].x), b = sitePoint(this.site, e.pts[k + 1].z, e.pts[k + 1].x), l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    return { dx: (b.x - a.x) / l, dz: (b.z - a.z) / l, across: tn.a, room: this.iceHalf(tn.i) * Math.cos(tn.bank), ahead: q.front > -50 ? tn.i - q.front : Infinity };
+  }
+  /** How hard the air is driven down the ice tunnel ahead of the collapse, 0 to 1: once one is in it and it comes down behind. */
+  get blast(): number { const q = this.quake; return q && !q.done && q.front > -50 ? 1 : 0; }
   /** Whether a point of the cave's own frame is on the open ice tunnel's floor. */
   private inTunnel(lat: number, t: number): boolean { const tn = this.tunnelAt(lat, t); return !!tn && tn.d < this.iceHalf(tn.i) - 0.25; }
   /**
@@ -2409,7 +2430,7 @@ export class Cave {
    */
   icy(x: number, z: number, y: number): 'tunnel' | 'room' | null {
     const [t, lat] = siteLocal(this.site, x, z), tn = this.tunnelAt(lat, t);
-    if (tn) return tn.i > 0.6 && Math.abs(y - tn.y) < 1.6 ? 'tunnel' : null;
+    if (tn) return tn.i > 0.6 && Math.abs(y - tn.floor) < 1.6 ? 'tunnel' : null;
     // (Or the frozen room's floor, or the chute.)
     const at = this.cellAt(lat, t);
     if (!at) return null;
@@ -2427,16 +2448,28 @@ export class Cave {
   private buildEscape(pts: Vector3[], out: number, exit: { x: number; y: number; z: number; dx: number; dz: number }, breaks: { x: number; z: number }): void {
     const P = paintsOf(), wall = new Shape(), floor = new Shape(), K = 22, ring = K + 1, across = 6, n = pts.length;
     const tangent = (i: number) => pts[Math.min(n - 1, i + 1)].clone().sub(pts[Math.max(0, i - 1)]).setY(0).normalize();
+    // Banked in its bends, as a sled run is (for the gentler tunnels to be glided down: "find way to make them more glidy"): the whole of
+    // it leant in about its floor's middle, the outside of a bend raised, as far as one going some twelve metres a second would want to
+    // be held round it, to some twenty-four degrees at the most; none where it leaves the corridor or comes out on the snow.
+    const heading = (i: number) => { const t = tangent(i); return Math.atan2(t.x, t.z); };
+    const bends = pts.map((_, i) => (i === 0 || i === n - 1 ? 0 : wrapAngle(heading(i + 1) - heading(i - 1)) / 2));
+    const bank = bends.map((_, i) => {
+      let sum = 0, k = 0;
+      for (let j = Math.max(0, i - 5); j <= Math.min(n - 1, i + 5); j++) { sum += bends[j]; k++; }
+      return -clamp(((sum / k) * 12 * 12) / 9.8, -0.42, 0.42) * smooth(i / 6) * smooth((out - i) / 10);
+    });
+    /** A point of the tunnel `a` across its floor's middle at point `i` (toward `side`), `h` up from its floor, as it leans there. */
+    const put = (i: number, side: Vector3, a: number, h: number) => { const c = Math.cos(bank[i]), sn = Math.sin(bank[i]); return pts[i].clone().addScaledVector(side, a * c - h * sn).addScaledVector(UP, a * sn + h * c); };
     for (let i = 0; i < n; i++) {
       const p = pts[i], tg = tangent(i), side = new Vector3(tg.z, 0, -tg.x), hw = this.iceHalf(i);
       wall.floor = floor.floor = p.y;
       for (let j = 0; j <= K; j++) {
         const phi = (Math.PI * j) / K, a = -hw * Math.cos(phi), h = ICE.tall * Math.pow(Math.sin(phi), 0.5), rough = 0.45 * valueNoise2(i * 0.35, j * 0.5, 13) * (0.4 + 0.6 * valueNoise2(i * 1.7, j * 1.3, 17));
-        const nrm = side.clone().multiplyScalar(-Math.cos(phi)).addScaledVector(UP, Math.sin(phi)).normalize();
-        const q = p.clone().addScaledVector(side, a).addScaledVector(UP, h).addScaledVector(nrm, rough);
+        const q = put(i, side, a - Math.cos(phi) * rough, h + Math.sin(phi) * rough);
         wall.point(q.x, q.y, q.z, 0, 0, 0, (j / K) * 5, i / 2.5);
       }
-      for (let k = 0; k <= across; k++) { const a = -hw + (2 * hw * k) / across, q = p.clone().addScaledVector(side, a); floor.point(q.x, p.y + 0.03, q.z, 0, 1, 0, a / 2, i / 2); }
+      const up = UP.clone().multiplyScalar(Math.cos(bank[i])).addScaledVector(side, -Math.sin(bank[i]));
+      for (let k = 0; k <= across; k++) { const a = -hw + (2 * hw * k) / across, q = put(i, side, a, 0.03); floor.point(q.x, q.y, q.z, up.x, up.y, up.z, a / 2, i / 2); }
     }
     for (let i = 0; i < n - 1; i++) {
       for (let j = 0; j < K; j++) { const a = i * ring + j, b = a + 1, c = a + ring, d = c + 1; wall.tri(a, b, c); wall.tri(b, d, c); }
@@ -2458,13 +2491,13 @@ export class Cave {
     // (Crystals at the walls' feet, every few metres, either side in turn; icicles hanging from the crown.)
     const cr = this.rng.fork('ice'), shards: Matrix4[] = [], icicles: Matrix4[] = [];
     for (let i = 4; i < out; i += 3) {
-      const p = pts[i], tg = tangent(i), side = new Vector3(tg.z, 0, -tg.x), sgn = (i / 3) % 2 ? 1 : -1, hw = this.iceHalf(i);
+      const tg = tangent(i), side = new Vector3(tg.z, 0, -tg.x), sgn = (i / 3) % 2 ? 1 : -1, hw = this.iceHalf(i);
       if (cr.chance(0.6)) for (let k = 0; k < 3; k++) {
-        const at = p.clone().addScaledVector(side, sgn * (hw - 0.35)).addScaledVector(tg, cr.range(-0.6, 0.6)).setY(p.y);
+        const at = put(i, side, sgn * (hw - 0.35), 0).addScaledVector(tg, cr.range(-0.6, 0.6));
         const lean = new Quaternion().setFromUnitVectors(UP, UP.clone().addScaledVector(side, -sgn * cr.range(0.2, 0.6)).normalize());
         shards.push(new Matrix4().compose(at, lean, new Vector3(1, cr.range(0.6, 1.5), 1)));
       }
-      const top = p.clone().addScaledVector(side, cr.range(-hw * 0.5, hw * 0.5)).setY(p.y + ICE.tall - 0.15);
+      const top = put(i, side, cr.range(-hw * 0.5, hw * 0.5), ICE.tall - 0.15);
       icicles.push(new Matrix4().compose(top, new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), Math.PI), new Vector3(1, cr.range(0.7, 1.6), 1)));
     }
     const glass = new MeshStandardNodeMaterial({ color: 0xbfe8ff, roughness: 0.1 });
@@ -2523,7 +2556,7 @@ export class Cave {
     const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const p of pts) { box[0] = Math.min(box[0], p.x); box[1] = Math.min(box[1], p.z); box[2] = Math.max(box[2], p.x); box[3] = Math.max(box[3], p.z); }
     box[0] -= ICE.hw + 1; box[1] -= ICE.hw + 1; box[2] += ICE.hw + 1; box[3] += ICE.hw + 1;
-    this.escape = { pts, out, exit, tube, glow, arch, box };
+    this.escape = { pts, out, exit, tube, glow, arch, box, bank };
   }
 
   /**
@@ -2565,14 +2598,20 @@ export class Cave {
     if (q.next <= 0 && q.rocks.length < 12) {
       q.next = tube ? r.range(0.3, 0.6) : r.range(0.55, 1.0);
       let at: Vector3 | null = null;
+      const lean = new Quaternion();
       if (tube) {
-        const i = Math.min(e.out - 2, tn!.i + r.range(6, 16)), k = Math.floor(i), a = e.pts[k], b = e.pts[k + 1], tg = b.clone().sub(a).setY(0).normalize();
-        at = a.clone().lerp(b, i - k).addScaledVector(new Vector3(tg.z, 0, -tg.x), r.range(-1, 1) * (this.iceHalf(i) - 0.7));
+        // (On the floor where it leans in a bend, and its ring lying on it: as the floor falls along the tunnel, and as it leans across.)
+        const i = Math.min(e.out - 2, tn!.i + r.range(6, 16)), k = Math.floor(i), a = e.pts[k], b = e.pts[k + 1], tg = b.clone().sub(a).setY(0).normalize(), off = r.range(-1, 1) * (this.iceHalf(i) - 0.7);
+        const side = new Vector3(tg.z, 0, -tg.x);
+        at = a.clone().lerp(b, i - k).addScaledVector(side, off);
+        at.y += off * Math.tan(e.bank[k]);
+        const floorUp = b.clone().sub(a).normalize().cross(side.multiplyScalar(Math.cos(e.bank[k])).addScaledVector(UP, Math.sin(e.bank[k]))).normalize();
+        lean.setFromUnitVectors(UP, floorUp.y < 0 ? floorUp.negate() : floorUp);
       } else for (let k = 0; k < 8 && !at; k++) {
         const ang = r.range(0, 6.3), d = r.range(1.2, 4.5), x = lat + Math.sin(ang) * d, z = t + Math.cos(ang) * d;
         if (this.openAt(x, z) && Math.abs(this.site.deep + this.floorIn(x, z) - y) < 0.3) at = new Vector3(x, y, z);
       }
-      if (at) q.rocks.push({ at, fall: 1.05, lain: 0, hit: false });
+      if (at) q.rocks.push({ at, fall: 1.05, lain: 0, hit: false, lean });
     }
     for (const rock of q.rocks) {
       if (rock.fall > 0) {
@@ -2601,7 +2640,7 @@ export class Cave {
       turn.setFromAxisAngle(new Vector3(0.6, 0.8, 0.2).normalize(), i * 1.7 + rock.fall * 6);
       this.rockMesh!.setMatrixAt(i, shown ? m4.compose(p.copy(rock.at).setY(rock.at.y + 0.3 + 4.4 * drop * drop - 0.5 * sink), turn, s.setScalar((1 - sink) * (0.8 + (i % 3) * 0.2))) : ZERO_M);
       const pulse = 1 + 0.15 * Math.sin(seconds * 18 + i);
-      this.ringMesh!.setMatrixAt(i, rock.fall > 0 ? m4.compose(p.copy(rock.at).setY(rock.at.y + 0.04), turn.identity(), s.set(pulse, 1, pulse)) : ZERO_M);
+      this.ringMesh!.setMatrixAt(i, rock.fall > 0 ? m4.compose(p.copy(rock.at).setY(rock.at.y + 0.07), rock.lean, s.set(pulse, 1, pulse)) : ZERO_M);
     });
     this.rockMesh.count = this.ringMesh.count = rocks.length;
     this.rockMesh.instanceMatrix.needsUpdate = this.ringMesh.instanceMatrix.needsUpdate = true;
@@ -2970,7 +3009,7 @@ export class Cave {
    * behind; and embers rising from the braziers burning, added to it. Each a little picture turned to the eye, rising, drifting, growing,
    * fading; so many at once at the most, the oldest given up for a new one.
    */
-  private readonly motes: { dust: { p: Vector3; v: Vector3; age: number; life: number; size: number; grow: number; alpha: number }[]; embers: { p: Vector3; v: Vector3; age: number; life: number; size: number }[] } = { dust: [], embers: [] };
+  private readonly motes: { dust: { p: Vector3; v: Vector3; age: number; life: number; size: number; grow: number; alpha: number; drag?: number }[]; embers: { p: Vector3; v: Vector3; age: number; life: number; size: number }[] } = { dust: [], embers: [] };
   private dustMesh: InstancedMesh | null = null;
   private emberMesh: InstancedMesh | null = null;
   private dustFade: InstancedBufferAttribute | null = null;
@@ -3022,12 +3061,20 @@ export class Cave {
         if (this.motes.embers.length >= 64) this.motes.embers.shift();
         this.motes.embers.push({ p: at.clone().add(new Vector3(rr.range(-0.2, 0.2), 0.1, rr.range(-0.2, 0.2))), v: new Vector3(rr.range(-0.25, 0.25), rr.range(0.8, 1.5), rr.range(-0.25, 0.25)), age: 0, life: rr.range(1, 1.9), size: rr.range(0.05, 0.09) });
       }
+      // (Snow and grit driven down the ice tunnel past one sliding it, by the air the collapse pushes ahead of it.)
+      const e = this.escape, tn = e && this.blast ? this.tunnelAt(me.x, me.z) : null;
+      if (e && tn) for (let m = 0; m < 4; m++) if (rr.chance(dt * 9)) {
+        const i = clamp(tn.i + rr.range(-5, 7), 0, e.out - 1.01), k = Math.floor(i), a = e.pts[k], b = e.pts[k + 1], tg = b.clone().sub(a).setY(0).normalize();
+        const off = rr.range(-1, 1) * (this.iceHalf(i) - 0.5), at = a.clone().lerp(b, i - k).addScaledVector(new Vector3(tg.z, 0, -tg.x), off);
+        at.y += off * Math.tan(e.bank[k]) + rr.range(0.2, 3);
+        this.motes.dust.push({ p: at, v: tg.multiplyScalar(rr.range(13, 19)).add(new Vector3(rr.range(-0.4, 0.4), rr.range(-0.3, 0.3), rr.range(-0.4, 0.4))), age: 0, life: rr.range(0.5, 0.9), size: rr.range(0.4, 0.75), grow: 0.6, alpha: 0.5, drag: 0.15 });
+      }
       while (this.motes.dust.length > 96) this.motes.dust.shift();
     }
     const m4 = new Matrix4(), q = new Quaternion(), sc = new Vector3(), face = (p: Vector3) => q.setFromAxisAngle(UP, Math.atan2(eye.x - p.x, eye.z - p.z));
     this.motes.dust = this.motes.dust.filter((d) => (d.age += dt) < d.life);
     this.motes.dust.forEach((d, i) => {
-      d.p.addScaledVector(d.v, dt); d.v.multiplyScalar(Math.exp(-1.2 * dt));
+      d.p.addScaledVector(d.v, dt); d.v.multiplyScalar(Math.exp(-(d.drag ?? 1.2) * dt));
       const k = d.age / d.life, size = d.size * (1 + d.grow * k);
       this.dustMesh!.setMatrixAt(i, m4.compose(d.p, face(d.p), sc.set(size, size, 1)));
       this.dustFade!.array[i] = d.alpha * smooth(k / 0.15) * (1 - smooth((k - 0.5) / 0.5));
@@ -3336,7 +3383,7 @@ export class Cave {
       last: name(p.last), locked: this.shuts.filter((s) => s.kind === 'locked').map((s) => +s.open.toFixed(2)), key: name(p.key), keyTaken: this.keyTaken,
       barred: p.barred ? +(this.shuts.find((s) => s.kind === 'barred')?.open ?? 0).toFixed(2) : null,
       secret: p.secret ? { by: name(this.secretBy), open: !p.secret.cells.some((k) => this.hidden.has(k)), stash: !!this.stash?.opened } : null,
-      escape: this.escape ? { length: this.escape.out, quake: !!this.quake, front: this.quake ? +this.quake.front.toFixed(1) : null, out: !!this.quake?.done } : { why: this.escapeWhy.join('; ') },
+      escape: this.escape ? { length: this.escape.out, quake: !!this.quake, front: this.quake ? +this.quake.front.toFixed(1) : null, out: !!this.quake?.done, bank: this.escape.bank.filter((_, i) => i % 6 === 0 && i <= this.escape!.out).map((b) => Math.round((b * 180) / Math.PI)) } : { why: this.escapeWhy.join('; ') },
       traps: p.traps.length, flooded: name(p.flooded), shaft: name(p.shaft), chasm: p.chasm ? name(p.chasm.room) : null,
       puzzle: p.puzzle >= 0 ? { room: name(p.puzzle), order: this.braziers.map((b) => b.order), lit: this.braziers.filter((b) => b.lit).length, done: this.puzzleDone, dying: +this.puzzleWrong.toFixed(2), cool: this.braziers.filter((b) => b.cool).length } : null,
       captive: p.captive >= 0 ? { room: name(p.captive), freed: this.met.captive } : null, ghost: this.met.ghost, traded: this.met.traded,
@@ -3391,7 +3438,7 @@ export class Cave {
   /** The floor's height under one on foot inside; none outside (the snow's, then). */
   floorUnder(x: number, z: number): number | null {
     const [t, lat] = siteLocal(this.site, x, z), tn = this.tunnelAt(lat, t);
-    if (tn) return tn.y;
+    if (tn) return tn.floor;
     if (t < 0) return null;
     return t <= this.site.length ? floorAt(this.site, t) : this.site.deep + this.floorIn(lat, t);
   }
@@ -3402,7 +3449,7 @@ export class Cave {
     if (this.inShut(lat, t, r) || this.overPit(lat, t, r)) return false;
     // (In the ice tunnel, as broad as it is there.)
     const tn = this.tunnelAt(lat, t);
-    if (tn && tn.d + r < this.iceHalf(tn.i) - 0.15) return true;
+    if (tn && tn.d + r < this.iceHalf(tn.i) * Math.cos(tn.bank) - 0.15) return true;
     if (t < -0.7 - r) return true;
     if (t < 0) return Math.abs(lat) <= CAVE.hw - r || Math.abs(lat) > MOUND_HALF + r;
     if (t <= L) return Math.abs(lat) <= CAVE.hw - r || (Math.abs(lat) > MOUND_HALF + r && t > this.site.holeTo + 3);
@@ -3435,7 +3482,7 @@ export class Cave {
    */
   clear(p: Vector3): boolean {
     const [t, lat] = siteLocal(this.site, p.x, p.z), y = p.y, L = this.site.length, MH = MOUND_HALF, tn = this.tunnelAt(lat, t);
-    if (tn && tn.d < this.iceHalf(tn.i) - 0.3 && y > tn.y + 0.15 && y < tn.y + ICE.tall - 0.4) return true;
+    if (tn && tn.d < this.iceHalf(tn.i) * Math.cos(tn.bank) - 0.3 && y > tn.floor + 0.15 && y < tn.floor + ICE.tall - 0.4) return true;
     if (t > L) {
       const k = this.cellAt(lat, t), cover = this.site.deep + CAVE.room + CAVE.cover;
       if (k && this.open(k[0], k[1])) {

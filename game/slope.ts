@@ -8082,6 +8082,14 @@ async function start() {
    * foe's wind-up ending then falls on nothing, a rock or a trap's darts miss), and it may not dodge again for a moment more (`cool`).
    */
   const DODGE = { burst: 0.24, speed: 9.5, safe: 0.36, cool: 0.8 };
+  /**
+   * The air driven down the ice tunnel ahead of the collapse (asked, of the tunnels that fall gently: "find way to make them more
+   * glidy"): one sliding it is carried on toward its pace (`pace`, metres a second), more the nearer the fall behind (`near` more, within
+   * `reach` metres of it), taking up so much of the difference a second (`take`); it carries none faster than that, the floor's own
+   * fall doing that where the tunnel is steep. Its ice is slicker than a frozen room's (`ice`, held back so much a second, and so much more
+   * for each metre a second it goes).
+   */
+  const GALE = { pace: 12, near: 4, reach: 40, take: 0.6, ice: [0.02, 0.0018] as const };
   const dodge = { left: 0, safe: 0, cool: 0, dx: 0, dz: 1 };
   const dodgeNow = () => {
     const f = foot;
@@ -8517,11 +8525,38 @@ async function start() {
       const gx = (fl(x0 - e, z0) - fl(x0 + e, z0)) / (2 * e), gz = (fl(x0, z0 - e) - fl(x0, z0 + e)) / (2 * e);
       sl.vx += (move.x * amount * 6 + 9.8 * 0.85 * gx) * dt;
       sl.vz += (move.z * amount * 6 + 9.8 * 0.85 * gz) * dt;
+      // (Down the ice tunnel, carried on by the air the collapse drives ahead of it, `GALE`, unless braking.)
+      const flow = icy === 'tunnel' ? cave.iceFlow(x0, z0) : null;
+      if (flow && !want.brakeKey) {
+        const pace = GALE.pace + GALE.near * clamp(1 - flow.ahead / GALE.reach, 0, 1), along = sl.vx * flow.dx + sl.vz * flow.dz;
+        if (along < pace) { const push = Math.min(pace - along, GALE.take * (pace - along) * dt); sl.vx += flow.dx * push; sl.vz += flow.dz * push; }
+      }
       // (In a frozen room or on a chute, held back more than down the ice tunnel: a room's breadth, not a run's.)
-      const sp = Math.hypot(sl.vx, sl.vz), loose = icy === 'tunnel' ? 0.04 + 0.004 * sp : 0.85, keep = Math.exp(-(loose + (want.brakeKey ? 1.8 : 0)) * dt) * (sp > 22 ? 22 / sp : 1);
+      const sp = Math.hypot(sl.vx, sl.vz), loose = icy === 'tunnel' ? GALE.ice[0] + GALE.ice[1] * sp : 0.85, keep = Math.exp(-(loose + (want.brakeKey ? 1.8 : 0)) * dt) * (sp > 22 ? 22 / sp : 1);
       sl.vx *= keep; sl.vz *= keep;
+      // (Held round the tunnel's bends by their banking: gone out up the bank toward a wall, turned along the tunnel and a little back
+      // down toward its middle, keeping its speed, as a sled is round a banked turn, rather than run along the wall; from halfway out to
+      // the wall it has room for, so that steered across it can still be got out from under a rock falling in the middle.)
+      if (flow) {
+        const sx = flow.dz, sz = -flow.dx, along = sl.vx * flow.dx + sl.vz * flow.dz, across = sl.vx * sx + sl.vz * sz;
+        const out = flow.across / Math.max(0.3, flow.room - 0.15 - r), up = clamp((Math.abs(out) - 0.5) / 0.45, 0, 1);
+        const ang = Math.atan2(across, along), aim = -Math.sign(out) * 0.15 * up;
+        if (along > 0 && up > 0 && (ang - aim) * Math.sign(out) > 0) {
+          const v = Math.hypot(along, across), to = ang - Math.sign(ang - aim) * Math.min(Math.abs(ang - aim), 10 * up * dt);
+          sl.vx = v * (flow.dx * Math.cos(to) + sx * Math.sin(to)); sl.vz = v * (flow.dz * Math.cos(to) + sz * Math.sin(to));
+        }
+      }
       [nx, nz] = cave.walk(x0, z0, x0 + sl.vx * dt, z0 + sl.vz * dt, r);
-      if (dt > 0) { const ax = (nx - x0) / dt, az = (nz - z0) / dt; if (Math.hypot(ax, az) < Math.hypot(sl.vx, sl.vz) * 0.9) { sl.vx = ax * 0.92; sl.vz = az * 0.92; } }
+      // (Off a wall, the way the wall let it go. In a room, a little lost to the knock, and what went into the wall. Down the ice tunnel,
+      // brushed along its wall, hardly any, the wall's ice being as smooth as its floor; struck hard, what the angle took.)
+      if (dt > 0) {
+        const ax = (nx - x0) / dt, az = (nz - z0) / dt, was = Math.hypot(sl.vx, sl.vz), got = Math.hypot(ax, az);
+        if (got < was * 0.9) {
+          const turned = got > 1e-3 ? Math.acos(clamp((ax * sl.vx + az * sl.vz) / (got * was), -1, 1)) : Math.PI / 2;
+          const k = flow && got > 1e-3 ? (was * (turned < 0.4 ? Math.exp(-0.6 * dt) : Math.cos(turned))) / got : 0.92;
+          sl.vx = ax * k; sl.vz = az * k;
+        }
+      }
       floor = fl(nx, nz);
       f.speed = Math.hypot(sl.vx, sl.vz);
       if (f.speed > 0.3) { f.dx = sl.vx / f.speed; f.dz = sl.vz / f.speed; }
@@ -8745,7 +8780,7 @@ async function start() {
     placeGlows(cave, into, seconds);
     // (What is heard there: the wind at its mouth, the drips in the dark, the drone as its great one rises.)
     const heard = at ?? eye, fromMouth = Math.hypot(heard.x - cave.site.mouth.x, heard.z - cave.site.mouth.z);
-    echo.step(dt, at && mode === 'ride' ? cave.darkness(at) : 0, Math.max(0, 1 - fromMouth / 22), at && mode === 'ride' ? cave.dread(at.x, at.z) : 0, cave.quaking);
+    echo.step(dt, at && mode === 'ride' ? cave.darkness(at) : 0, Math.max(0, 1 - fromMouth / 22), at && mode === 'ride' ? cave.dread(at.x, at.z) : 0, cave.quaking, cave.blast);
   };
 
   // ---------------------------------------------------------------- the cinematic camera
@@ -10337,8 +10372,9 @@ async function start() {
     landTimes: () => ({ ...landTimes }),
     // (On foot, turned to face a point, for a script.)
     faceTo: (x: number, z: number) => { if (foot) { foot.heading = Math.atan2(x - foot.x, z - foot.z); placed = false; } return !!foot; },
-    // (The cave, where the run has one: what it is made of, where its camp is, the one on foot, how dark it is about the eye.)
-    cave: () => { const c = caveNow(); if (!c) return null; const o = land.group.position; return { ...c.counts, made: Math.round(caveMade), s: +c.site.s.toFixed(0), knoll: !!c.site.knoll, camp: [+(c.site.camp.x + o.x).toFixed(1), +(c.site.camp.z + o.z).toFixed(1)], foot: foot && { ...foot }, view: foot && +camera.position.distanceTo(new Vector3(foot.x, foot.y, foot.z)).toFixed(2), stopping, dark: +caveDark.toFixed(2), chest: c.chest.opened }; },
+    // (The cave, where the run has one: what it is made of, where its camp is, the one on foot (and, sliding the ice tunnel out, its way
+    // there, `Cave.iceFlow`), how dark it is about the eye.)
+    cave: () => { const c = caveNow(); if (!c) return null; const o = land.group.position; return { ...c.counts, made: Math.round(caveMade), s: +c.site.s.toFixed(0), knoll: !!c.site.knoll, camp: [+(c.site.camp.x + o.x).toFixed(1), +(c.site.camp.z + o.z).toFixed(1)], foot: foot && { ...foot }, ice: foot && c.iceFlow(foot.x - o.x, foot.z - o.z), view: foot && +camera.position.distanceTo(new Vector3(foot.x, foot.y, foot.z)).toFixed(2), stopping, dark: +caveDark.toFixed(2), chest: c.chest.opened }; },
     // (The dungeon's plot, `Cave.plotState`: its locked way and key, its barred door, its hidden room, its traps, the rooms given over,
     // and how far each has gone; on foot in it, put by any of them with `goCave`: 'locked', 'barred', 'secret', 'key', 'captive',
     // 'puzzle', 'stash', 'water', 'shaft', 'trap'.)
