@@ -1191,19 +1191,25 @@ async function start() {
     for (const k of kicks) k.flags?.forEach((f, j) => { f.rotation.y = f.userData.turn + 0.24 * Math.sin(time * 5.1 + k.i * 1.7 + j * 2.3) + 0.09 * Math.sin(time * 12.3 + k.i + j); });
   };
   /** The kickers about `s`: one behind, the next two ahead; built when first come near, and let go of once far behind. */
+  /** How far about the ice tunnel's mouth no kicker stands once the place has begun to come down (`placeKickers`). */
+  const MOUTH_CLEAR = 30;
   const placeKickers = (s: number) => {
     const i0 = Math.floor((s - KICK.first) / KICK.every) - 1, near: Kicker[] = [];
-    // (None where an arena is laid, riding: its pen and its pipe have the snow, and a kicker's landing ran into the pipe.)
-    const clear = (k: Kicker) => !arena || k.s < arena.pipe.foot - 120 || k.s > arena.pipe.foot + arena.pipe.end + 20;
+    // (None where an arena is laid, riding: its pen and its pipe have the snow, and a kicker's landing ran into the pipe. Nor, once the
+    // place under the mountain has begun to come down, about the ice tunnel's mouth, where it comes out and is flown out of
+    // (`burstOut`): there, on Ashbridge Bend, stood Ashbridge's kicker beside it, and every flight out ran into it. Taken down for the
+    // rest of the ride, not moved: the demo runs, which lay their own, are as they were.)
+    const c = caveNow(), m = c?.escapeBegun ? c.escapeMouth : null, o = land.group.position;
+    const clear = (k: Kicker) => (!arena || k.s < arena.pipe.foot - 120 || k.s > arena.pipe.foot + arena.pipe.end + 20) && (!m || Math.hypot(k.x - (m.x + o.x), k.z - (m.z + o.z)) > MOUTH_CLEAR);
     for (let i = Math.max(0, i0); i <= i0 + 3; i++) { const k = kickerOf(i); if (k && k.s < land.length && clear(k)) near.push(k); }
     // (And the extras about it, as near as those: `EXTRA_KICKS`.)
     extrasOf(ridden()).forEach((_, j) => { const k = kickerOf(EXTRA_KICK + j); if (k && k.s < land.length && k.s > s - KICK.every * 2 && k.s < s + KICK.every * 3 && clear(k)) near.push(k); });
     // (On a run that parts, the other ways' kickers past where they part too, while they are as near: seen from the fork down either
     // way, and there to be ridden into, before the skier is on that way and its kickers are its own.)
-    for (const [w, o] of (land.ways ?? []).entries()) {
+    for (const [w, way] of (land.ways ?? []).entries()) {
       if (w === ridden()) continue;
       const theirs = [...Array.from({ length: 4 }, (_, n) => Math.max(0, i0) + n), ...extrasOf(w).map((_, j) => EXTRA_KICK + j)];
-      for (const i of theirs) { const k = kickerOf(i, w); if (k && k.s < o.length && k.s > o.from + 10 && (i < EXTRA_KICK || (k.s > s - KICK.every * 2 && k.s < s + KICK.every * 3)) && !near.some((q) => Math.hypot(q.x - k.x, q.z - k.z) < 5)) near.push(k); }
+      for (const i of theirs) { const k = kickerOf(i, w); if (k && k.s < way.length && k.s > way.from + 10 && (i < EXTRA_KICK || (k.s > s - KICK.every * 2 && k.s < s + KICK.every * 3)) && clear(k) && !near.some((q) => Math.hypot(q.x - k.x, q.z - k.z) < 5)) near.push(k); }
     }
     for (const k of kickerAt.values()) if (k && !near.includes(k)) takeDown(k);
     if (kickersOn) for (const k of near) if (!k.group) buildKicker(k);
@@ -8076,6 +8082,7 @@ async function start() {
     const o = land.group.position, fast = Math.max(14, f.slide ? Math.hypot(f.slide.vx, f.slide.vz) : 0);
     // (Flown out off the kicker in its mouth, turned the way it is flown, if a flight from it comes down on the piste: `burstOut`. Else
     // set down on the piste.)
+    placeKickers(ride.down);
     const flight = planBurst({ ...e.mouth, x: e.mouth.x + o.x, y: e.mouth.y + o.y, z: e.mouth.z + o.z });
     if (flight) { cave.aimMouth(flight.dir.x, flight.dir.z); burstOut(flight); }
     else {
@@ -8117,7 +8124,11 @@ async function start() {
     foot = null;
     try { return planFlight(mouth); } finally { foot = was; }
   };
+  /** Why the flights tried, the last time one was planned, were refused, and how many each time: for a script, `__slope.burst`. */
+  let burstWhy: Record<string, number> = {};
   const planFlight = (mouth: { x: number; y: number; z: number; dx: number; dz: number }) => {
+    burstWhy = {};
+    const no = (why: string) => { burstWhy[why] = (burstWhy[why] ?? 0) + 1; };
     const base = new Vector3(mouth.x, mouth.y, mouth.z), way = new Vector3(mouth.dx, 0, mouth.dz).normalize(), f0 = land.frame(base.x, base.z);
     let best: { from: Vector3; dir: Vector3; v: Vector3; T: number; at: Vector3; score: number } | null = null;
     for (let ds = BURST.ahead[0]; ds <= BURST.ahead[1]; ds += BURST.ahead[2]) {
@@ -8128,12 +8139,13 @@ async function start() {
       for (const left of [clamp(f0.left, lo, hi), (lo + hi) / 2]) {
         const p = land.at(s, left), to = new Vector3(p.x, ground(p.x, p.z), p.z), dir = new Vector3(to.x - base.x, 0, to.z - base.z).normalize();
         const off = Math.acos(clamp(dir.dot(way), -1, 1)), from = base.clone().addScaledVector(dir, ICE_KICKER.ahead).setY(base.y + ICE_KICKER.top);
-        if (off > BURST.turn) continue;
+        if (off > BURST.turn) { no('turned too far'); continue; }
         for (const T of BURST.times) {
           const v = new Vector3((to.x - from.x) / T, (to.y - from.y + 0.5 * G * T * T) / T, (to.z - from.z) / T);
           const level = Math.hypot(v.x, v.z), speed = v.length(), rise = Math.atan2(v.y, level);
-          if (rise < BURST.rise[0] || rise > BURST.rise[1] || speed > BURST.fastest || speed < BURST.slowest) continue;
-          const flown = flyBurst(from, v, T, s);
+          if (rise < BURST.rise[0] || rise > BURST.rise[1]) { no('too steep or flat'); continue; }
+          if (speed > BURST.fastest || speed < BURST.slowest) { no('too fast or slow'); continue; }
+          const flown = flyBurst(from, v, T, s, no);
           if (!flown) continue;
           const score = flown.T - 0.6 * off - 0.01 * Math.abs(ds - 20) - 0.05 * Math.abs(speed - BURST.pace) - 3 * Math.max(0, rise - BURST.steep);
           if (!best || score > best.score) best = { from, dir, v, T: flown.T, at: flown.at, score };
@@ -8147,7 +8159,7 @@ async function start() {
    * along the run: where it comes down and when, if it keeps over the snow by a body's height (but for its first moments, rising off the
    * lip, and its last), clear of the trees and the houses, and comes down onto the piste softly enough; none, else.
    */
-  const flyBurst = (from: Vector3, v0: Vector3, T: number, near: number) => {
+  const flyBurst = (from: Vector3, v0: Vector3, T: number, near: number, no: (why: string) => void) => {
     const q = from.clone(), v = v0.clone(), dt = 1 / 60, o = land.group.position, village = (land as VillageLand).village, r = treeBody();
     for (let t = dt; t < 5; t += dt) {
       const sp = v.length();
@@ -8156,13 +8168,16 @@ async function start() {
       if (q.y <= g) {
         const n = normalAt(q.x, q.z, 0.5), blow = Math.max(0, -v.dot(n)), f = land.frame(q.x, q.z, near), [a, b] = land.edges(f.s);
         // (Down long before it was reckoned to be, it went into the bank, or the snow ahead of the lip.)
-        return t < 0.75 * T || blow > BURST.blow || f.left < Math.min(a, b) + 1 || f.left > Math.max(a, b) - 1 ? null : { T: t, at: q.clone() };
+        const why = t < 0.75 * T ? 'down early' : blow > BURST.blow ? 'down too hard' : f.left < Math.min(a, b) + 1 || f.left > Math.max(a, b) - 1 ? 'down off the piste' : null;
+        if (why) no(why);
+        return why ? null : { T: t, at: q.clone() };
       }
-      if (t < T - 0.3 && q.y < g + Math.min(BURST.clear, 0.2 + 2.5 * t)) return null;
+      if (t < T - 0.3 && q.y < g + Math.min(BURST.clear, 0.2 + 2.5 * t)) { no('low over the snow'); return null; }
       const tree = land.treeNear?.(q.x, q.z, r);
-      if (tree && q.y < ground(tree.x, tree.z) + tree.tall * 0.9 + 0.4) return null;
-      if (village?.wall(q.x - o.x, q.z - o.z, q.y - o.y, r)) return null;
+      if (tree && q.y < ground(tree.x, tree.z) + tree.tall * 0.9 + 0.4) { no('into a tree'); return null; }
+      if (village?.wall(q.x - o.x, q.z - o.z, q.y - o.y, r)) { no('into a house'); return null; }
     }
+    no('never down');
     return null;
   };
   /**
@@ -10553,10 +10568,12 @@ async function start() {
     // (Something offered in the open panel taken, by its place in the list.)
     take: (n: number) => { const b = townWays.querySelectorAll('button')[n] as HTMLButtonElement | undefined; if (!b || b.disabled) return false; b.click(); return true; },
     // (The flight out of the ice tunnel's mouth off its kicker, as it would be flown now, `planBurst`: none, if it would be set down on
-    // the piste instead; and, flown, whether it is in the air, its trick, how slowed and in what view.)
+    // the piste instead, and why those tried were refused, how many each time; where the mouth is, and the snow's height there and on
+    // out the way the tunnel comes, at 3, 6, 10 and 15 metres, as a flight is planned over it; and, flown, whether it is in the air,
+    // its trick, how slowed and in what view.)
     burst: () => {
       const m = caveNow()?.escapeMouth, o = land.group.position, b = m ? planBurst({ ...m, x: m.x + o.x, y: m.y + o.y, z: m.z + o.z }) : null, r = (v: Vector3) => v.toArray().map((n) => +n.toFixed(2));
-      return { plan: b && { from: r(b.from), at: r(b.at), T: +b.T.toFixed(2), speed: +b.v.length().toFixed(1), rise: Math.round((Math.atan2(b.v.y, Math.hypot(b.v.x, b.v.z)) * 180) / Math.PI) }, flying: !!air && air === burstAir, trick: air && air === burstAir ? air.name : null, scale: +timeScale.toFixed(2), view };
+      return { plan: b && { from: r(b.from), at: r(b.at), T: +b.T.toFixed(2), speed: +b.v.length().toFixed(1), rise: Math.round((Math.atan2(b.v.y, Math.hypot(b.v.x, b.v.z)) * 180) / Math.PI) }, why: burstWhy, mouth: m && r(new Vector3(m.x + o.x, m.y + o.y, m.z + o.z)), snow: m && (() => { const was = foot; foot = null; try { return [0, 3, 6, 10, 15].map((d) => +ground(m.x + o.x + m.dx * d, m.z + o.z + m.dz * d).toFixed(2)); } finally { foot = was; } })(), flying: !!air && air === burstAir, trick: air && air === burstAir ? air.name : null, scale: +timeScale.toFixed(2), view };
     },
     dungeon: () => {
       const c = caveNow(), o = land.group.position;

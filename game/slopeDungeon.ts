@@ -2446,6 +2446,8 @@ export class Cave {
     const k = Math.min(e.out - 1, Math.floor(tn.i)), a = sitePoint(this.site, e.pts[k].z, e.pts[k].x), b = sitePoint(this.site, e.pts[k + 1].z, e.pts[k + 1].x), l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
     return { dx: (b.x - a.x) / l, dz: (b.z - a.z) / l, across: tn.a, room: this.iceHalf(tn.i) * Math.cos(tn.bank), ahead: q.front > -50 ? tn.i - q.front : Infinity };
   }
+  /** Whether the place has begun to come down about the one who opened its last chest (and the ice tunnel out has opened). */
+  get escapeBegun(): boolean { return !!this.quake && !!this.escape; }
   /** Where the ice tunnel's mouth stands on the snow, and which way the tunnel comes out of it (in the land); none, with no way out. */
   get escapeMouth(): { x: number; y: number; z: number; dx: number; dz: number } | null { return this.escape?.mouth ?? null; }
   /**
