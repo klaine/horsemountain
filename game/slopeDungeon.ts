@@ -1080,7 +1080,7 @@ export type CaveEvent =
   | { kind: 'boss'; at: Vector3; title: string }
   | { kind: 'quake' | 'crushed' }
   | { kind: 'rock'; at: Vector3 }
-  | { kind: 'escaped'; x: number; y: number; z: number; dx: number; dz: number; speed: number; lip: { x: number; y: number; z: number; dx: number; dz: number } };
+  | { kind: 'escaped'; x: number; y: number; z: number; dx: number; dz: number; speed: number; mouth: { x: number; y: number; z: number; dx: number; dz: number } };
 /** The ice tunnel out when the place comes down: half its breadth at the floor, how high its crown is. */
 export const ICE = { hw: 2.7, tall: 4.6 };
 /**
@@ -1281,7 +1281,7 @@ export class Cave {
    * it breaks out of the bank onto the snow (`out`), and that point in the land with the way out; its tube, its glow, the arch it leaves
    * in the bank; the box its line lies in.
    */
-  private escape: { pts: Vector3[]; out: number; exit: { x: number; y: number; z: number; dx: number; dz: number }; tube: Group; glow: Mesh; arch: Group; box: [number, number, number, number]; bank: number[]; lip: { x: number; y: number; z: number; dx: number; dz: number } } | null = null;
+  private escape: { pts: Vector3[]; out: number; exit: { x: number; y: number; z: number; dx: number; dz: number }; tube: Group; glow: Mesh; arch: Group; box: [number, number, number, number]; bank: number[]; mouth: { x: number; y: number; z: number; dx: number; dz: number }; shards: Mesh[] } | null = null;
   /**
    * The place coming down, once the chest is opened (`openChest`): how long since; whether said; how far along the ice tunnel the
    * collapse behind has come (none until the one on foot is in it); the rocks falling (each where, and how long until it lands, then how
@@ -2446,8 +2446,28 @@ export class Cave {
     const k = Math.min(e.out - 1, Math.floor(tn.i)), a = sitePoint(this.site, e.pts[k].z, e.pts[k].x), b = sitePoint(this.site, e.pts[k + 1].z, e.pts[k + 1].x), l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
     return { dx: (b.x - a.x) / l, dz: (b.z - a.z) / l, across: tn.a, room: this.iceHalf(tn.i) * Math.cos(tn.bank), ahead: q.front > -50 ? tn.i - q.front : Infinity };
   }
-  /** Where the kicker in the ice tunnel's mouth throws one out of the bank from, and which way (in the land); none, with no way out. */
-  get escapeLip(): { x: number; y: number; z: number; dx: number; dz: number } | null { return this.escape?.lip ?? null; }
+  /** Where the ice tunnel's mouth stands on the snow, and which way the tunnel comes out of it (in the land); none, with no way out. */
+  get escapeMouth(): { x: number; y: number; z: number; dx: number; dz: number } | null { return this.escape?.mouth ?? null; }
+  /**
+   * The arch left in the bank and its kicker of ice turned to throw the way (`dx`, `dz`, in the land) one is flown out of it
+   * (`slope.ts`): a flight down onto the piste may leave it some way off the way the tunnel came; and its shards set down again.
+   */
+  aimMouth(dx: number, dz: number): void {
+    const e = this.escape;
+    if (!e) return;
+    const [t0, l0] = siteLocal(this.site, e.mouth.x, e.mouth.z), [t1, l1] = siteLocal(this.site, e.mouth.x + dx, e.mouth.z + dz);
+    e.arch.rotation.y = Math.atan2(l1 - l0, t1 - t0);
+    this.settleArch();
+    e.arch.updateMatrixWorld(true);
+  }
+  /** The arch's shards of ice each set down on the snow where it lies, as the arch is turned (in the cave's own frame). */
+  private settleArch(): void {
+    const e = this.escape!, a = e.arch, c = Math.cos(a.rotation.y), sn = Math.sin(a.rotation.y);
+    for (const m of e.shards) {
+      const lat = a.position.x + m.position.x * c + m.position.z * sn, t = a.position.z - m.position.x * sn + m.position.z * c, q = sitePoint(this.site, t, lat);
+      m.position.y = this.base(q.x, q.z) - a.position.y + 0.1;
+    }
+  }
   /** How hard the air is driven down the ice tunnel ahead of the collapse, 0 to 1: once one is in it and it comes down behind. */
   get blast(): number { const q = this.quake; return q && !q.done && q.front > -50 ? 1 : 0; }
   /** Whether a point of the cave's own frame is on the open ice tunnel's floor. */
@@ -2558,23 +2578,24 @@ export class Cave {
     const IK = ICE_KICKER, kicker = new Mesh(iceKicker(IK.wide, IK.back, IK.ahead, IK.top), ice);
     kicker.position.y = 0.6;
     arch.add(kicker);
+    const pieces: Mesh[] = [];
     for (let k = 0; k < 9; k++) {
       const a = cr.range(-1, 1) * 1.2, d = cr.range(1.5, 5.5), m = new Mesh(new IcosahedronGeometry(cr.range(0.25, 0.6), 0), ice);
       m.position.set(Math.sin(a) * d, 0, Math.cos(a) * d);
       m.rotation.set(cr.range(0, 3), cr.range(0, 3), 0);
       arch.add(m);
+      pieces.push(m);
     }
     arch.position.set(el, archY - 0.6, et);
     arch.rotation.y = Math.atan2(dirL.x, dirL.z);
     arch.updateMatrixWorld(true);
-    // (Each shard set down on the snow where it lies.)
-    for (const c of arch.children.slice(2)) { const w = c.getWorldPosition(new Vector3()), q = sitePoint(this.site, w.z, w.x); c.position.y = this.base(q.x, q.z) - (archY - 0.6) + 0.1; }
     arch.traverse((o) => { o.castShadow = o.receiveShadow = true; });
     arch.visible = false;
     this.frame.add(arch);
-    // (The kicker's lip, in the land, and the way it throws: where one is flown out of the bank from, `slope.ts`.)
-    const lipAt = new Vector3(el, archY + IK.top, et).addScaledVector(dirL, IK.ahead), lipLand = this.toLand(lipAt.x, lipAt.y, lipAt.z), onLand = this.toLand(lipAt.x + dirL.x, lipAt.y, lipAt.z + dirL.z);
-    const lipOf = { x: lipLand.x, y: lipLand.y, z: lipLand.z, dx: onLand.x - lipLand.x, dz: onLand.z - lipLand.z };
+    // (Where the mouth stands on the snow, in the land, and the way the tunnel comes out of it: where one is flown out of the bank from,
+    // `slope.ts`, the arch turned as it is flown, `aimMouth`.)
+    const mouthLand = this.toLand(el, archY, et), onLand = this.toLand(el + dirL.x, archY, et + dirL.z);
+    const mouthOf = { x: mouthLand.x, y: archY, z: mouthLand.z, dx: onLand.x - mouthLand.x, dz: onLand.z - mouthLand.z };
     // (The rocks that fall as it comes down, and the rings of dust on the floor that tell where; the dust of the collapse behind.)
     const rockMat = new MeshStandardNodeMaterial({ map: P.rock.map, normalMap: P.rock.normal, roughness: 0.95, color: 0x9a8f84 });
     rockMat.emissiveNode = (texture(P.rock.map, uv()).rgb as N).mul(0.12);
@@ -2592,7 +2613,8 @@ export class Cave {
     const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const p of pts) { box[0] = Math.min(box[0], p.x); box[1] = Math.min(box[1], p.z); box[2] = Math.max(box[2], p.x); box[3] = Math.max(box[3], p.z); }
     box[0] -= ICE.hw + 1; box[1] -= ICE.hw + 1; box[2] += ICE.hw + 1; box[3] += ICE.hw + 1;
-    this.escape = { pts, out, exit, tube, glow, arch, box, bank, lip: lipOf };
+    this.escape = { pts, out, exit, tube, glow, arch, box, bank, mouth: mouthOf, shards: pieces };
+    this.settleArch();
   }
 
   /**
@@ -2627,7 +2649,7 @@ export class Cave {
       e.tube.visible = e.glow.visible = false;
       e.arch.visible = true;
       q.rocks.length = 0;
-      out.push({ kind: 'escaped', ...e.exit, speed: 0, lip: e.lip });
+      out.push({ kind: 'escaped', ...e.exit, speed: 0, mouth: e.mouth });
       return out;
     }
     q.next -= dt;

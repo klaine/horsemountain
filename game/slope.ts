@@ -80,7 +80,7 @@ import { SNOWMAN, Snowman } from './slopeSnowman';
 import { type Fold, Folding, heightIn } from './slopeInvert';
 import { CART_DECK, RocketCart } from './slopeCart';
 import { CaveEcho } from './slopeEcho';
-import { CAVE, DROP, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT } from './slopeDungeon';
+import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT } from './slopeDungeon';
 import { PROP_KINDS, Props } from './slopeProps';
 import { forkSign } from './slopeSign';
 import { finishMarks } from './slopeFinish';
@@ -2100,8 +2100,9 @@ async function start() {
   /** Whether the rider is in the village (`VillageLook.holds`): off the piste, but not out of bounds. */
   const inVillage = () => { const v = (land as VillageLand).village, o = land.group.position; return !!v && v.holds(ride.x - o.x, ride.z - o.z); };
   const stepOffPiste = (dt: number) => {
-    // (Not on a forgotten slope's way, which a map has shown: off the piste, but where it may be.)
-    const [lo, hi] = land.edges(ride.down), out = offPisteOk() && !foot && !stopping && !crash && !cat && !ride.ended && (ride.left < lo || ride.left > hi) && !onTrail() && !inVillage();
+    // (Not on a forgotten slope's way, which a map has shown: off the piste, but where it may be. Nor flown out of the ice tunnel's
+    // mouth, which is off the piste, onto it: `burstOut`.)
+    const [lo, hi] = land.edges(ride.down), out = offPisteOk() && !foot && !stopping && !crash && !cat && !ride.ended && (ride.left < lo || ride.left > hi) && !onTrail() && !inVillage() && !(air && air === burstAir);
     offPisteFor = out ? offPisteFor + dt : 0;
     // (The longer for what is worn, touring skis or boots.)
     const left = OFF_PISTE.most + kit().roam - offPisteFor, late = out && left <= OFF_PISTE.warn;
@@ -4224,8 +4225,12 @@ async function start() {
     ride.x += a.v.x * dt; ride.y += a.v.y * dt; ride.z += a.v.z * dt;
     keepOn();
     ride.time += dt;
+    // (Flown out of the ice tunnel's mouth, its first moments, before the kicker's lip (`a.t` short of nothing), in the bank behind it,
+    // unseen behind the dark of the mouth: not into a tree, nor down on the snow over it, and its time to the snow the flight's:
+    // `burstOut`.)
+    const inBank = a.t < 0;
     // (Flown into a tree, below its top: thrown, `TREE`.)
-    const tree = mode === 'ride' && !flyingDemo ? land.treeNear?.(ride.x, ride.z, treeBody()) : null;
+    const tree = mode === 'ride' && !flyingDemo && !inBank ? land.treeNear?.(ride.x, ride.z, treeBody()) : null;
     if (tree && ride.y < ground(tree.x, tree.z) + tree.tall * 0.9) { if (a.pipe?.open && !a.pipe.gone) chuteDown(); air = null; fall('flew into a tree'); return stepFallen(dt); }
     // (And into a house of the village, below its roof's top.)
     const house = mode === 'ride' && !flyingDemo ? (land as VillageLand).village?.wall(ride.x - land.group.position.x, ride.z - land.group.position.z, ride.y - land.group.position.y, treeBody()) : null;
@@ -4233,7 +4238,7 @@ async function start() {
     if (a.pipe) pipeChute(a.pipe, a.v, dt);
     // Opening up to land, the last few tenths of a second before the snow, or once its turns are made (a moment after, if it holds a
     // grab); a tighter tuck turns it quicker, laid out or spread it turns slower.
-    const left = timeToSnow(new Vector3(ride.x, ride.y, ride.z), a.v);
+    const left = inBank ? a.T - a.t : timeToSnow(new Vector3(ride.x, ride.y, ride.z), a.v);
     const made = a.done === null || !(a.spinTo || a.flipTo || a.rollTo) ? 0 : smooth((a.t - a.done - 0.12 - 0.2 * Math.max(a.style.mute, a.style.tail)) / 0.3);
     const open = a.kind === 'hop' ? 0 : Math.max(1 - smooth(left / 0.4), made);
     // The styles, from what is asked in the air (not at once off the lip, where the ask made the trick): up and to a side, a grab, to
@@ -4265,7 +4270,7 @@ async function start() {
     const turned = (now: number, to: number, rate: number) => {
       const short = to - now;
       if (!short) return now;
-      const most = rate * TURN * dt * quick * Math.min(1, 0.3 + Math.abs(short) / 1.0) * Math.min(1, (a.t + 0.08) / 0.25);
+      const most = rate * TURN * dt * quick * Math.min(1, 0.3 + Math.abs(short) / 1.0) * clamp((a.t + 0.08) / 0.25, 0, 1);
       return now + Math.sign(short) * Math.min(Math.abs(short), most);
     };
     a.flip = turned(a.flip, a.flipTo, FLIP_RATE * a.rate.flip);
@@ -4296,7 +4301,7 @@ async function start() {
     rollAbout(a.roll, rollTuck);
     keepPose(dt);
     if (a.pipe?.open && !a.pipe.gone) drawChute(a.pipe.chute);
-    if (ride.y <= ground(ride.x, ride.z)) land_();
+    if (!inBank && ride.y <= ground(ride.x, ride.z)) land_();
     return { down: here.s, left: here.left, speed: Math.hypot(a.v.x, a.v.z), way, ski: ride.way, skid: 0, tuck: ride.tuck, brake: 0 };
   };
 
@@ -8065,13 +8070,14 @@ async function start() {
    * again and riding, as fast as the slide down the tunnel was (some fourteen metres a second at least), the way it was going; the horse
    * come round to meet its rider (as from the other camp through the deeps); points for it.
    */
-  const escapeOut = (cave: Cave, e: { x: number; y: number; z: number; dx: number; dz: number; lip: { x: number; y: number; z: number; dx: number; dz: number } }) => {
+  const escapeOut = (cave: Cave, e: { x: number; y: number; z: number; dx: number; dz: number; mouth: { x: number; y: number; z: number; dx: number; dz: number } }) => {
     const f = foot;
     if (!f) return;
     const o = land.group.position, fast = Math.max(14, f.slide ? Math.hypot(f.slide.vx, f.slide.vz) : 0);
-    // (Flown out off the kicker in its mouth, if a flight from it comes down on the piste: `burstOut`. Else set down on the piste.)
-    const flight = planBurst({ ...e.lip, x: e.lip.x + o.x, y: e.lip.y + o.y, z: e.lip.z + o.z });
-    if (flight) burstOut(flight);
+    // (Flown out off the kicker in its mouth, turned the way it is flown, if a flight from it comes down on the piste: `burstOut`. Else
+    // set down on the piste.)
+    const flight = planBurst({ ...e.mouth, x: e.mouth.x + o.x, y: e.mouth.y + o.y, z: e.mouth.z + o.z });
+    if (flight) { cave.aimMouth(flight.dir.x, flight.dir.z); burstOut(flight); }
     else {
       f.x = e.x + o.x; f.z = e.z + o.z; f.y = e.y; f.heading = Math.atan2(e.dx, e.dz); f.slide = undefined;
       skisOn();
@@ -8083,7 +8089,7 @@ async function start() {
     bountyDone('escape');
     const out = new Vector3(ride.x, ride.y, ride.z), s = overPictureAt(out.clone().addScaledVector(UP, 2));
     if (s) popUp(s, '+3,000', 'trick', 'out alive');
-    snowBurst(out, 3, 120, 9);
+    if (!flight) snowBurst(out, 3, 120, 9);
     gunSound.hear('boom');
     bladeJolt = Math.max(bladeJolt, 1);
     tell('Out!', 'the mountain closes behind you', false, 3.5);
@@ -8091,10 +8097,11 @@ async function start() {
   /**
    * Flown out of the bank off the ice tunnel's kicker (asked: "can we have a seamless transition to outdoors with a kicker at the end of
    * the ski tunnel and cinematic slow mo cut of the player flying into open air with tricks at the end"): off its lip as fast and as
-   * high as to come down on the piste below, as long in the air as the land lets it, for a trick. Of the spots tried on the piste
+   * high as to come down on the piste below, as long in the air as the land lets it, for a trick; the mouth's arch and its kicker turned
+   * to throw it that way (`Cave.aimMouth`), its lip `ICE_KICKER.ahead` out of the mouth and as high. Of the spots tried on the piste
    * (`ahead`: from so many metres on down the run from the mouth to so many, so many apart; where across it the mouth is, and its
    * middle), and the times in the air (`times`, the longest first), the flight that keeps clear of the snow (by `clear` metres but at
-   * first and at its end) and of the trees and the houses, is thrown no more than `turn` off the way the tunnel went, rises off the lip
+   * first and at its end) and of the trees and the houses, is thrown no more than `turn` off the way the tunnel came, rises off the lip
    * between `rise`, goes between `slowest` and `fastest`, and comes down onto the piste no harder than `blow`: the longest, the nearer
    * the tunnel's way, the nearer `pace` off the lip and the less steeply up than `steep`, and some twenty metres on, the better (flown
    * as long as could be, it had been thrown up at near fifty degrees off Pale Crown's, and lobbed out at ten metres a second off the
@@ -8102,29 +8109,38 @@ async function start() {
    * seconds after it is down (`stepSlowmo`); off the lip as far nose up as the ice kicker's lip is steep (`nose`). The shots it is seen
    * in, `burstOut`.
    */
-  const BURST = { ahead: [8, 44, 3] as const, times: [2.4, 2.2, 2.0, 1.8, 1.6, 1.4, 1.2], clear: 0.9, turn: deg(50), rise: [deg(6), deg(42)] as const, slowest: 11, fastest: 24, pace: 16, steep: deg(32), blow: 11, scale: 0.3, hold: 1.1, nose: deg(27), mouth: 0.45, wide: 11 };
-  const planBurst = (lip: { x: number; y: number; z: number; dx: number; dz: number }) => {
-    const from = new Vector3(lip.x, lip.y, lip.z), dir = new Vector3(lip.dx, 0, lip.dz).normalize(), f0 = land.frame(from.x, from.z);
-    let best: { v: Vector3; T: number; at: Vector3; score: number } | null = null;
+  const BURST = { ahead: [8, 44, 3] as const, times: [2.4, 2.2, 2.0, 1.8, 1.6, 1.4, 1.2], clear: 0.9, turn: deg(50), rise: [deg(6), deg(42)] as const, slowest: 11, fastest: 24, pace: 16, steep: deg(32), blow: 11, scale: 0.3, hold: 1.1, nose: deg(27), reveal: 0.2, mouth: 0.6, wide: 11 };
+  const planBurst = (mouth: { x: number; y: number; z: number; dx: number; dz: number }) => {
+    // (Over the snow as one riding it would find it: on foot, the snow over the cave is its floor, `ground`, and planned as the tunnel
+    // was slid, a flight off the Ashbridge Bend's kicker was reckoned to come down in the tunnel under it and none was found.)
+    const was = foot;
+    foot = null;
+    try { return planFlight(mouth); } finally { foot = was; }
+  };
+  const planFlight = (mouth: { x: number; y: number; z: number; dx: number; dz: number }) => {
+    const base = new Vector3(mouth.x, mouth.y, mouth.z), way = new Vector3(mouth.dx, 0, mouth.dz).normalize(), f0 = land.frame(base.x, base.z);
+    let best: { from: Vector3; dir: Vector3; v: Vector3; T: number; at: Vector3; score: number } | null = null;
     for (let ds = BURST.ahead[0]; ds <= BURST.ahead[1]; ds += BURST.ahead[2]) {
       const s = f0.s + ds;
       if (s > land.length - 30) break;
       const [a, b] = land.edges(s), lo = Math.min(a, b) + 4, hi = Math.max(a, b) - 4;
       if (hi <= lo) continue;
       for (const left of [clamp(f0.left, lo, hi), (lo + hi) / 2]) {
-        const p = land.at(s, left), to = new Vector3(p.x, ground(p.x, p.z), p.z);
+        const p = land.at(s, left), to = new Vector3(p.x, ground(p.x, p.z), p.z), dir = new Vector3(to.x - base.x, 0, to.z - base.z).normalize();
+        const off = Math.acos(clamp(dir.dot(way), -1, 1)), from = base.clone().addScaledVector(dir, ICE_KICKER.ahead).setY(base.y + ICE_KICKER.top);
+        if (off > BURST.turn) continue;
         for (const T of BURST.times) {
           const v = new Vector3((to.x - from.x) / T, (to.y - from.y + 0.5 * G * T * T) / T, (to.z - from.z) / T);
-          const level = Math.hypot(v.x, v.z), speed = v.length(), rise = Math.atan2(v.y, level), off = Math.acos(clamp((v.x * dir.x + v.z * dir.z) / Math.max(level, 1e-6), -1, 1));
-          if (off > BURST.turn || rise < BURST.rise[0] || rise > BURST.rise[1] || speed > BURST.fastest || speed < BURST.slowest) continue;
+          const level = Math.hypot(v.x, v.z), speed = v.length(), rise = Math.atan2(v.y, level);
+          if (rise < BURST.rise[0] || rise > BURST.rise[1] || speed > BURST.fastest || speed < BURST.slowest) continue;
           const flown = flyBurst(from, v, T, s);
           if (!flown) continue;
           const score = flown.T - 0.6 * off - 0.01 * Math.abs(ds - 20) - 0.05 * Math.abs(speed - BURST.pace) - 3 * Math.max(0, rise - BURST.steep);
-          if (!best || score > best.score) best = { v, T: flown.T, at: flown.at, score };
+          if (!best || score > best.score) best = { from, dir, v, T: flown.T, at: flown.at, score };
         }
       }
     }
-    return best && { from, v: best.v, T: best.T, at: best.at };
+    return best && { from: best.from, dir: best.dir, v: best.v, T: best.T, at: best.at };
   };
   /**
    * A flight off the lip at `from` at `v0`, as the air flies it (`stepAir`), reckoned to take some `T` seconds to come down by `near`
@@ -8152,12 +8168,16 @@ async function start() {
   /**
    * Off the lip: skis on in the air, going as the flight was planned (`planBurst`), the rider standing as a trick off a kicker's lip asks
    * (`askAtLip`), the trick chosen for its time in the air by how wild the tricks are, as off a kicker (`pickTrick`), and made in the air
-   * as a kicker's is (`askInAir`); time slowed at once, and the view cut to a camera stood on the snow ahead of the mouth and a little
-   * to the side the land is lower, looking back at it as the rider bursts out (`mouth` seconds of the flight), then cut to one beside
-   * the flight as high as it flies, `wide` metres out, turned after it across the land and down onto the piste. (Kept on the first, the
-   * camera looked up after the rider at the sky alone.)
+   * as a kicker's is (`askInAir`). Shot from outside (asked: "this could be shot from outdoors, showing the player fly out of the tunnel
+   * with style"): the flight begun `reveal` seconds short of the lip, back in the bank behind the dark of the mouth, unseen; time slowed
+   * at once, and the view cut to a camera stood low on the snow ahead of the mouth and a little to the side the land is lower, looking
+   * at it, the arch and its kicker of ice; the air the collapse drives ahead of it bursts out of the mouth in a cloud of snow and ice,
+   * and out of it the rider flies, off the lip (`mouth` seconds of the flight in all, the camera turned after it); then cut to a camera
+   * beside the flight as high as it flies, `wide` metres out, turned after it across the land and down onto the piste. (Cut to only
+   * once off the lip, the rider was out in the first picture of it; and kept on the camera before the mouth, it looked up after the
+   * rider at the sky alone.)
    */
-  const burstOut = (b: { from: Vector3; v: Vector3; T: number; at: Vector3 }) => {
+  const burstOut = (b: { from: Vector3; dir: Vector3; v: Vector3; T: number; at: Vector3 }) => {
     const f = foot!, dir = b.v.clone().setY(0).normalize();
     f.x = b.from.x; f.z = b.from.z; f.y = b.from.y; f.heading = Math.atan2(dir.x, dir.z); f.slide = undefined;
     skisOn();
@@ -8171,12 +8191,26 @@ async function start() {
     const snowFall = Math.atan2(ground(b.from.x - dir.x, b.from.z - dir.z) - ground(b.from.x + dir.x, b.from.z + dir.z), 2);
     takeOff(b.v.clone(), clamp(Math.atan2(b.v.y, ride.speed) + snowFall, 0, BURST.nose), 0);
     if (!air) return;
+    // (Begun back along the flight in the bank, as it was going then: its time counted from the lip, so short of nothing until then.)
+    const r = BURST.reveal;
+    ride.x = b.from.x - b.v.x * r; ride.z = b.from.z - b.v.z * r; ride.y = b.from.y - b.v.y * r - 0.5 * G * r * r;
+    air.v.y += G * r; air.t = -r;
     rideTrick = { k: null, trick, air };
     burstAir = air;
     timeScale = BURST.scale;
-    const left = leftOf(dir), mouthAt = (side: number) => b.from.clone().addScaledVector(dir, 10).addScaledVector(left, side * 5);
+    // (The air the collapse drove down the tunnel ahead of it, bursting out of the mouth in a cloud of snow and grains of ice.)
+    const across = leftOf(b.dir), mouth = b.from.clone().addScaledVector(b.dir, -(ICE_KICKER.ahead + 0.4)).setY(b.from.y - ICE_KICKER.top);
+    for (let i = 0; i < 90; i++) {
+      const at = mouth.clone().addScaledVector(across, sprayRng.range(-2.2, 2.2)).addScaledVector(UP, sprayRng.range(0.2, 2.6));
+      const v = b.dir.clone().multiplyScalar(sprayRng.range(7, 16)).addScaledVector(across, sprayRng.range(-2.5, 2.5)).addScaledVector(UP, sprayRng.range(0, 2.5));
+      if (i % 2 === 0) throwPuff(at, v, sprayRng.range(3, 6), 2.6);
+      throwGrain(at, v.multiplyScalar(sprayRng.range(0.8, 1.2)));
+    }
+    // (Far enough off and wide enough to keep the whole arch, the bank about it and the sky over it in the picture: close, and keeping
+    // the rider's few metres, the arch and the shards before it filled it.)
+    const left = leftOf(dir), mouthAt = (side: number) => b.from.clone().addScaledVector(dir, 13).addScaledVector(left, side * 6);
     const side = ground(mouthAt(1).x, mouthAt(1).z) <= ground(mouthAt(-1).x, mouthAt(-1).z) ? 1 : -1, T0 = ride.time;
-    rideShot = { kind: 'lip', t0: T0, t1: T0 + BURST.mouth, side, fov: shotFov.lip, eye: standCamera(mouthAt(side).setY(-Infinity), 1.6, b.from.clone().addScaledVector(UP, 1.2)) };
+    rideShot = { kind: 'lip', t0: T0, t1: T0 + BURST.mouth, side, fov: shotFov.lip, keep: 6.5, eye: standCamera(mouthAt(side).setY(-Infinity), 1.2, mouth.clone().addScaledVector(UP, 1.5)) };
     rideShotFor = air;
     // (The flight's middle, as high as it rises there, and the camera beside it as high, raised over the snow if it must be.)
     const h = b.T * 0.55, mid = b.from.clone().addScaledVector(b.v, h).setY(b.from.y + b.v.y * h - 0.5 * G * h * h), eye = mid.clone().addScaledVector(left, side * BURST.wide);
@@ -8905,7 +8939,8 @@ async function start() {
    */
   type ShotKind = 'chase' | 'track' | 'ahead' | 'pass' | 'aerial' | 'orbit' | 'side' | 'low' | 'lip';
   /** A shot: what kind, from when to when, to which side, how wide, and where its camera stands if it stands still. */
-  interface Shot { kind: ShotKind; t0: number; t1: number; side: number; fov: number; eye?: Vector3; high?: number; far?: number }
+  // (`keep`: how many metres about the skier a camera standing still keeps in the picture, if not some three and a half.)
+  interface Shot { kind: ShotKind; t0: number; t1: number; side: number; fov: number; eye?: Vector3; high?: number; far?: number; keep?: number }
   const FOV = 50;
   /** Whether there is a mouse or a touchpad to point with: a computer, not a phone or a tablet. */
   const finePointer = matchMedia('(hover: hover) and (pointer: fine)').matches;
@@ -9068,7 +9103,7 @@ async function start() {
     camera.lookAt(at.clone().add(lookOff));
     // (Each its own width; a camera standing still draws in on the skier while it is far off, keeping some seven metres of the
     // picture about it, as a cameraman follows focus and zoom; a cut takes it at once, within a shot it eases.)
-    const fov = moving ? shot.fov : clamp((2 * Math.atan(3.5 / Math.max(1, camera.position.distanceTo(at))) * 180) / Math.PI, 14, shot.fov);
+    const fov = moving ? shot.fov : clamp((2 * Math.atan((shot.keep ?? 3.5) / Math.max(1, camera.position.distanceTo(at))) * 180) / Math.PI, 14, shot.fov);
     fovNow += (fov - fovNow) * (placed ? ease(dt, 2.5) : 1);
     if (Math.abs(camera.fov - fovNow) > 0.01) { camera.fov = fovNow; camera.updateProjectionMatrix(); }
   };
@@ -10520,7 +10555,7 @@ async function start() {
     // (The flight out of the ice tunnel's mouth off its kicker, as it would be flown now, `planBurst`: none, if it would be set down on
     // the piste instead; and, flown, whether it is in the air, its trick, how slowed and in what view.)
     burst: () => {
-      const l = caveNow()?.escapeLip, o = land.group.position, b = l ? planBurst({ ...l, x: l.x + o.x, y: l.y + o.y, z: l.z + o.z }) : null, r = (v: Vector3) => v.toArray().map((n) => +n.toFixed(2));
+      const m = caveNow()?.escapeMouth, o = land.group.position, b = m ? planBurst({ ...m, x: m.x + o.x, y: m.y + o.y, z: m.z + o.z }) : null, r = (v: Vector3) => v.toArray().map((n) => +n.toFixed(2));
       return { plan: b && { from: r(b.from), at: r(b.at), T: +b.T.toFixed(2), speed: +b.v.length().toFixed(1), rise: Math.round((Math.atan2(b.v.y, Math.hypot(b.v.x, b.v.z)) * 180) / Math.PI) }, flying: !!air && air === burstAir, trick: air && air === burstAir ? air.name : null, scale: +timeScale.toFixed(2), view };
     },
     dungeon: () => {
