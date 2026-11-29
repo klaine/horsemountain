@@ -1080,9 +1080,32 @@ export type CaveEvent =
   | { kind: 'boss'; at: Vector3; title: string }
   | { kind: 'quake' | 'crushed' }
   | { kind: 'rock'; at: Vector3 }
-  | { kind: 'escaped'; x: number; y: number; z: number; dx: number; dz: number; speed: number };
+  | { kind: 'escaped'; x: number; y: number; z: number; dx: number; dz: number; speed: number; lip: { x: number; y: number; z: number; dx: number; dz: number } };
 /** The ice tunnel out when the place comes down: half its breadth at the floor, how high its crown is. */
 export const ICE = { hw: 2.7, tall: 4.6 };
+/**
+ * The kicker the ice tunnel ends in (asked: "can we have a seamless transition to outdoors with a kicker at the end of the ski tunnel"):
+ * its floor's last `run` metres curved up `rise` metres, ridden up as the in-run; and, in the mouth it leaves in the bank (made `mouth`
+ * times as big as it was, to be flown out of), a kicker of ice `wide` across, from `back` metres inside the mouth to its lip `ahead`
+ * metres out of it on the snow, `top` metres over the snow there: flown off, out over the land below, `slope.ts`.
+ */
+export const ICE_KICKER = { run: 8, rise: 1.2, mouth: 1.4, wide: 2.8, back: -1.5, ahead: 0.9, top: 0.6 };
+/** A kicker of ice `w` wide, from `back` to its lip at `lip` along its way, `top` high there, curving up; its face sheer under the lip. */
+const iceKicker = (w: number, back: number, lip: number, top: number): BufferGeometry => {
+  const N = 8, sunk = -0.4, pos: number[] = [], h = (z: number) => top * ((z - back) / (lip - back)) ** 2;
+  const quad = (a: number[], b: number[], c: number[], d: number[]) => pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+  for (let i = 0; i < N; i++) {
+    const z0 = back + ((lip - back) * i) / N, z1 = back + ((lip - back) * (i + 1)) / N;
+    quad([-w / 2, h(z0), z0], [-w / 2, h(z1), z1], [w / 2, h(z1), z1], [w / 2, h(z0), z0]);
+    quad([-w / 2, sunk, z0], [-w / 2, sunk, z1], [-w / 2, h(z1), z1], [-w / 2, h(z0), z0]);
+    quad([w / 2, sunk, z0], [w / 2, h(z0), z0], [w / 2, h(z1), z1], [w / 2, sunk, z1]);
+  }
+  quad([w / 2, sunk, lip], [w / 2, top, lip], [-w / 2, top, lip], [-w / 2, sunk, lip]);
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+  g.computeVertexNormals();
+  return g;
+};
 /** The way a run goes down, as the ice tunnel is aimed at it (`Cave.planEscape`): how long, where a point of it is, its edges, where a point is along it. */
 export interface EscapeWay { length: number; frame(x: number, z: number): { s: number; left: number }; at(s: number, left: number): { x: number; z: number; dx: number; dz: number }; edges(s: number): [number, number] }
 /** Each kind of room, as one would name it in telling the way. */
@@ -1258,7 +1281,7 @@ export class Cave {
    * it breaks out of the bank onto the snow (`out`), and that point in the land with the way out; its tube, its glow, the arch it leaves
    * in the bank; the box its line lies in.
    */
-  private escape: { pts: Vector3[]; out: number; exit: { x: number; y: number; z: number; dx: number; dz: number }; tube: Group; glow: Mesh; arch: Group; box: [number, number, number, number]; bank: number[] } | null = null;
+  private escape: { pts: Vector3[]; out: number; exit: { x: number; y: number; z: number; dx: number; dz: number }; tube: Group; glow: Mesh; arch: Group; box: [number, number, number, number]; bank: number[]; lip: { x: number; y: number; z: number; dx: number; dz: number } } | null = null;
   /**
    * The place coming down, once the chest is opened (`openChest`): how long since; whether said; how far along the ice tunnel the
    * collapse behind has come (none until the one on foot is in it); the rocks falling (each where, and how long until it lands, then how
@@ -2379,6 +2402,9 @@ export class Cave {
       const nearPiste = out >= 0 && fq.left > lo - 25 && fq.left < hi + 25 && fq.s < way.length - 40;
       if (!ok || out < 20 || !nearPiste) { why.push(`${ahead}: ${bad || (out < 20 ? `out at ${out}` : 'out off the piste')}`); continue; }
       const onto = way.at(fq.s + 6, clamp(fq.left, lo + 3, hi - 3)), exit = { x: onto.x, y: this.base(onto.x, onto.z), z: onto.z, dx: onto.dx, dz: onto.dz };
+      // (Its floor's last metres curved up into the in-run of a kicker, its lip where it breaks out (asked: "a kicker at the end of the
+      // ski tunnel"): ridden up it, it is flown off out of the bank, `ICE_KICKER`.)
+      for (let i = Math.max(1, out - ICE_KICKER.run); i < pts.length; i++) pts[i].y += ICE_KICKER.rise * Math.min(1, (i - (out - ICE_KICKER.run)) / ICE_KICKER.run) ** 2;
       this.buildEscape(pts.slice(0, Math.min(pts.length, out + 2)), out, exit, { x: q.x, z: q.z });
       return;
     }
@@ -2420,6 +2446,8 @@ export class Cave {
     const k = Math.min(e.out - 1, Math.floor(tn.i)), a = sitePoint(this.site, e.pts[k].z, e.pts[k].x), b = sitePoint(this.site, e.pts[k + 1].z, e.pts[k + 1].x), l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
     return { dx: (b.x - a.x) / l, dz: (b.z - a.z) / l, across: tn.a, room: this.iceHalf(tn.i) * Math.cos(tn.bank), ahead: q.front > -50 ? tn.i - q.front : Infinity };
   }
+  /** Where the kicker in the ice tunnel's mouth throws one out of the bank from, and which way (in the land); none, with no way out. */
+  get escapeLip(): { x: number; y: number; z: number; dx: number; dz: number } | null { return this.escape?.lip ?? null; }
   /** How hard the air is driven down the ice tunnel ahead of the collapse, 0 to 1: once one is in it and it comes down behind. */
   get blast(): number { const q = this.quake; return q && !q.done && q.front > -50 ? 1 : 0; }
   /** Whether a point of the cave's own frame is on the open ice tunnel's floor. */
@@ -2519,12 +2547,17 @@ export class Cave {
     // The arch left in the bank: rock round a dark mouth, ice shards about it, turned the way it was ridden out.
     const arch = new Group(), [et, el] = siteLocal(this.site, breaks.x, breaks.z), dirL = pts[out].clone().sub(pts[out - 2]).setY(0).normalize(), archY = this.base(breaks.x, breaks.z);
     const rockPaint = new MeshStandardNodeMaterial({ map: P.rock.map, normalMap: P.rock.normal, roughness: 0.9 });
-    const lip = new Mesh(new TorusGeometry(2.9, 0.85, 7, 18, Math.PI), rockPaint);
-    const mouth = new Mesh(new CircleGeometry(2.7, 20, 0, Math.PI), new MeshBasicNodeMaterial({ color: 0x05080c }));
+    // (Tall enough for a horse and its rider to be flown out of: `ICE_KICKER`.)
+    const lip = new Mesh(new TorusGeometry(2.9 * ICE_KICKER.mouth, 0.85 * ICE_KICKER.mouth, 7, 18, Math.PI), rockPaint);
+    const mouth = new Mesh(new CircleGeometry(2.7 * ICE_KICKER.mouth, 20, 0, Math.PI), new MeshBasicNodeMaterial({ color: 0x05080c }));
     mouth.position.z = -0.4;
     arch.add(lip, mouth);
     const ice = new MeshStandardNodeMaterial({ color: 0xcdeeff, roughness: 0.15 });
     ice.emissiveNode = vec3(0.1, 0.2, 0.3);
+    // (The kicker of ice in its mouth, its in-run out of the dark and its lip on the snow before it.)
+    const IK = ICE_KICKER, kicker = new Mesh(iceKicker(IK.wide, IK.back, IK.ahead, IK.top), ice);
+    kicker.position.y = 0.6;
+    arch.add(kicker);
     for (let k = 0; k < 9; k++) {
       const a = cr.range(-1, 1) * 1.2, d = cr.range(1.5, 5.5), m = new Mesh(new IcosahedronGeometry(cr.range(0.25, 0.6), 0), ice);
       m.position.set(Math.sin(a) * d, 0, Math.cos(a) * d);
@@ -2539,6 +2572,9 @@ export class Cave {
     arch.traverse((o) => { o.castShadow = o.receiveShadow = true; });
     arch.visible = false;
     this.frame.add(arch);
+    // (The kicker's lip, in the land, and the way it throws: where one is flown out of the bank from, `slope.ts`.)
+    const lipAt = new Vector3(el, archY + IK.top, et).addScaledVector(dirL, IK.ahead), lipLand = this.toLand(lipAt.x, lipAt.y, lipAt.z), onLand = this.toLand(lipAt.x + dirL.x, lipAt.y, lipAt.z + dirL.z);
+    const lipOf = { x: lipLand.x, y: lipLand.y, z: lipLand.z, dx: onLand.x - lipLand.x, dz: onLand.z - lipLand.z };
     // (The rocks that fall as it comes down, and the rings of dust on the floor that tell where; the dust of the collapse behind.)
     const rockMat = new MeshStandardNodeMaterial({ map: P.rock.map, normalMap: P.rock.normal, roughness: 0.95, color: 0x9a8f84 });
     rockMat.emissiveNode = (texture(P.rock.map, uv()).rgb as N).mul(0.12);
@@ -2556,7 +2592,7 @@ export class Cave {
     const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const p of pts) { box[0] = Math.min(box[0], p.x); box[1] = Math.min(box[1], p.z); box[2] = Math.max(box[2], p.x); box[3] = Math.max(box[3], p.z); }
     box[0] -= ICE.hw + 1; box[1] -= ICE.hw + 1; box[2] += ICE.hw + 1; box[3] += ICE.hw + 1;
-    this.escape = { pts, out, exit, tube, glow, arch, box, bank };
+    this.escape = { pts, out, exit, tube, glow, arch, box, bank, lip: lipOf };
   }
 
   /**
@@ -2591,7 +2627,7 @@ export class Cave {
       e.tube.visible = e.glow.visible = false;
       e.arch.visible = true;
       q.rocks.length = 0;
-      out.push({ kind: 'escaped', ...e.exit, speed: 0 });
+      out.push({ kind: 'escaped', ...e.exit, speed: 0, lip: e.lip });
       return out;
     }
     q.next -= dt;
