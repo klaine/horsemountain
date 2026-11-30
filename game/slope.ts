@@ -923,7 +923,7 @@ async function start() {
           // (And walked into its inn and its shop, `VillageLook.insides`.)
           const sq = village.square, lk = village.lake, plan = {
             ...(sq ? { square: { ...sq, x: sq.x - vx, z: sq.z - vz } } : {}), deckAt: (x: number, z: number, y?: number) => look.deckAt(x, z, y), railAt: (x: number, z: number, r: number, y?: number) => look.railAt(x, z, r, y), insides: look.insides(), insideOf: (x: number, z: number) => look.insideOf(x, z),
-            ...(lk ? { lake: { level: lk.level, rink: [lk.rink[0] - vx, lk.rink[1] - vz, lk.rink[2]] as [number, number, number], bridge: lk.bridge.map(([x, z]) => [x - vx, z - vz]) as [[number, number], [number, number]] } } : {}),
+            ...(lk ? { lake: { level: lk.level, rink: [lk.rink[0] - vx, lk.rink[1] - vz, lk.rink[2]] as [number, number, number], bridge: lk.bridge.map(([x, z]) => [x - vx, z - vz]) as [[number, number], [number, number]], ...(lk.shore ? { shore: lk.shore.map(([x, z]) => [x - vx, z - vz] as [number, number]) } : {}) } } : {}),
           };
           const town = new Town(look.list(), { x: village.foot[0] - vx, z: village.foot[1] - vz }, street.map(([x, z]) => ({ x: x - vx, z: z - vz })), (x, z) => made!.height(x, z), (x, z, y, r) => look.walkWall(x, z, y, r), village.name, [caveLights.lantern, caveLights.fire, ...caveLights.glows], plan);
           made.group.add(town.group, town.roomsGroup);
@@ -2628,7 +2628,7 @@ async function start() {
     if (mapLaysOut === landKind && !trip?.swapped && mode === 'ride') { mapLaysOut = null; void setLand(landKind, true); return; }
     caveNow()?.shutChest();
     bossDue = null;
-    townLeft = false; closeTown(); stock = [];
+    townLeft = false; closeTown(); stock = []; fished = 0;
     if (raid) { raid = null; townNow() && (townNow()!.indoors = false); }
     for (const c of land.group.children) if (c.name === 'finish') c.visible = true;
     (land as DeepsLand).deeps?.restock();
@@ -8376,7 +8376,7 @@ async function start() {
     if (raidDue && armed()) { raidDue = false; raid = { downed: 0, of: raidOf, told: false }; }
     // (The finish's lines and banners, where the runs end by the square, put away while it is walked: from above they fill the picture.)
     for (const c of land.group.children) if (c.name === 'finish') c.visible = false;
-    tell(land.short ?? 'The village', 'walk up to its folk: the inn, the smith, the trader, the church, the notice board; the lift to ride again', false, 6);
+    tell(land.short ?? 'The village', `walk up to its folk: the inn, the smith, the trader, the church, the notice board${town.stations.some((q) => q.kind === 'lodge') ? '; the lodge across the lake' : ''}; the lift to ride again`, false, 6);
     town.setFreed(freedFolk); town.setTrophies(trophies);
     villageCheer.value = Math.min(1, cleared / 5);
     // (Back from under the mountain: the church's bell tolled, three times.)
@@ -8580,10 +8580,37 @@ async function start() {
     'A horse came down the mountain on skis once, a rider on its back. Nobody believed it either.',
     'Leaning on the wrong wall in those tombs, a man found a whole room behind it. And a skeleton who had found it first.',
     'Light the cold fires in their order, and the floor gives up what it hides.',
+    'Sigrun keeps the fishing holes open all winter, over at the lodge across the lake. They say the lake gives back what the mountain drowned.',
   ];
   let rumour = 0;
   /** The trader's stock, rolled once a town visit, and how it was rolled. */
   let stock: Item[] = [], stockRng = new Rng('trader');
+  /**
+   * Fishing through the ice at the lodge (asked, of the lake's far side: "make the village complete so"): a few times a visit, a twenty
+   * rolled for what bites: nothing, a fish Sigrun buys, or, on a nineteen or more, something the lake took long ago.
+   */
+  let fished = 0;
+  const fishRng = new Rng('the lake');
+  const LAKE_SAYS = [
+    'The ice is a yard thick by midwinter. You could drive a sledge of ore across it, and men have.',
+    'The Lake Wall run comes down right past my door. They go by so fast I only hear them.',
+    'There is a church bell under the lake, from the old village. On still nights the fishers say they hear it.',
+    'The boathouse is my brother\'s. He has not taken a boat out since the year the lake did not thaw.',
+  ];
+  const FISH: [string, number][] = [['A pike', 14], ['A fat char', 10], ['A perch or two', 7], ['A burbot, ugly as sin', 12], ['A trout, silver as a spoon', 9]];
+  const fish = () => {
+    const p = pack!, r = fishRng.fork(`${landKind} ${Date.now()} ${fished++}`), roll = r.int(1, 20);
+    p.pay(-5);
+    if (roll >= 19) {
+      const it = rollLoot(r.fork('find'), 'chest', p.read, 'fished up through the ice of the lake at Ashbridge', orcsOn, mapsNow()), on = p.add(it);
+      townSays.textContent = `"That is no fish. ${it.name}, out of the lake${it.book ? ', and dry inside its oilcloth: read it by my fire' : it.map ? ': a map, and the ink not run' : on ? ': put it on, it suits you' : ": into your pack with it"}."`;
+      gunSound.hear('ring');
+    } else if (roll >= 8) {
+      const [what, pay] = r.pick(FISH);
+      p.pay(pay);
+      townSays.textContent = `"${what}! I will give you ${pay} gold for it, and it goes in the pot."`;
+    } else townSays.textContent = '"Nothing biting. The lake keeps its own counsel, some days."';
+  };
   /** The bounties posted, each run's: done, and paid; kept in the browser. */
   const bounties = (): { done: string[]; paid: string[] } => { try { const o = JSON.parse(kept('bounties') ?? ''); return { done: o.done ?? [], paid: o.paid ?? [] }; } catch { return { done: [], paid: [] }; } };
   const bountyDone = (what: 'chest' | 'boss' | 'escape') => { const b = bounties(), key = `${landKind}:${what}`; if (!b.done.includes(key)) { b.done.push(key); keep('bounties', JSON.stringify(b)); tell('A bounty done', 'claim it at the notice board in Ashbridge', false, 3); } };
@@ -8605,6 +8632,7 @@ async function start() {
     church: () => { const p = pack!; return p.laid >= 3 ? '"The crown is whole. Below us, the crypt stands open. God keep you down there."' : p.shards ? `"You carry ${p.shards === 1 ? 'a shard' : 'shards'} of the Frost Court's crown. I can feel the cold of ${p.shards === 1 ? 'it' : 'them'} from here. Lay ${p.shards === 1 ? 'it' : 'them'} on the altar."` : `"${p.laid ? `${p.laid} of the crown's three shards lie on the altar.` : "The Frost Court's crown was broken in three, and each shard buried with a king."} Bring me what the great ones under the mountain carry."`; },
     board: () => 'Notices pinned up in the square: bounties on the dungeons under the runs, paid out of the village chest.',
     rack: () => 'The lift hums, its wheel turning, chairs going up into the white. Your skis are on the rack beside it.',
+    lodge: () => '"Come in out of the wind. There is cider on the stove, and the holes out on the ice are kept open, if you have the patience for it."',
   };
   const offersOf = (at: Station): Offer[] => {
     const p = pack!, gold = p.gold;
@@ -8645,6 +8673,12 @@ async function start() {
           return { title: `${done ? 'Claim · ' : ''}${w.pay} gold`, line: `${w.say(r.where ?? r.label)}${done ? ' (done!)' : ''}`, can: done, take: () => { const now = bounties(); now.paid.push(key); keep('bounties', JSON.stringify(now)); p.pay(w.pay); townSays.textContent = '"Paid out of the village chest, with thanks."'; gunSound.hear('ring'); } };
         });
       }
+      // (The lodge across the lake: something hot, and a line through the ice.)
+      case 'lodge': return [
+        { title: 'A mug of hot cider · 4 gold', line: 'warmed through to the bones: health in full', can: gold >= 4, take: () => { p.pay(-4); healAll(); townSays.textContent = '"Mind, it is hot. Apples and honey, and something my grandmother would not name."'; } },
+        { title: fished >= 3 ? 'The holes have skinned over' : 'An hour at the fishing hole · 5 gold', line: 'a line through the ice: a fish to sell, and now and then something the lake took', can: fished < 3 && gold >= 5, take: () => fish() },
+        { title: 'Ask about the lake · 1 gold', line: 'what the ice-fishers say', can: gold >= 1, take: () => { p.pay(-1); townSays.textContent = `"${LAKE_SAYS[fished % LAKE_SAYS.length]}"`; } },
+      ];
       // (The lift (asked: "a lift station on the square: you'd choose your next run there"): up to the top of any of the runs that end in the
       // village, laid at once; the map of them all; or the skis on, the way back up chosen as at the foot of any run.)
       case 'rack': {

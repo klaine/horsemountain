@@ -374,24 +374,47 @@ function landAbout(s: SkiSlice, from: number, reach: number): { snow: Grid; near
 /**
  * The land along a village's valley (`valley` in `VILLAGES`), at a metre as about a run's line: a slice laid along the valley's floor as
  * if it were a run, for its snow and its land at four metres, grown into the slice of every run of the village (asked: "the intent that
- * the village is down in the valley ending of both sides"). None for a run of no village with a valley.
+ * the village is down in the valley ending of both sides"). And so for the rest of its ground laid at a metre (`ground`: the path round
+ * its lake's far side, the hillside facing Lake Wall's finish; asked, "make the village complete so"), each only where it is nearer its own
+ * line than the run's and those laid before it, and its land at four within ninety metres of its line, where its houses are. None for a
+ * run of no village with a valley.
  */
 const valleys = new Map<string, SkiSlice>();
-function valleyLand(pick: number): { slice: SkiSlice; line: [number, number][] } | null {
+function valleyLand(pick: number): { slice: SkiSlice; line: [number, number][]; reach: number }[] {
   const id = idOf(pick), entry = Object.entries(VILLAGES).find(([, v]) => v.valley && (v.ways.includes(id) || v.also?.includes(id)));
-  if (!entry) return null;
-  const [key, v] = entry, pts = v.valley!, line: [number, number][] = [];
-  // (Its points a step of four metres apart along it, as a run's are.)
-  for (let k = 0; k + 1 < pts.length; k++) { const [ax, az] = pts[k], [bx, bz] = pts[k + 1], n = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / 4)); for (let i = 0; i < n; i++) line.push([ax + ((bx - ax) * i) / n, az + ((bz - az) * i) / n]); }
-  line.push(pts[pts.length - 1]);
-  let slice = valleys.get(key);
-  if (!slice) {
-    landOfWorld(w).tiles.clear();
-    const length = (line.length - 1) * 4;
-    slice = sliceOfRun(w, { step: 4, points: line, drop: 0, length, mean: 0, steepest: 0 } as unknown as SkiRun);
-    valleys.set(key, slice);
+  if (!entry) return [];
+  const [key, v] = entry;
+  return [v.valley!, ...(v.ground ?? [])].map((pts, n) => {
+    const line: [number, number][] = [];
+    // (Its points a step of four metres apart along it, as a run's are.)
+    for (let k = 0; k + 1 < pts.length; k++) { const [ax, az] = pts[k], [bx, bz] = pts[k + 1], m = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / 4)); for (let i = 0; i < m; i++) line.push([ax + ((bx - ax) * i) / m, az + ((bz - az) * i) / m]); }
+    line.push(pts[pts.length - 1]);
+    let slice = valleys.get(`${key} ${n}`);
+    if (!slice) {
+      landOfWorld(w).tiles.clear();
+      const length = (line.length - 1) * 4;
+      slice = sliceOfRun(w, { step: 4, points: line, drop: 0, length, mean: 0, steepest: 0 } as unknown as SkiRun);
+      valleys.set(`${key} ${n}`, slice);
+    }
+    return { slice, line, reach: n === 0 ? Infinity : 90 };
+  });
+}
+
+/**
+ * A slice's snow at a metre over the world's lakes brought up to their ice, as its land at four is (`sliceOfRun` lays the snow at a
+ * metre over the land under the water, a metre and more below the ice in places): the lake by a village flat, its huts and its rink
+ * standing on it, not over a hollow.
+ */
+function frozen(g: Grid): Grid {
+  const p = w.plan, f8 = w.field, data = g.data.slice(), mirror = (v: number, h: number) => (v > h ? 2 * h - v : v < -h ? -2 * h - v : v);
+  for (let k = 0; k < data.length; k++) {
+    if (Number.isNaN(data[k])) continue;
+    const x = g.x0 + (k % g.nx) * g.cell, z = g.z0 + Math.floor(k / g.nx) * g.cell;
+    const ci = Math.round((mirror(x, p.hx - 4) - f8.x0) / f8.cell), cj = Math.round((mirror(z, p.hz - 4) - f8.z0) / f8.cell);
+    const c = Math.max(0, Math.min(f8.nz - 1, cj)) * f8.nx + Math.max(0, Math.min(f8.nx - 1, ci));
+    if (z <= p.hz && w.lake[c] > 0) data[k] = Math.max(data[k], squash(w.lake[c]));
   }
-  return { slice, line };
+  return { ...g, data };
 }
 
 for (const pick of picks) {
@@ -408,12 +431,15 @@ for (const pick of picks) {
     slice = { ...slice, snow: grown(slice.snow, about.snow, nearerB), near: grown(slice.near, about.near, nearerB) };
     console.log(`  run ${pick}: with the land of ${idOf(village.land)} about its village, from ${village.from} m down its lines`);
   }
-  const valley = valleyLand(pick);
-  if (valley) {
-    const own = [slice.run.points, ...((slice as SkiSlice & { branches?: { run: SkiSlice['run'] }[] }).branches ?? []).map((b) => b.run.points)];
+  const grounds = valleyLand(pick), own = [slice.run.points, ...((slice as SkiSlice & { branches?: { run: SkiSlice['run'] }[] }).branches ?? []).map((b) => b.run.points)];
+  for (const valley of grounds) {
     const nearerB = (x: number, z: number) => offLine(valley.line, x, z) < Math.min(...own.map((l) => offLine(l, x, z))) - 1;
-    slice = { ...slice, snow: grown(slice.snow, valley.slice.snow, nearerB), near: grown(slice.near, valley.slice.near, nearerB) };
-    console.log(`  run ${pick}: with the land along its village's valley`);
+    slice = { ...slice, snow: grown(slice.snow, valley.slice.snow, nearerB), near: grown(slice.near, valley.slice.near, (x, z) => nearerB(x, z) && offLine(valley.line, x, z) < valley.reach) };
+    own.push(valley.line);
+  }
+  if (grounds.length) {
+    slice = { ...slice, snow: frozen(slice.snow) };
+    console.log(`  run ${pick}: with the land along its village's valley${grounds.length > 1 ? ` and ${grounds.length - 1} more of its ground` : ''}, its lake frozen flat`);
   }
   if (parts.length) console.log(`  run ${pick}: forked, its branches ${(slice as ReturnType<typeof forked>).branches.map((b) => `${b.id} from ${b.from} m`).join(', ')}`);
   const text = writeSlice(slice), out = `slopes/${idOf(pick)}.json`;

@@ -44,7 +44,17 @@ import type { Branch } from './slopeLand';
  * The villages, each where two runs that part (`FORKS` in `tools/skiRun.ts`) are one area (`area` in the game's list of runs): its
  * name, and the runs it lies between, by their slices' names; the first the way whose left the spur is on is found, not given.
  */
-export const VILLAGES: Record<string, { name: string; ways: [string, string]; also?: string[]; valley?: Pt[]; square?: number; lake?: Lakeside }> = {
+/**
+ * The path round the far side of Ashbridge's lake (asked, of a boathouse and a lodge across the bridge and houses facing the other way,
+ * so that the village faces both ways: "make the village complete so"): from the bridge's east end up the strip of shore between the ice and Lake Wall's
+ * piste, round the north-east corner, where the shore opens out and the lodge stands, along the north shore behind the boathouse, and
+ * down the west shore to the jetty; read off the shore at a metre, a few metres up from the ice, never steeper than one in twenty.
+ */
+const ASHBRIDGE_SHORE: Pt[] = [
+  [707, -1166], [711, -1160], [718, -1151], [726, -1143], [733, -1136], [740, -1129], [746, -1122], [752, -1114], [757, -1106], [759, -1098], [757, -1089],
+  [751, -1080], [740, -1078], [728, -1080], [716, -1082], [706, -1086], [698, -1090], [688, -1098], [680, -1106], [672, -1114], [666, -1122], [664, -1131],
+];
+export const VILLAGES: Record<string, { name: string; ways: [string, string]; also?: string[]; valley?: Pt[]; square?: number; lake?: Lakeside; ground?: Pt[][] }> = {
   // (And Lake Wall and Lake Wall East, which end where Ashbridge does, by the lake, and are skied into the village from the other side
   // (asked: "make the lake wall also part of the village ski area"; "the intent that the village is down in the valley ending of both
   // sides"): their slices carry its land (`VILLAGE_LAND` in `tools/skiRun.ts`), and their pistes are narrowed about the foot.)
@@ -58,21 +68,31 @@ export const VILLAGES: Record<string, { name: string; ways: [string, string]; al
     // some eighty metres across, its south bay reaching to twenty-five metres from the foot: the bridge across the bay, the jetty off its
     // west shore, the rink and the ice-fishers' huts out on it, read off its shore at a metre.)
     square: 75,
-    lake: { level: 33.6, bridge: [[647, -1166], [707, -1166]], jetty: [[664, -1131], [684, -1131]], rink: [705, -1118, 14], huts: [[690, -1098], [716, -1095], [729, -1137], [683, -1148]] },
+    lake: {
+      level: 33.6, bridge: [[647, -1166], [707, -1166]], jetty: [[664, -1131], [684, -1131]], rink: [705, -1118, 14], huts: [[690, -1098], [716, -1095], [729, -1137], [683, -1148]],
+      // (The far side: the path round it, the lodge where the north-east corner opens out, some fifteen metres up from the ice and gently
+      // sloped; the boathouse on the north shore, its front out on the ice.)
+      shore: ASHBRIDGE_SHORE, lodge: [772, -1097], boathouse: [742, -1086],
+    },
+    // (The rest of its ground laid at a metre in all four runs' slices, as the valley is (`valleyLand` in `tools/skiRun.ts`): the far
+    // side of the lake, which lay at four metres in all of them; and the hillside between the street and Lake Wall's finish, in Ashbridge's.)
+    ground: [ASHBRIDGE_SHORE, [[690, -1268], [745, -1272]]],
   },
 };
 /**
  * What is laid by a village's lake (asked, of the village: "the lake beside the foot is unused", "the ash bridge itself"): its ice's
  * height; a footbridge of timber across a bay of it, from shore to shore; a jetty out from a shore; a rink swept on the ice (its middle,
- * and how far across); the huts the ice-fishers sit in.
+ * and how far across); the huts the ice-fishers sit in. And its far side, where there is one: the path round it from the bridge's far
+ * end, houses along it where they fit; its lodge, walked into, where they sell a hot drink and fish through the ice; and its boathouse;
+ * each about where it is given, stood where it fits nearest, facing down to the ice.
  */
-export interface Lakeside { level: number; bridge: [Pt, Pt]; jetty: [Pt, Pt]; rink: [number, number, number]; huts: Pt[] }
+export interface Lakeside { level: number; bridge: [Pt, Pt]; jetty: [Pt, Pt]; rink: [number, number, number]; huts: Pt[]; shore?: Pt[]; lodge?: Pt; boathouse?: Pt }
 
 /**
  * A house of the village, as the builders take it, and the height of its floor (the ground before its door, levelled); and, for those
- * that face the square, what it is to the town (`slopeTown.ts`): its inn, its smithy, its shop.
+ * that face the square, what it is to the town (`slopeTown.ts`): its inn, its smithy, its shop; and by the lake, its lodge and boathouse.
  */
-export type VillageHouse = Building & { y: number; role?: 'inn' | 'smithy' | 'shop' };
+export type VillageHouse = Building & { y: number; role?: 'inn' | 'smithy' | 'shop' | 'lodge' | 'boathouse' };
 /**
  * The village's square: its middle, the way its street runs up through it (`ax`, `az`), how far it reaches either way along the street
  * and across it, and its floor's height (levelled, `levelVillage`).
@@ -512,11 +532,68 @@ export function layVillage(slice: SkiSlice, id: string, others: SkiSlice[] = [])
     }
     if (best) joins.push([end, best]);
   }
+  // The lake's far side, and the other side's pistes (asked, of a lodge and a boathouse across the bridge, a path to them, and houses
+  // facing the other way, so that the village faces both ways: "make the village complete so"): its lodge and its boathouse, each stood nearest where it is given that it fits, facing down to the ice; then houses along the path round the lake,
+  // on its landward side, and along the edges of the pistes of the runs that come into the village from the other side (Lake Wall's,
+  // about the foot), their fronts to them. After all else, on streams of their own, so that the village laid before them is as it was.
+  const lk = plan.lake, shore = lk?.shore ?? [], walked = [...ways_, ...joins, ...(shore.length > 1 ? [shore] : [])].map((points) => ({ points }));
+  const clearOfWalks = (b: Building, m: number) => clearOfWays(walked, b.x, b.z, b.w, b.d, b.turn!, m);
+  if (lk && shore.length > 1) {
+    /**
+     * Whether a house may stand by the lake: off the pistes, clear of the others and of the ways walked, its ground falling no more
+     * than its footing takes; dry (its ground half a metre over the ice), unless it is the boathouse, whose front stands out on the ice.
+     * If so, its floor's height: the ground before its door, and no lower than the ice.
+     */
+    const sitsBy = (b: Building, ring: Pt[], dry: boolean): number | null => {
+      for (const [x, z] of [...ring, [b.x, b.z] as Pt]) if (!onSnow(x, z) || offAt(x, z) < V.offPiste || (dry && height(x, z) < lk.level + 0.5)) return null;
+      if (!free(ring) || !clearOfWalks(b, grow.laneClear)) return null;
+      const heights = cornersOf(b).flat().map(([x, z]) => height(x, z)), front = turnedPoint(b, 0, -1.2), y = Math.max(lk.level + 0.3, height(front[0], front[1]));
+      if (Math.max(...heights) - Math.min(...heights) > V.fall || Math.max(...heights) - y > V.fall) return null;
+      return round(y);
+    };
+    /** A house stood about `at`: at the nearest point to it, within eight metres, where it fits facing down to the ice (the way the ground falls there), or nearly. */
+    const standBy = (house: Omit<Building, 'x' | 'z' | 'faces' | 'turn'>, at: Pt, role: VillageHouse['role'], dry: boolean): boolean => {
+      for (let r = 0; r <= 8; r++) for (let a = 0, m = Math.max(1, r * 3); a < m; a++) {
+        const x = at[0] + Math.cos((a / m) * Math.PI * 2) * r, z = at[1] + Math.sin((a / m) * Math.PI * 2) * r, e = 4;
+        const down = Math.atan2(height(x, z - e) - height(x, z + e), height(x - e, z) - height(x + e, z));
+        for (const nudge of [0, 0.25, -0.25]) {
+          const turn = Math.round((down + nudge) * 1000) / 1000, b = { ...house, x: round(x), z: round(z), faces: Math.cos(turn) < 0 ? 'w' : 'e', turn } as Building;
+          const ring = oblong(b.x, b.z, b.w, b.d, turn, 0.4), y = sitsBy(b, ring, dry);
+          if (y === null) continue;
+          houses.push({ ...b, y, role });
+          kept.push(ring);
+          return true;
+        }
+      }
+      return false;
+    };
+    const lq = rng.fork('lakeside');
+    // (The lodge a timber house of two storeys, walked into as the inn is; the boathouse of boards, the old red, low on its stone.)
+    if (lk.lodge && !standBy({ style: 'timber', w: 9.4, d: 7.8, storeys: 2, heights: [round(lq.range(3.0, 3.3)), round(lq.range(2.6, 2.9))], bays: 3, colour: WASHES[2], jetty: 0.4, gable: true, door: 0.24 }, lk.lodge, 'lodge', true)) console.warn(`${plan.name}: no lodge stood by the lake`);
+    if (lk.boathouse && !standBy({ style: 'wooden', w: 8.4, d: 6.2, storeys: 1, heights: [3.0], bays: 3, colour: BOARDS[2], basement: 0.4, endDoor: 1, dormers: 0 }, lk.boathouse, 'boathouse', false)) console.warn(`${plan.name}: no boathouse stood by the lake`);
+    // (The houses along the path: thinly, within thirty metres of it.)
+    const byShore: GivenWay[] = [{ points: shore, clear: 2.2, setback: 3.4, span: [0, Infinity] }];
+    const shoreLand: GrowLand = { open: () => true, density: (x, z) => (offLine(shore, x, z) < 30 ? 0.45 : 0), height };
+    lineWays(byShore.map((g) => ({ points: g.points, kind: 'road' as const, end: 'given' as const, lined: Infinity })), byShore, shoreLand, { ...grow, houses: 14 }, lq.fork('houses'), (_, d) => deal(d), (lot) => {
+      const b = { ...lot.house, x: round(lot.x), z: round(lot.z), faces: Math.cos(lot.turn) < 0 ? 'w' : 'e', turn: Math.round(lot.turn * 1000) / 1000 } as Building;
+      const ring = oblong(b.x, b.z, b.w, b.d, b.turn!, 0.4), y = sitsBy(b, ring, true);
+      if (y === null) return false;
+      houses.push({ ...b, y });
+      kept.push(ring);
+      return true;
+    });
+  }
+  // (Along the other side's pistes, within the village as it is settled about the foot.)
+  const otherSide: GivenWay[] = more.flatMap((l) => [edgeLine(l, 1, footFrom(l)), edgeLine(l, -1, footFrom(l))]).filter((p) => p.length > 2).map((points) => ({ points, clear: 2.2, setback: 3.4, span: [0, Infinity] as [number, number] }));
+  if (otherSide.length) lineWays(otherSide.map((g) => ({ points: g.points, kind: 'road' as const, end: 'given' as const, lined: Infinity })), otherSide, land, { ...grow, houses: 12 }, rng.fork('other side'), (_, d) => deal(d), (lot) => {
+    const b = { ...lot.house, x: round(lot.x), z: round(lot.z), faces: Math.cos(lot.turn) < 0 ? 'w' : 'e', turn: Math.round(lot.turn * 1000) / 1000 } as Building;
+    return clearOfWalks(b, grow.laneClear) && place(b);
+  });
   // (What is laid by the lake, which is given, kept off the pistes: said, if not, for it to be moved.)
   if (plan.lake) for (const [x, z] of [...plan.lake.bridge, ...plan.lake.jetty, ...plan.lake.huts, [plan.lake.rink[0], plan.lake.rink[1]] as Pt]) if (outside(x, z) < 3) console.warn(`${plan.name}: by the lake, (${x}, ${z}) is ${outside(x, z).toFixed(1)} m off a piste`);
   // (The valley's street among the lanes, for its ground cut level across as theirs is, and for being in the village.)
   return {
-    name: plan.name, houses, lanes: [...ways_, ...joins].map((l) => l.map(([x, z]): Pt => [round(x), round(z)])), foot: [round(foot[0]), round(foot[1])],
+    name: plan.name, houses, lanes: [...ways_, ...joins, ...(shore.length > 1 ? [shore] : [])].map((l) => l.map(([x, z]): Pt => [round(x), round(z)])), foot: [round(foot[0]), round(foot[1])],
     ...(square ? { square } : {}), ...(plan.lake ? { lake: plan.lake } : {}),
   };
 }
@@ -696,9 +773,9 @@ export class VillageLook {
     const stone: Colour = [0.62, 0.6, 0.56], rng = new Rng(`${v.name} village look`), inn = Math.max(this.houses.findIndex((b) => b.role === 'inn'), this.houses.some((b) => b.role === 'inn') ? -1 : this.houses.findIndex((b) => b.style === 'timber'));
     this.houses.forEach((b, n) => {
       const local = new Map<string, MeshBuilder>();
-      // (The inn and the shop with their insides, to be walked into (asked: "real interiors ... walk in through the house's own door"):
+      // (The inn, the shop and the lodge with their insides, to be walked into (asked: "real interiors ... walk in through the house's own door"):
       // a timber house's plan, its hall and stair and the room beside it, chambers over them, `planTimber`, built by its builder.)
-      const entered = b.style === 'timber' && (b.role === 'inn' || b.role === 'shop'), plan = entered ? planTimber(b) : undefined;
+      const entered = b.style === 'timber' && (b.role === 'inn' || b.role === 'shop' || b.role === 'lodge'), plan = entered ? planTimber(b) : undefined;
       if (entered && plan) this.entered.push(walkedHouse(b, plan));
       // (Built facing west at the middle, as the builders make them, and turned to face its bearing: by that bearing less a half turn.)
       buildBuilding({ ...b, x: 0, z: 0, faces: 'w', turn: undefined, ...(plan ? { plan } : {}) }, b.y, (m) => { let l = local.get(m); if (!l) local.set(m, (l = new MeshBuilder(4096))); return l; }, rng.fork(`house${n}`), stone, n === inn);
@@ -716,20 +793,24 @@ export class VillageLook {
     // the bridge across the bay, the jetty and the ice-fishers' huts; and smoke from its chimneys.
     litWindows(materials.window as MeshStandardNodeMaterial);
     const local = (p: Pt): Pt => [p[0] - ox, p[1] - oz], sq = v.square ? { ...v.square, x: v.square.x - ox, z: v.square.z - oz } : null;
-    const lake = v.lake ? { ...v.lake, bridge: v.lake.bridge.map(local) as [Pt, Pt], jetty: v.lake.jetty.map(local) as [Pt, Pt], huts: v.lake.huts.map(local), rink: [v.lake.rink[0] - ox, v.lake.rink[1] - oz, v.lake.rink[2]] as [number, number, number] } : null;
+    const lake = v.lake ? { ...v.lake, bridge: v.lake.bridge.map(local) as [Pt, Pt], jetty: v.lake.jetty.map(local) as [Pt, Pt], huts: v.lake.huts.map(local), rink: [v.lake.rink[0] - ox, v.lake.rink[1] - oz, v.lake.rink[2]] as [number, number, number], shore: v.lake.shore?.map(local) } : null;
     const foot = local(v.foot), lanes = this.lanes, street = lanes[0] ?? [];
     // (The street broad, the lanes narrower, the ways that join them narrower still; and paths from the foot down to the bridge and the
     // jetty, and from the street's start to the foot, where the runs end.)
-    const paths: { points: Pt[]; wide: number }[] = lanes.map((points, i) => ({ points, wide: i === 0 ? 4.4 : points.length <= 2 ? 2 : 2.8 }));
+    // (The path round the lake, the last of them where there is one, a narrow footpath.)
+    const paths: { points: Pt[]; wide: number }[] = lanes.map((points, i) => ({ points, wide: i === 0 ? 4.4 : points.length <= 2 ? 2 : lake?.shore && i === lanes.length - 1 ? 2.2 : 2.8 }));
     if (lake) for (const end of [lake.bridge[0], lake.jetty[0]]) paths.push({ points: [foot, end], wide: 2.4 });
     if (street.length) paths.push({ points: [foot, street[0]], wide: 4.4 });
     this.group.add(trodden(paths, sq, ground, kitOf(texSize).textures));
     const wood = mesh('wood'), metal = mesh('metal'), glow: [number, number, number][] = [];
     if (lake) {
       const lk = laidLakeside(lake, ground, wood, metal, glow);
+      // (And by the boathouse, its boats: one drawn up on the ice before its doors, one upturned on trestles beside it, its slipway.)
+      for (const b of this.houses) if (b.role === 'boathouse') boatsBy(b, lake.level, ground, wood);
       this.bridge = lk.bridge;
     }
     lamps(street, sq, lake, ground, wood, metal, glow);
+    if (lake?.shore) shoreLamps(lake.shore, lake.level, ground, wood, metal, glow);
     this.group.add(lampGlass(glow));
     // (Smoke from most of the houses' chimneys, at a ridge's end, and from each hut's stovepipe.)
     const spots: { x: number; y: number; z: number; w: number }[] = [];
@@ -1090,6 +1171,82 @@ function lamps(street: Pt[], sq: VillageSquare | null, lake: unknown, ground: (x
   }
 }
 
+/**
+ * The lamps along the path round the lake's far side, every twenty-four metres or so, on its landward side: the way across the bridge to
+ * the lodge to be seen at dusk from the village.
+ */
+function shoreLamps(shore: Pt[], level: number, ground: (x: number, z: number) => number, wood: MeshBuilder, metal: MeshBuilder, glow: [number, number, number][]): void {
+  let s = 0, next = 10;
+  for (let k = 0; k + 1 < shore.length; k++) {
+    const [ax, az] = shore[k], [bx, bz] = shore[k + 1], l = Math.hypot(bx - ax, bz - az) || 1, dx = (bx - ax) / l, dz = (bz - az) / l;
+    while (next <= s + l) {
+      const a = next - s, mx = ax + dx * a, mz = az + dz * a;
+      // (Whichever side of the path is the higher: away from the ice.)
+      const side = ground(mx - dz * 3, mz + dx * 3) >= ground(mx + dz * 3, mz - dx * 3) ? 1 : -1, x = mx - dz * side * 2.2, z = mz + dx * side * 2.2;
+      if (ground(x, z) > level + 0.3) lampAt(x, ground(x, z), z, wood, metal, glow, Math.atan2(dz * side, -dx * side));
+      next += 24;
+    }
+    s += l;
+  }
+}
+
+/**
+ * A rowing boat of boards (into `m`): its hull in sections from stem to stern, pointed at both ends and its sheer rising to them, open,
+ * and its thwarts; at (`x`, `y`, `z`), its keel's bottom at `y`, along `yaw`; or upturned, its gunwale at `y`, as boats are laid up for
+ * the winter. Both sides of its boards drawn.
+ */
+function boatInto(m: MeshBuilder, x: number, y: number, z: number, yaw: number, upturned: boolean, col: Colour): void {
+  const L = 4.4, B = 0.68, D = 0.56, N = 10, sy = Math.sin(yaw), cy = Math.cos(yaw), flip = upturned ? -1 : 1, base = upturned ? D + 0.12 : 0;
+  // (A point of the hull in its own measures: along it from its middle, across, and up from its keel; turned and set where it lies.)
+  const put = (a: number, c: number, h: number): [number, number, number] => [x + sy * a + cy * c, y + base + flip * h, z + cy * a - sy * c];
+  const section = (t: number): [number, number][] => {
+    const half = B * Math.pow(Math.sin(Math.PI * t), 0.55), sheer = D + 0.16 * (2 * t - 1) ** 2, keel = 0.06 + 0.1 * (1 - Math.sin(Math.PI * t));
+    return [[-half, sheer], [-half * 0.82, D * 0.42 + keel * 0.5], [-half * 0.35, keel], [half * 0.35, keel], [half * 0.82, D * 0.42 + keel * 0.5], [half, sheer]];
+  };
+  const quad = (p: [number, number, number][], shade: number) => {
+    const [a, b, c] = p, ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    nx /= nl; ny /= nl; nz /= nl;
+    for (const side of [1, -1]) {
+      const ids = p.map((q, i) => m.addVertex(q[0], q[1], q[2], nx * side, ny * side, nz * side, i === 1 || i === 2 ? 1 : 0, i >= 2 ? 1 : 0, col[0] * shade, col[1] * shade, col[2] * shade));
+      if (side > 0) { m.addTriangle(ids[0], ids[1], ids[2]); m.addTriangle(ids[0], ids[2], ids[3]); } else { m.addTriangle(ids[0], ids[2], ids[1]); m.addTriangle(ids[0], ids[3], ids[2]); }
+    }
+  };
+  for (let i = 0; i < N; i++) {
+    const t0 = i / N, t1 = (i + 1) / N, s0 = section(t0), s1 = section(t1), a0 = (t0 - 0.5) * L, a1 = (t1 - 0.5) * L;
+    for (let k = 0; k + 1 < s0.length; k++) quad([put(a0, ...s0[k]), put(a1, ...s1[k]), put(a1, ...s1[k + 1]), put(a0, ...s0[k + 1])], k % 2 ? 0.92 : 1);
+  }
+  // (Its thwarts, across it between its gunwales, and its gunwales' rails, darker.)
+  const dark: Colour = [col[0] * 0.6, col[1] * 0.6, col[2] * 0.6];
+  for (const t of [0.32, 0.55, 0.78]) { const [, sheer] = section(t)[0], [px, py, pz] = put((t - 0.5) * L, 0, sheer - 0.14); boxInto(m, [px, py, pz], [B * Math.pow(Math.sin(Math.PI * t), 0.55) - 0.04, 0.025, 0.11], yaw, dark); }
+}
+
+/**
+ * What is about the boathouse: a boat drawn up on the ice before its front, frozen in; another laid up upturned
+ * on two trestles beside it; and its slipway, two timbers down from its front onto the ice.
+ */
+function boatsBy(b: VillageHouse, level: number, ground: (x: number, z: number) => number, wood: MeshBuilder): void {
+  const f = b.turn ?? Math.PI, fx = Math.cos(f), fz = Math.sin(f), out = Math.atan2(fx, fz), along = Math.atan2(fz, -fx);
+  const timber: Colour = [0.42, 0.3, 0.2], hull: Colour = [0.66, 0.74, 0.7], hull2: Colour = [0.78, 0.34, 0.22];
+  // (The slipway: from its front's middle out four metres, falling from its floor to the ice.)
+  for (const side of [-0.55, 0.55]) {
+    const [x0, z0] = turnedPoint(b, side, -0.2), [x1, z1] = turnedPoint(b, side, -4.2), y0 = b.y - 0.06, y1 = Math.max(level, ground(x1, z1)) + 0.04;
+    boxInto(wood, [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2], [0.09, 0.07, 2.02], out, timber, Math.atan2(y1 - y0, 4));
+  }
+  // (The boat out on the ice, its bow to the doors, a little off the slipway's line.)
+  const [bx, bz] = turnedPoint(b, -0.6, -4.6);
+  boatInto(wood, bx, Math.max(level, ground(bx, bz)) - 0.05, bz, out + 0.18, false, hull);
+  // (Laid up beside it, keel up on two trestles, its length out toward the ice.)
+  const [ux, uz] = turnedPoint(b, b.w / 2 + 1.6, 1.2), uy = ground(ux, uz);
+  for (const a of [-1.2, 1.2]) {
+    const tx = ux + Math.sin(out) * a, tz = uz + Math.cos(out) * a;
+    for (const leg of [-0.32, 0.32]) boxInto(wood, [tx + Math.sin(along) * leg, uy + 0.36, tz + Math.cos(along) * leg], [0.05, 0.4, 0.05], out, timber);
+    boxInto(wood, [tx, uy + 0.76, tz], [0.06, 0.05, 0.42], along, timber);
+  }
+  boatInto(wood, ux, uy + 0.8, uz, out, true, hull2);
+}
+
 /** The lanterns' glass, glowing warm: faint by day, bright at dusk (`villageDusk`). */
 function lampGlass(at: [number, number, number][]): Group {
   const g = new Group();
@@ -1164,7 +1321,7 @@ function walkedHouse(b: VillageHouse, plan: NonNullable<Building['plan']>): Walk
   const st = timberStair(b), W = b.w, G = TIMBER.ground, rooms = plan.rooms.filter((r) => (r.storey ?? 0) === 0), d0 = plan.doors.find((d) => (d.storey ?? 0) === 0) ?? null;
   const room = rooms.find((r) => r.kind === 'front') ?? rooms[0], away = -st.side, near = st.side < 0 ? room.u0 : room.u1, far = st.side < 0 ? room.u1 : room.u0;
   const span = (a: number, c: number, v0: number, v1: number): Rect => ({ u0: Math.min(a, c), u1: Math.max(a, c), v0, v1 });
-  const first = b.role === 'inn', tables = first && room.v1 - room.v0 > 4.6 ? [room.v0 + 0.45, room.v1 - 2.1] : [room.v0 + 0.45], mid = (room.v0 + room.v1) / 2;
+  const first = b.role === 'inn' || b.role === 'lodge', tables = first && room.v1 - room.v0 > 4.6 ? [room.v0 + 0.45, room.v1 - 2.1] : [room.v0 + 0.45], mid = (room.v0 + room.v1) / 2;
   const blocks: Rect[] = [{ u0: st.u0, u1: st.u1, v0: st.v0, v1: st.v1 }, ...tables.map((t) => span(far, far - away * 1.72, t - 0.05, t + 1.55)), span(near, near + away * 0.75, mid + 0.24, mid + 1.16)];
   const floor = b.y + timberFloor(b, 0), top = b.y + timberFloor(b, 1) - 0.12, door = -W / 2 + W * (b.door ?? 0.24);
   const at = (u: number, v: number): Pt => turnedPoint(b, u, v), f = b.turn ?? Math.PI, fx = Math.cos(f), fz = Math.sin(f);
