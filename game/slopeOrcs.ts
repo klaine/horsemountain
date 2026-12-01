@@ -11,7 +11,7 @@
  * `slopeFoes.ts`), goblins, wolves, the frozen dead or yetis as well as orcs, each its own size, pace and pack, and some taking more
  * than one blow to bring down: struck and not brought down, one reels a moment and comes on.
  */
-import { type Object3D, type Scene, Vector3 } from 'three';
+import { CylinderGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, type Object3D, Quaternion, type Scene, SphereGeometry, TorusGeometry, Vector3 } from 'three';
 import { Rng } from '../src/core/rng';
 import type { FigureLibrary } from '../src/figures/library';
 import { FOES, type FoeKind, type FoeName, type Gait, type Maker } from './slopeFoes';
@@ -52,6 +52,11 @@ export interface Den {
   walk(x: number, z: number, tx: number, tz: number, r: number, y?: number): [number, number];
   /** Whether what stands at a point is to be drawn: in sight of the one on foot (the dark of the dungeon hides the rest). */
   shows?(p: Vector3): boolean;
+  /**
+   * What lies where one knocked back would go: the chasm's pit, which it falls into; a trap's plate, which looses its darts at it; or
+   * nothing.
+   */
+  hazard?(x: number, z: number, y: number): 'pit' | 'trap' | null;
   /** How much more (or less) often each kind comes here than its own chance has it: a tomb's dead, a prison's orcs, a vault's goblins. */
   favour?(kind: string): number;
 }
@@ -94,7 +99,25 @@ interface Foe {
   penned: boolean;
   /** In a den, when it may strike again. */
   next: number;
+  /**
+   * In a den, how long is left of its wind-up to a blow (none while it is not winding up), and how long the wind-up it began was: it
+   * stands and turns to the one it strikes at, and lunges at the end; and how hard it was knocked, still going (metres a second).
+   */
+  wind: number; windOf: number; kb: Vector3;
+  /**
+   * In a den, what it does there (asked: "three enemy roles (archer, shield, rising dead) and a boss with phases"): comes at it and
+   * strikes (`brute`); keeps its distance and looses arrows (`archer`, a goblin); turns aside blows from in front, but while it winds up
+   * (`shield`, an orc, a shield on its arm, `gear`); gets up again once, a while after it falls (`riser`, one of the dead; `rise`, how
+   * long until it does, and whether it has); and a great one's phase, as its strength goes (`phase`).
+   */
+  role: 'brute' | 'archer' | 'shield' | 'riser' | 'sled'; gear: Object3D | null; rise: number; risen: boolean; phase: number;
+  /** On a tea tray down the run (`sleds`): how much gold it has snatched, and is making off with. */
+  stole: number;
+  /** How many times as strong as its kind it is (a crypt's lord, `summon`). */
+  strong: number;
 }
+/** How long each kind winds up to a blow in a den, in seconds: a goblin quick, the dead slow, the barrow-king slowest; seen, to be stepped out of. */
+const WIND: Partial<Record<string, number>> = { goblin: 0.42, orc: 0.58, draugr: 0.72, 'barrow-king': 0.9 };
 /**
  * Where a great one is kept while it is fought (`slope.ts` lays a pipe below it): along the run from `lo` to `hi`, and `half` either
  * side of `mid` across it.
@@ -115,6 +138,104 @@ export class Horde {
   /** In a den: how long it has been gone through, and when a great one last came there. */
   private denClock = 0;
   private greatAt = -Infinity;
+  /** Whether the one struck at in a den is out of the way of blows a moment (`slope.ts`, its dodge): each wind-up ending then misses. */
+  dodging = false;
+  /** Told of a blow that fell on nothing, of one knocked into a pit, and of one knocked onto a trap's plate (and whether it fell). */
+  onWhiff: ((at: Vector3, kind: FoeKind) => void) | null = null;
+  onPit: ((at: Vector3, kind: FoeKind, who: number) => void) | null = null;
+  onTrap: ((at: Vector3, down: boolean, kind: FoeKind, who: number) => void) | null = null;
+  /**
+   * A raid of goblins on tea trays (asked: "Goblins raiding on tea-tray sleds and you chase them down the piste"): `n` of them, out on the
+   * run some way up behind the skier (`q`), coming down after it (`update`). Gives back how many came (none while too few bodies are made).
+   */
+  sleds(n: number, g: HordeGround, q: Quarry): number {
+    const k = FOES.find((f) => f.name === 'goblin');
+    if (!k) return 0;
+    const waiting = this.foes.filter((b) => b.kind === k && b.state === 'gone').slice(0, n);
+    waiting.forEach((b, i) => {
+      Object.assign(b, { state: 'come', since: 1, pace: 0, next: 0, hp: k.hp, reel: 0, bumped: 0, penned: false, met: false, comes: b.comes + 1, kneeling: false, wind: 0, kb: new Vector3(), way: g.way ?? 0, sunk: 0 });
+      this.roleOf(b, 'sled');
+      b.s = q.down - 26 - i * 5 - this.rng.range(0, 4); b.left = q.left + this.rng.range(-5, 5);
+      const at = g.at(b.s, b.left);
+      b.p.set(at.x, g.ground(at.x, at.z), at.z);
+      b.gait.go(0, this.rng.range(0, 1));
+      b.gait.model.visible = true;
+    });
+    return waiting.length;
+  }
+  /** Told of a snatch at the skier's gold (gives back how much was taken), and of gold dropped by a thief brought down. */
+  onSteal: ((at: Vector3) => number) | null = null;
+  onRecover: ((at: Vector3, gold: number) => void) | null = null;
+  /** Told of a blow turned aside by a shield, of one of the dead got up again, and of a great one's phase (its strength going). */
+  onBlock: ((at: Vector3, kind: FoeKind) => void) | null = null;
+  onRise: ((at: Vector3, kind: FoeKind) => void) | null = null;
+  onPhase: ((at: Vector3, kind: FoeKind, phase: number, title: string) => void) | null = null;
+  /** One given its role in a den, and what it carries for it: a shield on its arm, a bow in its hand; nothing else. */
+  private roleOf(b: Foe, role: Foe['role']): void {
+    b.role = role; b.risen = false; b.rise = 0; b.phase = 0; b.strong = 1; b.stole = 0;
+    if (b.gear) { b.gear.removeFromParent(); b.gear = null; }
+    if (role !== 'shield' && role !== 'archer' && role !== 'sled') return;
+    const g = new Group(), wood = new MeshStandardMaterial({ color: 0x6a4a2c, roughness: 0.85 }), iron = new MeshStandardMaterial({ color: 0x55555c, roughness: 0.5, metalness: 0.7 });
+    if (role === 'sled') {
+      // (A tea tray, its rim turned up, under its feet.)
+      const tray = new MeshStandardMaterial({ color: 0xc0c4c8, roughness: 0.25, metalness: 0.85 });
+      g.add(new Mesh(new CylinderGeometry(0.55, 0.5, 0.05, 20), tray), new Mesh(new TorusGeometry(0.53, 0.025, 4, 24).rotateX(Math.PI / 2).translate(0, 0.04, 0), tray));
+      g.position.set(0, 0.02, 0);
+    } else if (role === 'shield') {
+      g.add(new Mesh(new CylinderGeometry(0.4, 0.4, 0.06, 16).rotateX(Math.PI / 2), wood), new Mesh(new TorusGeometry(0.4, 0.03, 4, 20), iron), new Mesh(new SphereGeometry(0.08, 8, 6), iron));
+      g.position.set(0.28, 0.95, 0.38);
+    } else {
+      const bow = new Mesh(new TorusGeometry(0.42, 0.018, 4, 16, Math.PI * 1.1).rotateZ(-Math.PI * 0.55), wood);
+      g.add(bow);
+      g.position.set(-0.3, 0.8, 0.3);
+    }
+    g.scale.setScalar(1 / Math.max(0.5, b.gait.model.scale.x || 1));
+    b.gait.model.add(g);
+    b.gear = g;
+  }
+  /** The arrows loosed by archers, in flight: where each is, how fast and which way, how long it has flown, and who loosed it. */
+  private readonly arrows: { p: Vector3; v: Vector3; t: number; who: number }[] = [];
+  private arrowMesh: InstancedMesh | null = null;
+  /** An arrow loosed by `b` at where `to` is now, a little ahead of it, fast. */
+  private loose(b: Foe, to: Vector3): void {
+    const from = b.p.clone().setY(b.p.y + 1.1 * b.size), aim = to.clone().setY(to.y + 1.1), v = aim.sub(from).normalize().multiplyScalar(17);
+    this.arrows.push({ p: from, v, t: 0, who: this.foes.indexOf(b) });
+    this.onLoose?.(from, b.kind);
+  }
+  /** Told of an arrow loosed (for its sound). */
+  onLoose: ((at: Vector3, kind: FoeKind) => void) | null = null;
+  /** The arrows a moment on: flown, and striking the one aimed at as it passes, unless it is out of the way (`dodging`); into a wall, gone. */
+  private flyArrows(dt: number, den: Den, q: Quarry, strike: (from: Vector3, kind: FoeKind, who: number) => void): void {
+    if (!this.arrowMesh) {
+      const shaft = new CylinderGeometry(0.012, 0.012, 0.7, 4).rotateX(Math.PI / 2);
+      this.arrowMesh = new InstancedMesh(shaft, new MeshStandardMaterial({ color: 0x8a6a40, roughness: 0.8 }), 16);
+      this.arrowMesh.frustumCulled = false;
+      this.scene.add(this.arrowMesh);
+    }
+    const m = new Matrix4(), turn = new Quaternion(), Z = new Vector3(0, 0, 1);
+    for (let i = this.arrows.length - 1; i >= 0; i--) {
+      const a = this.arrows[i];
+      a.t += dt;
+      const step = a.v.clone().multiplyScalar(dt), was = a.p.clone();
+      a.p.add(step);
+      // (Past the one aimed at: within half a metre of the line it flew this moment.)
+      const at = q.at.clone().setY(q.at.y + 1.1), u = Math.max(0, Math.min(1, at.clone().sub(was).dot(step) / (step.lengthSq() || 1))), near = was.clone().addScaledVector(step, u).distanceTo(at);
+      const [wx, wz] = den.walk(was.x, was.z, a.p.x, a.p.z, 0.05, a.p.y), walled = Math.hypot(wx - a.p.x, wz - a.p.z) > 0.05;
+      if (near < 0.55 && !this.dodging) { const b = this.foes[a.who]; if (b) strike(a.p.clone(), b.kind, a.who); this.arrows.splice(i, 1); continue; }
+      if (walled || a.t > 1.2) { this.arrows.splice(i, 1); continue; }
+    }
+    this.arrows.forEach((a, i) => { if (i < 16) this.arrowMesh!.setMatrixAt(i, m.compose(a.p, turn.setFromUnitVectors(Z, a.v.clone().normalize()), new Vector3(1, 1, 1))); });
+    this.arrowMesh.count = Math.min(16, this.arrows.length);
+    this.arrowMesh.instanceMatrix.needsUpdate = true;
+  }
+  /** The middle of the nearest great one still coming within `r` metres of `at`, for a light to be set on it; none. */
+  greatNear(at: Vector3, r = 30): Vector3 | null {
+    let best: Foe | null = null, d = r;
+    for (const b of this.foes) if (b.state === 'come' && b.kind.titles && b.p.distanceTo(at) < d) { d = b.p.distanceTo(at); best = b; }
+    return best ? this.middleOf(best) : null;
+  }
+  /** Each winding up to a blow in a den: where it stands, how far into its wind-up (0 to 1), and how large it is. */
+  windups(): { at: Vector3; k: number; size: number }[] { return this.foes.filter((b) => b.state === 'come' && b.wind > 0).map((b) => ({ at: b.p.clone(), k: 1 - b.wind / b.windOf, size: b.size })); }
   /** The den last gone through (`within`): for a script calling a pack out at a place in it (`comeAt`). */
   private den: Den | null = null;
   private making = false;
@@ -177,7 +298,7 @@ export class Horde {
     this.dress(gait.model);
     gait.model.visible = false;
     this.scene.add(gait.model);
-    this.foes.push({ kind, gait, size, s: 0, left: 0, way: 0, sunk: 0, p: new Vector3(), pace: 1, yaw: 0, hp: kind.hp, state: 'gone', since: 0, v: new Vector3(), reel: 0, bumped: 0, casts: true, title: '', met: false, comes: 0, penned: false, next: 0, kneeling: false });
+    this.foes.push({ kind, gait, size, s: 0, left: 0, way: 0, sunk: 0, p: new Vector3(), pace: 1, yaw: 0, hp: kind.hp, state: 'gone', since: 0, v: new Vector3(), reel: 0, bumped: 0, casts: true, title: '', met: false, comes: 0, penned: false, next: 0, kneeling: false, wind: 0, windOf: 0, kb: new Vector3(), role: 'brute', gear: null, rise: 0, risen: false, phase: 0, strong: 1, stole: 0 });
   }
   /** The kind fewest of which have been made, against how many there may be; none, when there are enough of each. */
   private wanting(): FoeKind | null {
@@ -229,7 +350,7 @@ export class Horde {
         const waiting = free(kind), [lo, hi] = (on ?? g).edges(at0), mid = this.rng.range(lo + 3, hi - 3), n = Math.min(waiting.length, room, this.rng.int(...kind.pack));
         for (let k = 0; k < n; k++) {
           const b = waiting[k], s = at0 + this.rng.range(-kind.spread, kind.spread), left = mid + this.rng.range(-0.8, 0.8) * kind.spread;
-          Object.assign(b, { s, left, way, sunk: 0, state: 'come', since: 0, pace: this.rng.range(...kind.pace), hp: kind.hp, reel: 0, bumped: 0, met: false, comes: b.comes + 1, kneeling: false });
+          Object.assign(b, { s, left, way, sunk: 0, state: 'come', since: 0, pace: this.rng.range(...kind.pace), hp: kind.hp, reel: 0, bumped: 0, met: false, comes: b.comes + 1, kneeling: false, wind: 0, kb: new Vector3() });
           if (kind.titles) b.title = this.naming.pick(kind.titles);
           b.gait.go(b.pace, this.rng.next());
           b.gait.model.visible = true;
@@ -248,6 +369,25 @@ export class Horde {
         b.p.y = g.ground(b.p.x, b.p.z);
         const want = Math.atan2(q.at.x - b.p.x, q.at.z - b.p.z);
         b.yaw += Math.max(-dt, Math.min(dt, ((want - b.yaw + 3 * Math.PI) % (2 * Math.PI)) - Math.PI));
+      } else if (b.state === 'come' && b.role === 'sled') {
+        // On a tea tray, down the run after the skier from behind, quicker than it and drawing in to its line; come up to it, a snatch at
+        // its gold (`onSteal`), then away on down ahead of it with it, quicker still, and off to one side: brought down, it drops it
+        // (`onRecover`). Ridden into before it has snatched anything, run down. Far behind or far ahead, let go of.
+        b.reel = Math.max(0, b.reel - dt); b.bumped = Math.max(0, b.bumped - dt);
+        const speed = q.v.length(), behind = q.down - b.s, chase = b.stole ? speed + 6 : speed + (behind > 4 ? 5 : behind > -1 ? 2 : -1);
+        const was = g.at(b.s, b.left);
+        b.s += Math.max(4, chase) * (b.reel > 0 ? 0.4 : 1) * dt;
+        const toward = b.stole ? q.left + (b.left > q.left ? 9 : -9) : q.left;
+        b.left += Math.max(-3.5 * dt, Math.min(3.5 * dt, toward - b.left));
+        const at = g.at(b.s, b.left), mx = at.x - was.x, mz = at.z - was.z;
+        if (Math.hypot(mx, mz) > 1e-5) b.yaw = Math.atan2(mx, mz);
+        b.p.set(at.x, g.ground(at.x, at.z) + 0.05, at.z);
+        if (b.s < q.down - 70 || b.s > q.down + 60 || b.s > g.length - 30) { this.letGo(b); continue; }
+        if (b.bumped <= 0 && Math.hypot(b.p.x - q.at.x, b.p.z - q.at.z) < q.reach + 0.5 && Math.abs(b.p.y - q.at.y) < 2) {
+          b.bumped = 1;
+          if (!b.stole && behind > -1.5) { b.stole = this.onSteal?.(this.middleOf(b)) ?? 0; }
+          else { const at2 = this.middleOf(b), struck = this.strike(b, q.v.clone().multiplyScalar(0.6).add(new Vector3(0, 4, 0)), RUN_DOWN); if (struck?.down) ran.push({ at: at2, kind: b.kind }); }
+        }
       } else if (b.state === 'come') {
         // Up the run, and across towards the skier's line, the nearer the more; hardly at all while it reels from a blow.
         b.reel = Math.max(0, b.reel - dt); b.bumped = Math.max(0, b.bumped - dt);
@@ -314,7 +454,8 @@ export class Horde {
     if (!k || !den) return 0;
     const waiting = this.foes.filter((b) => b.kind === k && b.state === 'gone').slice(0, n);
     for (const b of waiting) {
-      Object.assign(b, { state: 'come', since: 1, pace: this.rng.range(...k.den!.pace), next: 0, hp: k.hp, reel: 0, bumped: 0, penned: false, met: false, comes: b.comes + 1, kneeling: false });
+      Object.assign(b, { state: 'come', since: 1, pace: this.rng.range(...k.den!.pace), next: 0, hp: k.hp, reel: 0, bumped: 0, penned: false, met: false, comes: b.comes + 1, kneeling: false, wind: 0, kb: new Vector3() });
+      this.roleOf(b, k.name === 'draugr' ? 'riser' : 'brute');
       b.p.set(x + this.rng.range(-0.9, 0.9), 0, z + this.rng.range(-0.9, 0.9));
       b.p.y = den.floor(b.p.x, b.p.z, y);
       b.gait.go(b.pace * 0.9, this.rng.range(0, 1));
@@ -327,15 +468,17 @@ export class Horde {
    * A great one of `kind` raised at a point of the den last gone through, under a name of its own (`title`): whoever a dungeon was made
    * for, risen as one comes into their room (`slopeDungeon.ts`, `Cave.tread`). None while none of that kind is made yet, or all are out.
    */
-  summon(kind: string, x: number, z: number, y: number, title: string): boolean {
+  summon(kind: string, x: number, z: number, y: number, title: string, strong = 1): boolean {
     const k = FOES.find((f) => f.name === kind && f.den && f.titles), den = this.den, b = k && den ? this.foes.find((q) => q.kind === k && q.state === 'gone') : undefined;
     if (!k || !den || !b) return false;
-    Object.assign(b, { state: 'come', since: 1, pace: this.rng.range(...k.den!.pace), next: 0.8, hp: k.hp, reel: 0, bumped: 0, penned: false, met: true, comes: b.comes + 1, kneeling: false, title });
+    this.roleOf(b, 'brute');
+    Object.assign(b, { state: 'come', since: 1, pace: this.rng.range(...k.den!.pace), next: 0.8, hp: k.hp, reel: 0, bumped: 0, penned: false, met: true, comes: b.comes + 1, kneeling: false, wind: 0, kb: new Vector3(), title });
     b.p.set(x, 0, z);
     b.p.y = den.floor(x, z, y);
     b.gait.go(b.pace * 0.9, this.rng.range(0, 1));
     b.gait.model.visible = true;
     this.greatAt = this.denClock;
+    b.strong = strong; b.hp = k.hp * strong;
     return true;
   }
 
@@ -350,6 +493,7 @@ export class Horde {
   within(dt: number, den: Den, q: Quarry, strike: (from: Vector3, kind: FoeKind, who: number) => void, most = 9): void {
     this.den = den;
     this.denClock += dt;
+    this.flyArrows(dt, den, q, strike);
     // (Only one kind, if a script asks for it (`only`); a great one so asked, at once.)
     const kinds = FOES.filter((k) => k.den && (!this.only || k.name === this.only)), packs = kinds.filter((k) => !k.titles), greats = kinds.filter((k) => k.titles);
     const of = (k: FoeKind) => this.foes.filter((b) => b.kind === k), free = (k: FoeKind) => of(k).filter((b) => b.state === 'gone');
@@ -374,8 +518,9 @@ export class Horde {
         if (kind.titles) this.greatAt = this.denClock;
         for (let k = 0, n = Math.min(waiting.length, this.rng.int(...d.pack)); k < n; k++) {
           const b = waiting[k];
-          Object.assign(b, { state: 'come', since: 1, pace: this.rng.range(...d.pace), next: 0, hp: kind.hp, reel: 0, bumped: 0, penned: false, met: false, comes: b.comes + 1, kneeling: false });
+          Object.assign(b, { state: 'come', since: 1, pace: this.rng.range(...d.pace), next: 0, hp: kind.hp, reel: 0, bumped: 0, penned: false, met: false, comes: b.comes + 1, kneeling: false, wind: 0, kb: new Vector3() });
           if (kind.titles) b.title = this.naming.pick(kind.titles);
+          this.roleOf(b, kind.name === 'goblin' && this.rng.chance(0.4) ? 'archer' : kind.name === 'orc' && this.rng.chance(0.35) ? 'shield' : kind.name === 'draugr' ? 'riser' : 'brute');
           b.p.set(from.x + this.rng.range(-0.8, 0.8), 0, from.z + this.rng.range(-0.8, 0.8));
           b.p.y = den.floor(b.p.x, b.p.z, from.y);
           b.gait.go(b.pace * 0.9, this.rng.range(0, 1));
@@ -390,11 +535,48 @@ export class Horde {
         b.reel = Math.max(0, b.reel - dt);
         const to = q.at, d = Math.hypot(to.x - b.p.x, to.z - b.p.z), reach = 0.75 + 0.35 * b.size;
         if (d > 45) { this.letGo(b); continue; }
-        // (Come up to it: struck at, and a moment back; else on at it, round the walls.)
-        if (d < reach + 0.15 && b.since > b.next) { b.next = b.since + 1.6; strike(b.p.clone(), b.kind, this.foes.indexOf(b)); }
+        // (Knocked back by a blow: carried on as far as the walls let it, into the pit if that is where it goes, onto a trap's plate.)
+        if (b.kb.lengthSq() > 0.01) {
+          const tx = b.p.x + b.kb.x * dt, tz = b.p.z + b.kb.z * dt, h = den.hazard?.(tx, tz, b.p.y) ?? null;
+          b.kb.multiplyScalar(Math.exp(-5 * dt));
+          if (h === 'pit') {
+            b.p.set(tx, b.p.y, tz); b.state = 'down'; b.since = 0; b.v.copy(b.kb).multiplyScalar(0.6).setY(-1); b.kb.set(0, 0, 0); b.wind = 0; b.rise = 0;
+            b.gait.fall(); this.downed++;
+            if (b.kind.titles) this.lastGreat = b.title;
+            this.onPit?.(b.p.clone(), b.kind, this.foes.indexOf(b));
+            continue;
+          }
+          const [kx, kz] = den.walk(b.p.x, b.p.z, tx, tz, 0.3 * b.size, b.p.y);
+          b.p.set(kx, den.floor(kx, kz, b.p.y), kz);
+          if (h === 'trap') { const hurt = this.strike(b, b.kb.clone().setY(1), 0.8, true); this.onTrap?.(b.p.clone(), hurt?.down ?? false, b.kind, this.foes.indexOf(b)); if (b.state !== 'come') continue; }
+        }
+        // (A great one, as its strength goes: at three fifths, it calls the dead up about it; at three tenths, it rages, quicker.)
+        if (b.kind.titles && b.phase < 2) {
+          const left = b.hp / (b.kind.hp * b.strong);
+          if ((b.phase === 0 && left < 0.6) || (b.phase === 1 && left < 0.3)) {
+            b.phase++;
+            if (b.phase === 1) for (const a of [1.2, -1.2]) this.comeAt('draugr', b.p.x + Math.cos(b.yaw) * 2.5 * a, b.p.z - Math.sin(b.yaw) * 2.5 * a, b.p.y, 1);
+            b.pace *= b.phase === 1 ? 1.15 : 1.25;
+            this.onPhase?.(b.p.clone(), b.kind, b.phase, b.title);
+          }
+        }
+        // (An archer, between five and ten metres off: winds up its shot standing, and looses it; nearer, backs away.)
+        const archer = b.role === 'archer', shoots = archer && d > 4 && d < 11;
+        // (Come up to it: it winds up, standing and turning to it, then lunges; still in reach at the end, it strikes; stepped out of
+        // reach, or away (`dodging`), the blow falls on nothing.)
+        if ((archer ? shoots : d < reach + 0.15) && b.since > b.next && b.wind <= 0) { b.wind = b.windOf = (archer ? 0.85 : WIND[b.kind.name] ?? 0.6) * (b.phase === 2 ? 0.7 : 1); }
+        if (b.wind > 0) {
+          b.wind -= dt;
+          if (b.wind <= 0) {
+            b.wind = 0;
+            b.next = b.since + (archer ? 2.2 : 1.6);
+            if (archer) this.loose(b, to);
+            else if (d < reach + 0.6 && !this.dodging) strike(b.p.clone(), b.kind, this.foes.indexOf(b)); else this.onWhiff?.(b.p.clone(), b.kind);
+          }
+        }
         // (A great one met as it comes near enough to be seen in the dark.)
         if (b.kind.titles && d < 25) b.met = true;
-        const back = b.since < b.next - 1.1, way = den.way(b.p, to), step = (back ? -0.8 : d > reach ? b.pace * (b.reel > 0 ? 0.2 : 1) : 0) * dt;
+        const back = b.since < b.next - 1.1 || (archer && d < 4.5), way = den.way(b.p, to), step = (back ? (archer ? -1.6 : -0.8) : d > (archer ? 7 : reach) && b.wind <= 0 ? b.pace * (b.reel > 0 ? 0.2 : 1) : 0) * dt;
         // (Something in the way, a coffin, a stack of crates: round it, veering a little and then more, one side and then the other.)
         let x = b.p.x, z = b.p.z;
         for (const a of [0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6]) {
@@ -412,10 +594,20 @@ export class Horde {
         if (b.p.y <= y) { b.p.y = y; b.v.y = 0; b.v.multiplyScalar(Math.exp(-4 * dt)); }
         const [x, z] = den.walk(b.p.x - b.v.x * dt, b.p.z - b.v.z * dt, b.p.x, b.p.z, 0.25, b.p.y);
         b.p.x = x; b.p.z = z;
+        // (One of the dead, fallen the first time and not into a pit: up again a while after, half as strong.)
+        if (b.rise > 0 && (b.rise -= dt) <= 0) {
+          Object.assign(b, { state: 'come', since: 1, hp: b.kind.hp * 0.5, reel: 0.6, next: 1.5, risen: true, wind: 0 });
+          b.v.set(0, 0, 0); b.kb.set(0, 0, 0);
+          b.gait.go(b.pace * 0.9, 0);
+          this.onRise?.(b.p.clone(), b.kind);
+          continue;
+        }
         if (b.since > 4.5) b.p.y = y - (b.since - 4.5) * 0.5;
         if (b.since > 6.5) { this.letGo(b); continue; }
       }
       b.gait.model.position.copy(b.p);
+      // (The lunge at the end of a wind-up: thrown forward a little, the way it faces, and back.)
+      if (b.state === 'come' && b.wind > 0 && b.windOf > 0) { const k = 1 - b.wind / b.windOf, lunge = k > 0.7 ? Math.sin(((k - 0.7) / 0.3) * Math.PI) * 0.45 * b.size : -0.12 * b.size * Math.sin((k / 0.7) * Math.PI); b.gait.model.position.add(this.scratch.set(Math.sin(b.yaw) * lunge, 0, Math.cos(b.yaw) * lunge)); }
       // (Only those in sight drawn: out of it, round a corner, in a room not yet come to, the dark has them.)
       b.gait.model.visible = !den.shows || den.shows(b.p.clone().setY(b.p.y + b.kind.mid * b.size));
       const casts = b.p.distanceToSquared(q.at) < 30 * 30;
@@ -473,7 +665,7 @@ export class Horde {
    * spills blood if it bleeds; not by fire or lightning). Struck and not brought down, it reels. Gives back what it was, and whether it
    * fell; nothing, if it was not there to be struck.
    */
-  strike(i: number | Foe, push: Vector3, blow = 1, bloody = true): { kind: FoeKind; down: boolean } | null {
+  strike(i: number | Foe, push: Vector3, blow = 1, bloody = true): { kind: FoeKind; down: boolean; blocked?: boolean } | null {
     const b = typeof i === 'number' ? this.foes[i] : i;
     if (!b || b.state !== 'come') return null;
     const bleeds = bloody && b.kind.bloody;
@@ -487,6 +679,11 @@ export class Horde {
       this.onTaken(b.gait.model, b.p.clone(), b.size, b.kind);
       return { kind: b.kind, down: true };
     }
+    // (A shield turns aside a blow from in front, but not while it is winding up its own.)
+    if (b.role === 'shield' && b.wind <= 0 && push.lengthSq() > 1e-4) {
+      const fx = Math.sin(b.yaw), fz = Math.cos(b.yaw), l = Math.hypot(push.x, push.z) || 1;
+      if ((push.x * fx + push.z * fz) / l < -0.35) { b.reel = 0.2; b.kb.set(push.x, 0, push.z).multiplyScalar(0.15); this.onBlock?.(this.middleOf(b), b.kind); return { kind: b.kind, down: false, blocked: true }; }
+    }
     b.hp -= blow * this.might;
     // (Beaten, one that kneels goes down on its knees rather than falling, waiting for the last blow.)
     if (b.hp <= 0 && b.kind.kneels && this.onTaken && b.gait.kneel) {
@@ -497,12 +694,19 @@ export class Horde {
     }
     if (b.hp > 0) {
       b.reel = 0.45;
+      // (Knocked back, along the level, the more the lighter it is; a wind-up broken off, to begin again a moment later.)
+      b.kb.set(push.x, 0, push.z).multiplyScalar(0.55 / Math.max(0.7, b.size));
+      if (b.wind > 0) { b.wind = 0; b.next = b.since + 0.5; }
       b.gait.flinch();
       this.onStruck?.(this.middleOf(b), push, b.size, false, bleeds);
       return { kind: b.kind, down: false };
     }
     // (A yeti's weight thrown less far.)
     b.state = 'down'; b.since = 0; b.v.copy(push).multiplyScalar(Math.min(1, 1.6 / b.size));
+    // (A goblin making off with gold: dropped as it falls.)
+    if (b.stole) { this.onRecover?.(this.middleOf(b), b.stole); b.stole = 0; }
+    // (One of the dead, the first time, to get up again: `within`.)
+    b.rise = this.den && b.role === 'riser' && !b.risen ? 3.4 : 0;
     b.gait.fall();
     this.downed++;
     if (b.kind.titles) this.lastGreat = b.title;
@@ -545,7 +749,7 @@ export class Horde {
       .map((b, i) => ({ b, i, far: Math.hypot(b.p.x - at.x, b.p.z - at.z) }))
       .filter(({ b }) => b.kind.titles && b.met && (b.state === 'come' || b.state === 'taken' || (b.state === 'down' && b.since < FELLED)))
       .sort((x, y) => x.far - y.far).slice(0, 2)
-      .map(({ b, i }) => ({ id: `${i}.${b.comes}`, title: b.title, kind: b.kind.name, hp: Math.max(0, b.hp), most: b.kind.hp, down: b.state === 'down', kneeling: b.kneeling || b.state === 'taken' }));
+      .map(({ b, i }) => ({ id: `${i}.${b.comes}`, title: b.title, kind: b.kind.name, hp: Math.max(0, b.hp), most: b.kind.hp * b.strong, down: b.state === 'down', kneeling: b.kneeling || b.state === 'taken' }));
   }
   /** Whether one is still coming (to be struck, or locked on). */
   coming(i: number): boolean { return this.foes[i]?.state === 'come'; }

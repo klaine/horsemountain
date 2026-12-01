@@ -168,6 +168,8 @@ export interface Item {
   map?: { run: string; where: string; seed: string };
   /** Where it was found, said on its card and in the pack. */
   found: string;
+  /** How many times the smith has worked it (`Pack.improve`): each time costs more. */
+  tempered?: number;
 }
 
 /** The runs a map may be found of (each its id and where it is, as the menu says it), the run ridden, and those already mapped. */
@@ -271,15 +273,39 @@ export class Pack {
   items: Item[] = [];
   worn: Partial<Record<Slot, string>> = {};
   read = new Set<string>();
+  /**
+   * The gold carried (asked, of the dungeons and the town: "The town can also be made walkable and explorable", an inn, a smithy and a
+   * trader in it): found in the dungeons' chests and on the great ones felled, spent in the town; and the shards of the Frost Court's
+   * crown taken from the great ones felled under the mountain, laid on the church's altar (`laid` of them so far).
+   */
+  gold = 0;
+  shards = 0;
+  laid = 0;
   /** Told whenever it changes. */
   onChange: (() => void) | null = null;
   constructor(private readonly save: (json: string) => void, json: string | null) {
     try {
       const o = json ? JSON.parse(json) : null;
-      if (o && Array.isArray(o.items)) { this.items = o.items; this.worn = o.worn ?? {}; this.read = new Set(o.read ?? []); }
+      if (o && Array.isArray(o.items)) { this.items = o.items; this.worn = o.worn ?? {}; this.read = new Set(o.read ?? []); this.gold = o.gold ?? 0; this.shards = o.shards ?? 0; this.laid = o.laid ?? 0; }
     } catch { /* (begun empty) */ }
   }
-  private changed(): void { this.save(JSON.stringify({ items: this.items, worn: this.worn, read: [...this.read] })); this.onChange?.(); }
+  private changed(): void { this.save(JSON.stringify({ items: this.items, worn: this.worn, read: [...this.read], gold: this.gold, shards: this.shards, laid: this.laid })); this.onChange?.(); }
+  /** Gold come by (or, less than nothing, spent): whether there was as much to spend. */
+  pay(n: number): boolean { if (this.gold + n < 0) return false; this.gold = Math.round(this.gold + n); this.changed(); return true; }
+  /** A shard of the crown taken; shards laid on the altar (as many as are carried). */
+  shard(): void { this.shards++; this.changed(); }
+  lay(): number { const n = this.shards; this.laid += n; this.shards = 0; this.changed(); return n; }
+  /** Something in the pack made better by the smith (`more`, added to what it does), its name marked with how many times: "+2". */
+  improve(id: string, more: Partial<Mods>): void {
+    const it = this.items.find((i) => i.id === id);
+    if (!it) return;
+    for (const [k, v] of Object.entries(more) as [keyof Mods, number][]) it.mods[k] = (it.mods[k] ?? 0) + v;
+    it.tempered = (it.tempered ?? 0) + 1;
+    it.name = `${it.name.replace(/ \+\d+$/, '')} +${it.tempered}`;
+    this.changed();
+  }
+  /** Something let go of out of the pack (sold), and off, if worn. */
+  remove(id: string): void { this.items = this.items.filter((i) => i.id !== id); for (const [k, v] of Object.entries(this.worn)) if (v === id) delete this.worn[k as Slot]; this.changed(); }
   wornIn(slot: Slot): Item | null { const id = this.worn[slot]; return (id && this.items.find((i) => i.id === id)) || null; }
   /**
    * Something found put in the pack: a book read at once; anything else worn if nothing is worn in its slot. Gives back whether it was

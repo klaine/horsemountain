@@ -21,7 +21,7 @@
  * Everything here is in the scene's frame of the run's land (the world's, less the run's top), as the land's own heights are.
  */
 import {
-  AdditiveBlending, BoxGeometry, TorusGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DodecahedronGeometry, DoubleSide,
+  AdditiveBlending, BoxGeometry, CatmullRomCurve3, TorusGeometry, CircleGeometry, ConeGeometry, IcosahedronGeometry, RingGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DodecahedronGeometry, DoubleSide,
   DataTexture, Group, InstancedBufferAttribute, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, Matrix4, Mesh, NearestFilter, PlaneGeometry, PointLight, Quaternion, RepeatWrapping, RGBAFormat,
   type Material, SphereGeometry, SRGBColorSpace, Texture, Vector3,
 } from 'three';
@@ -36,6 +36,7 @@ import { Folk } from './slopeFolk';
 import type { PlanMark } from './slopeMini';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const smooth = (t: number) => { const u = clamp(t, 0, 1); return u * u * (3 - 2 * u); };
 const UP = new Vector3(0, 1, 0);
 /** Nothing drawn: an instance put away. */
@@ -373,7 +374,8 @@ interface Layout {
   exit?: { c: number; r: number; dc: number; dr: number };
 }
 /** How far each level below lies under the one above; and the ways out of a square, by number (as `Layout.down`). */
-const DROP = 2.6, WAYS: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+export const DROP = 2.6;
+const WAYS: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
 /**
  * The tags a dungeon is made by, as One Page Dungeon's are (watabou's generator; asked: "the dungeon generator uses the tags similar to
@@ -526,15 +528,22 @@ export interface Plot {
    * on from the way it is come in by (`dc`, `dr`), down the line of squares `lane` (a column, or a row, of the lattice).
    */
   chasm: { room: number; dc: number; dr: number; lane: number; band: number[] } | null;
+  /**
+   * The way out when the place comes down (`Cave.beginEscape`): a corridor walled up behind the last room, straight out to the lattice's
+   * edge (its doorway, its squares, and the square it leaves the lattice from and which way), where the ice tunnel goes on from.
+   */
+  escape: { door: number; cells: number[]; exit: { c: number; r: number; dc: number; dr: number } } | null;
+  /** A room whose floor is ice, where the cold comes in, nearer the gate's level the likelier (`frozen`); and the squares of a stair laid with ice, a chute. */
+  frozen: number; chute: number[];
 }
 /** How far down a chasm's pit goes. */
 export const PIT = 3.2;
-export function plotDungeon(l: Layout, rng: Rng): Plot {
+export function plotDungeon(l: Layout, rng: Rng, downhill = 0): Plot {
   const { cols, rows, cells } = l, at = (c: number, r: number) => r * cols + c;
   const inside = (c: number, r: number) => c >= 1 && r >= 1 && c < cols - 1 && r < rows - 1;
   const solid = (c: number, r: number) => c < 0 || r < 0 || c >= cols || r >= rows || !cells[at(c, r)];
   const last = l.rooms.findIndex((r) => r.kind === 'tomb' || r.kind === 'sanctum' || r.kind === 'warden' || r.kind === 'hoard');
-  const plot: Plot = { last, locked: [], key: -1, barred: null, secret: null, traps: [], flooded: -1, shaft: -1, puzzle: -1, captive: -1, chasm: null };
+  const plot: Plot = { last, locked: [], key: -1, barred: null, secret: null, traps: [], flooded: -1, shaft: -1, puzzle: -1, captive: -1, chasm: null, escape: null, frozen: -1, chute: [] };
   const ex = l.exit, exitDoor = ex ? l.doors.length - 1 : -1;
 
   // ---- The hidden room: two squares by two (or one by two), down a corridor of one or two squares off a room's side, in solid rock
@@ -564,6 +573,33 @@ export function plotDungeon(l: Layout, rng: Rng): Plot {
     plot.secret = { room: l.rooms.length - 1, door: l.doors.length - 2, cells: out };
   }
 
+  // ---- The way out when it comes down: from a side of the last room (never its front, toward the gate), straight through solid rock
+  // with rock either side to the lattice's edge, walled up flush with the room. Of those, out of the side the land falls away to
+  // (`downhill`, across: the way down the run, which the ice tunnel makes for), the shortest; else the shortest of the rest, its back
+  // (deeper into the mountain, away from the piste) last.
+  if (last >= 0) {
+    const room = l.rooms[last], er = rng.fork('escape');
+    let best: { hall: [number, number][]; dc: number; dr: number; score: number } | null = null;
+    for (const [dc, dr] of WAYS) {
+      if (dr === -1) continue;
+      const n = dc ? room.h : room.w;
+      for (let i = 0; i < n; i++) {
+        const c = dc ? (dc > 0 ? room.c0 + room.w : room.c0 - 1) : room.c0 + i, r = dr ? (dr > 0 ? room.r0 + room.h : room.r0 - 1) : room.r0 + i, hall: [number, number][] = [];
+        for (let x = c, y = r; x >= 0 && y >= 0 && x < cols && y < rows; x += dc, y += dr) hall.push([x, y]);
+        if (!hall.length || !hall.every(([x, y]) => solid(x, y) && solid(x + dr, y + dc) && solid(x - dr, y - dc))) continue;
+        const score = hall.length + (dr > 0 ? 12 : 0) + (downhill && dc === downhill ? -30 : downhill && dc === -downhill ? 25 : 0) + er.range(0, 0.5);
+        if (!best || score < best.score) best = { hall, dc, dr, score };
+      }
+    }
+    if (best) {
+      const y = room.level * DROP, cells: number[] = [];
+      for (const [x, z] of best.hall) { const k = at(x, z); cells[cells.length] = k; l.cells[k] = 1; l.floor[k] = l.low[k] = y; l.top[k] = y + CAVE.corridor; }
+      l.doors.push({ c: best.hall[0][0], r: best.hall[0][1], dc: -best.dc, dr: -best.dr, kind: 'secret' });
+      const [ec, err] = best.hall[best.hall.length - 1];
+      plot.escape = { door: l.doors.length - 1, cells, exit: { c: ec, r: err, dc: best.dc, dr: best.dr } };
+    }
+  }
+
   // ---- The last room's ways in, locked; but never the way out to the deeps, by which one may come in from the other dungeon.
   const intoRoom = (d: Door) => l.roomAt[at(d.c + d.dc, d.r + d.dr)];
   if (last >= 0) l.doors.forEach((d, i) => { if (i !== exitDoor && d.kind !== 'secret' && intoRoom(d) === last) { plot.locked.push(i); d.kind = 'portcullis'; } });
@@ -578,7 +614,7 @@ export function plotDungeon(l: Layout, rng: Rng): Plot {
     }
     return far;
   };
-  const always = [...plot.locked, ...(plot.secret ? [plot.secret.door] : [])], open = reach(always);
+  const always = [...plot.locked, ...(plot.secret ? [plot.secret.door] : []), ...(plot.escape ? [plot.escape.door] : [])], open = reach(always);
   const middle = (r: Room) => at(r.c0 + (r.w >> 1), r.r0 + (r.h >> 1));
   // (The key in a room come to with the last one shut, among the furthest from the gate of those: one has to go looking for it.)
   if (plot.locked.length) {
@@ -606,7 +642,7 @@ export function plotDungeon(l: Layout, rng: Rng): Plot {
   const spots: { c: number; r: number; dc: number; dr: number }[] = [];
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const k = at(c, r);
-    if (cells[k] !== 1 || l.down[k] >= 0 || l.far[k] < 3 || doorCells.has(k) || plot.secret?.cells.includes(k)) continue;
+    if (cells[k] !== 1 || l.down[k] >= 0 || l.far[k] < 3 || doorCells.has(k) || plot.secret?.cells.includes(k) || plot.escape?.cells.includes(k)) continue;
     const alongR = !solid(c, r - 1) && !solid(c, r + 1) && solid(c - 1, r) && solid(c + 1, r), alongC = !solid(c - 1, r) && !solid(c + 1, r) && solid(c, r - 1) && solid(c, r + 1);
     if (alongR) spots.push({ c, r, dc: tr.chance(0.5) ? 1 : -1, dr: 0 }); else if (alongC) spots.push({ c, r, dc: 0, dr: tr.chance(0.5) ? 1 : -1 });
   }
@@ -655,6 +691,15 @@ export function plotDungeon(l: Layout, rng: Rng): Plot {
   if (big.length && sets.chance(0.75)) plot.puzzle = sets.pick(big);
   const held = rooms.filter((i) => free(i) && i !== plot.flooded && i !== plot.puzzle && (theme === 'prison' ? l.rooms[i].kind === 'cell' || l.rooms[i].kind === 'guard' : ['store', 'crypt', 'library', 'cell', 'guard', 'vault'].includes(l.rooms[i].kind)));
   if (held.length && sets.chance(theme === 'prison' ? 0.9 : 0.5)) plot.captive = sets.pick(held);
+  // (Ice: a room frozen over, on the gate's level the likelier, more often in a tomb; and one stair of those there are laid with ice, a chute, slid
+  // down fast and climbed back up slowly, `Cave.icy`.)
+  const ice = rng.fork('ice'), cold = rooms.filter((i) => free(i) && ![plot.flooded, plot.puzzle, plot.captive, plot.shaft].includes(i) && l.rooms[i].w * l.rooms[i].h >= 4).sort((a, b) => l.rooms[b].level - l.rooms[a].level);
+  if (cold.length && ice.chance(theme === 'tomb' ? 0.6 : 0.4)) plot.frozen = ice.chance(0.6) ? cold[0] : ice.pick(cold);
+  const stair = l.down.findIndex((d) => d >= 0);
+  if (stair >= 0 && ice.chance(0.5)) {
+    const [dc, dr] = WAYS[l.down[stair]], next = stair + dr * cols + dc;
+    plot.chute = [stair, ...(l.down[next] >= 0 ? [next] : [])];
+  }
   return plot;
 }
 
@@ -1072,7 +1117,37 @@ export type CaveEvent =
   | { kind: 'key' | 'unlock' | 'unbar' | 'secret' | 'heal' }
   | { kind: 'stash' | 'puzzle' | 'trap' | 'trade'; at: Vector3 }
   | { kind: 'freed'; name: string }
-  | { kind: 'boss'; at: Vector3; title: string };
+  | { kind: 'boss'; at: Vector3; title: string }
+  | { kind: 'quake' | 'crushed' }
+  | { kind: 'rock'; at: Vector3 }
+  | { kind: 'escaped'; x: number; y: number; z: number; dx: number; dz: number; speed: number; mouth: { x: number; y: number; z: number; dx: number; dz: number } };
+/** The ice tunnel out when the place comes down: half its breadth at the floor, how high its crown is. */
+export const ICE = { hw: 2.7, tall: 4.6 };
+/**
+ * The kicker the ice tunnel ends in (asked: "can we have a seamless transition to outdoors with a kicker at the end of the ski tunnel"):
+ * its floor's last `run` metres curved up `rise` metres, ridden up as the in-run; and, in the mouth it leaves in the bank (made `mouth`
+ * times as big as it was, to be flown out of), a kicker of ice `wide` across, from `back` metres inside the mouth to its lip `ahead`
+ * metres out of it on the snow, `top` metres over the snow there: flown off, out over the land below, `slope.ts`.
+ */
+export const ICE_KICKER = { run: 8, rise: 1.2, mouth: 1.4, wide: 2.8, back: -1.5, ahead: 0.9, top: 0.6 };
+/** A kicker of ice `w` wide, from `back` to its lip at `lip` along its way, `top` high there, curving up; its face sheer under the lip. */
+const iceKicker = (w: number, back: number, lip: number, top: number): BufferGeometry => {
+  const N = 8, sunk = -0.4, pos: number[] = [], h = (z: number) => top * ((z - back) / (lip - back)) ** 2;
+  const quad = (a: number[], b: number[], c: number[], d: number[]) => pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+  for (let i = 0; i < N; i++) {
+    const z0 = back + ((lip - back) * i) / N, z1 = back + ((lip - back) * (i + 1)) / N;
+    quad([-w / 2, h(z0), z0], [-w / 2, h(z1), z1], [w / 2, h(z1), z1], [w / 2, h(z0), z0]);
+    quad([-w / 2, sunk, z0], [-w / 2, sunk, z1], [-w / 2, h(z1), z1], [-w / 2, h(z0), z0]);
+    quad([w / 2, sunk, z0], [w / 2, h(z0), z0], [w / 2, h(z1), z1], [w / 2, sunk, z1]);
+  }
+  quad([w / 2, sunk, lip], [w / 2, top, lip], [-w / 2, top, lip], [-w / 2, sunk, lip]);
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+  g.computeVertexNormals();
+  return g;
+};
+/** The way a run goes down, as the ice tunnel is aimed at it (`Cave.planEscape`): how long, where a point of it is, its edges, where a point is along it. */
+export interface EscapeWay { length: number; frame(x: number, z: number): { s: number; left: number }; at(s: number, left: number): { x: number; z: number; dx: number; dz: number }; edges(s: number): [number, number] }
 /** Each kind of room, as one would name it in telling the way. */
 const ROOM_NAMES: Record<RoomKind, string> = {
   gate: 'antechamber', hall: 'pillared hall', store: 'storeroom', crypt: 'crypt', ossuary: 'ossuary', shrine: 'shrine', tomb: 'tomb', library: 'library',
@@ -1155,7 +1230,7 @@ function numeralPicture(order: number): Texture {
 }
 
 /** Where a script may be put in or by the cave (`Cave.spot`): the camp, the gate, the chest, a room, a stair, and what the plot has laid. */
-export type CaveSpot = 'camp' | 'gate' | 'tomb' | 'room' | 'stair' | 'locked' | 'barred' | 'secret' | 'key' | 'captive' | 'puzzle' | 'stash' | 'water' | 'shaft' | 'trap' | 'chasm';
+export type CaveSpot = 'camp' | 'gate' | 'tomb' | 'room' | 'stair' | 'locked' | 'barred' | 'secret' | 'key' | 'captive' | 'puzzle' | 'stash' | 'water' | 'shaft' | 'trap' | 'chasm' | 'ice' | 'frozen';
 /** The corners about a point, a quarter metre out, that must all be open floor for it to be clear of the walls (`Cave.clear`). */
 const ROOM_CORNERS = [[-0.25, -0.25], [0.25, 0.25], [-0.25, 0.25], [0.25, -0.25]] as const;
 
@@ -1170,6 +1245,12 @@ export class Cave {
    */
   readonly lantern: PointLight;
   readonly fireLight: PointLight;
+  /**
+   * The lights that move (asked: "a small pool of lights reused near the player for fireballs, explosions and the boss's glow"): a few,
+   * the same few for every cave (as the lantern is, so that no shader is made again for them), set each frame by the page where what
+   * matters most near the one on foot is (`slope.ts`); dark while unused. The stone and all in it take them.
+   */
+  readonly glows: PointLight[];
   private readonly sharedLights: boolean;
   /** Where the fire's light and the lantern stand in the cave's own frame, set into the land as it is stepped when the lights are shared. */
   private readonly fireLocal = new Vector3();
@@ -1234,7 +1315,22 @@ export class Cave {
    * freely from within), the barred door (opened from its far side), the hidden room's wall (pushed through). What stands in it (`parts`)
    * goes as it opens; what is left when it is open (`after`) comes.
    */
-  private readonly shuts: { door: number; kind: 'locked' | 'barred' | 'secret'; open: number; going: boolean; parts: Mesh[]; after: Mesh[] }[] = [];
+  private readonly shuts: { door: number; kind: 'locked' | 'barred' | 'secret' | 'sealed'; open: number; going: boolean; parts: Mesh[]; after: Mesh[] }[] = [];
+  /**
+   * The ice tunnel out (`planEscape`): its line, a metre apart (across, its floor's height, along, in the cave's own frame), where on it
+   * it breaks out of the bank onto the snow (`out`), and that point in the land with the way out; its tube, its glow, the arch it leaves
+   * in the bank; the box its line lies in.
+   */
+  private escape: { pts: Vector3[]; out: number; exit: { x: number; y: number; z: number; dx: number; dz: number }; tube: Group; glow: Mesh; arch: Group; box: [number, number, number, number]; bank: number[]; mouth: { x: number; y: number; z: number; dx: number; dz: number }; shards: Mesh[] } | null = null;
+  /**
+   * The place coming down, once the chest is opened (`openChest`): how long since; whether said; how far along the ice tunnel the
+   * collapse behind has come (none until the one on foot is in it); the rocks falling (each where, and how long until it lands, then how
+   * long it has lain); when the next falls; since the last blow of the collapse; whether out.
+   */
+  private quake: { t: number; told: boolean; front: number; rocks: { at: Vector3; fall: number; lain: number; hit: boolean; lean: Quaternion }[]; next: number; crush: number; done: boolean; last: number } | null = null;
+  private rockMesh: InstancedMesh | null = null;
+  private ringMesh: InstancedMesh | null = null;
+  private dust: InstancedMesh | null = null;
   /** The chasm's pit, its squares (`Plot.chasm`), but for those the bridge crosses. */
   private readonly pit = new Set<number>();
   /** Whether square `k` is the chasm's pit, off the bridge: no floor there to stand on. */
@@ -1288,16 +1384,33 @@ export class Cave {
   private readonly folk: { who: 'hermit' | 'captive' | 'ghost'; figure: Folk; fade: number }[] = [];
   private met = { hermit: false, hermitAway: true, by: 0, traded: false, captive: false, ghost: false, boss: false, locked: false, barred: false, draught: false, near: 0 };
 
-  constructor(readonly site: CaveSite, private readonly base: BaseHeight, readonly seed: string, asked: string[] = [], shared?: { lantern: PointLight; fire: PointLight }, toward?: { x: number; z: number }) {
+  /**
+   * A crypt (asked, of the town: a crypt under the church, the way down opened once the Frost Court's crown is whole on its altar): a
+   * dungeon laid wholly under the land, come into from above by a stair (`slope.ts`), with no camp before it, no mound and no rock face
+   * out on the snow; whoever it was made for named (`who`).
+   */
+  readonly crypt: boolean;
+  constructor(readonly site: CaveSite, private readonly base: BaseHeight, readonly seed: string, asked: string[] = [], shared?: { lantern: PointLight; fire: PointLight; glows?: PointLight[] }, toward?: { x: number; z: number }, opts: { crypt?: boolean; who?: string; name?: string } = {}) {
+    this.crypt = !!opts.crypt;
     this.sharedLights = !!shared;
     this.lantern = shared?.lantern ?? new PointLight(0xffc690, 0, 20, 1.6);
     this.fireLight = shared?.fire ?? new PointLight(0xff9440, 0, 24, 2);
+    this.glows = shared?.glows ?? [];
     const P = paintsOf();
     this.rng = new Rng(`dungeon ${seed}`);
     this.layout = layDungeon(this.rng.fork('layout'), tagsFor(this.rng.fork('tags'), asked));
     // (A way out to the deeps, where there is another dungeon to go to: toward it, from the lattice's middle.)
     if (toward) { const [t, lat] = siteLocal(site, toward.x, toward.z); cutDeepDoor(this.layout, [lat, t - (site.length + (this.layout.rows * CAVE.cell) / 2)]); }
-    this.plot = plotDungeon(this.layout, this.rng.fork('plot'));
+    // (Which side, across, the land falls away to down the run: the side the ice tunnel out leaves the dungeon by, `planEscape`.)
+    const fall = (lat: number) => { const p = sitePoint(site, -12, lat); return base(p.x, p.z); };
+    // (Named as asked: the crypt's own lord, in every line said of the place.)
+    if (opts.who) {
+      const was = this.layout.who;
+      this.layout.who = opts.who;
+      if (opts.name) this.layout.name = opts.name;
+      for (const r of this.layout.rooms) r.note = r.note.split(was).join(opts.who);
+    }
+    this.plot = plotDungeon(this.layout, this.rng.fork('plot'), Math.sign(fall(-45) - fall(45)));
     this.notePlot();
     this.torchLight = THEME_TORCH[this.layout.tags.theme];
     for (const k of this.plot.chasm?.band ?? []) this.pit.add(k);
@@ -1319,9 +1432,10 @@ export class Cave {
     const tc = -(CAVE.campR - 0.5);
     this.fireAt = new Vector3(2.7, 0, tc + 0.8);
     this.fireAt.y = this.groundAt(this.fireAt.x, this.fireAt.z);
-    this.layCamp(tc);
+    if (!this.crypt) this.layCamp(tc);
     this.glow = this.layThings();
     this.layPlot();
+    this.makeMotes();
 
     // ---- The cave's own stone, lit by its torches (worked out here, `bake`) and the day at the mouth, and by nothing in the scene but
     // the light carried in and the campfire.
@@ -1344,7 +1458,7 @@ export class Cave {
       if (paint === P.rock) m.normalScale.set(1.8, 1.8);
       m.colorNode = look;
       m.emissiveNode = look.mul(attribute('aLight', 'vec3')).mul(this.flicker);
-      m.lightsNode = lights([this.lantern, this.fireLight]);
+      m.lightsNode = lights([this.lantern, this.fireLight, ...this.glows]);
       // (Seen from above, gone over the height it is cut at: its roof and the tops of its walls.)
       m.opacityNode = select(positionWorld.y.greaterThan((attribute('aFloor', 'float') as N).add(this.cutOver)), float(0), float(1)).mul(this.fog());
       m.alphaTestNode = float(0.5);
@@ -1370,8 +1484,8 @@ export class Cave {
     const outside = new MeshStandardNodeMaterial({ map: P.rock.map, normalMap: P.rock.normal, roughness: 0.93 });
     outside.colorNode = mix(texture(P.rock.map, uv()).rgb, vec3(0.93, 0.95, 0.99), attribute('aSnow', 'float'));
     const mound = new Shape(), face = new Shape();
-    this.layMound(mound, face);
-    for (const s of [mound, face]) {
+    if (!this.crypt) this.layMound(mound, face);
+    for (const s of this.crypt ? [] : [mound, face]) {
       const mesh = new Mesh(s.geometry(false, true), outside);
       mesh.castShadow = mesh.receiveShadow = true;
       this.frame.add(mesh);
@@ -1380,12 +1494,12 @@ export class Cave {
     // (From far off, where the run's snow is drawn at four metres and the hole in it is cut wider, the snow under it all, plain: shown
     // only then.)
     const plug = new Shape(), nl = 2 * Math.round(MOUND_HALF + 4) + 1;
-    for (let t = -5; t <= site.holeTo + 7; t += 1) for (let j = 0; j < nl; j++) {
+    for (let t = -5; t <= site.holeTo + 7 && !this.crypt; t += 1) for (let j = 0; j < nl; j++) {
       const lat = -Math.round(MOUND_HALF + 4) + j, p = sitePoint(site, t, lat);
       plug.point(lat, this.base(p.x, p.z) - 0.15, t, 0, 1, 0, 0, 0);
     }
     for (let i = 0; i < plug.count / nl - 1; i++) for (let j = 0; j < nl - 1; j++) { const a = i * nl + j, b = a + 1, c = a + nl, d = c + 1; plug.tri(a, c, b); plug.tri(b, c, d); }
-    plug.smoothNormals();
+    if (plug.count) plug.smoothNormals();
     this.plug = new Mesh(plug.geometry(false), new MeshStandardNodeMaterial({ color: 0xeef2f8, roughness: 0.95 }));
     this.plug.receiveShadow = true;
     this.plug.visible = false;
@@ -1464,7 +1578,7 @@ export class Cave {
   private seenAt(lat: number, t: number): boolean { const k = this.cellAt(lat, t); return t < this.site.length || (!!k && this.seen[k[1] * this.layout.cols + k[0]] > 0); }
   private openAt(lat: number, t: number) { const k = this.cellAt(lat, t); return !!k && this.open(k[0], k[1]); }
   /** Open, in the dungeon, or through the gate's doorway into the tunnel's end. */
-  private passAt(lat: number, t: number) { return t > this.site.length ? this.openAt(lat, t) || this.outExit(lat, t) : t > this.site.length - 2 && Math.abs(lat) < CAVE.cell / 2; }
+  private passAt(lat: number, t: number) { return (t > this.site.length ? this.openAt(lat, t) || this.outExit(lat, t) : t > this.site.length - 2 && Math.abs(lat) < CAVE.cell / 2) || this.inTunnel(lat, t); }
   /** Whether a point of the land is out through the way to the deeps, past its doorway by more than half a metre: the deeps' now. */
   throughExit(x: number, z: number): boolean {
     const ex = this.layout.exit;
@@ -1577,6 +1691,9 @@ export class Cave {
         // (The way out to the deeps: open.)
         const ex = this.layout.exit;
         if (ex && c === ex.c && r === ex.r && dc === ex.dc && dr === ex.dr) continue;
+        // (Nor where the ice tunnel goes on from the walled-up corridor behind the last room.)
+        const es = this.plot.escape?.exit;
+        if (es && c === es.c && r === es.r && dc === es.dc && dr === es.dr) continue;
         const mine = this.edgeFloor(c, r, dc, dr);
         if (!this.open(c + dc, r + dr)) { wall(c, r, dc, dr, pit ? bottom : Math.min(floor[k], low[k]), top[k]); this.capWall(c, r, dc, dr); continue; }
         const n = (r + dr) * this.layout.cols + c + dc, theirs = this.edgeFloor(c + dc, r + dr, -dc, -dr);
@@ -1687,6 +1804,8 @@ export class Cave {
     if (!at && ex && this.outExit(lat, t)) return this.layout.floor[ex.r * this.layout.cols + ex.c];
     if (!at) return 0;
     const k = at[1] * this.layout.cols + at[0], d = this.layout.down[k];
+    // (Over the chasm's pit, off its bridge: its floor far down, where what is knocked into it falls to.)
+    if (this.overPit(lat, t, 0)) return this.layout.floor[k] - PIT;
     if (d < 0) return this.layout.floor[k];
     const [dc, dr] = WAYS[d], u = (lat - this.latOf(at[0])) / CAVE.cell, v = (t - this.tOf(at[1])) / CAVE.cell, s = clamp((dc ? dc * u : dr * v) + 0.5, 0, 1);
     return this.layout.floor[k] + (this.layout.low[k] - this.layout.floor[k]) * s;
@@ -1698,7 +1817,7 @@ export class Cave {
     for (let i = 1; i < n; i++) {
       const lat = a.x + ((b.x - a.x) * i) / n, t = a.z + ((b.z - a.z) * i) / n;
       if (t < -0.3) continue;
-      if (t <= L ? Math.abs(lat) > CAVE.hw + CAVE.rough : !this.openAt(lat, t)) return false;
+      if ((t <= L ? Math.abs(lat) > CAVE.hw + CAVE.rough : !this.openAt(lat, t)) && !this.inTunnel(lat, t)) return false;
     }
     return true;
   }
@@ -1812,7 +1931,7 @@ export class Cave {
     thingLight(shape, both);
     const plain = paint ? (texture(paint, uv()).rgb as N).mul(m.color) : vec3(m.color.r, m.color.g, m.color.b), albedo = tinted ? (plain as N).mul(attribute('color', 'vec3')) : plain;
     m.emissiveNode = (albedo as N).mul(attribute('aThing', 'vec3')).mul(formed()).mul(this.flicker).add(m.userData.glow ?? vec3(0, 0, 0));
-    m.lightsNode = lights([this.lantern]);
+    m.lightsNode = lights([this.lantern, ...this.glows]);
     this.cutAway(m);
     return m;
   }
@@ -2270,6 +2389,7 @@ export class Cave {
     }
     // (The hidden room, and the way to it, out of everything's reach, and sight, until it is found: walked, lit, seen and gone through.)
     if (plot.secret) for (const k of plot.secret.cells) this.hidden.add(k);
+    if (plot.escape) for (const k of plot.escape.cells) this.hidden.add(k);
 
     // The flames the props hold (candles, braziers), each a little light; then the props drawn, lit by every light there is.
     for (const flame of props.flames()) this.torches.push({ at: flame.at, facing: UP.clone(), kind: flame.power > 0.5 ? 'brazier' : 'candle', power: flame.power });
@@ -2346,9 +2466,409 @@ export class Cave {
   private glowing(m: MeshStandardNodeMaterial, c: Color, paint?: Texture): MeshStandardNodeMaterial {
     const albedo = paint ? (texture(paint, uv()).rgb as N).mul(m.color) : vec3(m.color.r, m.color.g, m.color.b);
     m.emissiveNode = (albedo as N).mul(vec3(c.r, c.g, c.b)).mul(0.8).mul(this.flicker);
-    m.lightsNode = lights([this.lantern]);
+    m.lightsNode = lights([this.lantern, ...this.glows]);
     this.cutAway(m);
     return m;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------- the way out
+
+  /**
+   * The ice tunnel out when the place comes down (asked, of the dungeons: "So with free hands ... What can furthermore be improved?",
+   * and then "proceed autonomously to complete all this": first of all, the escape run): aimed at the run's piste below the camp, on the
+   * cave's side (`way`). From where the walled-up corridor behind the last room leaves the lattice it curves round and down, its floor
+   * falling evenly to a little under the snow at the piste's edge, until its crown comes up through the snow and it breaks out of the
+   * bank. Of the points tried along the piste (the nearer first), the first whose tunnel keeps clear of the dungeon, the way in, the
+   * mound and the camp, stays under the snow for thirty metres at least, falls as a run falls, and breaks out near where it was aimed.
+   * None if none does, or there is no corridor: the chest then only gives its gold.
+   */
+  /** Why the ice tunnel was not laid, each point tried, for a script (`__slope.dungeon`). */
+  escapeWhy: string[] = [];
+  planEscape(way: EscapeWay): void {
+    const e = this.plot.escape, why = this.escapeWhy;
+    if (!e) why.push('no corridor');
+    if (!e || this.escape || this.plot.last < 0) return;
+    const L = this.layout, half = CAVE.cell / 2, y0 = this.site.deep + L.rooms[this.plot.last].level * DROP;
+    const start = new Vector3(this.latOf(e.exit.c) + e.exit.dc * half, y0, this.tOf(e.exit.r) + e.exit.dr * half), d0 = new Vector3(e.exit.dc, 0, e.exit.dr);
+    const lattice = [this.latOf(0) - half - 1, this.site.length - 1, this.latOf(L.cols - 1) + half + 1, this.tOf(L.rows - 1) + half + 1];
+    const [ct, cl] = siteLocal(this.site, this.site.camp.x, this.site.camp.z), camp = way.frame(this.site.camp.x, this.site.camp.z);
+    const local = (x: number, z: number) => { const [t, lat] = siteLocal(this.site, x, z); return new Vector3(lat, 0, t); };
+    for (const ahead of [85, 105, 70, 125, 145, 60, 170, 200, 240, 280]) {
+      const sAt = camp.s + ahead;
+      if (sAt > way.length - 60) { why.push(`${ahead}: past the foot`); continue; }
+      const [a, b] = way.edges(sAt), at = way.at(sAt, this.site.side > 0 ? Math.max(a, b) - 3 : Math.min(a, b) + 3);
+      const T = local(at.x, at.z), dT = new Vector3(at.dx * this.site.az - at.dz * this.site.ax, 0, at.dx * this.site.ax + at.dz * this.site.az).normalize();
+      const yT = this.base(at.x, at.z) - 0.4, D = Math.hypot(T.x - start.x, T.z - start.z);
+      if (yT > y0 - 1.5) { why.push(`${ahead}: not below`); continue; }
+      // (Out of the corridor some metres, round one or two of the dungeon's corners if the way to the run lies across it, and into the
+      // run's own line some metres short of it: of those that keep clear of it, the shortest, made one smooth curve a metre at a time.)
+      const A = start.clone().addScaledVector(d0, 6), B = T.clone().addScaledVector(dT, -12), m = 6;
+      const corner = [[lattice[0] - m, lattice[1] - m], [lattice[2] + m, lattice[1] - m], [lattice[2] + m, lattice[3] + m], [lattice[0] - m, lattice[3] + m]].map(([x, z]) => new Vector3(x, 0, z));
+      const across = (a: Vector3, b: Vector3) => {
+        for (let u = 0; u <= 1; u += 0.5 / Math.max(1, a.distanceTo(b))) { const x = a.x + (b.x - a.x) * u, z = a.z + (b.z - a.z) * u; if (x > lattice[0] - 2 && x < lattice[2] + 2 && z > lattice[1] - 2 && z < lattice[3] + 2) return true; if (z < this.site.length + 2 && Math.abs(x) < CAVE.hw + 4) return true; }
+        return false;
+      };
+      let route: Vector3[] | null = null, least = Infinity;
+      for (const via of [[], [0], [1], [2], [3], [0, 1], [1, 2], [2, 3], [3, 0], [1, 0], [2, 1], [3, 2], [0, 3]]) {
+        const w = [A, ...via.map((k) => corner[k]), B];
+        let len = 0, bad = false;
+        for (let k = 0; k + 1 < w.length && !bad; k++) { bad = across(w[k], w[k + 1]); len += w[k].distanceTo(w[k + 1]); }
+        if (!bad && len < least) { least = len; route = w; }
+      }
+      if (!route) { why.push(`${ahead}: no way round`); continue; }
+      const curve = new CatmullRomCurve3([start, ...route, T].map((p) => p.clone().setY(0)), false, 'centripetal'), pts = curve.getSpacedPoints(Math.max(10, Math.round(curve.getLength())));
+      const grade = (y0 - yT) / (pts.length - 1);
+      if (grade < 0.012 || grade > 0.5) { why.push(`${ahead}: grade ${grade.toFixed(2)}`); continue; }
+      // (Its floor falling evenly; but under ground lower than that on the way, down under it, kept a metre and more below the snow, and
+      // smoothed, the slide carried up again over the rise after; until the last stretch to the piste, which falls evenly to it.)
+      const n = pts.length, surface = pts.map((p) => { const q = sitePoint(this.site, p.z, p.x); return this.base(q.x, q.z); }), last = Math.max(0, n - 30);
+      const want = pts.map((_, i) => (i < last ? Math.min(y0 - grade * i, surface[i] - ICE.tall - 1.2) : y0 - grade * i));
+      const floors = want.map((_, i) => { let sum = 0, k = 0; for (let j = Math.max(0, i - 4); j <= Math.min(n - 1, i + 4); j++) { sum += want[j]; k++; } return Math.min(want[i], sum / k); });
+      floors[0] = y0;
+      // (Asked of the gentler tunnels, "find way to make them more glidy": once down under low ground it keeps as low rather than climbing
+      // back to the even fall, a rise taking from the slide what the dip gave it; the last stretch then goes evenly from there to the
+      // piste, rising, if it must, only as far as it ends above where it had come down to.)
+      for (let i = 1; i < last; i++) floors[i] = Math.min(floors[i], floors[i - 1]);
+      if (last >= 1) for (let i = last; i < n; i++) floors[i] = floors[last - 1] + (want[n - 1] - floors[last - 1]) * ((i - last + 1) / (n - last));
+      // (Every point given its floor before any is looked at: those past where it breaks out are drawn too, a little way.)
+      pts.forEach((p, i) => { p.y = floors[i]; });
+      let out = -1, ok = true, bad = '';
+      for (let i = 0; i < pts.length && ok; i++) {
+        const p = pts[i];
+        if (i >= 3 && p.x > lattice[0] && p.x < lattice[2] && p.z > lattice[1] && p.z < lattice[3]) { ok = false; bad = 'through the dungeon'; }
+        if ((p.z < this.site.holeTo + 8 && Math.abs(p.x) < MOUND_HALF + 4) || Math.hypot(p.x - cl, p.z - ct) < CAVE.campR + 6) { ok = false; bad = 'by the camp'; }
+        const q = sitePoint(this.site, p.z, p.x);
+        if (ok && this.base(q.x, q.z) - (p.y + ICE.tall) < 0.8) { out = i; break; }
+      }
+      // (Out onto the piste nearest where it breaks out of the bank, going on down the run, if that is near the piste at all: where it
+      // breaks out is often too steep to ride.)
+      const q = sitePoint(this.site, pts[out]?.z ?? 0, pts[out]?.x ?? 0), fq = way.frame(q.x, q.z), [ea, eb] = way.edges(fq.s), lo = Math.min(ea, eb), hi = Math.max(ea, eb);
+      const nearPiste = out >= 0 && fq.left > lo - 25 && fq.left < hi + 25 && fq.s < way.length - 40;
+      if (!ok || out < 20 || !nearPiste) { why.push(`${ahead}: ${bad || (out < 20 ? `out at ${out}` : 'out off the piste')}`); continue; }
+      const onto = way.at(fq.s + 6, clamp(fq.left, lo + 3, hi - 3)), exit = { x: onto.x, y: this.base(onto.x, onto.z), z: onto.z, dx: onto.dx, dz: onto.dz };
+      // (Its floor's last metres curved up into the in-run of a kicker, its lip where it breaks out (asked: "a kicker at the end of the
+      // ski tunnel"): ridden up it, it is flown off out of the bank, `ICE_KICKER`.)
+      for (let i = Math.max(1, out - ICE_KICKER.run); i < pts.length; i++) pts[i].y += ICE_KICKER.rise * Math.min(1, (i - (out - ICE_KICKER.run)) / ICE_KICKER.run) ** 2;
+      this.buildEscape(pts.slice(0, Math.min(pts.length, out + 2)), out, exit, { x: q.x, z: q.z });
+      return;
+    }
+  }
+  /** How broad the ice tunnel is `i` metres along: narrower at first, out of the corridor, then its own breadth. */
+  private iceHalf(i: number): number { return ICE.hw * (0.55 + 0.45 * smooth(i / 5)); }
+  /**
+   * Where a point of the cave's own frame is on the ice tunnel, while it is open (the place coming down): how far along (in metres,
+   * from its start), how far from its line (`d`; and `a`, toward which side, as `buildEscape` has it), its floor's middle there (`y`),
+   * how it leans there (`bank`), and its floor right there, leant (`floor`); none away from it.
+   */
+  private tunnelAt(lat: number, t: number): { i: number; d: number; a: number; y: number; bank: number; floor: number } | null {
+    const e = this.escape;
+    if (!e || !this.quake) return null;
+    const [a0, b0, a1, b1] = e.box;
+    if (lat < a0 || lat > a1 || t < b0 || t > b1) return null;
+    let best = 0, bd = Infinity;
+    for (let i = 0; i <= e.out; i++) { const p = e.pts[i], d = (p.x - lat) ** 2 + (p.z - t) ** 2; if (d < bd) { bd = d; best = i; } }
+    let fi = best, fd = Math.sqrt(bd);
+    for (const j of [best - 1, best]) {
+      if (j < 0 || j + 1 > e.out) continue;
+      const a = e.pts[j], b = e.pts[j + 1], vx = b.x - a.x, vz = b.z - a.z, u = clamp(((lat - a.x) * vx + (t - a.z) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+      const d = Math.hypot(a.x + vx * u - lat, a.z + vz * u - t);
+      if (d <= fd + 1e-6) { fd = d; fi = j + u; }
+    }
+    if (fd > ICE.hw + 0.4) return null;
+    const k = Math.min(e.out - 1, Math.floor(fi)), u = fi - k, p0 = e.pts[k], p1 = e.pts[k + 1], y = p0.y + (p1.y - p0.y) * u, bank = e.bank[k] + (e.bank[k + 1] - e.bank[k]) * u;
+    const vx = p1.x - p0.x, vz = p1.z - p0.z, l = Math.hypot(vx, vz) || 1, a = ((lat - (p0.x + vx * u)) * vz - (t - (p0.z + vz * u)) * vx) / l;
+    return { i: fi, d: fd, a, y, bank, floor: y + a * Math.tan(bank) };
+  }
+  /**
+   * The ice tunnel's way at a point on it (in the land, about the land's own origin), for the slide down it (`slope.ts`): which way it
+   * goes on there; how far across it one is from its middle, in metres, to its left as it goes, and how far its wall is from its middle,
+   * as it leans there (`room`); and how many metres ahead of the collapse coming down it behind.
+   */
+  iceFlow(x: number, z: number): { dx: number; dz: number; across: number; room: number; ahead: number } | null {
+    const e = this.escape, q = this.quake, [t, lat] = siteLocal(this.site, x, z), tn = this.tunnelAt(lat, t);
+    if (!e || !q || q.done || !tn) return null;
+    const k = Math.min(e.out - 1, Math.floor(tn.i)), a = sitePoint(this.site, e.pts[k].z, e.pts[k].x), b = sitePoint(this.site, e.pts[k + 1].z, e.pts[k + 1].x), l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    return { dx: (b.x - a.x) / l, dz: (b.z - a.z) / l, across: tn.a, room: this.iceHalf(tn.i) * Math.cos(tn.bank), ahead: q.front > -50 ? tn.i - q.front : Infinity };
+  }
+  /** Whether the place has begun to come down about the one who opened its last chest (and the ice tunnel out has opened). */
+  get escapeBegun(): boolean { return !!this.quake && !!this.escape; }
+  /** Where the ice tunnel's mouth stands on the snow, and which way the tunnel comes out of it (in the land); none, with no way out. */
+  get escapeMouth(): { x: number; y: number; z: number; dx: number; dz: number } | null { return this.escape?.mouth ?? null; }
+  /**
+   * The arch left in the bank and its kicker of ice turned to throw the way (`dx`, `dz`, in the land) one is flown out of it
+   * (`slope.ts`): a flight down onto the piste may leave it some way off the way the tunnel came; and its shards set down again.
+   */
+  aimMouth(dx: number, dz: number): void {
+    const e = this.escape;
+    if (!e) return;
+    const [t0, l0] = siteLocal(this.site, e.mouth.x, e.mouth.z), [t1, l1] = siteLocal(this.site, e.mouth.x + dx, e.mouth.z + dz);
+    e.arch.rotation.y = Math.atan2(l1 - l0, t1 - t0);
+    this.settleArch();
+    e.arch.updateMatrixWorld(true);
+  }
+  /** The arch's shards of ice each set down on the snow where it lies, as the arch is turned (in the cave's own frame). */
+  private settleArch(): void {
+    const e = this.escape!, a = e.arch, c = Math.cos(a.rotation.y), sn = Math.sin(a.rotation.y);
+    for (const m of e.shards) {
+      const lat = a.position.x + m.position.x * c + m.position.z * sn, t = a.position.z - m.position.x * sn + m.position.z * c, q = sitePoint(this.site, t, lat);
+      m.position.y = this.base(q.x, q.z) - a.position.y + 0.1;
+    }
+  }
+  /** How hard the air is driven down the ice tunnel ahead of the collapse, 0 to 1: once one is in it and it comes down behind. */
+  get blast(): number { const q = this.quake; return q && !q.done && q.front > -50 ? 1 : 0; }
+  /** Whether a point of the cave's own frame is on the open ice tunnel's floor. */
+  private inTunnel(lat: number, t: number): boolean { const tn = this.tunnelAt(lat, t); return !!tn && tn.d < this.iceHalf(tn.i) - 0.25; }
+  /**
+   * Whether one on foot at a point (in the land) is on ice, where the skis' own way of going is had (`slope.ts`): the ice tunnel, out of
+   * the corridor (`tunnel`); the frozen room's floor, or the chute (`room`, where it slides less far); or not.
+   */
+  icy(x: number, z: number, y: number): 'tunnel' | 'room' | null {
+    const [t, lat] = siteLocal(this.site, x, z), tn = this.tunnelAt(lat, t);
+    if (tn) return tn.i > 0.6 && Math.abs(y - tn.floor) < 1.6 ? 'tunnel' : null;
+    // (Or the frozen room's floor, or the chute.)
+    const at = this.cellAt(lat, t);
+    if (!at) return null;
+    const k = at[1] * this.layout.cols + at[0], p = this.plot;
+    return ((this.layout.roomAt[k] === p.frozen && p.frozen >= 0) || p.chute.includes(k)) && Math.abs(this.site.deep + this.floorIn(lat, t) - y) < 1 ? 'room' : null;
+  }
+  /** Whether the place is coming down about the one on foot, for the view to shake and the stone to be heard. */
+  get quaking(): number { return this.quake && !this.quake.done ? Math.min(1, this.quake.t / 1.5) : 0; }
+
+  /**
+   * The ice tunnel made, hidden until the place comes down: its walls, rough, of blue ice that glows a little of itself, glinting; its
+   * floor of smooth ice; crystals at its feet and icicles from its crown; the day's glow where it breaks out; and, on the snow there, the
+   * arch of ice and rock it leaves in the bank, shown once it has been ridden out of.
+   */
+  private buildEscape(pts: Vector3[], out: number, exit: { x: number; y: number; z: number; dx: number; dz: number }, breaks: { x: number; z: number }): void {
+    const P = paintsOf(), wall = new Shape(), floor = new Shape(), K = 22, ring = K + 1, across = 6, n = pts.length;
+    const tangent = (i: number) => pts[Math.min(n - 1, i + 1)].clone().sub(pts[Math.max(0, i - 1)]).setY(0).normalize();
+    // Banked in its bends, as a sled run is (for the gentler tunnels to be glided down: "find way to make them more glidy"): the whole of
+    // it leant in about its floor's middle, the outside of a bend raised, as far as one going some twelve metres a second would want to
+    // be held round it, to some twenty-four degrees at the most; none where it leaves the corridor or comes out on the snow.
+    const heading = (i: number) => { const t = tangent(i); return Math.atan2(t.x, t.z); };
+    const bends = pts.map((_, i) => (i === 0 || i === n - 1 ? 0 : wrapAngle(heading(i + 1) - heading(i - 1)) / 2));
+    const bank = bends.map((_, i) => {
+      let sum = 0, k = 0;
+      for (let j = Math.max(0, i - 5); j <= Math.min(n - 1, i + 5); j++) { sum += bends[j]; k++; }
+      return -clamp(((sum / k) * 12 * 12) / 9.8, -0.42, 0.42) * smooth(i / 6) * smooth((out - i) / 10);
+    });
+    /** A point of the tunnel `a` across its floor's middle at point `i` (toward `side`), `h` up from its floor, as it leans there. */
+    const put = (i: number, side: Vector3, a: number, h: number) => { const c = Math.cos(bank[i]), sn = Math.sin(bank[i]); return pts[i].clone().addScaledVector(side, a * c - h * sn).addScaledVector(UP, a * sn + h * c); };
+    for (let i = 0; i < n; i++) {
+      const p = pts[i], tg = tangent(i), side = new Vector3(tg.z, 0, -tg.x), hw = this.iceHalf(i);
+      wall.floor = floor.floor = p.y;
+      for (let j = 0; j <= K; j++) {
+        const phi = (Math.PI * j) / K, a = -hw * Math.cos(phi), h = ICE.tall * Math.pow(Math.sin(phi), 0.5), rough = 0.45 * valueNoise2(i * 0.35, j * 0.5, 13) * (0.4 + 0.6 * valueNoise2(i * 1.7, j * 1.3, 17));
+        const q = put(i, side, a - Math.cos(phi) * rough, h + Math.sin(phi) * rough);
+        wall.point(q.x, q.y, q.z, 0, 0, 0, (j / K) * 5, i / 2.5);
+      }
+      const up = UP.clone().multiplyScalar(Math.cos(bank[i])).addScaledVector(side, -Math.sin(bank[i]));
+      for (let k = 0; k <= across; k++) { const a = -hw + (2 * hw * k) / across, q = put(i, side, a, 0.03); floor.point(q.x, q.y, q.z, up.x, up.y, up.z, a / 2, i / 2); }
+    }
+    for (let i = 0; i < n - 1; i++) {
+      for (let j = 0; j < K; j++) { const a = i * ring + j, b = a + 1, c = a + ring, d = c + 1; wall.tri(a, b, c); wall.tri(b, d, c); }
+      for (let k = 0; k < across; k++) { const a = i * (across + 1) + k, b = a + 1, c = a + across + 1, d = c + 1; floor.tri(a, c, b); floor.tri(b, c, d); }
+    }
+    wall.smoothNormals();
+    // (Ice: pale blue, glowing a little of itself, and glinting where the light carried in catches it; cut away from above as the stone is.)
+    const iceOf = (tone: [number, number, number], glow: number, roughness: number) => {
+      const m = new MeshStandardNodeMaterial({ color: new Color(...tone), roughness, metalness: 0.05 });
+      const grain = (texture(P.rock.map, uv().mul(0.6)) as N).r, glint = smoothstep(0.6, 0.66, (texture(P.rock.map, uv().mul(2.3)) as N).r);
+      m.emissiveNode = vec3(0.14, 0.3, 0.42).mul(grain.mul(0.8).add(0.4)).mul(glow).add(vec3(0.6, 0.85, 1).mul(glint).mul(0.5));
+      m.lightsNode = lights([this.lantern, ...this.glows]);
+      m.opacityNode = select(positionWorld.y.greaterThan((attribute('aFloor', 'float') as N).add(this.cutOver)), float(0), float(1));
+      m.alphaTestNode = float(0.5);
+      return m;
+    };
+    const tube = new Group();
+    tube.add(new Mesh(wall.geometry(true), iceOf([0.62, 0.8, 0.92], 1, 0.25)), new Mesh(floor.geometry(true), iceOf([0.82, 0.9, 0.97], 0.8, 0.08)));
+    // (Crystals at the walls' feet, every few metres, either side in turn; icicles hanging from the crown.)
+    const cr = this.rng.fork('ice'), shards: Matrix4[] = [], icicles: Matrix4[] = [];
+    for (let i = 4; i < out; i += 3) {
+      const tg = tangent(i), side = new Vector3(tg.z, 0, -tg.x), sgn = (i / 3) % 2 ? 1 : -1, hw = this.iceHalf(i);
+      if (cr.chance(0.6)) for (let k = 0; k < 3; k++) {
+        const at = put(i, side, sgn * (hw - 0.35), 0).addScaledVector(tg, cr.range(-0.6, 0.6));
+        const lean = new Quaternion().setFromUnitVectors(UP, UP.clone().addScaledVector(side, -sgn * cr.range(0.2, 0.6)).normalize());
+        shards.push(new Matrix4().compose(at, lean, new Vector3(1, cr.range(0.6, 1.5), 1)));
+      }
+      const top = put(i, side, cr.range(-hw * 0.5, hw * 0.5), ICE.tall - 0.15);
+      icicles.push(new Matrix4().compose(top, new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), Math.PI), new Vector3(1, cr.range(0.7, 1.6), 1)));
+    }
+    const glass = new MeshStandardNodeMaterial({ color: 0xbfe8ff, roughness: 0.1 });
+    glass.emissiveNode = vec3(0.35, 0.75, 1.0).mul(sin(time.mul(1.1)).mul(0.15).add(0.7));
+    for (const [list, g] of [[shards, new ConeGeometry(0.16, 1.1, 5).translate(0, 0.5, 0)], [icicles, new ConeGeometry(0.12, 0.9, 5).translate(0, 0.45, 0)]] as const) {
+      if (!list.length) continue;
+      const m = new InstancedMesh(g, glass, list.length);
+      list.forEach((x, k) => m.setMatrixAt(k, x));
+      tube.add(m);
+    }
+    // (The icicles cut away from above with the crown: drawn only while not seen from above.)
+    if (icicles.length) tube.children[tube.children.length - 1].userData.crown = true;
+    const glowPaint = new MeshBasicNodeMaterial({ map: P.puff, transparent: true, depthWrite: false, blending: AdditiveBlending });
+    glowPaint.colorNode = vec3(0.9, 0.95, 1).mul(texture(P.puff, uv()).a).mul(1.4);
+    const glow = new Mesh(new PlaneGeometry(9, 9), glowPaint);
+    glow.position.copy(pts[out]).setY(pts[out].y + 2.2);
+    tube.visible = glow.visible = false;
+    this.inner.add(tube, glow);
+    // The arch left in the bank: rock round a dark mouth, ice shards about it, turned the way it was ridden out.
+    const arch = new Group(), [et, el] = siteLocal(this.site, breaks.x, breaks.z), dirL = pts[out].clone().sub(pts[out - 2]).setY(0).normalize(), archY = this.base(breaks.x, breaks.z);
+    const rockPaint = new MeshStandardNodeMaterial({ map: P.rock.map, normalMap: P.rock.normal, roughness: 0.9 });
+    // (Tall enough for a horse and its rider to be flown out of: `ICE_KICKER`.)
+    const lip = new Mesh(new TorusGeometry(2.9 * ICE_KICKER.mouth, 0.85 * ICE_KICKER.mouth, 7, 18, Math.PI), rockPaint);
+    const mouth = new Mesh(new CircleGeometry(2.7 * ICE_KICKER.mouth, 20, 0, Math.PI), new MeshBasicNodeMaterial({ color: 0x05080c }));
+    mouth.position.z = -0.4;
+    arch.add(lip, mouth);
+    const ice = new MeshStandardNodeMaterial({ color: 0xcdeeff, roughness: 0.15 });
+    ice.emissiveNode = vec3(0.1, 0.2, 0.3);
+    // (The kicker of ice in its mouth, its in-run out of the dark and its lip on the snow before it.)
+    const IK = ICE_KICKER, kicker = new Mesh(iceKicker(IK.wide, IK.back, IK.ahead, IK.top), ice);
+    kicker.position.y = 0.6;
+    arch.add(kicker);
+    const pieces: Mesh[] = [];
+    for (let k = 0; k < 9; k++) {
+      const a = cr.range(-1, 1) * 1.2, d = cr.range(1.5, 5.5), m = new Mesh(new IcosahedronGeometry(cr.range(0.25, 0.6), 0), ice);
+      m.position.set(Math.sin(a) * d, 0, Math.cos(a) * d);
+      m.rotation.set(cr.range(0, 3), cr.range(0, 3), 0);
+      arch.add(m);
+      pieces.push(m);
+    }
+    arch.position.set(el, archY - 0.6, et);
+    arch.rotation.y = Math.atan2(dirL.x, dirL.z);
+    arch.updateMatrixWorld(true);
+    arch.traverse((o) => { o.castShadow = o.receiveShadow = true; });
+    arch.visible = false;
+    this.frame.add(arch);
+    // (Where the mouth stands on the snow, in the land, and the way the tunnel comes out of it: where one is flown out of the bank from,
+    // `slope.ts`, the arch turned as it is flown, `aimMouth`.)
+    const mouthLand = this.toLand(el, archY, et), onLand = this.toLand(el + dirL.x, archY, et + dirL.z);
+    const mouthOf = { x: mouthLand.x, y: archY, z: mouthLand.z, dx: onLand.x - mouthLand.x, dz: onLand.z - mouthLand.z };
+    // (The rocks that fall as it comes down, and the rings of dust on the floor that tell where; the dust of the collapse behind.)
+    const rockMat = new MeshStandardNodeMaterial({ map: P.rock.map, normalMap: P.rock.normal, roughness: 0.95, color: 0x9a8f84 });
+    rockMat.emissiveNode = (texture(P.rock.map, uv()).rgb as N).mul(0.12);
+    rockMat.lightsNode = lights([this.lantern, ...this.glows]);
+    this.cutAway(rockMat);
+    this.rockMesh = new InstancedMesh(new DodecahedronGeometry(0.45, 0), rockMat, 14);
+    const ringPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending });
+    ringPaint.colorNode = vec3(1, 0.42, 0.18).mul(0.9);
+    this.ringMesh = new InstancedMesh(new RingGeometry(0.62, 0.9, 24).rotateX(-Math.PI / 2), ringPaint, 14);
+    const dustPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+    dustPaint.colorNode = vec3(0.55, 0.52, 0.5);
+    dustPaint.opacityNode = (texture(P.puff, uv()) as N).a.mul(0.75);
+    this.dust = new InstancedMesh(new PlaneGeometry(1, 1), dustPaint, 7);
+    for (const m of [this.rockMesh, this.ringMesh, this.dust]) { m.count = 0; m.frustumCulled = false; this.inner.add(m); }
+    const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const p of pts) { box[0] = Math.min(box[0], p.x); box[1] = Math.min(box[1], p.z); box[2] = Math.max(box[2], p.x); box[3] = Math.max(box[3], p.z); }
+    box[0] -= ICE.hw + 1; box[1] -= ICE.hw + 1; box[2] += ICE.hw + 1; box[3] += ICE.hw + 1;
+    this.escape = { pts, out, exit, tube, glow, arch, box, bank, mouth: mouthOf, shards: pieces };
+    this.settleArch();
+  }
+
+  /**
+   * The place coming down about one on foot at (`lat`, `y`, `t`, the cave's own frame), a moment on: at first the last room's ways slam
+   * shut and the corridor's wall bursts onto the ice tunnel; then rocks fall about it, each told a second before by a ring of dust where it
+   * will land, and in the tunnel ahead of it; once it is in the tunnel the collapse comes down it behind, faster than a walk and slower
+   * than a slide, striking whoever it catches; and at the tunnel's end, it is out. What came of it (`CaveEvent`).
+   */
+  private treadEscape(lat: number, y: number, t: number, dt: number): CaveEvent[] {
+    const q = this.quake!, e = this.escape!, out: CaveEvent[] = [], r = this.rng.fork(`quake ${Math.floor(q.t * 7)}`);
+    q.t += dt;
+    if (!q.told) {
+      q.told = true;
+      for (const s of this.shuts) {
+        if (s.kind === 'locked') { s.open = 0; s.going = false; const m = this.doorMesh.get(s.door); if (m) m.mesh.position.y = m.shut; }
+        if (s.kind === 'sealed') s.going = true;
+      }
+      for (const k of this.plot.escape!.cells) this.hidden.delete(k);
+      this.field = null; this.lookedAt = -1;
+      e.tube.visible = e.glow.visible = true;
+      // (Dust thrown up where the wall burst, and at the portcullises as they came down.)
+      const half = CAVE.cell / 2;
+      for (const s of this.shuts) if (s.kind === 'sealed' || s.kind === 'locked') { const d = this.layout.doors[s.door]; this.puff(new Vector3(this.latOf(d.c) + d.dc * half, this.site.deep + this.edgeFloor(d.c, d.r, d.dc, d.dr), this.tOf(d.r) + d.dr * half), s.kind === 'sealed' ? 24 : 10, 1.5, 1.6); }
+      out.push({ kind: 'quake' }, { kind: 'say', title: 'The mountain groans', text: 'the portcullis crashes down behind you, and the far wall bursts open onto ice: get out!' });
+    }
+    const tn = this.tunnelAt(lat, t), tube = !!tn && tn.i > 0.6;
+    // (Out at its end: or, come fast down its last stretch, past its end since the last step.)
+    const passed = !tn && q.last > e.out - 12;
+    q.last = tn ? tn.i : q.last;
+    if ((tn && tn.i >= e.out - 0.6) || passed) {
+      q.done = true;
+      e.tube.visible = e.glow.visible = false;
+      e.arch.visible = true;
+      q.rocks.length = 0;
+      out.push({ kind: 'escaped', ...e.exit, speed: 0, mouth: e.mouth });
+      return out;
+    }
+    q.next -= dt;
+    if (q.next <= 0 && q.rocks.length < 12) {
+      q.next = tube ? r.range(0.3, 0.6) : r.range(0.55, 1.0);
+      let at: Vector3 | null = null;
+      const lean = new Quaternion();
+      if (tube) {
+        // (On the floor where it leans in a bend, and its ring lying on it: as the floor falls along the tunnel, and as it leans across.)
+        const i = Math.min(e.out - 2, tn!.i + r.range(6, 16)), k = Math.floor(i), a = e.pts[k], b = e.pts[k + 1], tg = b.clone().sub(a).setY(0).normalize(), off = r.range(-1, 1) * (this.iceHalf(i) - 0.7);
+        const side = new Vector3(tg.z, 0, -tg.x);
+        at = a.clone().lerp(b, i - k).addScaledVector(side, off);
+        at.y += off * Math.tan(e.bank[k]);
+        const floorUp = b.clone().sub(a).normalize().cross(side.multiplyScalar(Math.cos(e.bank[k])).addScaledVector(UP, Math.sin(e.bank[k]))).normalize();
+        lean.setFromUnitVectors(UP, floorUp.y < 0 ? floorUp.negate() : floorUp);
+      } else for (let k = 0; k < 8 && !at; k++) {
+        const ang = r.range(0, 6.3), d = r.range(1.2, 4.5), x = lat + Math.sin(ang) * d, z = t + Math.cos(ang) * d;
+        if (this.openAt(x, z) && Math.abs(this.site.deep + this.floorIn(x, z) - y) < 0.3) at = new Vector3(x, y, z);
+      }
+      if (at) q.rocks.push({ at, fall: 1.05, lain: 0, hit: false, lean });
+    }
+    for (const rock of q.rocks) {
+      if (rock.fall > 0) {
+        rock.fall -= dt;
+        if (rock.fall <= 0 && !rock.hit) { rock.hit = true; this.puff(rock.at, 5, 0.6, 1); if (Math.hypot(rock.at.x - lat, rock.at.z - t) < 1.1 && Math.abs(rock.at.y - y) < 2) out.push({ kind: 'rock', at: this.toLand(rock.at.x, rock.at.y, rock.at.z) }); }
+      } else rock.lain += dt;
+    }
+    q.rocks = q.rocks.filter((rock) => rock.lain < 3);
+    if (tube) {
+      if (q.front < -50) q.front = Math.max(-4, tn!.i - 16);
+      q.front = Math.min(e.out, q.front + dt * 7.5);
+      q.crush -= dt;
+      if (q.front > tn!.i - 1.3 && q.crush <= 0) { q.crush = 0.9; out.push({ kind: 'crushed' }); }
+    }
+    return out;
+  }
+  /** The falling rocks, their rings, and the collapse's dust a moment on, turned to the eye (`local`, in the cave's own frame). */
+  private stepEscape(local: Vector3, seconds: number): void {
+    const q = this.quake, e = this.escape;
+    if (!e || !this.rockMesh || !this.ringMesh || !this.dust) return;
+    const m4 = new Matrix4(), p = new Vector3(), s = new Vector3(), turn = new Quaternion();
+    const rocks = q && !q.done ? q.rocks : [];
+    rocks.forEach((rock, i) => {
+      const drop = rock.fall > 0 ? clamp(rock.fall / 0.35, 0, 1) : 0, sink = rock.lain > 2.2 ? (rock.lain - 2.2) / 0.8 : 0;
+      const shown = rock.fall < 0.35;
+      turn.setFromAxisAngle(new Vector3(0.6, 0.8, 0.2).normalize(), i * 1.7 + rock.fall * 6);
+      this.rockMesh!.setMatrixAt(i, shown ? m4.compose(p.copy(rock.at).setY(rock.at.y + 0.3 + 4.4 * drop * drop - 0.5 * sink), turn, s.setScalar((1 - sink) * (0.8 + (i % 3) * 0.2))) : ZERO_M);
+      const pulse = 1 + 0.15 * Math.sin(seconds * 18 + i);
+      this.ringMesh!.setMatrixAt(i, rock.fall > 0 ? m4.compose(p.copy(rock.at).setY(rock.at.y + 0.07), rock.lean, s.set(pulse, 1, pulse)) : ZERO_M);
+    });
+    this.rockMesh.count = this.ringMesh.count = rocks.length;
+    this.rockMesh.instanceMatrix.needsUpdate = this.ringMesh.instanceMatrix.needsUpdate = true;
+    const front = q && !q.done && q.front > -50 ? q.front : null;
+    if (front !== null) {
+      const k = clamp(Math.floor(front), 0, e.out - 1), a = e.pts[k], b = e.pts[k + 1], tg = b.clone().sub(a).setY(0).normalize(), side = new Vector3(tg.z, 0, -tg.x);
+      const at = a.clone().lerp(b, clamp(front - k, 0, 1));
+      for (let i = 0; i < 7; i++) {
+        const off = (i - 3) * 0.8, h = 1 + (i % 3) * 1.1 + 0.3 * Math.sin(seconds * 3 + i), c = p.copy(at).addScaledVector(side, off).setY(at.y + h);
+        turn.setFromAxisAngle(UP, Math.atan2(local.x - c.x, local.z - c.z));
+        this.dust.setMatrixAt(i, m4.compose(c, turn, s.setScalar(3 + (i % 2))));
+      }
+      this.dust.count = 7;
+    } else this.dust.count = 0;
+    this.dust.instanceMatrix.needsUpdate = true;
+    e.glow.rotation.y = Math.atan2(local.x - e.glow.position.x, local.z - e.glow.position.z);
+    // (The icicles hang from the crown, which is cut away seen from above: not drawn then.)
+    for (const c of e.tube.children) if (c.userData.crown) c.visible = !this.seenFromAbove;
+  }
+  /** As before the place came down: the tunnel hidden again, and the arch it left. */
+  private resetEscape(): void {
+    this.quake = null;
+    if (this.escape) this.escape.tube.visible = this.escape.glow.visible = this.escape.arch.visible = false;
+    for (const m of [this.rockMesh, this.ringMesh, this.dust]) if (m) m.count = 0;
   }
 
   // ---------------------------------------------------------------------------------------------------------------- the plot
@@ -2361,6 +2881,7 @@ export class Cave {
     add(p.shaft, 'a crack in its roof lets the day down, and the snow with it');
     add(p.puzzle, 'three cold braziers stand in it, a numeral cut before each');
     add(p.captive, 'someone is here, alive, chained where they sit');
+    add(p.frozen, 'its floor is all ice, where the cold has come in');
   }
   /** A room named as one would say it in telling the way to it: "the crypt below". */
   private roomName(i: number): string {
@@ -2380,7 +2901,7 @@ export class Cave {
   private litByVertex(c: Color, roughness = 0.9): MeshStandardNodeMaterial {
     const m = new MeshStandardNodeMaterial({ vertexColors: true, roughness });
     m.emissiveNode = (attribute('color', 'vec3') as N).mul(vec3(c.r, c.g, c.b)).mul(0.8).mul(this.flicker);
-    m.lightsNode = lights([this.lantern]);
+    m.lightsNode = lights([this.lantern, ...this.glows]);
     this.cutAway(m);
     return m;
   }
@@ -2425,28 +2946,36 @@ export class Cave {
       this.inner.add(bar);
       this.shuts.push({ door: i, kind: 'barred', open: 0, going: false, parts: [bar], after: [] });
     }
-    if (plot.secret) {
-      const i = plot.secret.door, { d, x, t, f } = edge(i), hgt = this.layout.top[d.r * cols + d.c] - f, go = new Vector3(d.dc, 0, d.dr);
+    // A wall standing across a doorway, flush with the room's: the hidden room's, cracked (its tell); the escape's, whole, until it bursts.
+    const wallUp = (i: number, kind: 'secret' | 'sealed', cracked: boolean) => {
+      const { d, x, t, f } = edge(i), hgt = this.layout.top[d.r * cols + d.c] - f, go = new Vector3(d.dc, 0, d.dr);
       this.lightAt(new Vector3(x, deep + f + 1.5, t).addScaledVector(go, 0.3), go, c);
       const g = new BoxGeometry(CAVE.cell, hgt, 0.3), uvs = g.getAttribute('uv') as BufferAttribute;
       for (let k = 0; k < uvs.count; k++) uvs.setXY(k, (uvs.getX(k) * CAVE.cell) / 2, (uvs.getY(k) * hgt) / 2);
       const T = themePaints(this.layout.tags.theme), plug = new Mesh(g, this.glowing(new MeshStandardNodeMaterial({ map: T.wall.map, normalMap: T.wall.normal, roughness: 0.92, color: 0xcfc6ba }), c.clone().multiplyScalar(1.15), T.wall.map));
       plug.position.set(x - go.x * 0.15, deep + f + hgt / 2, t - go.z * 0.15);
       plug.rotation.y = Math.atan2(go.x, go.z);
-      const crackPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
-      crackPaint.colorNode = vec3(0.02, 0.02, 0.025);
-      crackPaint.opacityNode = (texture(crackPicture(), uv()) as N).a.mul(this.fog());
-      const crack = new Mesh(new PlaneGeometry(CAVE.cell * 0.9, hgt * 0.9), crackPaint);
-      crack.position.set(x + go.x * 0.012, deep + f + hgt * 0.47, t + go.z * 0.012);
-      crack.rotation.y = Math.atan2(go.x, go.z);
-      this.inner.add(plug, crack);
+      this.inner.add(plug);
+      const parts: Mesh[] = [plug];
+      if (cracked) {
+        const crackPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+        crackPaint.colorNode = vec3(0.02, 0.02, 0.025);
+        crackPaint.opacityNode = (texture(crackPicture(), uv()) as N).a.mul(this.fog());
+        const crack = new Mesh(new PlaneGeometry(CAVE.cell * 0.9, hgt * 0.9), crackPaint);
+        crack.position.set(x + go.x * 0.012, deep + f + hgt * 0.47, t + go.z * 0.012);
+        crack.rotation.y = Math.atan2(go.x, go.z);
+        this.inner.add(crack);
+        parts.push(crack);
+      }
       // (What it falls to: stone heaped in the way through, and spilled out into the room.)
-      const fallen = new Props(), rr = this.rng.fork('fallen');
+      const fallen = new Props(), rr = this.rng.fork(`fallen ${kind}`);
       for (let k = 0; k < 9; k++) { const a = rr.range(-1.2, 0.6); fallen.put('rubble', new Vector3(x + go.x * a + d.dr * rr.range(-1.1, 1.1), deep + f, t + go.z * a + d.dc * rr.range(-1.1, 1.1)), rr.range(0, 6.3), rr.range(0.6, 1.2)); }
       const after = this.drawProps(fallen);
       for (const m of after) m.visible = false;
-      this.shuts.push({ door: i, kind: 'secret', open: 0, going: false, parts: [plug, crack], after });
-    }
+      this.shuts.push({ door: i, kind, open: 0, going: false, parts, after });
+    };
+    if (plot.secret) wallUp(plot.secret.door, 'secret', true);
+    if (plot.escape) wallUp(plot.escape.door, 'sealed', false);
     // Runes over the locked way, glowing with the cold fire; and, in a temple or a tomb, bands of them high on its halls' and shrines' walls.
     const runes = (color: Color, at: Vector3, facing: Vector3, w: number, seed: string, k: number) => {
       const paint = new MeshBasicNodeMaterial({ map: runePicture(seed), transparent: true, depthWrite: false, blending: AdditiveBlending });
@@ -2504,6 +3033,30 @@ export class Cave {
       }
       bridge.traverse((o) => { o.castShadow = o.receiveShadow = true; });
       this.inner.add(bridge);
+    }
+    // The ice: over the frozen room's floor, a glaze; down the chute, a smooth ramp over its steps, from its head to its foot.
+    const glaze = (pts: Vector3[], at: Vector3) => {
+      this.lightAt(at.clone().setY(at.y + 1), UP, c);
+      const m = this.glowing(new MeshStandardNodeMaterial({ color: 0xbfe2f5, roughness: 0.08, metalness: 0.05 }), c.clone().multiplyScalar(1.1));
+      m.side = DoubleSide;
+      const prev = m.emissiveNode as N;
+      m.emissiveNode = prev.add(vec3(0.05, 0.1, 0.14));
+      const g = new BufferGeometry();
+      g.setAttribute('position', new BufferAttribute(new Float32Array(pts.flatMap((p) => [p.x, p.y, p.z])), 3));
+      g.setIndex([0, 2, 1, 1, 2, 3]);
+      g.computeVertexNormals();
+      const mesh = new Mesh(g, m);
+      mesh.receiveShadow = true;
+      this.inner.add(mesh);
+    };
+    if (plot.frozen >= 0) {
+      const room = this.layout.rooms[plot.frozen], x0 = this.latOf(room.c0) - half + 0.02, t0 = this.tOf(room.r0) - half + 0.02, x1 = x0 + room.w * CAVE.cell - 0.04, t1 = t0 + room.h * CAVE.cell - 0.04, y = deep + room.level * DROP + 0.025;
+      glaze([new Vector3(x0, y, t0), new Vector3(x1, y, t0), new Vector3(x0, y, t1), new Vector3(x1, y, t1)], new Vector3((x0 + x1) / 2, y, (t0 + t1) / 2));
+    }
+    for (const k of plot.chute) {
+      const [dc, dr] = WAYS[this.layout.down[k]], x = this.latOf(k % cols), t = this.tOf((k / cols) | 0), side = new Vector3(-dr, 0, dc), go = new Vector3(dc, 0, dr);
+      const hi = new Vector3(x, deep + this.layout.floor[k] + 0.03, t).addScaledVector(go, -half), lo = new Vector3(x, deep + this.layout.low[k] + 0.03, t).addScaledVector(go, half);
+      glaze([hi.clone().addScaledVector(side, -half + 0.02), hi.clone().addScaledVector(side, half - 0.02), lo.clone().addScaledVector(side, -half + 0.02), lo.clone().addScaledVector(side, half - 0.02)], new Vector3(x, (hi.y + lo.y) / 2, t));
     }
     // The circles drawn on the floors, smouldering red.
     for (const at of this.circles) {
@@ -2623,13 +3176,15 @@ export class Cave {
         this.inner.add(m);
       }
     }
-    // The folk. The hermit, sitting on the log by the fire, turned to it; lit as the camp is, by the day and the fire.
+    // The folk. The hermit, sitting on the log by the fire, turned to it; lit as the camp is, by the day and the fire. (A crypt has no camp.)
     const f = this.fireAt, hx = f.x + 1.75, hz = f.z - 0.4;
-    const hermit = new Folk({ robe: 0x3d4a3a, hood: 0x7a3328, skin: 0xb98c70 }, 'sit', new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.95 }));
-    hermit.group.position.set(hx, this.groundAt(hx, hz) - 0.06, hz);
-    hermit.group.rotation.y = Math.atan2(f.x - hx, f.z - hz);
-    this.frame.add(hermit.group);
-    this.folk.push({ who: 'hermit', figure: hermit, fade: 0 });
+    if (!this.crypt) {
+      const hermit = new Folk({ robe: 0x3d4a3a, hood: 0x7a3328, skin: 0xb98c70 }, 'sit', new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.95 }));
+      hermit.group.position.set(hx, this.groundAt(hx, hz) - 0.06, hz);
+      hermit.group.rotation.y = Math.atan2(f.x - hx, f.z - hz);
+      this.frame.add(hermit.group);
+      this.folk.push({ who: 'hermit', figure: hermit, fade: 0 });
+    }
     if (!Number.isNaN(this.captiveLocal.x)) {
       const at = this.captiveLocal;
       this.lightAt(at.clone().setY(at.y + 1), UP, c, true);
@@ -2651,6 +3206,102 @@ export class Cave {
       this.inner.add(ghost.group);
       this.folk.push({ who: 'ghost', figure: ghost, fade: 0 });
     }
+  }
+  /**
+   * What drifts in the air (asked: "dust from the collapsing wall, embers from the braziers, mist over the pit and the water"): motes of
+   * dust thrown up where stone falls (`puff`), and mist hanging over the chasm's pit and the flooded room's water, grey, drawn over what is
+   * behind; and embers rising from the braziers burning, added to it. Each a little picture turned to the eye, rising, drifting, growing,
+   * fading; so many at once at the most, the oldest given up for a new one.
+   */
+  private readonly motes: { dust: { p: Vector3; v: Vector3; age: number; life: number; size: number; grow: number; alpha: number; drag?: number }[]; embers: { p: Vector3; v: Vector3; age: number; life: number; size: number }[] } = { dust: [], embers: [] };
+  private dustMesh: InstancedMesh | null = null;
+  private emberMesh: InstancedMesh | null = null;
+  private dustFade: InstancedBufferAttribute | null = null;
+  private emberFade: InstancedBufferAttribute | null = null;
+  private readonly moteRng = new Rng('motes');
+  private makeMotes(): void {
+    const P = paintsOf(), make = (n: number, additive: boolean) => {
+      const g = new PlaneGeometry(1, 1), fade = new InstancedBufferAttribute(new Float32Array(n), 1);
+      g.setAttribute('aFade', fade);
+      const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: additive ? AdditiveBlending : undefined });
+      m.colorNode = additive ? vec3(1.0, 0.55, 0.2).mul(attribute('aFade', 'float') as N).mul(2.2) : vec3(0.2, 0.19, 0.18);
+      m.opacityNode = (texture(P.puff, uv()) as N).a.mul(additive ? 1 : (attribute('aFade', 'float') as N));
+      const mesh = new InstancedMesh(g, m, n);
+      mesh.count = 0; mesh.frustumCulled = false;
+      this.inner.add(mesh);
+      return { mesh, fade };
+    };
+    const d = make(96, false), e = make(64, true);
+    this.dustMesh = d.mesh; this.dustFade = d.fade; this.emberMesh = e.mesh; this.emberFade = e.fade;
+  }
+  /** Dust thrown up at a point of the cave's own frame: `n` motes, out to `r` metres, as high as `up`. */
+  private puff(at: Vector3, n: number, r = 1.2, up = 1.5): void {
+    const rr = this.moteRng;
+    for (let i = 0; i < n; i++) {
+      const a = rr.range(0, Math.PI * 2), d = rr.range(0, r);
+      if (this.motes.dust.length >= 96) this.motes.dust.shift();
+      this.motes.dust.push({ p: at.clone().add(new Vector3(Math.cos(a) * d, rr.range(0, 0.6), Math.sin(a) * d)), v: new Vector3(Math.cos(a) * rr.range(0.3, 1.4), rr.range(0.2, 1) * up, Math.sin(a) * rr.range(0.3, 1.4)), age: 0, life: rr.range(1.2, 2.4), size: rr.range(0.5, 1), grow: rr.range(0.8, 1.6), alpha: 0.55 });
+    }
+  }
+  /** The motes a moment on, turned to the eye (`eye`, in the cave's own frame); mist and embers come about one on foot at `me`. */
+  private stepMotes(dt: number, eye: Vector3, me: Vector3 | null): void {
+    if (!this.dustMesh || !this.emberMesh || !this.dustFade || !this.emberFade) return;
+    const rr = this.moteRng, near = (v: Vector3, r: number) => !!me && Math.hypot(v.x - me.x, v.z - me.z) < r;
+    if (me && dt > 0) {
+      // (Mist over the pit, below its ledges, and over the water.)
+      const ch = this.plot.chasm;
+      if (ch && rr.chance(dt * 1.6)) {
+        const k = ch.band[rr.int(0, ch.band.length - 1)], at = new Vector3(this.latOf(k % this.layout.cols) + rr.range(-1.2, 1.2), this.site.deep + this.layout.floor[k] - PIT + rr.range(0.6, 2.4), this.tOf((k / this.layout.cols) | 0) + rr.range(-1.2, 1.2));
+        if (near(at, 30) && this.overPitSquare(k)) this.motes.dust.push({ p: at, v: new Vector3(rr.range(-0.15, 0.15), rr.range(0.05, 0.2), rr.range(-0.15, 0.15)), age: 0, life: rr.range(4, 6), size: rr.range(1.6, 2.6), grow: 0.6, alpha: 0.14 });
+      }
+      const w = this.water;
+      if (w && rr.chance(dt * 1.2)) {
+        const at = new Vector3(rr.range(w.x0 + 0.5, w.x1 - 0.5), w.y + rr.range(0.1, 0.5), rr.range(w.t0 + 0.5, w.t1 - 0.5));
+        if (near(at, 30)) this.motes.dust.push({ p: at, v: new Vector3(rr.range(-0.1, 0.1), rr.range(0.02, 0.1), rr.range(-0.1, 0.1)), age: 0, life: rr.range(4, 6), size: rr.range(1.4, 2.2), grow: 0.5, alpha: 0.11 });
+      }
+      // (Embers off the braziers burning near, and the cold braziers once lit.)
+      const fires = [...this.torches.filter((q) => q.kind === 'brazier').map((q) => q.at), ...this.braziers.filter((b) => b.lit).map((b) => b.at.clone().setY(b.at.y + 1.05))];
+      for (const at of fires) if (near(at, 20) && rr.chance(dt * 3)) {
+        if (this.motes.embers.length >= 64) this.motes.embers.shift();
+        this.motes.embers.push({ p: at.clone().add(new Vector3(rr.range(-0.2, 0.2), 0.1, rr.range(-0.2, 0.2))), v: new Vector3(rr.range(-0.25, 0.25), rr.range(0.8, 1.5), rr.range(-0.25, 0.25)), age: 0, life: rr.range(1, 1.9), size: rr.range(0.05, 0.09) });
+      }
+      // (Snow and grit driven down the ice tunnel past one sliding it, by the air the collapse pushes ahead of it.)
+      const e = this.escape, tn = e && this.blast ? this.tunnelAt(me.x, me.z) : null;
+      if (e && tn) for (let m = 0; m < 4; m++) if (rr.chance(dt * 9)) {
+        const i = clamp(tn.i + rr.range(-5, 7), 0, e.out - 1.01), k = Math.floor(i), a = e.pts[k], b = e.pts[k + 1], tg = b.clone().sub(a).setY(0).normalize();
+        const off = rr.range(-1, 1) * (this.iceHalf(i) - 0.5), at = a.clone().lerp(b, i - k).addScaledVector(new Vector3(tg.z, 0, -tg.x), off);
+        at.y += off * Math.tan(e.bank[k]) + rr.range(0.2, 3);
+        this.motes.dust.push({ p: at, v: tg.multiplyScalar(rr.range(13, 19)).add(new Vector3(rr.range(-0.4, 0.4), rr.range(-0.3, 0.3), rr.range(-0.4, 0.4))), age: 0, life: rr.range(0.5, 0.9), size: rr.range(0.4, 0.75), grow: 0.6, alpha: 0.5, drag: 0.15 });
+      }
+      while (this.motes.dust.length > 96) this.motes.dust.shift();
+    }
+    const m4 = new Matrix4(), q = new Quaternion(), sc = new Vector3(), face = (p: Vector3) => q.setFromAxisAngle(UP, Math.atan2(eye.x - p.x, eye.z - p.z));
+    this.motes.dust = this.motes.dust.filter((d) => (d.age += dt) < d.life);
+    this.motes.dust.forEach((d, i) => {
+      d.p.addScaledVector(d.v, dt); d.v.multiplyScalar(Math.exp(-(d.drag ?? 1.2) * dt));
+      const k = d.age / d.life, size = d.size * (1 + d.grow * k);
+      this.dustMesh!.setMatrixAt(i, m4.compose(d.p, face(d.p), sc.set(size, size, 1)));
+      this.dustFade!.array[i] = d.alpha * smooth(k / 0.15) * (1 - smooth((k - 0.5) / 0.5));
+    });
+    this.motes.embers = this.motes.embers.filter((e) => (e.age += dt) < e.life);
+    this.motes.embers.forEach((e, i) => {
+      e.p.addScaledVector(e.v, dt); e.v.x += Math.sin(e.age * 7 + i) * dt * 0.6;
+      const k = e.age / e.life;
+      this.emberMesh!.setMatrixAt(i, m4.compose(e.p, face(e.p), sc.set(e.size, e.size, 1)));
+      this.emberFade!.array[i] = (1 - k) * (0.7 + 0.3 * Math.sin(e.age * 20 + i));
+    });
+    this.dustMesh.count = this.motes.dust.length; this.emberMesh.count = this.motes.embers.length;
+    for (const [mesh, fade] of [[this.dustMesh, this.dustFade], [this.emberMesh, this.emberFade]] as const) { mesh.instanceMatrix.needsUpdate = true; fade.needsUpdate = true; }
+  }
+  /**
+   * What would have a light that moves near one on foot (`glows`): each lit brazier of the three, and the ice tunnel's day as it is
+   * come near; where (in the land), what light, how strong.
+   */
+  glowsWanted(): { at: Vector3; color: Color; power: number }[] {
+    const out: { at: Vector3; color: Color; power: number }[] = [];
+    for (const b of this.braziers) if (b.lit) out.push({ at: this.toLand(b.at.x, b.at.y + 1.2, b.at.z), color: new Color(1, 0.6, 0.25), power: 6 });
+    if (this.escape && this.quake && !this.quake.done) { const p = this.escape.pts[this.escape.out]; out.push({ at: this.toLand(p.x, p.y + 2.5, p.z), color: new Color(0.8, 0.9, 1), power: 10 }); }
+    return out;
   }
   /** How bright the ghost is: whole, until it has spoken, then gone. */
   private readonly ghostFade = uniform(1);
@@ -2686,6 +3337,7 @@ export class Cave {
     const land = (v: Vector3, up = 0) => this.toLand(v.x, v.y + up, v.z);
     const near = (v: Vector3, r: number) => Math.hypot(v.x - lat, v.z - t) < r && Math.abs(v.y - y) < 1.7;
     const say = (title: string, text: string) => out.push({ kind: 'say', title, text });
+    if (this.quake && !this.quake.done) out.push(...this.treadEscape(lat, y, t, dt));
     const hermit = this.folk.find((q) => q.who === 'hermit');
     if (hermit) {
       const h = hermit.figure.group.position, d = Math.hypot(h.x - lat, h.z - t);
@@ -2702,7 +3354,8 @@ export class Cave {
       say('The key', `iron, heavy, the mark of ${this.layout.who} on its bow`);
     }
     for (const s of this.shuts) {
-      if (s.going) continue;
+      // (The escape's wall bursts of itself, as the place comes down: `openChest`.)
+      if (s.going || s.kind === 'sealed') continue;
       const d = this.layout.doors[s.door], ex = this.latOf(d.c) + d.dc * half, et = this.tOf(d.r) + d.dr * half, f = deep + this.edgeFloor(d.c, d.r, d.dc, d.dr);
       const along = (lat - ex) * d.dc + (t - et) * d.dr, across = Math.abs((lat - ex) * d.dr - (t - et) * d.dc), dist = Math.abs(along);
       if (across > half + 0.4 || Math.abs(y - f) > 1.7) continue;
@@ -2721,7 +3374,8 @@ export class Cave {
         if (along > 0 && along < 1.05 && across < half - 0.3) {
           this.pushing += dt;
           if (this.pushing > 0.8) {
-            s.going = true; this.hidden.clear(); this.field = null; this.lookedAt = -1;
+            s.going = true; for (const k of plot.secret!.cells) this.hidden.delete(k); this.field = null; this.lookedAt = -1;
+            this.puff(new Vector3(ex, f, et), 22, 1.6, 1.8);
             out.push({ kind: 'secret' });
             say('The wall gives way', 'a room no one has stood in for an age');
           }
@@ -2779,6 +3433,16 @@ export class Cave {
   }
   /** How near the great one's fight is, for what is heard (`CaveEcho`): its room come into and it risen, all of it; else none. */
   dread(x: number, z: number): number { return this.met.ghost && this.roomAt(x, z)?.i === this.plot.last ? 1 : 0; }
+  /**
+   * What lies at a point (in the land), for one knocked back across it (`Den.hazard`): the chasm's pit, off the bridge, which it falls
+   * into; a trap's plate, ready, whose darts are loosed at it (and at nothing else, `tread`, a while); or nothing.
+   */
+  hazard(x: number, z: number, y: number): 'pit' | 'trap' | null {
+    const [t, lat] = siteLocal(this.site, x, z);
+    if (this.overPit(lat, t, 0)) return 'pit';
+    for (const tr of this.traps) if (tr.wait <= 0 && Math.hypot(tr.at.x - lat, tr.at.z - t) < 0.6 && Math.abs(tr.at.y - y) < 1.5) { tr.wait = 3.5; tr.fly = 0; return 'trap'; }
+    return null;
+  }
   /** The hermit's trade taken up: none more with him this run. */
   traded(): void { this.met.traded = true; }
   /** How fast one on foot may go at a point (in the land), as a share: slowed wading through the flooded room's water. */
@@ -2797,7 +3461,7 @@ export class Cave {
       const along = (lat - ex) * d.dc + (t - et) * d.dr, across = Math.abs((lat - ex) * d.dr - (t - et) * d.dc);
       if (across > half) continue;
       // (Each where it stands: the portcullis in its frame, the door's leaf just inside the room, the cracked wall flush with the room's.)
-      const mid = s.kind === 'locked' ? -0.22 : s.kind === 'barred' ? 0.28 : -0.15, thick = s.kind === 'secret' ? 0.15 : 0.08;
+      const mid = s.kind === 'locked' ? -0.22 : s.kind === 'barred' ? 0.28 : -0.15, thick = s.kind === 'secret' || s.kind === 'sealed' ? 0.15 : 0.08;
       if (Math.abs(along - mid) < thick + r) return true;
     }
     return false;
@@ -2812,9 +3476,11 @@ export class Cave {
   }
   /** What has opened and moved a moment on: the ways opening, the darts flying, the fires lit, the snow falling, the folk stirring. */
   private stepPlot(dt: number, seconds: number, eye: Vector3, me: Vector3 | null): void {
+    this.stepEscape(eye, seconds);
+    this.stepMotes(dt, eye, me);
     for (const s of this.shuts) {
       if (!s.going || s.open >= 1) continue;
-      s.open = Math.min(1, s.open + dt * (s.kind === 'secret' ? 4 : s.kind === 'locked' ? 0.45 : 1.1));
+      s.open = Math.min(1, s.open + dt * (s.kind === 'secret' || s.kind === 'sealed' ? 4 : s.kind === 'locked' ? 0.45 : 1.1));
       const k = smooth(s.open), m = this.doorMesh.get(s.door);
       if (s.kind === 'locked' && m) m.mesh.position.y = m.shut + (m.open - m.shut) * k;
       if (s.kind === 'barred' && m) m.mesh.rotation.y = m.shut + Math.atan2(Math.sin(m.open - m.shut), Math.cos(m.open - m.shut)) * k;
@@ -2873,7 +3539,9 @@ export class Cave {
       for (const p of s.after) p.visible = false;
     }
     if (this.plot.secret) for (const k of this.plot.secret.cells) this.hidden.add(k);
+    if (this.plot.escape) for (const k of this.plot.escape.cells) this.hidden.add(k);
     this.field = null;
+    this.resetEscape();
     this.keyTaken = false;
     if (this.keyMesh) this.keyMesh.visible = true;
     if (this.stash) { this.stash.opened = false; this.stash.open = 0; this.stash.hinge.rotation.x = 0; this.stash.glow.visible = false; }
@@ -2900,6 +3568,7 @@ export class Cave {
     if (this.braziers.length) out.braziers = [...this.braziers].sort((a, b) => a.order - b.order).map((b) => pt(b.at));
     for (const s of this.shuts) { const d = this.layout.doors[s.door]; out[s.kind] = pt(new Vector3(this.latOf(d.c) + d.dc * half, this.site.deep + this.edgeFloor(d.c, d.r, d.dc, d.dr), this.tOf(d.r) + d.dr * half)); }
     if (this.traps.length) out.traps = this.traps.map((t) => pt(t.at));
+    if (this.escape) { out.ice = [pt(this.escape.pts[2]), pt(this.escape.pts[this.escape.out])]; out.iceLine = this.escape.pts.filter((_, i) => i % 6 === 0 && i <= this.escape!.out).map(pt); }
     // (The chasm's bridge, its near end and its far: the ledges either side.)
     const ch = this.plot.chasm;
     if (ch) {
@@ -2917,7 +3586,8 @@ export class Cave {
     return {
       last: name(p.last), locked: this.shuts.filter((s) => s.kind === 'locked').map((s) => +s.open.toFixed(2)), key: name(p.key), keyTaken: this.keyTaken,
       barred: p.barred ? +(this.shuts.find((s) => s.kind === 'barred')?.open ?? 0).toFixed(2) : null,
-      secret: p.secret ? { by: name(this.secretBy), open: !this.hidden.size, stash: !!this.stash?.opened } : null,
+      secret: p.secret ? { by: name(this.secretBy), open: !p.secret.cells.some((k) => this.hidden.has(k)), stash: !!this.stash?.opened } : null,
+      escape: this.escape ? { length: this.escape.out, quake: !!this.quake, front: this.quake ? +this.quake.front.toFixed(1) : null, out: !!this.quake?.done, bank: this.escape.bank.filter((_, i) => i % 6 === 0 && i <= this.escape!.out).map((b) => Math.round((b * 180) / Math.PI)) } : { why: this.escapeWhy.join('; ') },
       traps: p.traps.length, flooded: name(p.flooded), shaft: name(p.shaft), chasm: p.chasm ? name(p.chasm.room) : null,
       puzzle: p.puzzle >= 0 ? { room: name(p.puzzle), order: this.braziers.map((b) => b.order), lit: this.braziers.filter((b) => b.lit).length, done: this.puzzleDone, dying: +this.puzzleWrong.toFixed(2), cool: this.braziers.filter((b) => b.cool).length } : null,
       captive: p.captive >= 0 ? { room: name(p.captive), freed: this.met.captive } : null, ghost: this.met.ghost, traded: this.met.traded,
@@ -2942,6 +3612,7 @@ export class Cave {
    */
   inside(x: number, z: number): boolean {
     const [t, lat] = siteLocal(this.site, x, z);
+    if (this.inTunnel(lat, t)) return true;
     return t > 0 && (t <= this.site.length ? Math.abs(lat) < CAVE.hw + CAVE.rough : this.openAt(lat, t) || this.outExit(lat, t));
   }
   /**
@@ -2949,13 +3620,15 @@ export class Cave {
    * mound covers (`holeTo`), and not yet where the land lies over it. There, seen from above, the land about may still be drawn.
    */
   shallow(x: number, z: number): boolean {
-    const [t] = siteLocal(this.site, x, z);
-    return this.inside(x, z) && t <= this.site.holeTo;
+    const [t, lat] = siteLocal(this.site, x, z);
+    return this.inside(x, z) && t <= this.site.holeTo && !this.inTunnel(lat, t);
   }
   /** How far into the dark a point is: none outside, all of it some metres down the tunnel and in the dungeon. */
   darkness(p: Vector3): number {
     // (Only within the cave's own hollow, between its floor and its roof: not on the snow over it, nor anywhere else about it.)
-    const [t, lat] = siteLocal(this.site, p.x, p.z), L = this.site.length;
+    const [t, lat] = siteLocal(this.site, p.x, p.z), L = this.site.length, tn = this.tunnelAt(lat, t);
+    // (In the ice tunnel, dark but for its own glow, until the day comes in toward its end.)
+    if (tn && this.escape) return p.y > tn.y - 0.5 && p.y < tn.y + ICE.tall + 0.5 ? 1 - smooth((tn.i - (this.escape.out - 18)) / 18) : 0;
     if (t <= 0) return 0;
     if (t <= L) {
       const floor = floorAt(this.site, t);
@@ -2968,7 +3641,8 @@ export class Cave {
   }
   /** The floor's height under one on foot inside; none outside (the snow's, then). */
   floorUnder(x: number, z: number): number | null {
-    const [t, lat] = siteLocal(this.site, x, z);
+    const [t, lat] = siteLocal(this.site, x, z), tn = this.tunnelAt(lat, t);
+    if (tn) return tn.floor;
     if (t < 0) return null;
     return t <= this.site.length ? floorAt(this.site, t) : this.site.deep + this.floorIn(lat, t);
   }
@@ -2977,6 +3651,9 @@ export class Cave {
     const L = this.site.length;
     for (const p of this.posts) if (Math.hypot(lat - p.lat, t - p.t) < p.r + r) return false;
     if (this.inShut(lat, t, r) || this.overPit(lat, t, r)) return false;
+    // (In the ice tunnel, as broad as it is there.)
+    const tn = this.tunnelAt(lat, t);
+    if (tn && tn.d + r < this.iceHalf(tn.i) * Math.cos(tn.bank) - 0.15) return true;
     if (t < -0.7 - r) return true;
     if (t < 0) return Math.abs(lat) <= CAVE.hw - r || Math.abs(lat) > MOUND_HALF + r;
     if (t <= L) return Math.abs(lat) <= CAVE.hw - r || (Math.abs(lat) > MOUND_HALF + r && t > this.site.holeTo + 3);
@@ -3008,7 +3685,8 @@ export class Cave {
    * cave's own ground, only the land's height, as it was, is known here: the game's own views keep over the snow there.)
    */
   clear(p: Vector3): boolean {
-    const [t, lat] = siteLocal(this.site, p.x, p.z), y = p.y, L = this.site.length, MH = MOUND_HALF;
+    const [t, lat] = siteLocal(this.site, p.x, p.z), y = p.y, L = this.site.length, MH = MOUND_HALF, tn = this.tunnelAt(lat, t);
+    if (tn && tn.d < this.iceHalf(tn.i) * Math.cos(tn.bank) - 0.3 && y > tn.floor + 0.15 && y < tn.floor + ICE.tall - 0.4) return true;
     if (t > L) {
       const k = this.cellAt(lat, t), cover = this.site.deep + CAVE.room + CAVE.cover;
       if (k && this.open(k[0], k[1])) {
@@ -3097,6 +3775,14 @@ export class Cave {
     if (where === 'stash') return plot.secret ? toward(this.stashLocal, plot.secret.room, 2) : this.spot('gate');
     if (where === 'water') return plot.flooded >= 0 ? this.spot('room', plot.flooded) : this.spot('gate');
     if (where === 'chasm') return plot.chasm ? this.spot('room', plot.chasm.room) : this.spot('gate');
+    if (where === 'frozen') return plot.frozen >= 0 ? this.spot('room', plot.frozen) : this.spot('gate');
+    // (In the ice tunnel, `room` metres along it, looking on down it: open only once the place is coming down.)
+    if (where === 'ice') {
+      const e = this.escape;
+      if (!e) return this.spot('gate');
+      const i = clamp(room, 1, e.out - 2), a = e.pts[i], b = e.pts[i + 1];
+      return looking(b.x, b.z, a.x, a.z);
+    }
     if (where === 'shaft') return plot.shaft >= 0 ? toward(this.shaftLocal, plot.shaft, 3) : this.spot('gate');
     if (where === 'trap') {
       const tr = this.traps[0];
@@ -3267,12 +3953,12 @@ export class Cave {
     };
     if (this.keyMesh && !this.keyTaken) mark(this.keyLocal.x, this.keyLocal.z, 'key');
     for (const s of this.shuts) {
-      if (s.open > 0 || s.kind === 'secret') continue;
+      if (s.open > 0 || s.kind === 'secret' || s.kind === 'sealed') continue;
       const d = L.doors[s.door];
       mark(this.latOf(d.c) + d.dc * (half - 0.01), this.tOf(d.r) + d.dr * (half - 0.01), s.kind === 'locked' ? 'locked' : 'barred', d.dc, d.dr);
     }
     if (!this.chest.opened) { const [lat, , t] = this.localOf(this.chest.at); mark(lat, t, 'chest'); }
-    if (this.stash && !this.stash.opened && !this.hidden.size) mark(this.stashLocal.x, this.stashLocal.z, 'stash');
+    if (this.stash && !this.stash.opened && this.plot.secret && !this.plot.secret.cells.some((k) => this.hidden.has(k))) mark(this.stashLocal.x, this.stashLocal.z, 'stash');
     for (const tr of this.traps) mark(tr.at.x, tr.at.z, 'trap');
     if (!Number.isNaN(this.captiveLocal.x) && !this.met.captive) mark(this.captiveLocal.x, this.captiveLocal.z, 'captive');
     return { cols: L.cols, rows: L.rows, kind, room: L.roomAt, seen: this.seen, rooms: L.rooms.map((r) => ({ kind: r.kind, note: r.note })), name: L.name, turn: Math.atan2(this.site.ax, this.site.az), marks };
@@ -3325,7 +4011,11 @@ export class Cave {
     }
   }
   /** The chest opened: its lid thrown back, its gold shining. */
-  openChest(): void { this.chest.opened = true; this.glow.visible = true; }
+  openChest(): void {
+    this.chest.opened = true; this.glow.visible = true;
+    // (And, where there is a way out laid for it, the place comes down: `treadEscape`.)
+    if (this.escape && !this.quake) this.quake = { t: 0, told: false, front: -100, rocks: [], next: 1.2, crush: 0, done: false, last: -1 };
+  }
   /** The chest shut again, its gold within: a run begun again. */
   shutChest(): void { this.chest.opened = false; this.chest.open = 0; this.lid.rotation.x = 0; this.glow.visible = false; this.resetPlot(); }
 
@@ -3344,7 +4034,7 @@ export class Cave {
     (this.toFrame.value as Matrix4).copy(this.inner.matrixWorld).invert();
     this.fogOn.value = this.seenFromAbove && player ? 1 : 0;
     if (player && this.inside(player.x, player.z)) this.lookAbout(player, seconds);
-    this.plug.visible = far > 118;
+    this.plug.visible = far > 118 && !this.crypt;
     // (Each flame turned about the upright to face the eye, tall and narrow, flickering.)
     const local = new Vector3(lat, eye.y, t), q = new Quaternion(), s = new Vector3(), p = new Vector3();
     const face = (at: Vector3) => q.setFromAxisAngle(UP, Math.atan2(local.x - at.x, local.z - at.z));
@@ -3376,7 +4066,8 @@ export class Cave {
       this.smoke.instanceMatrix.needsUpdate = true;
       this.smokeFade.needsUpdate = true;
     }
-    this.fireLight.intensity = 9 * flick(50) * (0.85 + 0.15 * Math.sin(seconds * 11.3));
+    this.fireLight.intensity = this.crypt ? 0 : 9 * flick(50) * (0.85 + 0.15 * Math.sin(seconds * 11.3));
+    this.fire.visible = this.smoke.visible = !this.crypt;
     // (Held up a little ahead of whoever carries it, the way it looks: what comes at it out of the dark is lit as it comes.)
     if (player) { const at = ahead ? player.clone().addScaledVector(ahead, 1.4) : player; this.lanternLocal.set(...this.localOf(at)).setY(player.y + 2.5); }
     this.lantern.intensity = 5 * carried * flick(60);
