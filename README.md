@@ -177,7 +177,7 @@ Dungeons), and the controls are its own: W A S D (or the arrows) go up, down, le
 walking); the mouse aims, and a click attacks (with nothing carried, walks to where it is; the right button always walks there, held, after
 the pointer); by touch, the stick goes, and a tap attacks there (or walks there); the wheel, or *Distance*, brings the view nearer or
 further. Into the mouth and down a tunnel of rough rock to a gate of dressed stone, the camp and the snow about still drawn over its first metres (where only the mound lies over it), then the snow over it all no longer drawn, the dark about,
-and the cave cut away over a height above its floors, its roofs and the tops of its walls, the cut stone capped dark. Behind the gate, a dungeon made afresh each time the page is
+and the cave cut away over a height above its floors, its roofs and the tops of its walls, the cut stone capped dark, each wall's top edged pale. Behind the gate, a dungeon made afresh each time the page is
 opened (the same while it stays open; its seed is in `__slope.cave()`, and `?dungeon=` a given one brings it back), grown as watabou's
 One Page Dungeon grows one, by tags dealt with it (`?tags=` names any): its size (*small*, most often, *medium* or *large*: five to
 thirteen rooms), its layout (*ordered*, regular rooms straight on from each other; *winding*, long corridors, a chain; *chaotic*, any size,
@@ -188,7 +188,7 @@ off an earlier one down a short corridor, its doorway an open arch, a door stand
 its kind is from the props made for it: barrels, crates, sacks, tables, a desk, stools, benches, bookcases of books, scrolls,
 candlesticks and candelabra, altars, statues, coffins, a dais, urns, braziers burning, banners, skulls, bones and skeletons, shackles,
 bedrolls, buckets, a rack of spears, heaps of gold, cobwebs. Furthest from the gate, behind a portcullis, the last room and its chest
-(5,000 points, once a run). It is lit by its torches, candles and braziers and the light carried in; the place is named as you come in
+(5,000 points, once a run). It is lit by its torches, candles and braziers and the light carried in, darker where its walls meet its floors and in its corners, and what stands in it lit from the side its light comes from; the place is named as you come in
 at the gate, and each room said as you come into it. What has not been seen of it is dark: its halls and rooms come out of the dark as
 they come into sight (within eighteen metres, nothing solid between, through doorways too), and stay; foes in it are seen only while in
 sight. On foot in it, the minimap shows its plan as far as it has been seen, turned as the view is, you at its middle. With *Orcs & weapons* on, what you carry comes in with you, held as on skis on the walk (aimed with the pointer), and foes come at you in the dungeon: out of rooms some way off and out of sight, a pack at a time, of orcs (two to four), goblins (three
@@ -319,6 +319,8 @@ worked out once as the run is laid (some tens of milliseconds) and lighting all 
 the skier riding into a spur's shadow; a haze lying in the low ground, so that the valleys and the lowlands go pale with distance
 while the ridges over them stand clear; and a glare about what is brighter than sunlit snow, the sun's disc, glints, fire, flashes,
 taken from the picture at a quarter of its size (a few hundredths of a frame), let go with the blur where *Auto* finds frames slow.
+And the snow throws light back up onto what stands on it, the skier and what comes up the run, as bright snow does, so that seen
+against the sun they are not black shapes on the white.
 
 The info at the top left (what the skier is doing, how fast, how far down, the points and the orcs brought down) is hidden at
 first, the picture clear: *Info at the top left* in the menu under *Picture* shows it (`I`; `?info=1`), kept in the browser.
@@ -331,7 +333,8 @@ the groomed slope, which has no foot.)
 
 In the address (for this visit only: none of these is kept as a choice made in the menu is): `?nointro` (no title, no map), `?pack=0` (nothing found worn), `?offpiste=0` (kept between the poles), `?skier=person` or `?skier=horse`, `?skis=four`, `#w2-3` (the second run; `#w2-8`, `#w2-10`, `#w2-2`, `#w2-14`, `#w2-17`, `#w2-25`, the third to the eighth), `?land=groomed`, `?snow=plain`, `?orcs=1` (*Orcs & tommy gun* on), `?coat=plain` (the horse's coat as it is drawn on a phone; `?coat=hair`, as on a computer), `?trees=plain` (the snowy firs, as on a phone; `?trees=game`, the game's own trees, as on a computer),
 `?dungeon=` (the cave's dungeon from a given seed, rather than a new one), `?tags=` (its tags: `?tags=prison,large,winding`), `?view=behind` (or `beside`, `above`; watching), `?rideView=cinema` (or another; riding), `?menus=1` (the menu open), `?blur=0` to `2`, `?res=1` (or `0.75`, `0.5`; otherwise drawn finer or coarser as
-frames come), `?glare=0`, `?ridge=0` and `?haze=0` (no glare, no mountains' shadows, no haze in the low ground), `?tone=agx` or
+frames come), `?glare=0`, `?ridge=0` and `?haze=0` (no glare, no mountains' shadows, no haze in the low ground), `?bounce=` (how much light the
+snow throws back up, 1.8 otherwise, 1 as it had been), `?tone=agx` or
 `neutral` and `?exposure=` (another curve for the picture's tones, or more light; 0.92 otherwise), `?webgl` (WebGL 2 rather than WebGPU). Where the graphics report that they could not draw something as the page opens, it opens
 again drawn more simply (the plain snow; then by WebGL 2) and keeps to it in that browser, said in the menu under *Picture* with a way
 to try the full picture again; `?safe=0` forgets it, `?safe=1` or `?safe=2` asks for it.

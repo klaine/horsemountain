@@ -312,8 +312,8 @@ function yetiBody(bare: Object3D): Object3D {
 /**
  * A coat of fur over a bare body, as the figures' clothes are made over it (`outfit.ts`): every bit of the skin but the face lifted off
  * it, the more over the shoulders and the back and the less over the hands and the feet, smoothed, then roughed up point by point, a
- * tuft standing out here and there and hanging down; its whites mottled, greyer in the hollows. Drawn in facets, which reads as shag.
- * The skin is no longer drawn where the fur covers it.
+ * tuft standing out here and there and hanging down; its whites mottled, greyer at the roots, underneath and in the hollows, smoothly
+ * shaded. The skin is no longer drawn where the fur covers it.
  */
 function furCoat(model: Object3D, skin: SkinnedMesh) {
   model.updateMatrixWorld(true);
@@ -370,10 +370,12 @@ function furCoat(model: Object3D, skin: SkinnedMesh) {
     next.forEach((p, j) => lifted[j].copy(next[weld[j]]));
   }
   // Roughed up: each point out a little or a lot, some tufts well out, and hanging, as long fur does.
+  // (Longer and more of them than they were, so that it is shaggy at its edges against the snow: with few and short, it had looked a
+  // padded suit, crumpled.)
   const shag = used.map((v, j) => {
     const w = weld[j], thin = deep(v) < 0.03 ? 0.35 : 1, p = at[used[w]];
-    const tuft = 0.5 + 0.5 * fbm3(p.x * 22, p.y * 22, p.z * 22, 2, 7), spike = hash1(w, 11) > 0.86 ? hash1(w, 12) : 0;
-    return thin * (0.012 + 0.03 * tuft + 0.045 * spike);
+    const tuft = 0.5 + 0.5 * fbm3(p.x * 22, p.y * 22, p.z * 22, 2, 7), spike = hash1(w, 11) > 0.8 ? hash1(w, 12) : 0;
+    return thin * (0.012 + 0.03 * tuft + 0.075 * spike);
   });
   const pos = new Float32Array(used.length * 3), col = new Float32Array(used.length * 3), si = new Uint16Array(used.length * 4), sw = new Float32Array(used.length * 4);
   const white = new Color(0xe9eef2), q = new Vector3();
@@ -381,9 +383,11 @@ function furCoat(model: Object3D, skin: SkinnedMesh) {
     const w = weld[j], out = shag[w];
     q.copy(lifted[w]).addScaledVector(nrm[used[w]], out).add(new Vector3(0, -0.6 * Math.max(0, out - 0.03), 0)).applyMatrix4(toLocal);
     pos.set([q.x, q.y, q.z], j * 3);
-    const p = at[used[w]], m = 0.86 + 0.1 * fbm3(p.x * 6, p.y * 6, p.z * 6, 2, 3) + 1.4 * Math.max(0, out - 0.035);
-    const c = white.clone().multiplyScalar(Math.min(1.04, m));
-    col.set([c.r, c.g * 1.0, c.b * 1.02], j * 3);
+    // (Its whites as fur's are: greyer at the roots, where the coat lies close, and brighter at the tips of what stands out; greyer
+    // underneath and in the hollows of the arms, where the light of the sky does not reach; mottled.)
+    const p = at[used[w]], under = Math.max(0, -nrm[used[w]].y), m = 0.74 + 0.14 * fbm3(p.x * 6, p.y * 6, p.z * 6, 2, 3) + 3.2 * Math.max(0, out - 0.02) - 0.16 * under;
+    const c = white.clone().multiplyScalar(Math.min(1.04, Math.max(0.45, m)));
+    col.set([c.r * 0.98, c.g, c.b * 1.03], j * 3);
     for (let k = 0; k < 4; k++) { si[j * 4 + k] = SI.getComponent(v, k); sw[j * 4 + k] = SW.getComponent(v, k); }
   });
   const geo = new BufferGeometry();
@@ -393,7 +397,8 @@ function furCoat(model: Object3D, skin: SkinnedMesh) {
   geo.setAttribute('skinWeight', new BufferAttribute(sw, 4));
   geo.setIndex(tris.map((v) => remap.get(v)!));
   geo.computeVertexNormals();
-  const fur = new SkinnedMesh(geo, Object.assign(new MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true }), { name: 'Fur' }));
+  // (Smoothly shaded: drawn in facets, the coat at its points' spacing had come out as large flat planes, paper crumpled, not shag.)
+  const fur = new SkinnedMesh(geo, Object.assign(new MeshStandardMaterial({ vertexColors: true, roughness: 1 }), { name: 'Fur' }));
   fur.name = 'Yeti_Fur';
   fur.position.copy(skin.position); fur.quaternion.copy(skin.quaternion); fur.scale.copy(skin.scale);
   fur.castShadow = fur.receiveShadow = true;
@@ -451,26 +456,42 @@ function shaggy<T extends BufferGeometry>(g: T, amount: number, seed: number): T
 const ball = (sx: number, sy: number, sz: number, seed: number) => shaggy(new SphereGeometry(1, 14, 10).scale(sx, sy, sz), 0.05, seed);
 /** A wolf's parts, made once, which every wolf shares: their shapes, and the paints of its three coats. */
 const WOLF = (() => {
+  // (A coat's colours: its fur, the darker saddle and ears, the pale of its underside, its legs between the fur and the pale.)
   const coat = (fur: number, dark: number, pale: number) => ({
-    fur: new MeshStandardMaterial({ color: fur, roughness: 0.95, flatShading: true }),
-    dark: new MeshStandardMaterial({ color: dark, roughness: 0.95, flatShading: true }),
-    pale: new MeshStandardMaterial({ color: pale, roughness: 0.95, flatShading: true }),
+    fur: new MeshStandardMaterial({ color: fur, roughness: 0.95 }),
+    dark: new MeshStandardMaterial({ color: dark, roughness: 0.95 }),
+    pale: new MeshStandardMaterial({ color: pale, roughness: 0.95 }),
+    legs: new MeshStandardMaterial({ color: new Color(fur).lerp(new Color(pale), 0.5) }),
   });
+  // (Seen close up (asked: "is there anything to improve in our models"), the wolf had been round balls of fur, faceted, banded where
+  // each met the next, on black sticks: now one body, from the chest through the waist to the hips, smoothly shaded, darker along the
+  // back and paler beneath as a wolf's coat is (`wolfShade`), on legs as pale as a wolf's, a little stouter; a head a little larger, its
+  // muzzle longer.)
   return {
     coats: [coat(0x77726b, 0x4a4642, 0xbdb6aa), coat(0x4a4744, 0x2a2826, 0x8c857c), coat(0xa49c8f, 0x6d665d, 0xd8d2c6)],
     nose: new MeshStandardMaterial({ color: 0x141212, roughness: 0.4 }),
     eye: new MeshBasicMaterial({ color: 0xffc24a }),
-    chest: ball(0.21, 0.25, 0.32, 1), hind: ball(0.18, 0.2, 0.32, 2), ruff: ball(0.25, 0.28, 0.2, 3), belly: ball(0.15, 0.1, 0.36, 4),
-    neck: ball(0.12, 0.14, 0.17, 5), skull: ball(0.11, 0.1, 0.13, 6), tail: shaggy(new SphereGeometry(1, 10, 8).scale(0.075, 0.075, 0.25).translate(0, 0, -0.23), 0.04, 7),
-    snout: new CylinderGeometry(0.034, 0.062, 0.2, 8).rotateX(Math.PI / 2), jaw: new CylinderGeometry(0.026, 0.045, 0.16, 7).rotateX(Math.PI / 2),
-    tip: new SphereGeometry(0.026, 8, 6), ear: new ConeGeometry(0.042, 0.11, 5).translate(0, 0.055, 0), eyeBall: new SphereGeometry(0.016, 8, 6),
-    thighFore: new CylinderGeometry(0.055, 0.04, 0.34, 7).translate(0, -0.17, 0), thighHind: new CylinderGeometry(0.08, 0.045, 0.34, 7).translate(0, -0.17, 0),
-    shin: new CylinderGeometry(0.034, 0.027, 0.32, 6).translate(0, -0.16, 0), paw: new SphereGeometry(0.042, 8, 6).scale(1, 0.6, 1.4).translate(0, -0.33, 0.02),
+    chest: ball(0.21, 0.25, 0.32, 1), waist: ball(0.165, 0.2, 0.3, 8), hind: ball(0.18, 0.21, 0.3, 2), ruff: ball(0.235, 0.27, 0.2, 3), belly: ball(0.15, 0.1, 0.36, 4),
+    neck: ball(0.125, 0.145, 0.18, 5), skull: ball(0.122, 0.108, 0.14, 6), tail: shaggy(new SphereGeometry(1, 10, 8).scale(0.08, 0.08, 0.27).translate(0, 0, -0.24), 0.045, 7),
+    snout: new CylinderGeometry(0.03, 0.064, 0.24, 10).rotateX(Math.PI / 2), jaw: new CylinderGeometry(0.024, 0.045, 0.18, 8).rotateX(Math.PI / 2),
+    tip: new SphereGeometry(0.028, 8, 6), ear: new ConeGeometry(0.045, 0.12, 6).translate(0, 0.06, 0), eyeBall: new SphereGeometry(0.016, 8, 6),
+    thighFore: new CylinderGeometry(0.068, 0.045, 0.34, 9).translate(0, -0.17, 0), thighHind: new CylinderGeometry(0.098, 0.05, 0.34, 9).translate(0, -0.17, 0),
+    shin: new CylinderGeometry(0.04, 0.032, 0.32, 8).translate(0, -0.16, 0), paw: new SphereGeometry(0.048, 10, 6).scale(1, 0.6, 1.4).translate(0, -0.33, 0.025),
   };
 })();
+/**
+ * A wolf's coat at a point of it facing up by `up` (its normal's height, -1 to 1): fur and the darker ruff darker yet along the back,
+ * and paler underneath, toward the pale of its belly; what is pale already (the belly, the jaw), and the legs, as they are.
+ */
+const wolfShade = (tone: 'fur' | 'dark' | 'pale' | 'legs', base: Color, pale: Color, up: number, into: Color): Color => {
+  into.copy(base);
+  if (tone !== 'fur' && tone !== 'dark') return into;
+  const s = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  return into.multiplyScalar(1 - 0.32 * s(0.3, 0.95, up)).lerp(pale, 0.75 * s(0.05, 0.8, -up));
+};
 
 /** The wolves' fur, one paint coloured by its points (each coat's colours, `WOLF.coats`); and each part's shape, by coat, made once. */
-const WOLF_FUR = new MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true });
+const WOLF_FUR = new MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
 const WOLF_SHAPES = new Map<string, BufferGeometry>();
 
 /** How high a wolf's body is carried, running, over its paws; how high it lies on its side, fallen. */
@@ -502,7 +523,8 @@ class Wolf implements Gait {
     const n = Math.min(2, Math.floor(coat * 3)), c = WOLF.coats[n];
     // (Each part that moves as one, its pieces of fur made one shape, coloured by its points: a pack of three had been some eighty draws
     // a frame, and as many again in the sun's shadows. The coats' paints differ only in colour; the nose and the eyes keep their own.)
-    const pieces = new Map<Group, { g: BufferGeometry; colour: number; at: Matrix4 }[]>();
+    const pieces = new Map<Group, { g: BufferGeometry; colour: number; tone: 'fur' | 'dark' | 'pale' | 'legs'; at: Matrix4 }[]>();
+    const toneOf = (m: MeshStandardMaterial | MeshBasicMaterial) => (m === c.dark ? 'dark' : m === c.pale ? 'pale' : m === c.legs ? 'legs' : 'fur');
     const add = (to: Group, g: BufferGeometry, m: MeshStandardMaterial | MeshBasicMaterial, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
       const at = new Matrix4().makeRotationFromEuler(new Euler(rx, ry, rz)).setPosition(x, y, z);
       if (m === WOLF.nose || m === WOLF.eye) {
@@ -513,21 +535,23 @@ class Wolf implements Gait {
         to.add(mesh);
         return;
       }
-      pieces.set(to, [...(pieces.get(to) ?? []), { g, colour: (m as MeshStandardMaterial).color.getHex(), at }]);
+      pieces.set(to, [...(pieces.get(to) ?? []), { g, colour: (m as MeshStandardMaterial).color.getHex(), tone: toneOf(m), at }]);
     };
     add(this.body, WOLF.chest, c.fur, 0, 0.01, 0.2);
-    add(this.body, WOLF.hind, c.fur, 0, 0.0, -0.24);
+    add(this.body, WOLF.waist, c.fur, 0, 0.015, -0.03);
+    add(this.body, WOLF.hind, c.fur, 0, 0.0, -0.25);
     add(this.body, WOLF.ruff, c.dark, 0, 0.05, 0.32);
     add(this.body, WOLF.belly, c.pale, 0, -0.13, 0.02);
-    add(this.body, WOLF.neck, c.dark, 0, 0.12, 0.47, -0.5);
+    add(this.body, WOLF.neck, c.fur, 0, 0.12, 0.47, -0.5);
     this.head.position.set(0, 0.18, 0.6);
     add(this.head, WOLF.skull, c.fur);
-    add(this.head, WOLF.snout, c.fur, 0, -0.03, 0.15);
-    add(this.head, WOLF.jaw, c.pale, 0, -0.075, 0.12, 0.25);
-    add(this.head, WOLF.tip, WOLF.nose, 0, -0.02, 0.255);
+    add(this.head, WOLF.snout, c.fur, 0, -0.03, 0.17);
+    add(this.head, WOLF.jaw, c.pale, 0, -0.075, 0.13, 0.25);
+    add(this.head, WOLF.tip, WOLF.nose, 0, -0.02, 0.29);
     for (const s of [1, -1]) {
-      add(this.head, WOLF.ear, c.dark, 0.06 * s, 0.08, -0.03, -0.2, 0, -0.3 * s);
-      add(this.head, WOLF.eyeBall, WOLF.eye, 0.05 * s, 0.03, 0.095);
+      // (On the skull's face as it is, a little larger than it was.)
+      add(this.head, WOLF.ear, c.dark, 0.066 * s, 0.088, -0.03, -0.2, 0, -0.3 * s);
+      add(this.head, WOLF.eyeBall, WOLF.eye, 0.052 * s, 0.032, 0.113);
     }
     this.body.add(this.head);
     this.tail.position.set(0, 0.06, -0.5);
@@ -539,8 +563,8 @@ class Wolf implements Gait {
       hip.position.set(l.at[0], l.at[1], l.at[2]);
       add(hip, l.fore ? WOLF.thighFore : WOLF.thighHind, c.fur);
       knee.position.y = -0.34;
-      add(knee, WOLF.shin, c.dark);
-      add(knee, WOLF.paw, c.dark);
+      add(knee, WOLF.shin, c.legs);
+      add(knee, WOLF.paw, c.legs);
       hip.add(knee);
       this.body.add(hip);
       this.legs.push({ hip, knee, fore: l.fore, off: l.off });
@@ -550,9 +574,10 @@ class Wolf implements Gait {
       const key = `${n}:${name}`;
       let g = WOLF_SHAPES.get(key);
       if (!g) {
-        g = mergeGeometries(pieces.get(group)!.map(({ g, colour, at }) => {
-          const one = g.clone().applyMatrix4(at), rgb = new Color(colour), count = one.getAttribute('position').count, cs = new Float32Array(count * 3);
-          for (let i = 0; i < count; i++) cs.set([rgb.r, rgb.g, rgb.b], i * 3);
+        const pale = c.pale.color, shade = new Color();
+        g = mergeGeometries(pieces.get(group)!.map(({ g, colour, tone, at }) => {
+          const one = g.clone().applyMatrix4(at), rgb = new Color(colour), count = one.getAttribute('position').count, cs = new Float32Array(count * 3), nr = one.getAttribute('normal');
+          for (let i = 0; i < count; i++) { wolfShade(tone, rgb, pale, nr.getY(i), shade); cs.set([shade.r, shade.g, shade.b], i * 3); }
           one.setAttribute('color', new BufferAttribute(cs, 3));
           return one;
         }));

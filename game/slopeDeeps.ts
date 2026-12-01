@@ -24,7 +24,7 @@ import {
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { attribute, float, frontFacing, lights, mix, mx_fractal_noise_float, normalMap, positionWorld, select, sin, smoothstep as smoothNode, texture, time, uniform, uv, vec3 } from 'three/tsl';
 import { Rng, valueNoise2 } from '../src/core/rng';
-import { DARK, paintsOf, Shape, STUFF_LOOK, STUFF_PAINT, TORCH_LIGHT, TORCH_REACH } from './slopeDungeon';
+import { DARK, formed, Key, paintsOf, Shape, STUFF_LOOK, STUFF_PAINT, thingLight, TORCH_LIGHT, TORCH_REACH } from './slopeDungeon';
 import { type PropKind, Props, type Stuff } from './slopeProps';
 
 /** A door of a dungeon the deeps go from or to: where its doorway is (its floor), and which way it looks out into the rock. */
@@ -1731,11 +1731,29 @@ export class Deeps {
         for (const [y, r] of rows) for (let i = 0; i <= n; i++) { const a = (i / n) * 2 * Math.PI; s.point(p.x + Math.cos(a) * r, y, p.z + Math.sin(a) * r, Math.cos(a), 0, Math.sin(a), i / n * 4, y / 2.5); }
         for (let j = 0; j < rows.length - 1; j++) for (let i = 0; i < n; i++) { const a = first + j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1; s.tri(a, c, b); s.tri(b, c, d); }
       } else {
+        // (Broken rock (asked: "is there anything to improve in our models and how our tunnels and dungeons and caves look"): its
+        // swells broken by lumps half their size, a little longer one way than the other, flat underneath where it has settled; each face
+        // flat, a facet, and turned its own way. Laid round, of one gentle swell, with no way faced given its points (they were laid after
+        // the rock's were found), each had been lit alike all over and not at all by the light carried in: a dark blob.)
         const g = new IcosahedronGeometry(1, 1), pos = g.getAttribute('position'), first = rock.count, h = p.y1 - p.y0;
+        const sx = 0.85 + 0.3 * valueNoise2(p.x * 0.7, p.z * 0.7, 41), sz = 1.9 - sx;
         rock.floor = p.y0;
-        for (let i = 0; i < pos.count; i++) { const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i), f = 0.75 + 0.5 * valueNoise2(x * 2 + p.x, z * 2 + y + p.z, 31); rock.point(p.x + x * p.r * f, p.y0 + (y + 1) * 0.5 * h * f, p.z + z * p.r * f, 0, 0, 0, x + y, z + y); }
-        // (Its triangles a point each, three by three: the shape is laid without an index.)
-        for (let i = 0; i + 2 < pos.count; i += 3) face(rock, first + i, first + i + 1, first + i + 2, pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2), pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2), pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2));
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i), z = pos.getZ(i), y = Math.max(pos.getY(i), -0.55);
+          const f = 0.7 + 0.36 * valueNoise2(x * 1.7 + p.x, z * 1.7 + y * 1.3 + p.z, 31) + 0.2 * valueNoise2(x * 4.3 + y * 2.1 + p.x, z * 4.3 - y * 1.7 + p.z, 37);
+          rock.point(p.x + x * p.r * f * sx, p.y0 + (y + 1) * 0.5 * h * f, p.z + z * p.r * f * sz, 0, 0, 0, x + y, z + y);
+          // (Darker toward the floor it sits on, in its own shade.)
+          rock.dim[rock.count - 1] = 0.55 + 0.45 * Math.min(1, Math.max(0, (y + 0.55) / 0.9));
+        }
+        // (Its triangles a point each, three by three: the shape is laid without an index; each its own facet's way.)
+        for (let i = 0; i + 2 < pos.count; i += 3) {
+          const a = first + i, wx = pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2), wy = pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2), wz = pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2);
+          face(rock, a, a + 1, a + 2, wx, wy, wz);
+          const q = rock.pos, ux = q[(a + 1) * 3] - q[a * 3], uy = q[(a + 1) * 3 + 1] - q[a * 3 + 1], uz = q[(a + 1) * 3 + 2] - q[a * 3 + 2];
+          const vx = q[(a + 2) * 3] - q[a * 3], vy = q[(a + 2) * 3 + 1] - q[a * 3 + 1], vz = q[(a + 2) * 3 + 2] - q[a * 3 + 2];
+          const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l = (nx * wx + ny * wy + nz * wz >= 0 ? 1 : -1) / (Math.hypot(nx, ny, nz) || 1);
+          for (const k of [a, a + 1, a + 2]) { rock.nor[k * 3] = nx * l; rock.nor[k * 3 + 1] = ny * l; rock.nor[k * 3 + 2] = nz * l; }
+        }
         g.dispose();
       }
     }
@@ -1922,12 +1940,19 @@ export class Deeps {
    * once; cut away from above as the stone is, by the floor it stands on (`floor`).
    */
   private litAt(m: MeshStandardNodeMaterial, shape: BufferGeometry, at: Vector3[], floors: number[], paint?: Texture, tinted = false, glow?: N) {
-    const light = new Float32Array(at.length * 3), base = new Float32Array(floors), c = new Color();
-    at.forEach((p, i) => { this.lightAt(p.clone().add(new Vector3(0, 0.6, 0)), new Vector3(0, 1, 0), c); const k = Math.min(1, 1.4 / Math.max(c.r, c.g, c.b, 1e-3)); light.set([c.r * k, c.g * k, c.b * k], i * 3); });
-    shape.setAttribute('aThing', new InstancedBufferAttribute(light, 3));
+    const both = new Float32Array(at.length * 6), base = new Float32Array(floors), c = new Color(), k3 = new Vector3();
+    // (And which way its light mostly comes from, for its shape: `formed`.)
+    at.forEach((p, i) => {
+      const key = new Key();
+      this.lightAt(p.clone().add(new Vector3(0, 0.6, 0)), new Vector3(0, 1, 0), c, key); const k = Math.min(1, 1.4 / Math.max(c.r, c.g, c.b, 1e-3));
+      // (What of it comes from all round, the dark's: what is left when what each light gave is taken away.)
+      key.of(Math.max(0, (c.r + c.g + c.b) / 3 - key.w), k3);
+      both.set([c.r * k, c.g * k, c.b * k, k3.x, k3.y, k3.z], i * 6);
+    });
+    thingLight(shape, both);
     shape.setAttribute('aBase', new InstancedBufferAttribute(base, 1));
     const plain = paint ? (texture(paint, uv()).rgb as N).mul(m.color) : vec3(m.color.r, m.color.g, m.color.b), albedo = tinted ? (plain as N).mul(attribute('color', 'vec3')) : plain;
-    m.emissiveNode = this.hazed((albedo as N).mul(attribute('aThing', 'vec3')).mul(this.flicker).add(glow ?? vec3(0, 0, 0)));
+    m.emissiveNode = this.hazed((albedo as N).mul(attribute('aThing', 'vec3')).mul(formed()).mul(this.flicker).add(glow ?? vec3(0, 0, 0)));
     m.lightsNode = lights([this.shared.lantern, this.shared.fire]);
     const floor = attribute('aBase', 'float') as N;
     m.opacityNode = select(positionWorld.y.greaterThan(floor.add(this.cutOver)).or(floor.greaterThan((this.under as N).add(2))), float(0), float(1));
@@ -2352,7 +2377,7 @@ export class Deeps {
    * The light at a point facing `n`: the torches' that reach it (not through the rock between, as the line of sight's points within the
    * deeps' open space tell), and the dark's.
    */
-  private lightAt(p: Vector3, n: Vector3, into: Color) {
+  private lightAt(p: Vector3, n: Vector3, into: Color, key?: Key) {
     // (In the dark between the lights, not black but a deep cold blue: the rock seen as the eye comes used to the dark.)
     into.copy(DARK).add(COLD);
     // (And the coloured dark: teal here, violet there, as the place is.)
@@ -2370,6 +2395,7 @@ export class Deeps {
       if (!seen) continue;
       const k = power * Math.min(2.2, 1.9 / (1 + (d / (big ? 2.2 : 1.3)) ** 2)) * smoothstep((reach - d) / 4) * face;
       into.r += TORCH_LIGHT.r * k; into.g += TORCH_LIGHT.g * k; into.b += TORCH_LIGHT.b * k;
+      key?.add(dir, k, TORCH_LIGHT);
     }
     // (And the crystals' cold light, nearer and fainter.)
     for (const g of this.glows) {
@@ -2380,12 +2406,13 @@ export class Deeps {
       if (g.reach > 10) { let seen = true; for (let i = 1, m = Math.ceil(d / 1.5); i < m && seen; i++) { q.lerpVectors(from, g.at, i / m); seen = this.spaceAt(q.x, q.y, q.z); } if (!seen) continue; }
       const k = g.power * face * smoothstep((g.reach - d) / 2) / (1 + (d / (g.fall ?? 1.6)) ** 2);
       into.r += g.color.r * k; into.g += g.color.g * k; into.b += g.color.b * k;
+      key?.add(dir, k, g.color);
     }
     return into;
   }
   private bake(s: Shape) {
     const p = new Vector3(), n = new Vector3(), c = new Color();
-    for (let i = 0; i < s.count; i++) { p.fromArray(s.pos, i * 3); n.fromArray(s.nor, i * 3); this.lightAt(p, n, c); s.light[i * 3] = c.r; s.light[i * 3 + 1] = c.g; s.light[i * 3 + 2] = c.b; }
+    for (let i = 0; i < s.count; i++) { p.fromArray(s.pos, i * 3); n.fromArray(s.nor, i * 3); this.lightAt(p, n, c).multiplyScalar(s.dim[i]); s.light[i * 3] = c.r; s.light[i * 3 + 1] = c.g; s.light[i * 3 + 2] = c.b; }
   }
 
   // ------------------------------------------------------------------------------------------------------------------- walking them

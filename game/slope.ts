@@ -66,6 +66,7 @@ import { type Branch, type Frame, type GameLook, groomedLand, type Land, type La
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { type Boss, type Den, type FoeKind, Horde, type HordeWay } from './slopeOrcs';
+import { FOES } from './slopeFoes';
 import { ARM_DICE, attack as rollAttack, blow as rollBlow, BURN_EVERY, CHARGED, falloff, GUARD, HP, LEAP, type Roll, rollAt, rollSaid, SETTLE } from './slopeDice';
 import { Boosters, PIPE, Pipe } from './slopeArena';
 import { Splatter } from './slopeSplatter';
@@ -574,7 +575,12 @@ async function start() {
   // Light: the sky's, and a sun low across the slope, so that the snow has a grain and the skier a shadow. (A clear day's: the sun warm
   // and the sky blue, so that the snow in sun is white and in shade blue, and its shapes read; on the skier, the sky's blue from above
   // and the snow's light thrown back from below, warm, which had left its underside near black.)
+  // (The light from below, the snow's, as bright as sunlit snow throws back (asked: "is there anything to improve in our models"): at the
+  // sky's own strength, the skier seen from behind against the sun, an orc or a wolf coming up the run toward it, had been all but black
+  // shapes on the white. It falls only on what faces down or across, so the snow, which faces up, is lit as it was; the game's own snow
+  // and far land light themselves. `?bounce=` another strength, 1 as it was.)
   const sky = new HemisphereLight(0xc2d6ff, 0xfff4e8, 1.15);
+  sky.groundColor.multiplyScalar(Number(query.get('bounce')) || 1.8);
   scene.add(sky);
   const sun = new DirectionalLight(0xffecd8, 2.7);
   const sunFrom = new Vector3(-0.55, 0.75, -0.35).normalize();
@@ -1276,7 +1282,8 @@ async function start() {
     const edge = pow(float(1).sub(clampNode(dot(normalView, positionViewDirection), 0, 1)), 3.5);
     const against = smoothstep(-0.2, 0.8, dot(normalize(positionWorld.sub(cameraPosition)), uSun));
     const leaning = max(dot(normalWorld, uSun), 0).mul(0.6).add(0.4);
-    return diffuseColor.rgb.mul(2.8).add(0.05).mul(vec3(1, 0.88, 0.72)).mul(edge.mul(leaning).mul(against.mul(0.85).add(0.1)));
+    // (And none of it in a mountain's shadow, `ridgeLit`, where no sun is behind it.)
+    return diffuseColor.rgb.mul(2.8).add(0.05).mul(vec3(1, 0.88, 0.72)).mul(edge.mul(leaning).mul(against.mul(0.85).add(0.1))).mul(ridgeLit);
   })();
   const rimmed = new Map<Material, Material>();
   const KEPT = ['name', 'color', 'roughness', 'metalness', 'map', 'normalMap', 'normalScale', 'roughnessMap', 'metalnessMap', 'aoMap', 'vertexColors', 'side', 'transparent', 'opacity', 'alphaTest', 'depthWrite', 'flatShading'] as const;
@@ -9801,6 +9808,26 @@ async function start() {
       }
       scene.add(group);
       w.__gallery = group;
+      return out;
+    },
+    // (For pictures of the foes: one of each kind standing still in a row `ahead` metres down the run from the skier, `apart` across,
+    // facing it, each of the size and coat given (0 to 1); or (`on` false) none. Where each stands.)
+    foeGallery: async (on = true, ahead = 6, apart = 2.6, coat = 0.3) => {
+      const w = window as unknown as { __foes?: Group };
+      // (Their shapes are shared with the horde's: only taken out of the scene.)
+      if (w.__foes) { w.__foes.removeFromParent(); w.__foes = undefined; }
+      if (!on) return null;
+      const group = new Group(), here = land.frame(rider.position.x, rider.position.z, ride.down), out: { kind: string; at: number[] }[] = [];
+      for (const [i, k] of FOES.entries()) {
+        const gait = (await k.body(library))(1, coat), p = land.at(here.s + ahead, (i - (FOES.length - 1) / 2) * apart);
+        rimAll(gait.model); gait.go(1.2, 0.3); gait.update(0.05); gait.stop();
+        gait.model.position.set(p.x, land.height(p.x, p.z), p.z);
+        gait.model.rotation.y = Math.atan2(-runDir(here).x, -runDir(here).z);
+        group.add(gait.model);
+        out.push({ kind: k.name, at: gait.model.position.toArray().map((v) => +v.toFixed(2)) });
+      }
+      scene.add(group);
+      w.__foes = group;
       return out;
     },
     // (What was drawn in the last frame.)

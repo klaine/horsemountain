@@ -22,7 +22,7 @@
  */
 import {
   AdditiveBlending, BoxGeometry, TorusGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DodecahedronGeometry, DoubleSide,
-  DataTexture, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, NearestFilter, PlaneGeometry, PointLight, Quaternion, RepeatWrapping, RGBAFormat,
+  DataTexture, Group, InstancedBufferAttribute, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, Matrix4, Mesh, NearestFilter, PlaneGeometry, PointLight, Quaternion, RepeatWrapping, RGBAFormat,
   type Material, SphereGeometry, SRGBColorSpace, Texture, Vector3,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
@@ -942,9 +942,11 @@ export class Shape {
   /** How far each point is of a second stone rather than the first (`mixed`, as it is laid): the deeps' natural rock and dressed stone. */
   readonly mix: number[] = [];
   mixed = 0;
+  /** How much of the light that reaches each point it keeps (1 all of it): less in a hollow of rough rock, where its own lumps shade it. */
+  readonly dim: number[] = [];
   get count() { return this.pos.length / 3; }
   point(x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, v: number, snow = 0): number {
-    this.pos.push(x, y, z); this.nor.push(nx, ny, nz); this.uv.push(u, v); this.light.push(0, 0, 0); this.snow.push(snow); this.ground.push(this.floor); this.mix.push(this.mixed);
+    this.pos.push(x, y, z); this.nor.push(nx, ny, nz); this.uv.push(u, v); this.light.push(0, 0, 0); this.snow.push(snow); this.ground.push(this.floor); this.mix.push(this.mixed); this.dim.push(1);
     return this.count - 1;
   }
   tri(a: number, b: number, c: number) { this.index.push(a, b, c); }
@@ -1009,10 +1011,48 @@ export const TORCH_LIGHT = new Color(1.0, 0.66, 0.38), DAYLIGHT = new Color(0.78
 export const COLD_FIRE = new Color(0.42, 0.7, 1.15);
 export const TORCH_REACH = 15;
 /**
+ * Which way the light at a point mostly comes from, as a place's reckoning of its light gathers it (`lightAt`, given one): each light that
+ * reaches it, the way to it by how much it gives (`dir`, `w`), and the light from all round (`about`). Its length: none where it comes
+ * alike from all round, one where it all comes from one side. For giving what stands there its shape (`formed`).
+ */
+export class Key {
+  readonly dir = new Vector3();
+  w = 0;
+  add(way: Vector3, k: number, c: Color) { const l = (k * (c.r + c.g + c.b)) / 3; this.dir.addScaledVector(way, l); this.w += l; }
+  of(about: number, out: Vector3): Vector3 { return out.copy(this.dir).divideScalar(Math.max(this.w + about, 1e-4)); }
+}
+/**
+ * The light of each copy of a thing and which way it comes from (`aThing`, `aKey`, six numbers a copy, in that order), in one buffer:
+ * the deeps' things carry the floor each stands on besides, and with these two apart came to eight buffers of their points, as many as
+ * WebGPU promises any device takes.
+ */
+export function thingLight(shape: BufferGeometry, both: Float32Array) {
+  const b = new InstancedInterleavedBuffer(both, 6, 1);
+  shape.setAttribute('aThing', new InterleavedBufferAttribute(b, 3, 0));
+  shape.setAttribute('aKey', new InterleavedBufferAttribute(b, 3, 3));
+}
+/**
+ * How much of the light a thing standing in it has (`aThing`) a point of it gets, by which way it faces (asked: "is there anything to
+ * improve in our models and how our tunnels and dungeons and caves look"): more on the side toward the light (`aKey`, `Key`, which
+ * way and how much) and on top, less away from it and underneath. Lit alike all over, a chest had been a flat brown block and the bones
+ * on a floor white lines drawn on it.
+ */
+export const formed = (): N => {
+  const key = attribute('aKey', 'vec3') as N, n = normalWorld as N;
+  return n.dot(key).mul(0.42).add(n.y.mul(0.12)).add(0.78).clamp(0.32, 1.25);
+};
+/** How far out each of the looks about a point goes for how open the air about it is (`openness`), and how much each counts. */
+const OPEN_LOOKS: [number, number][] = [[0.45, 1], [1.1, 0.6]];
+const OPEN_A = new Vector3(), OPEN_B = new Vector3(), NONE_POSTS: Post[] = [];
+/** The way out of the mouth, which the day's light comes in by (`lightAt`, `Key`). */
+const KEY_OUT = new Vector3(0, 0, -1);
+/**
  * Seen from above on foot (`Cave.overhead`), how high over its own floor the stone is cut away (its roofs and its walls' tops), as a
  * dungeon is drawn seen from above; and how far the dark caps laid over the cut walls reach into the rock.
  */
 export const CUT = 3, CAP = 0.7;
+/** How broad the pale line along the top of a wall cut from above is (`lip`). */
+const LIP = 0.09;
 const addScaled = (into: Color, c: Color, k: number) => { into.r += c.r * k; into.g += c.g * k; into.b += c.b * k; };
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -1300,6 +1340,8 @@ export class Cave {
     };
     const stone = (paint: Paint, roughness = 0.92) => {
       const m = new MeshStandardNodeMaterial({ map: paint.map, normalMap: paint.normal, roughness, metalness: 0 }), look = weathered(paint);
+      // (The tunnel's rough rock in more relief than dressed stone: its grain read as flat at the strength the walls have.)
+      if (paint === P.rock) m.normalScale.set(1.8, 1.8);
       m.colorNode = look;
       m.emissiveNode = look.mul(attribute('aLight', 'vec3')).mul(this.flicker);
       m.lightsNode = lights([this.lantern, this.fireLight]);
@@ -1315,12 +1357,12 @@ export class Cave {
       mesh.receiveShadow = true;
       this.inner.add(mesh);
     }
-    // (The caps: the rock's cut face, dark, seen only from above.)
+    // (The caps: the rock's cut face, dark, seen only from above; and along the top of each wall, its own stone's edge, paler (`lip`).)
     const capPaint = new MeshBasicNodeMaterial();
-    capPaint.colorNode = (texture(P.rock.map, uv()).rgb as N).mul(0.07);
+    capPaint.colorNode = mix((texture(P.rock.map, uv()).rgb as N).mul(0.09), (texture(T.wall.map, uv()).rgb as N).mul(0.36), attribute('aSnow', 'float'));
     capPaint.opacityNode = this.fog();
     capPaint.alphaTestNode = float(0.5);
-    this.capMesh = new Mesh(this.caps.geometry(false), capPaint);
+    this.capMesh = new Mesh(this.caps.geometry(false, true), capPaint);
     this.capMesh.visible = false;
     this.inner.add(this.capMesh);
 
@@ -1448,7 +1490,9 @@ export class Cave {
   /** How much the tunnel's rock stands out from its line `t` in, at `j` of the way round. */
   private rough(t: number, j: number): number {
     const ramp = smooth(t / 2.2) * (1 - 0.6 * smooth((t - this.site.length + 1.2) / 1.2));
-    return CAVE.rough * ramp * (0.3 + 0.7 * valueNoise2(t * 0.55, j * 0.42, 7) * (0.6 + 0.4 * valueNoise2(t * 2.1, j * 1.3, 9)));
+    // (And lumps of a metre or so on the broad swells, as rock breaks: with only the swells, the walls had been smooth slabs.)
+    const lumps = 0.78 + 0.44 * valueNoise2(t * 1.15 + 3.1, j * 0.83, 13);
+    return CAVE.rough * ramp * (0.3 + 0.7 * valueNoise2(t * 0.55, j * 0.42, 7) * (0.6 + 0.4 * valueNoise2(t * 2.1, j * 1.3, 9)) * lumps);
   }
 
   /** The tunnel: its rock round it, its floor of trodden earth; and the wall of the dungeon's gate at its end, with two torches. */
@@ -1458,12 +1502,20 @@ export class Cave {
       const t = (L * i) / rows, y = floorAt(this.site, t);
       rock.floor = y;
       // (Its sides capped where the view from above cuts them, from the cut outward into the rock.)
-      if (i < rows) for (const sgn of [-1, 1]) { this.caps.floor = y; const t1 = (L * (i + 1)) / rows; this.caps.panel(new Vector3(sgn * 1.7, Math.max(y, floorAt(this.site, t1)) + CUT + 0.01, t), new Vector3(sgn * (CAVE.hw + CAVE.rough + 1.2 - 1.7), 0, 0), new Vector3(0, 0, t1 - t), UP, 1, 1, 2); }
+      if (i < rows) for (const sgn of [-1, 1]) {
+        this.caps.floor = y;
+        const t1 = (L * (i + 1)) / rows, o = new Vector3(sgn * 1.7, Math.max(y, floorAt(this.site, t1)) + CUT + 0.01, t);
+        // (No pale line along its top, as a dressed wall has (`lip`): the rock is rough, and its caps go down a step each half metre.)
+        this.caps.panel(o, new Vector3(sgn * (CAVE.hw + CAVE.rough + 1.2 - 1.7), 0, 0), new Vector3(0, 0, t1 - t), UP, 1, 1, 2);
+      }
       for (let j = -1; j <= K + 1; j++) {
         const k = clamp(j, 0, K), [lat, h] = arch(phis[k]), out = new Vector3(lat, h - 0.38 * CAVE.tall, 0).normalize(), r = this.rough(t, k);
         if (k === 0 || k === K) out.set(Math.sign(lat), 0, 0);
         const under = j < 0 || j > K;
         rock.point(lat + out.x * (r + (under ? 0.15 : 0)), y + (under ? -0.3 : h + out.y * r), t, 0, 0, 0, ((k / K) * 11) / 2.5, t / 2.5);
+        // (Darker the further it stands back into the rock, its hollows in the shade of the lumps about them; and its lumps a little
+        // brighter, so that the tunnel is no darker for it than it was.)
+        rock.dim[rock.count - 1] = 1.12 - 0.36 * clamp(r / (CAVE.rough * 1.1), 0, 1);
       }
     }
     for (let i = 0; i < rows; i++) for (let j = 0; j < ring - 1; j++) { const a = i * ring + j, b = a + 1, c = a + ring, d = c + 1; rock.tri(a, b, c); rock.tri(b, d, c); }
@@ -1479,7 +1531,11 @@ export class Cave {
     // The gate: a wall of dressed stone across the tunnel's end, a doorway in it as broad and high as the corridor behind.
     const deep = this.site.deep, W = CAVE.hw + CAVE.rough + 1, top = CAVE.tall + CAVE.rough + 1, half = CAVE.cell / 2, n = new Vector3(0, 0, -1);
     walls.floor = this.caps.floor = deep;
-    for (const sgn of [-1, 1]) this.caps.panel(new Vector3(sgn * half, deep + CUT + 0.01, L - 0.3), new Vector3(sgn * (W - half), 0, 0), new Vector3(0, 0, CAP + 0.3), UP, 1, 1, 2);
+    for (const sgn of [-1, 1]) {
+      const o = new Vector3(sgn * half, deep + CUT + 0.01, L - 0.3);
+      this.caps.panel(o, new Vector3(sgn * (W - half), 0, 0), new Vector3(0, 0, CAP + 0.3), UP, 1, 1, 2);
+      this.lip(o, new Vector3(sgn * (W - half), 0, 0), new Vector3(0, 0, 1));
+    }
     walls.panel(new Vector3(half, deep - 0.4, L), new Vector3(W - half, 0, 0), new Vector3(0, top + 0.4, 0), n, 3, 6, 2, half, -0.4);
     walls.panel(new Vector3(-W, deep - 0.4, L), new Vector3(W - half, 0, 0), new Vector3(0, top + 0.4, 0), n, 3, 6, 2, -W, -0.4);
     walls.panel(new Vector3(-half, deep + CAVE.corridor, L), new Vector3(2 * half, 0, 0), new Vector3(0, top - CAVE.corridor, 0), n, 3, 2, 2, -half, CAVE.corridor);
@@ -1591,13 +1647,32 @@ export class Cave {
     for (const [y, n] of [[h / 2, UP], [-h / 2, new Vector3(0, -1, 0)]] as [number, Vector3][]) s.panel(mid.clone().addScaledVector(UP, y).addScaledVector(side, -w / 2).addScaledVector(go, -d / 2), side.clone().multiplyScalar(w), go.clone().multiplyScalar(d), n, 1, 1, 2);
     // (Cut across where the view from above cuts it, its cut face dark.)
     const cut = s.floor + CUT;
-    if (mid.y - h / 2 < cut && mid.y + h / 2 > cut) this.caps.panel(mid.clone().setY(cut + 0.01).addScaledVector(side, -w / 2).addScaledVector(go, -d / 2), side.clone().multiplyScalar(w), go.clone().multiplyScalar(d), UP, 1, 1, 2);
+    if (mid.y - h / 2 < cut && mid.y + h / 2 > cut) {
+      const o = mid.clone().setY(cut + 0.01).addScaledVector(side, -w / 2).addScaledVector(go, -d / 2), across = side.clone().multiplyScalar(w), deepWay = go.clone().multiplyScalar(d);
+      this.caps.panel(o, across, deepWay, UP, 1, 1, 2);
+      // (Its edges, as a wall's: `lip`.)
+      this.lip(o, across, go); this.lip(o.clone().add(deepWay), across, go.clone().negate());
+      this.lip(o, deepWay, side); this.lip(o.clone().add(across), deepWay, side.clone().negate());
+    }
   }
   /** The dark cap over a wall of square (c, r) toward (dc, dr) where the view from above cuts it: from the wall back into the rock. */
   private capWall(c: number, r: number, dc: number, dr: number) {
     const half = CAVE.cell / 2, x = this.latOf(c), t = this.tOf(r), along = new Vector3(-dr, 0, dc), out = new Vector3(dc, 0, dr);
     const o = new Vector3(x + dc * half - along.x * (half + CAP), this.caps.floor + CUT + 0.01, t + dr * half - along.z * (half + CAP));
     this.caps.panel(o, along.clone().multiplyScalar(CAVE.cell + 2 * CAP), out.clone().multiplyScalar(CAP), UP, 1, 1, 2);
+    this.lip(o.clone().addScaledVector(along, CAP), along.clone().multiplyScalar(CAVE.cell), out);
+  }
+  /**
+   * The top of a wall where the view from above cuts it, a pale line along the edge of its cap (`caps`): `o` where it begins on the wall's
+   * face, `along` the way and length it runs, `into` the way into the stone. Only along the wall's own length, and over the caps: the caps
+   * reach past each wall's ends and lie over one another at its corners, and a line drawn in them there ran on out into the stone. (Asked:
+   * "is there anything to improve in our models and how our tunnels and dungeons and caves look": seen from above, the caps alone had
+   * been bars of near black laid over the rooms, no edge to tell a wall's top from the dark beyond it.)
+   */
+  private lip(o: Vector3, along: Vector3, into: Vector3) {
+    const first = this.caps.count;
+    this.caps.panel(o.clone().setY(o.y + 0.01), along, into.clone().setLength(LIP), UP, 1, 1, 2);
+    for (let i = first; i < this.caps.count; i++) this.caps.snow[i] = 1;
   }
   /** How high the floor of square (c, r) is at its edge toward (dc, dr), over the gate's: a stair's high end, or its low end. */
   private edgeFloor(c: number, r: number, dc: number, dr: number): number {
@@ -1628,16 +1703,22 @@ export class Cave {
     return true;
   }
   /** The light at a point of the cave's own frame facing `n`: the torches' that reach it, the day's from the mouth, and the dark's. */
-  private lightAt(p: Vector3, n: Vector3, into: Color, round = false) {
+  private lightAt(p: Vector3, n: Vector3, into: Color, round = false, key?: Key) {
     into.copy(DARK);
-    if (p.z < 14) addScaled(into, DAYLIGHT, 1.25 * Math.exp(-Math.max(0, p.z) / 3) * (0.5 + 0.5 * Math.max(0, -n.z)));
+    if (p.z < 14) {
+      const k = 1.25 * Math.exp(-Math.max(0, p.z) / 3) * (0.5 + 0.5 * Math.max(0, -n.z));
+      addScaled(into, DAYLIGHT, k);
+      key?.add(KEY_OUT, k, DAYLIGHT);
+    }
     const from = p.clone().addScaledVector(n, 0.2);
     for (const torch of this.torches) {
       const d = torch.at.distanceTo(p);
       if (d > TORCH_REACH) continue;
       const dir = torch.at.clone().sub(p).divideScalar(Math.max(d, 1e-3)), face = round ? 0.75 : clamp(n.dot(dir) * 0.8 + 0.2, 0, 1);
       if (face <= 0 || !this.sees(torch.at, from)) continue;
-      addScaled(into, torch.color ?? this.torchLight, torch.power * Math.min(2.2, 1.9 / (1 + (d / 1.1) ** 2)) * smooth((TORCH_REACH - d) / 4) * face);
+      const k = torch.power * Math.min(2.2, 1.9 / (1 + (d / 1.1) ** 2)) * smooth((TORCH_REACH - d) / 4) * face, colour = torch.color ?? this.torchLight;
+      addScaled(into, colour, k);
+      key?.add(dir, k, colour);
     }
     return into;
   }
@@ -1645,9 +1726,67 @@ export class Cave {
     const p = new Vector3(), n = new Vector3(), c = new Color();
     for (let i = 0; i < s.count; i++) {
       p.fromArray(s.pos, i * 3); n.fromArray(s.nor, i * 3);
-      this.lightAt(p, n, c);
+      this.lightAt(p, n, c).multiplyScalar(this.openness(p, n) * s.dim[i]);
       s.light[i * 3] = c.r; s.light[i * 3 + 1] = c.g; s.light[i * 3 + 2] = c.b;
     }
+  }
+  /**
+   * Whether a point of the cave's own frame is in its stone: under the tunnel's floor or out through its arch, or in the dungeon under the
+   * floor of its square, over its roof, in a pillar, or in a square that is not open (`openness`). Before the mouth, under the camp.
+   */
+  private solidAt(lat: number, y: number, t: number): boolean {
+    const L = this.site.length;
+    if (t < 0) return y < floorAt(this.site, 0) - 0.02;
+    if (t <= L) {
+      const up = y - floorAt(this.site, t);
+      // (Out through the arch at that height and most of its rock's roughness: `arch`, its half-breadth there. Its hollows are left to
+      // the rock's own shading, `dim`: taken for stone here too, they had gone dark twice over.)
+      return up < -0.02 || up > CAVE.tall || Math.abs(lat) > CAVE.hw * Math.sqrt(Math.max(0, 1 - (up / CAVE.tall) ** 4)) + 0.5;
+    }
+    const k = this.cellAt(lat, t);
+    if (!k || !this.open(k[0], k[1])) return !this.outExit(lat, t);
+    const i = k[1] * this.layout.cols + k[0], deep = this.site.deep;
+    if (y < deep + this.floorIn(lat, t) - 0.02 && !this.pit.has(i)) return true;
+    if (y > deep + this.layout.top[i]) return true;
+    for (const p of this.postsIn(i)) if (Math.hypot(lat - p.lat, t - p.t) < p.r) return true;
+    return false;
+  }
+  /** The pillars and the rest that stand in the way in each square of the lattice, any part of them (for `solidAt`), gathered once. */
+  private postsBy: Map<number, Post[]> | null = null;
+  private postsIn(i: number): Post[] {
+    if (!this.postsBy) {
+      const by = new Map<number, Post[]>();
+      for (const p of this.posts) for (const [dl, dt] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const k = this.cellAt(p.lat + dl * p.r, p.t + dt * p.r);
+        if (!k) continue;
+        const j = k[1] * this.layout.cols + k[0], list = by.get(j) ?? [];
+        if (!list.includes(p)) list.push(p);
+        by.set(j, list);
+      }
+      this.postsBy = by;
+    }
+    return this.postsBy.get(i) ?? NONE_POSTS;
+  }
+  /**
+   * How open the air is about a point facing `n` (1, all of it; less, the more of it is stone): the light of the dungeon, the torches' and
+   * the dark's, as much less where the stone closes in as it is, so that a floor darkens toward the foot of a wall and the more in a
+   * corner, and a wall toward its foot and where it meets another (asked: "is there anything to improve in our models and how our tunnels
+   * and dungeons and caves look"; walls had stood on their floors as though laid on them, as bright where they met as anywhere). Sixteen
+   * looks about it, mostly across the surface, near and a little further, at the stone as its plan has it; once, as the dungeon is built.
+   */
+  private openness(p: Vector3, n: Vector3): number {
+    const a = OPEN_A.set(Math.abs(n.y) < 0.9 ? 0 : 1, Math.abs(n.y) < 0.9 ? 1 : 0, 0).cross(n).normalize(), b = OPEN_B.copy(n).cross(a);
+    let shut = 0, all = 0;
+    for (let i = 0; i < 8; i++) {
+      const phi = (i / 8) * Math.PI * 2 + 0.2, dx = a.x * Math.cos(phi) + b.x * Math.sin(phi), dy = a.y * Math.cos(phi) + b.y * Math.sin(phi), dz = a.z * Math.cos(phi) + b.z * Math.sin(phi);
+      for (const [r, w] of OPEN_LOOKS) {
+        // (Each look leans a little off the surface, as the light about it comes to it.)
+        const x = p.x + n.x * (0.05 + 0.35 * r) + dx * r, y = p.y + n.y * (0.05 + 0.35 * r) + dy * r, z = p.z + n.z * (0.05 + 0.35 * r) + dz * r;
+        if (this.solidAt(x, y, z)) shut += w;
+        all += w;
+      }
+    }
+    return 1 - 0.8 * (shut / all);
   }
   /** A material for a prop's parts of one stuff (tinted each part its own colour), not yet lit (`lit`). */
   private stuffOf(stuff: Stuff): MeshStandardNodeMaterial {
@@ -1661,13 +1800,18 @@ export class Cave {
   }
   /** A material for things in the dungeon, lit as its stone is: each at its own place (`at`, one to each of the shape's copies). */
   private lit(m: MeshStandardNodeMaterial, shape: BufferGeometry, at: Vector3[], paint?: Texture, tinted = false): MeshStandardNodeMaterial {
-    const light = new Float32Array(at.length * 3), c = new Color();
+    const both = new Float32Array(at.length * 6), c = new Color(), k3 = new Vector3();
     // (Each lit as a thing standing in the room is, from all round, at a metre up; and never as bright as a wall right by a torch, which
-    // a thing holding its own flame would otherwise be.)
-    at.forEach((p, i) => { this.lightAt(p.clone().addScaledVector(UP, 1), UP, c, true); const k = Math.min(1, 1.3 / Math.max(c.r, c.g, c.b, 1e-3)); light.set([c.r * k, c.g * k, c.b * k], i * 3); });
-    shape.setAttribute('aThing', new InstancedBufferAttribute(light, 3));
+    // a thing holding its own flame would otherwise be. And which way that light mostly comes from, turned as the cave is in the land.)
+    at.forEach((p, i) => {
+      const key = new Key();
+      this.lightAt(p.clone().addScaledVector(UP, 1), UP, c, true, key); const k = Math.min(1, 1.3 / Math.max(c.r, c.g, c.b, 1e-3));
+      key.of((DARK.r + DARK.g + DARK.b) / 3, k3).applyAxisAngle(UP, this.frame.rotation.y);
+      both.set([c.r * k, c.g * k, c.b * k, k3.x, k3.y, k3.z], i * 6);
+    });
+    thingLight(shape, both);
     const plain = paint ? (texture(paint, uv()).rgb as N).mul(m.color) : vec3(m.color.r, m.color.g, m.color.b), albedo = tinted ? (plain as N).mul(attribute('color', 'vec3')) : plain;
-    m.emissiveNode = (albedo as N).mul(attribute('aThing', 'vec3')).mul(this.flicker).add(m.userData.glow ?? vec3(0, 0, 0));
+    m.emissiveNode = (albedo as N).mul(attribute('aThing', 'vec3')).mul(formed()).mul(this.flicker).add(m.userData.glow ?? vec3(0, 0, 0));
     m.lightsNode = lights([this.lantern]);
     this.cutAway(m);
     return m;
