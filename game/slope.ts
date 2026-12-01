@@ -39,12 +39,12 @@
  * land as it lies. The run's line is only for the edges, the views and where the kickers stand.
  */
 import {
-  ACESFilmicToneMapping, AdditiveBlending, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DirectionalLight, DoubleSide,
-  Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
-  PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RepeatWrapping, Scene, SkinnedMesh, Sphere, SRGBColorSpace, Vector2, Vector3,
+  ACESFilmicToneMapping, AdditiveBlending, AgXToneMapping, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DataTexture, DirectionalLight, DoubleSide,
+  Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NeutralToneMapping, Object3D,
+  PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, Scene, SkinnedMesh, Sphere, SRGBColorSpace, UnsignedByteType, Vector2, Vector3, Vector4,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshStandardNodeMaterial, RenderPipeline, WebGPURenderer } from 'three/webgpu';
-import { abs, attribute, cameraPosition, clamp as clampNode, diffuseColor, dot, float, fog as fogOf, fract, Fn, If, int, length, Loop, max, min, mix, mrt, normalize, normalView, normalWorld, output, pass, PCFShadowFilter, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, screenSize, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexStage } from 'three/tsl';
+import { abs, attribute, cameraPosition, clamp as clampNode, diffuseColor, dot, exp, float, fog as fogOf, fract, Fn, If, int, length, Loop, max, min, mix, mrt, normalize, normalView, normalWorld, output, pass, PCFShadowFilter, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexStage } from 'three/tsl';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -551,8 +551,11 @@ async function start() {
   };
   // (How finely: see *Resolution*, below.)
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.toneMapping = ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.92;
+  // (`?tone=agx` or `neutral` and `?exposure=`, for trying another: ACES at 0.92 kept the snow in sun white and its shading readable
+  // where AgX went flat and grey, the neutral curve greyer, and more light washed out the snow facing the sun.)
+  renderer.toneMapping = query.get('tone') === 'agx' ? AgXToneMapping : query.get('tone') === 'neutral' ? NeutralToneMapping : ACESFilmicToneMapping;
+  const EXPOSURE = Number(query.get('exposure')) || 0.92;
+  renderer.toneMappingExposure = EXPOSURE;
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.shadowMap.enabled = true;
   // (The renderer's own soft shadows: `PCFSoftShadowMap` is gone from it, and asked for only brought a warning and these.)
@@ -589,6 +592,37 @@ async function start() {
   (sun.shadow as unknown as { filterNode: (i: { shadowCoord: ShadowN }) => ShadowN }).filterNode = (i) =>
     i.shadowCoord.z.lessThan(0).select(float(1), (PCFShadowFilter as unknown as (i: unknown) => ShadowN)(i));
   scene.add(sun, sun.target);
+  // The mountains' own shadows (`ridgeShade` in `slopeLand.ts`), over all that the sun lights: its light at each point taken as much as
+  // the land's picture of them says reaches there, the country's and, finer, the land about the run's (each faded out at its edges, and
+  // none beyond them). So a skier, a tree or a house in the shadow of a ridge is in it as the snow is. (All of it at once, by the sun's
+  // own colour: `uSunLight` is its colour and strength, which the sun's colour node takes the place of.) None on a land without them
+  // (the groomed slope), nor on the land turned inside out, whose heights are not those they were worked out for (`stepRidge`).
+  const blankShade = new DataTexture(new Uint8Array([255]), 1, 1, RedFormat, UnsignedByteType);
+  blankShade.needsUpdate = true;
+  // (Each point reads only the picture it lies in, the finer where it is within it, and both only along the finer's edge, where they are
+  // blended; none where there are none. Not worked out at the corners of what is drawn and blended between them, which would be cheaper
+  // still: the game's snow passes sixteen numbers from its corners to its points already, as many as WebGPU promises any device takes,
+  // and one more could not be drawn where a device takes no more.)
+  type RidgeN = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const ridgeMaps = [0, 1].map(() => {
+    const box = uniform(new Vector4(0, 0, 1, 1)), at: RidgeN = positionWorld.xz.sub(box.xy).div(box.zw);
+    const inside: RidgeN = smoothstep(0, 0.02, min(min(at.x, at.y), min(float(1).sub(at.x), float(1).sub(at.y))));
+    // (At its one level, as it has no others: so that it may be read where only some points of the picture read it.)
+    return { box, inside, map: texture(blankShade, at, float(0)) };
+  });
+  const uRidge = uniform(0), uSunLight = uniform(new Color());
+  const ridgeLit: RidgeN = Fn(() => {
+    const [country, about] = ridgeMaps, lit: RidgeN = float(1).toVar(), fine: RidgeN = about.inside.toVar();
+    If(uRidge.greaterThan(0), () => {
+      If(fine.lessThan(1), () => { lit.assign(mix(1, country.map.r, country.inside)); });
+      If(fine.greaterThan(0), () => { lit.assign(mix(lit, about.map.r, fine)); });
+    });
+    return mix(float(1), lit, uRidge);
+  })();
+  // (`?ridge=0`: none, and none read.)
+  if (query.get('ridge') !== '0') (sun as unknown as { colorNode: RidgeN }).colorNode = (uSunLight as RidgeN).mul(ridgeLit);
+  const sunLightNow = () => uSunLight.value.copy(sun.color).multiplyScalar(sun.intensity);
+  sunLightNow();
 
   // The sky (asked: "now find ways to improve visual impression without making the game much heavier"): it had been one flat blue.
   // Now deep blue overhead, paling to a haze at the horizon; the air glowing warm about the sun, and the sun's disc; and high thin
@@ -632,9 +666,19 @@ async function start() {
   const level: SkyN = normalize(positionWorld.sub(cameraPosition).mul(vec3(1, 0, 1)).add(vec3(1e-4, 0, 0)));
   // (Underground (`uUnder`: in a cave, in the deeps), the haze dark and near: what is any way off going into the dark, as it does under
   // the mountain, the eye some twenty metres over the one on foot.)
+  // (And haze lying in the low ground, as it does on a clear winter's day (asked: "find ways to improve graphics by all means in this
+  // game with as little negative performance impact as possible"): thickest at the level of the sea and the lakes, thinning by two
+  // thirds for each hundred and fifty metres up, so that the valleys and the lowlands seen from a run go pale with distance while the
+  // ridges and peaks over them stand clear. A third of the way to the haze's own colour some two kilometres off along a valley floor;
+  // nothing near the eye. `uHaze`, how much: none on the groomed slope, whose heights go down for ever, nor under the mountain, nor on
+  // the land turned inside out (`stepRidge`).)
+  // (`?haze=0`: none, and none worked out.)
+  const uHaze = uniform(0);
+  // (At each point, not at the corners of what is drawn as the haze's colour is: see `ridgeLit`.)
+  const lowHaze: SkyN = query.get('haze') === '0' ? float(0) : float(1).sub(exp(positionView.z.mul(1 / 5000).mul(exp(max(positionWorld.y, 0).mul(-1 / 140))))).mul(uHaze).mul(float(1).sub(uUnder));
   scene.fogNode = fogOf(
     mix(vertexStage(skyAt(vec3(level.x, 0.03, level.z), false).mul(float(1).sub(uGloom.mul(0.45)))), vec3(0.011, 0.012, 0.017), uUnder),
-    rangeFogFactor(mix(uFogNear, float(24), uUnder), mix(uFogFar, float(62), uUnder)),
+    float(1).sub(float(1).sub(rangeFogFactor(mix(uFogNear, float(24), uUnder), mix(uFogFar, float(62), uUnder))).mul(float(1).sub(lowHaze))),
   );
 
   // The snow: groomed corduroy faintly lined along the run, a little uneven in tone; and loose snow off the run, unlined.
@@ -4121,9 +4165,27 @@ async function start() {
     const flash = Math.max(blast.group.visible ? blast.flash : 0, thump);
     // (Into the cave, the sun and the sky's light left outside, and the picture drawn brighter, as the eye takes to the dark.)
     sun.intensity = SUN * (1 - 0.5 * g) * (1 + 2.5 * flash) * (1 - caveDark);
+    sunLightNow();
     sky.intensity = land.sky * (1 - 0.3 * g) * (1 + 1.5 * flash) * (1 - 0.94 * caveDark);
-    renderer.toneMappingExposure = 0.92 * (1 + 0.3 * caveDark);
+    renderer.toneMappingExposure = EXPOSURE * (1 + 0.3 * caveDark);
     uGloom.value = g;
+  };
+  /**
+   * The mountains' shadows laid where the land now lies (each frame: it is moved, ridden off to from another), and faded in over a second
+   * as a land with them is shown, out where they do not hold.
+   */
+  let ridgeOf: Land['shade'] | null = null, ridgeAsked = true, hazeAsked = true;
+  const stepRidge = (dt: number) => {
+    const shade = land.shade ?? null, o = land.group.position;
+    if (shade !== ridgeOf && shade) { ridgeOf = shade; shade.maps.forEach((m, k) => { ridgeMaps[k].map.value = m.texture; }); }
+    if (ridgeOf) ridgeOf.maps.forEach((m, k) => ridgeMaps[k].box.value.set(m.box[0] + o.x, m.box[1] + o.z, m.box[2], m.box[3]));
+    const want = shade && shade === ridgeOf && !inside && ridgeAsked ? 1 : 0;
+    uRidge.value += (want - uRidge.value) * ease(dt, 3);
+    if (Math.abs(want - uRidge.value) < 0.002) uRidge.value = want;
+    // (The haze in the low ground likewise: on a run's land as it lies.)
+    const hazy = land.length < Infinity && !inside && hazeAsked ? 1 : 0;
+    uHaze.value += (hazy - uHaze.value) * ease(dt, 3);
+    if (Math.abs(hazy - uHaze.value) < 0.002) uHaze.value = hazy;
   };
   /** The spent parachute, a step on: sinking down behind where it came down, flattening out on the snow, and gone. */
   const stepSpent = (dt: number) => {
@@ -8819,6 +8881,32 @@ async function start() {
     return sum;
   })();
   const soft = gaussianBlur(picture, vec2(1, 1), 3, { resolutionScale: 0.5 });
+  // Glare (asked: "find ways to improve graphics by all means in this game with as little negative performance impact as possible"):
+  // what is brighter than sunlit snow, the sun's disc, glints, fire, flashes, blasts, lightning, a torch in the dark, spilling a little
+  // light about itself as it does in an eye or a lens. Taken from the scene as it is drawn, before its tones are set (`renderOutput`),
+  // only what is over a threshold, at a quarter of the size each way (four reads of the picture for each of its points, a sixteenth as
+  // many as the picture's), blurred there and again at an eighth for a wider halo, and laid over the picture: some three hundredths of a
+  // frame drawn in software, where the blur and the background's softening are a fifth.
+  // (`?glare=0`: none, and none of its passes drawn.)
+  const uGlare = uniform(1), uGlareFrom = uniform(1.05), glareMade = query.get('glare') !== '0';
+  const glareOf = (from: N): N => {
+    if (!glareMade) return vec4(0);
+    const over: N = Fn(() => {
+      // (Four reads between four points each of the picture, about the middle of a point of the quarter: all sixteen at once.)
+      const step: N = vec2(1).div(vec2(from.size())), c: N = vec3(0).toVar();
+      for (const [x, y] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) c.addAssign(from.sample(uv().add(step.mul(vec2(x, y)))).rgb);
+      c.mulAssign(0.25);
+      const most: N = max(c.r, max(c.g, c.b));
+      // (A soft knee: none below the threshold, all of what is over it above twice it; and none brighter than the sun's disc, so that
+      // a number gone wild does not flare over the whole picture.)
+      return vec4(min(c.mul(smoothstep(uGlareFrom, uGlareFrom.mul(2), most)), vec3(32)), 1);
+    })();
+    const bright = rtt(over, null, null, { resolutionScale: 0.25 });
+    const near = gaussianBlur(bright, vec2(1, 1), 2), wide = gaussianBlur(near.getTextureNode(), vec2(1, 1), 3, { resolutionScale: 0.5 });
+    // (The two laid together at the quarter, so that the whole picture reads one of them, not both.)
+    const both = rtt(vec4(near.rgb.mul(0.1).add(wide.rgb.mul(0.14)), 1), null, null, { resolutionScale: 0.25 });
+    return vec4(both.rgb.mul(uGlare), 0);
+  };
   const away = smoothstep(uFocus.mul(2.2), uFocus.mul(9), depthHere).mul(min(0.95, uBlur.mul(0.85)));
   // (The finished picture graded as a photograph of a bright day is: its tones drawn a little apart, a little more colour, and its
   // corners a little darker, which holds the eye on the middle. Worked out in the pass that is drawn anyway, for nothing more.)
@@ -8833,7 +8921,11 @@ async function start() {
     const grey: N = dot(curved, vec3(0.2126, 0.7152, 0.0722)), rich: N = mix(vec3(grey), curved, uSat);
     const edge: N = length(uv().sub(0.5).mul(vec2(1, 0.78)));
     const faded: N = mix(rich, vec3(1), uFade);
-    return vec4(faded.mul(mix(1, float(1).sub(uVignette), smoothstep(0.32, 0.8, edge))), c.a);
+    // (And each point nudged by less than a step of the screen's 256, each its own way: a broad smooth fall of tone, the sky toward the
+    // sun, the snow in shade, the dark of a cave, had come out in bands a step apart. A pattern that changes from point to point and
+    // never shows as one (Jimenez's), for nothing more.)
+    const grain: N = fract(fract(dot(uv().mul(screenSize), vec2(0.06711056, 0.00583715))).mul(52.9829189)).sub(0.5).div(255);
+    return vec4(faded.mul(mix(1, float(1).sub(uVignette), smoothstep(0.32, 0.8, edge))).add(grain), c.a);
   };
   const LOOKS: Record<string, { shadow: number[]; high: number[]; curve: number; sat: number; fade: number; vignette: number }> = {
     plain: { shadow: [1, 1, 1], high: [1, 1, 1], curve: 0, sat: 1, fade: 0, vignette: 0 },
@@ -8856,14 +8948,19 @@ async function start() {
     return Object.keys(LOOKS);
   };
   setLook('current');
-  const pipeline = new RenderPipeline(renderer);
-  if (msaa) pipeline.outputNode = mix(smeared, soft, away);
-  else { pipeline.outputColorTransform = false; pipeline.outputNode = grade(fxaa(renderOutput(mix(smeared, soft, away)))); }
+  const pipeline = new RenderPipeline(renderer), glared = mix(smeared, soft, away).add(glareOf(picture));
+  if (msaa) pipeline.outputNode = glared;
+  else { pipeline.outputColorTransform = false; pipeline.outputNode = grade(fxaa(renderOutput(glared))); }
   // (With no blur, the scene alone, smoothed the same way: drawn straight to the canvas, it had its four times over, and cost more
-  // than with the blur.)
-  const sharp = new RenderPipeline(renderer), sharpPass = pass(scene, camera, { samples: msaa ? 4 : 0 });
-  if (msaa) sharp.outputNode = sharpPass;
-  else { sharp.outputColorTransform = false; sharp.outputNode = grade(fxaa(renderOutput(sharpPass))); }
+  // than with the blur. Its glare too.)
+  const sharp = new RenderPipeline(renderer), sharpPass = pass(scene, camera, { samples: msaa ? 4 : 0 }), sharpGlared = sharpPass.add(glareOf(sharpPass.getTextureNode()));
+  if (msaa) sharp.outputNode = sharpGlared;
+  else { sharp.outputColorTransform = false; sharp.outputNode = grade(fxaa(renderOutput(sharpGlared))); }
+  // (And without its glare, the same scene drawn: where *Auto* has let the blur go for frames that come slowly, the glare goes with it,
+  // none of its passes drawn, `sharpNow`.)
+  const bare = new RenderPipeline(renderer);
+  if (msaa) bare.outputNode = sharpPass;
+  else { bare.outputColorTransform = false; bare.outputNode = grade(fxaa(renderOutput(sharpPass))); }
   // Made ready ahead of need (asked: "there are still some unexplainable stutters that might happen just around when "something exciting
   // is about to happen" on mobile as well.. can there be somehow improved caching or any way to prepare for smoother experience?"; "can
   // happen also when orcs appear or when your starting to shoot at them or in the beginning of a transition to back up"): each thing
@@ -8977,13 +9074,16 @@ async function start() {
   const budget = clamp(Math.sqrt(6e6 / Math.max(1, innerWidth * innerHeight * fullRatio * fullRatio)), 0.5, 1);
   let res: Res = asRes(query.get('res')) ?? asRes(kept('res')) ?? 'auto', autoScale = clamp(Number(kept('autoScale')) || budget, 0.5, 1);
   /**
-   * Past half the points each way and frames still slow, *Auto* goes on to what else costs most: the blur, drawn without (1); and the
-   * sun's shadows, drawn half as finely each way (2); and the trees about the run painted from nearer (3, `paintNearer`), where the game's
-   * own are grown, which no fewer points made cheaper. Back again the other way, before more points, as frames come with room to spare.
+   * Past half the points each way and frames still slow, *Auto* goes on to what else costs most: the blur, drawn without, and the glare
+   * with it (1); and the sun's shadows, drawn half as finely each way (2); and the trees about the run painted from nearer (3,
+   * `paintNearer`), where the game's own are grown, which no fewer points made cheaper. Back again the other way, before more points, as
+   * frames come with room to spare.
    * Kept with the points; the *Blur* chosen is left as it was chosen, only not drawn.
    */
   let autoDrop = clamp(Math.round(Number(kept('autoDrop')) || 0), 0, 3);
   const blurNow = () => (res === 'auto' && autoDrop >= 1 ? 0 : blurLevel);
+  /** The picture drawn without blur: with its glare, or, where *Auto* has let the blur go, without (`bare`). */
+  const sharpNow = () => (res === 'auto' && autoDrop >= 1 ? bare : sharp);
   const applyDrop = () => {
     const size = res === 'auto' && autoDrop >= 2 ? 1024 : 2048;
     if (sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); sun.shadow.map?.dispose(); (sun.shadow as unknown as { map: unknown }).map = null; }
@@ -9006,7 +9106,7 @@ async function start() {
       b.classList.toggle('on', resChoices[i][1] === res);
       if (resChoices[i][1] !== 'auto') return;
       b.textContent = res === 'auto' && autoScale < 0.995 ? `Auto ${Math.round(autoScale * 100)}%` : 'Auto';
-      b.title = res === 'auto' && autoDrop ? `Fewer points drawn while frames come slowly; and now ${autoDrop >= 3 ? 'no blur, softer shadows, and the trees painted nearer' : autoDrop >= 2 ? 'no blur, and softer shadows' : 'no blur'}` : 'Fewer points drawn while frames come slowly';
+      b.title = res === 'auto' && autoDrop ? `Fewer points drawn while frames come slowly; and now ${autoDrop >= 3 ? 'no blur or glare, softer shadows, and the trees painted nearer' : autoDrop >= 2 ? 'no blur or glare, and softer shadows' : 'no blur or glare'}` : 'Fewer points drawn while frames come slowly';
     });
   };
   const setRes = (r: Res) => { const blurWas = blurNow() > 0; res = r; keep('res', String(r)); Object.assign(auto, { slow: 0, slowFrames: 0, fast: 0, hold: 1500 }); if (blurWas !== blurNow() > 0) warmSoon(); applyDrop(); applyRatio(); };
@@ -9276,6 +9376,7 @@ async function start() {
     stepCave(dt, now / 1000);
     rideTrackGroup.visible = (mode === 'ride' || tracksWatched) && !under;
     gloom(dt);
+    stepRidge(dt);
     land.lod?.(camera.position.x, camera.position.z);
     land.trees?.(camera.position, now / 1000);
     if (kickersOn) { placeKickers(at.down); flutter(now / 1000); }
@@ -9323,7 +9424,7 @@ async function start() {
       const focusAt = camera.position.distanceTo(cat?.flip ? cat.eye.look : rider.position);
       uFocus.value = Number.isFinite(focusAt) ? Math.max(3, focusAt) : 10;
       pipeline.render();
-    } else sharp.render();
+    } else sharpNow().render();
     unwarm?.();
     if (warmWaiters.length && !warmWanted && !warming) { const w = warmWaiters; warmWaiters = []; for (const f of w) f(); }
     // (Only a picture just drawn is looked at: one left from before may read back as nothing.)
@@ -9621,7 +9722,7 @@ async function start() {
       if (o.shadowSize) { sun.shadow.mapSize.set(o.shadowSize, o.shadowSize); sun.shadow.map?.dispose(); (sun.shadow as unknown as { map: unknown }).map = null; }
       const backend = (renderer as unknown as { backend: { gl?: WebGL2RenderingContext; device?: { queue: { onSubmittedWorkDone(): Promise<void> } } } }).backend;
       const done = async () => { if (backend.gl) backend.gl.readPixels(0, 0, 1, 1, backend.gl.RGBA, backend.gl.UNSIGNED_BYTE, new Uint8Array(4)); else await backend.device?.queue.onSubmittedWorkDone(); };
-      const draw = (p: RenderPipeline) => { if (blurLevel > 0) { uShutter.value = 0.3 * blurLevel; uBlur.value = blurLevel; uFocus.value = Math.max(3, camera.position.distanceTo(rider.position)); p.render(); } else sharp.render(); };
+      const draw = (p: RenderPipeline) => { if (blurLevel > 0) { uShutter.value = 0.3 * blurLevel; uBlur.value = blurLevel; uFocus.value = Math.max(3, camera.position.distanceTo(rider.position)); p.render(); } else sharpNow().render(); };
       const p = pipeline;
       // (Each drawn in a frame of the browser's own, as the page's frames are: the renderer counts frames by them, and the scene's
       // picture is drawn once a frame, so that drawn twice within one only the blur was drawn again. The page's own frames wait. The
@@ -9903,6 +10004,12 @@ async function start() {
     // (And `end`, where its last dozen seconds went, a point every 0.8 s: how far down, how far left, how fast in km/h, and `A` in
     // the air; for finding where a demo run stood still or fell.)
     look: setLook,
+    // (The glare, `glareOf`: how much of it (1 as drawn, 0 none), and from how bright; for pictures with and without.)
+    glare: (much?: number, from?: number) => { if (much !== undefined) uGlare.value = much; if (from !== undefined) uGlareFrom.value = from; return { much: uGlare.value, from: uGlareFrom.value }; },
+    // (The haze in the low ground, `lowHaze`: shown or not, for pictures with and without.)
+    haze: (on?: boolean) => { if (on !== undefined) { hazeAsked = on; stepRidge(10); } return { asked: hazeAsked, shown: +uHaze.value.toFixed(2) }; },
+    // (The mountains' shadows, `ridgeShade`: shown or not (`on`, for pictures of the land with and without), and how far they are faded in.)
+    ridge: (on?: boolean) => { if (on !== undefined) { ridgeAsked = on; stepRidge(10); } return { asked: ridgeAsked, shown: +uRidge.value.toFixed(2), maps: land.shade?.maps.map((m) => m.box) ?? null }; },
     demo: () => ({ end: demo.frames.filter((_, i, a) => i > a.length - 400 && i % 25 === 0).map((f) => `${f.now.down.toFixed(0)}/${f.now.left.toFixed(1)}/${(f.now.speed * 3.6).toFixed(0)}${f.air ? 'A' : ''}`).join(' '), length: demo.length, parts: demo.parts, landed: demo.landed, tries: demo.tries, fell: demo.fell, flown: demo.flown }),
   };
   requestAnimationFrame(frame);

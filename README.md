@@ -308,10 +308,17 @@ rider, the horse alone, or a person on skis, an adventurer with a sword on its b
 cave), or *Free*, turned by hand; `C`, `B`, `S`, `A`, `F`, as they are pressed and not as they repeat held; watching begins in *Cinema* and
 riding from behind, and each keeps the one it was last left in, on foot in the cave too (where the view is always isometric); and its distance; from behind on a phone held upright, twice as far
 off to begin with) and *Picture* (the snow detailed or plain, the minimap shown or
-hidden, how finely the picture is drawn, *Auto* going on, past half as finely, to drawing without the blur, then with softer shadows, and then (on a computer, with the game's own trees) with the trees painted from nearer
+hidden, how finely the picture is drawn, *Auto* going on, past half as finely, to drawing without the blur and the glare, then with softer shadows, and then (on a computer, with the game's own trees) with the trees painted from nearer
 while frames still come slowly, and kept for next time; the blur). Escape or `H` opens and closes it. `M` opens the map of the runs (riding, the ride held while it is open; the dungeon under the run ridden marked at its mouth, an arch,
 and its plan as far as it has been seen drawn in ink in a box of its own in a corner, walls inked, rooms paper, halls hatched, stairs
 ruled, a red dot where you stand in it). `R` switches between watching and riding; `Space` pauses, the demo or the ride (*Paused* in the middle of the picture, clicked or tapped to go on; riding with arms, it attacks).
+
+The light: a sun low across the mountain and the sky's blue light, the sun's shadows sharp about the skier; and beyond them the
+mountains' own shadows, each ridge and peak shading the slopes and the valley floors below it from the sun as it stands over each run,
+worked out once as the run is laid (some tens of milliseconds) and lighting all that the sun lights, the snow, the trees, the houses,
+the skier riding into a spur's shadow; a haze lying in the low ground, so that the valleys and the lowlands go pale with distance
+while the ridges over them stand clear; and a glare about what is brighter than sunlit snow, the sun's disc, glints, fire, flashes,
+taken from the picture at a quarter of its size (a few hundredths of a frame), let go with the blur where *Auto* finds frames slow.
 
 The info at the top left (what the skier is doing, how fast, how far down, the points and the orcs brought down) is hidden at
 first, the picture clear: *Info at the top left* in the menu under *Picture* shows it (`I`; `?info=1`), kept in the browser.
@@ -324,7 +331,8 @@ the groomed slope, which has no foot.)
 
 In the address (for this visit only: none of these is kept as a choice made in the menu is): `?nointro` (no title, no map), `?pack=0` (nothing found worn), `?offpiste=0` (kept between the poles), `?skier=person` or `?skier=horse`, `?skis=four`, `#w2-3` (the second run; `#w2-8`, `#w2-10`, `#w2-2`, `#w2-14`, `#w2-17`, `#w2-25`, the third to the eighth), `?land=groomed`, `?snow=plain`, `?orcs=1` (*Orcs & tommy gun* on), `?coat=plain` (the horse's coat as it is drawn on a phone; `?coat=hair`, as on a computer), `?trees=plain` (the snowy firs, as on a phone; `?trees=game`, the game's own trees, as on a computer),
 `?dungeon=` (the cave's dungeon from a given seed, rather than a new one), `?tags=` (its tags: `?tags=prison,large,winding`), `?view=behind` (or `beside`, `above`; watching), `?rideView=cinema` (or another; riding), `?menus=1` (the menu open), `?blur=0` to `2`, `?res=1` (or `0.75`, `0.5`; otherwise drawn finer or coarser as
-frames come), `?webgl` (WebGL 2 rather than WebGPU). Where the graphics report that they could not draw something as the page opens, it opens
+frames come), `?glare=0`, `?ridge=0` and `?haze=0` (no glare, no mountains' shadows, no haze in the low ground), `?tone=agx` or
+`neutral` and `?exposure=` (another curve for the picture's tones, or more light; 0.92 otherwise), `?webgl` (WebGL 2 rather than WebGPU). Where the graphics report that they could not draw something as the page opens, it opens
 again drawn more simply (the plain snow; then by WebGL 2) and keeps to it in that browser, said in the menu under *Picture* with a way
 to try the full picture again; `?safe=0` forgets it, `?safe=1` or `?safe=2` asks for it.
 

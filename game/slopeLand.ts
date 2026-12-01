@@ -10,8 +10,8 @@
  * lakes frozen, and snowy firs where the world has woods. Scene coordinates are the world's, less the run's top.
  */
 import {
-  BufferAttribute, BufferGeometry, Color, ConeGeometry, CylinderGeometry, Group, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, type Material, Matrix4, Mesh, MeshStandardMaterial,
-  PlaneGeometry, Quaternion, type Texture, Vector3,
+  BufferAttribute, BufferGeometry, Color, ConeGeometry, CylinderGeometry, DataTexture, Group, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, LinearFilter, type Material, Matrix4, Mesh,
+  MeshStandardMaterial, PlaneGeometry, Quaternion, RedFormat, type Texture, UnsignedByteType, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
@@ -74,6 +74,8 @@ export interface Land {
   trees?(eye: Vector3, seconds: number): void;
   /** How far the air's haze begins and is whole; where the sun is (towards it); and how strong the sky's light is. */
   fog: [number, number]; sun: [number, number, number]; sky: number;
+  /** The mountains' own shadows as its sun casts them over it (`ridgeShade`), where it has them. */
+  shade?: RidgeShade;
   /**
    * The ways down a run that parts in two (its slice's `branches`, `FORKS` in `tools/skiRun.ts`), each to be asked of itself (`LandWay`):
    * the first its own, each other the run it is (by its slice's name), from where it parts from the first. What is laid on the run, or
@@ -95,6 +97,79 @@ export interface LandWay extends Pick<Land, 'length' | 'frame' | 'at' | 'edges' 
 
 /** A way down a run that parts from its own, as its slice carries it (`branches`, written by `tools/skiRun.ts`). */
 export interface Branch { id: string; from: number; run: SkiSlice['run'] }
+
+/**
+ * Where the mountains shade the land from the sun (asked: "find ways to improve graphics by all means in this game with as little
+ * negative performance impact as possible"): the sun's shadows are kept only some fourteen metres about the skier, and beyond them a
+ * slope was dark only where it faced away from the sun; a ridge cast no shadow over the valley below it, nor a peak over the slopes
+ * about its foot, and the land seen from a run, its glens and spurs under a sun low across them, was lit as though each slope stood
+ * alone. Each run's sun stands still, so its shadows are worked out once, as the run is laid, and read as a picture: a sheet of how much
+ * of the sun each point has (none to all), laid over the country at sixteen metres and over the land about the run at four.
+ *
+ * Worked out in one sweep across each grid, the side toward the sun first: the height above each point under which the sun cannot
+ * reach, the higher of its own height and that of the point before it toward the sun less the fall of a ray of sunlight from there to
+ * here; a point under it is in shadow. Over the land about the run, what lies before it toward the sun is the country's, as worked out
+ * for it. A few tens of milliseconds for a run; nothing to draw but one more look at a picture for each point of what the sun lights
+ * (`slope.ts`). The heights are the slice's, as the land is drawn, not the world's own (`worldHeight`, which the land's shading takes
+ * its slopes from): the ridges seen cast shadows as long as they stand high, and the runs keep their sun (by the world's heights, twice
+ * as high above three hundred metres, the Warden's Spur was ridden four fifths of the way in shadow, Ashbridge half of it).
+ */
+export interface RidgeShade {
+  /** The country's and the land about the run's, coarse to fine: each its picture, and the box it covers (west, north, across, down). */
+  maps: { texture: DataTexture; box: [number, number, number, number] }[];
+  dispose(): void;
+}
+export function ridgeShade(far: Grid, near: Grid, sun: [number, number, number]): RidgeShade {
+  const flat = Math.hypot(sun[0], sun[2]), dx = sun[0] / flat, dz = sun[2] / flat, rise = sun[1] / flat;
+  /** One grid swept: its heights, and what is cast over it from beyond it toward the sun (by where, in the scene). */
+  const sweep = (g: Grid, H: Float32Array, beyond: (x: number, z: number) => number) => {
+    const { nx, nz, cell } = g, alongX = Math.abs(dx) >= Math.abs(dz);
+    // (Stepped a lattice line at a time along whichever way the sun lies more nearly, toward the sun, and across it by as much as the
+    // sun's way leans across: a point's neighbour toward the sun is between two points of the line before, and blended from them.)
+    const na = alongX ? nx : nz, nb = alongX ? nz : nx, pa = alongX ? dx : dz, pb = alongX ? dz : dx;
+    const da = pa > 0 ? 1 : -1, db = pb / Math.abs(pa), drop = (cell / Math.abs(pa)) * rise;
+    const at = (a: number, b: number) => (alongX ? b * nx + a : a * nx + b);
+    const top = new Float32Array(nx * nz), lit = new Uint8Array(nx * nz);
+    // (Shaded only where the light is cut off by more than a quarter of a cell, and wholly by three quarters more: so that a slope
+    // facing the sun at nearly its own height is not speckled by the lattice, and a shadow's edge is soft over a few metres.)
+    const bias = cell * 0.25, soft = cell * 0.75;
+    for (let k = 0; k < na; k++) {
+      const a = da > 0 ? na - 1 - k : k, up = a + da;
+      for (let b = 0; b < nb; b++) {
+        const h = H[at(a, b)], bu = b + db;
+        let s: number;
+        if (up < 0 || up >= na || bu < 0 || bu > nb - 1) s = beyond(g.x0 + (alongX ? up : bu) * cell, g.z0 + (alongX ? bu : up) * cell);
+        else {
+          const b0 = Math.floor(bu), t = bu - b0, b1 = Math.min(nb - 1, b0 + 1);
+          s = top[at(up, b0)] * (1 - t) + top[at(up, b1)] * t;
+        }
+        s -= drop;
+        lit[at(a, b)] = Math.round(255 * Math.min(1, Math.max(0, 1 - (s - h - bias) / soft)));
+        top[at(a, b)] = Math.max(h, s);
+      }
+    }
+    return { top, lit };
+  };
+  const heights = (g: Grid, fallback: (x: number, z: number) => number) => {
+    const H = new Float32Array(g.nx * g.nz);
+    for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
+      const v = g.data[j * g.nx + i];
+      H[j * g.nx + i] = Number.isNaN(v) ? fallback(g.x0 + i * g.cell, g.z0 + j * g.cell) : v;
+    }
+    return H;
+  };
+  const country = sweep(far, heights(far, () => 0), () => -Infinity);
+  const farTop: Grid = { ...far, data: country.top };
+  const about = sweep(near, heights(near, (x, z) => { const h = gridAt(far, x, z); return Number.isNaN(h) ? 0 : h; }), (x, z) => { const s = gridAt(farTop, x, z); return Number.isNaN(s) ? -Infinity : s; });
+  const map = (g: Grid, lit: Uint8Array) => {
+    const t = new DataTexture(lit, g.nx, g.nz, RedFormat, UnsignedByteType);
+    t.magFilter = t.minFilter = LinearFilter; t.generateMipmaps = false; t.unpackAlignment = 1; t.needsUpdate = true;
+    // (Each point of the lattice the middle of a texel of the picture.)
+    return { texture: t, box: [g.x0 - g.cell / 2, g.z0 - g.cell / 2, g.nx * g.cell, g.nz * g.cell] as [number, number, number, number] };
+  };
+  const maps = [map(far, country.lit), map(near, about.lit)];
+  return { maps, dispose: () => { for (const m of maps) m.texture.dispose(); } };
+}
 
 const smooth01 = (t: number) => { const c = Math.min(1, Math.max(0, t)); return c * c * (3 - 2 * c); };
 
@@ -699,6 +774,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     return fallAfter > Math.tan((13 * Math.PI) / 180) && fallOn < Math.tan((30 * Math.PI) / 180) && fallOn > Math.tan((5 * Math.PI) / 180) && tilt < 0.2;
   }
   const kickable = (s: number, left: number, kick: number) => way.kickable(s, left, kick);
+  // (The mountains' shadows under its sun, worked out once: `ridgeShade`.)
+  const SUN: [number, number, number] = [-0.6, 0.42, -0.5], shade = ridgeShade(far, near, SUN);
 
   return {
     name: `${slice.worldName}, below ${slice.peak}`, short: `below ${slice.peak}`,
@@ -722,13 +799,14 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       },
     } : {}),
     // (Off the piste, as far out over the land about the run as it is drawn, short of its edge by thirty metres.)
-    roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, fog: [380, 5200], sun: [-0.6, 0.42, -0.5], sky: 0.8,
+    roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, fog: [380, 5200], sun: SUN, sky: 0.8, shade,
     trees: woodsGrown ? (eye, seconds) => woodsGrown!.update(eye, seconds) : undefined,
     dispose: () => {
       // (Every shape it made, and the materials of its own; not those every land shares, the game's snow and far land and the poles'
       // paint, nor the pictures of snow, but its own copy of one. The poles' shape is shared too, but let go of with the rest, as
       // the woods' cards are: it is made again on the graphics card when next drawn.)
       woodsGrown?.dispose();
+      shade.dispose();
       const shared = new Set<Material>([POLE_PAINT, ...(game ? [game.snow, game.far] : [])]);
       group.traverse((o) => {
         const m = o as Mesh;
