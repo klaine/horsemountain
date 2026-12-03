@@ -439,6 +439,7 @@
     #tutorial .tips { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 13.5px; line-height: 1.45; color: var(--ink-dim); }
     #tutorial .tips li > b:first-child { display: block; font: 700 10.5px/1.2 "Cinzel", var(--serif); letter-spacing: .2em; text-transform: uppercase; color: var(--brass); margin-bottom: 2px; }
     #tutorial .tips .blue { color: #6fa4ff; }
+    #tutorial .tips .red { color: #ff8478; }
     #tutorial kbd { font: inherit; font-size: 12px; padding: 0 5px; border: 1px solid var(--edge); border-radius: 4px; color: var(--ink); }
     #tutorial .go { min-height: 40px; background: var(--brass); color: var(--on-brass); border-color: var(--brass); font-weight: 700; }
     body.touchhud #tutorial .mouse-only, body:not(.touchhud) #tutorial .touch-only { display: none; }
@@ -482,6 +483,13 @@
       text-shadow: 0 2px 0 rgba(20, 10, 0, .55), 0 0 14px rgba(255, 120, 30, .65); animation: popUp 1s ease-out forwards; }
     #pops .pop.run { color: #ff7a4a; }
     #pops .pop.trick { font-size: 34px; color: #ffe07a; text-shadow: 0 3px 0 rgba(20, 10, 0, .5), 0 0 22px rgba(255, 200, 60, .75); animation-duration: 1.6s; }
+    /* A medal won, in its metal: on the sheet at the run's end, and on a run's card on the map. */
+    #runEnd[data-medal="gold"] #runEndWhy { color: #ffd257; }
+    #runEnd[data-medal="silver"] #runEndWhy { color: #d9e1ea; }
+    #runEnd[data-medal="bronze"] #runEndWhy { color: #e0935a; }
+    #runEnd[data-medal="gold"] #runEndWhy::before, #runEnd[data-medal="silver"] #runEndWhy::before, #runEnd[data-medal="bronze"] #runEndWhy::before { content: ""; display: inline-block; width: .8em; height: .8em; margin-right: .4em; border-radius: 50%; background: currentColor; box-shadow: inset 0 0 0 2px rgba(0, 0, 0, .28), 0 0 8px currentColor; vertical-align: -.05em; }
+    #pops .pop.gate { font-size: 19px; color: #ffd76a; animation-duration: .9s; }
+    #pops .pop.gate.miss { font: italic 600 14px/1 var(--serif); color: rgba(235, 235, 235, .8); text-shadow: 0 1px 0 rgba(0, 0, 0, .6); }
     #pops .pop small { display: block; margin-top: 4px; font-size: .5em; letter-spacing: .14em; text-transform: uppercase; text-align: center; }
     @keyframes popUp { 0% { opacity: 0; transform: translateY(10px) scale(.5); } 14% { opacity: 1; transform: translateY(-6px) scale(1.3); }
       28% { transform: translateY(-12px) scale(1); } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(-70px) scale(.95); } }
@@ -534,6 +542,19 @@
     /* (On a narrow screen, over the stick and the buttons at the foot, where the thumbs are.) */
     @media (max-width: 600px) { #health { width: calc(100vw - 2 * var(--gutter-l) - 160px); bottom: calc(176px + env(safe-area-inset-bottom, 0px)); } }
     @media (prefers-reduced-motion: reduce) { #health .bar .lag, #health .bar .fill { transition: none; } }
+    /* The flow: what each thing done on skis is multiplied by, and what is left of its time, under the strip at the top; only while more than one. */
+    #flow { position: fixed; left: var(--gutter-l); top: calc(54px + env(safe-area-inset-top, 0px)); z-index: 2; display: grid; grid-template-columns: auto auto; align-items: baseline; gap: 0 7px;
+      padding: 6px 11px 7px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); pointer-events: none; }
+    #flow[hidden] { display: none; }
+    #flow .cap { font: 700 9px/1 "Cinzel", var(--serif); letter-spacing: .14em; text-transform: uppercase; color: var(--ink-dim); }
+    #flow b { font: 800 19px/1 var(--sans); color: #ffd76a; font-variant-numeric: tabular-nums; text-shadow: 0 0 12px rgba(255, 190, 60, .45); }
+    #flow .left { grid-column: 1 / -1; display: block; height: 3px; margin-top: 5px; border-radius: 2px; background: rgba(255, 255, 255, .1); overflow: hidden; position: relative; }
+    #flow .left::after { content: ""; position: absolute; inset: 0; transform-origin: left; transform: scaleX(var(--left, 1)); background: linear-gradient(90deg, #e0b070, #ffd76a); }
+    #flow.most b { color: #fff3c4; text-shadow: 0 0 16px rgba(255, 200, 70, .9); }
+    #flow.up b { animation: flowUp .35s ease-out; }
+    @keyframes flowUp { 0% { transform: scale(1.5); } 100% { transform: scale(1); } }
+    body.menu-open #flow, body.asking #flow, body.choosing #flow, body.ended #flow { display: none; }
+    @media (prefers-reduced-motion: reduce) { #flow.up b { animation: none; } }
     #offPiste { position: fixed; left: 50%; top: calc(28% + env(safe-area-inset-top, 0px)); transform: translateX(-50%); z-index: 3; display: grid; justify-items: center;
       gap: 2px; padding: 5px 14px 4px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 8px; pointer-events: none; transition: padding .2s, border-color .2s; }
     #offPiste .say { font: 700 10px/1 "Cinzel", var(--serif); letter-spacing: .16em; text-transform: uppercase; color: var(--ink-dim); }
@@ -868,7 +889,9 @@
     @media (prefers-reduced-motion: reduce) { #pops .pop.dmg { animation: popFade .75s ease-out forwards; } }
     body.hud #fight { left: auto; right: var(--gutter-r); bottom: calc(28px + env(safe-area-inset-bottom, 0px)); grid-template-columns: 46px 46px 78px;
       grid-template-areas: "foe foe ." "prev next attack"; gap: 6px 6px; }
-    body.hud #fight .foe { width: 98px; padding: 5px 7px 4px; }
+    /* (Held upright, the card is as narrow as the two small buttons under it: the foe's name on a line of its own, its hit points under it.) */
+    body.hud #fight .foe { width: 98px; padding: 5px 7px 4px; grid-template-columns: minmax(0, 1fr); }
+    body.hud #fight .foe .hpN { grid-row: 2; }
     body.hud #fight .roll { font-size: 9px; }
     body.hud #fight #attack { width: 78px; height: 78px; border-radius: 50%; font-size: 13px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
     body.hud #fight #prevFoe, body.hud #fight #nextFoe { width: 46px; height: 46px; min-height: 0; border-radius: 50%; align-self: end; margin-bottom: 4px; font-size: 15px; }
@@ -880,8 +903,14 @@
       body.hud #fight #prevFoe, body.hud #fight #nextFoe { width: 40px; height: 40px; }
       body.hud.autoaim #stance { right: calc(var(--gutter-r) + 76px + 92px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 14px; }
       body.hud.autoaim #skate { right: calc(var(--gutter-r) + 76px + 92px + 54px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
-      body.hud #fight .foe { width: 90px; }
+      /* (Held sideways and on a computer, nothing stands over the attack button: the foe's card runs across the whole group, wide enough
+         for its name beside its hit points. It had been as narrow as the two small buttons, and said "G…" for a goblin.) */
+      body.hud #fight { grid-template-areas: "foe foe foe" "prev next attack"; }
+      body.hud #fight .foe { width: auto; grid-template-columns: minmax(0, 1fr) auto; }
+      body.hud #fight .foe .hpN { grid-row: auto; }
     }
+    /* (Nothing to say, no card: it stood as an empty dark box until the first foe came.) */
+    #fight .foe:has(.who:empty) { visibility: hidden; }
     /* (Lightning striking flashes the picture blue-white a moment; a crushing blow taken reddens its edges. Criticals, gilt and larger,
        *critical* under them; a blow taken, its number in red; a foe's roll at you, red in the fight's line.) */
     #flash { position: fixed; inset: 0; z-index: 3; pointer-events: none; opacity: 0; }
@@ -909,6 +938,7 @@
   <button id="rail" type="button" hidden aria-label="How far down the run: tap for the minimap"><i class="track"></i><i class="done"></i><span class="ticks"></span><i class="me"></i></button>
   <div id="told" aria-live="polite"><span class="text"></span><span class="small"></span></div>
   <button id="paused" type="button" hidden><b>Paused</b><span class="mouse-only">Click to go on</span><span class="touch-only">Tap to go on</span></button>
+  <div id="flow" hidden role="status" aria-label="Flow: what each thing done is multiplied by"><span class="cap">Flow</span><b>×1.0</b><i class="left" aria-hidden="true"></i></div>
   <div id="offPiste" hidden role="status"><span class="say">Back to the marked slopes</span><b class="n" aria-hidden="true">5</b></div>
   <div id="stick" hidden role="group" aria-label="Steer: to either side to turn, up to tuck, down to stand straight"><div class="base"></div><div class="knob"></div><span class="say up">Tuck</span><span class="say down">Straight</span></div>
   <div id="aim" aria-hidden="true"><i class="skid l"></i><i class="skid r"></i><i class="rail l"></i><i class="rail r"></i><i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i><span class="say up">Tuck</span><span class="say down">Straight</span><span class="say skids l">Skid</span><span class="say skids r">Skid</span><span class="say here">Point in here to steer</span><i class="dot"></i></div>
@@ -957,8 +987,9 @@
       <ul class="tips">
         <li><b>Steer</b><span class="mouse-only">Point the mouse where you want to go: to either side turns, up tucks (faster), down stands tall (slower). Arrow keys work too.</span><span class="touch-only">Hold a finger on the picture: to either side turns, up tucks (faster), down stands tall (slower).</span></li>
         <li><b>Brake &amp; turn round</b><span class="mouse-only">Hold <kbd>Shift</kbd> or the mouse button to brake; <kbd>X</kbd> or a right-click turns you round to ride switch.</span><span class="touch-only">Hold <i>Brake</i> to slow down; <i>180</i> turns you round to ride switch.</span></li>
-        <li><b>Kickers</b>Ride at a jump and the stance you leave it in is your trick: tucked, a ski jumper's flight; standing tall, a backflip; turning, a spin. Land pointing downhill, or you fall and the run restarts.</li>
-        <li><b>The end</b>Ride on to the <b class="blue">blue line and flags</b> at the foot of the run to finish. Your points and best time are kept in this browser.</li>
+        <li><b>Kickers</b>Line up on a jump and a trick is done for you, chosen to fit the air it gives: bigger jumps and more speed, wilder tricks. Come in far too fast and your skis check your speed first. A fall ends the run.</li>
+        <li><b>Gates &amp; flow</b>Ride between the <b class="red">red</b> and <b class="blue">blue</b> poles for points. Gates, tricks, foes and trees passed close at speed, one soon after another, build your <i>flow</i>, which multiplies them all; a fall loses it.</li>
+        <li><b>The end</b>Ride on to the <b class="blue">blue line and flags</b> at the foot of the run to finish. A quick time wins a bronze, silver or gold medal; your points, best time and medal are kept in this browser.</li>
         <li><b>More</b><span class="mouse-only"><kbd>H</kbd> or <kbd>Esc</kbd> opens the menu, <kbd>M</kbd> the map of the runs, <kbd>Enter</kbd> starts the run again.</span><span class="touch-only">The <i>Menu</i> button has the map of the runs, the skier and the settings.</span></li>
       </ul>
       <button id="tutorialGo" class="go" type="button">Let's ride</button>

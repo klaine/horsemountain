@@ -80,7 +80,7 @@ export class RunMapView {
     /** Where the map goes (it fills it, keeping its shape), the list of the runs beside it, and where a run's card opens. */
     private readonly box: HTMLElement, private readonly list: HTMLElement, cardHost: HTMLElement,
     private readonly map: RunMap | null, runs: RunInfo[],
-    private readonly o: { ride: (id: string) => void; best: (id: string) => number },
+    private readonly o: { ride: (id: string) => void; best: (id: string) => number; times?: (id: string, length: number, fall: number) => { medal: string; said: string } },
   ) {
     this.shown = runs.map((info, k) => ({ info, run: map?.runs.find((r) => r.id === info.id), n: k + 1 }));
     this.stage.className = 'stage';
@@ -336,6 +336,8 @@ export class RunMapView {
     const s = this.shown.find((q) => q.info.id === id);
     if (!s?.run) return;
     const r = s.run, g = gradeOf(r), best = this.o.best(id);
+    // (Its medal times, and the best time and the medal won there: `slope.ts`.)
+    const times = this.o.times?.(id, r.length, r.top - r.foot);
     this.opened = { id, from };
     this.setHot(id);
     this.card.innerHTML = `
@@ -351,6 +353,7 @@ export class RunMapView {
       ${this.profile(r, g)}
       <div class="read" aria-live="polite"></div>
       <div class="more">${r.crest >= 40 ? `${Math.round(r.crest / 10) * 10} m along a crest · ` : ''}its path ${Math.round(r.broad[0])} to ${Math.round(r.broad[1])} m broad${best > 0 ? ` · your best here ${best.toLocaleString('en')}` : ''}</div>
+      ${times ? `<div class="more medals"${times.medal ? ` data-medal="${times.medal}"` : ''}>${esc(times.said)}</div>` : ''}
       <button type="button" class="ride on">Ride ${esc(s.info.label)}</button>`;
     this.card.hidden = false;
     this.card.querySelector<HTMLButtonElement>('.x')!.onclick = () => this.closeCard();

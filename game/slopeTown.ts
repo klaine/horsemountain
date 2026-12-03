@@ -60,6 +60,8 @@ export class Town {
   readonly yaw: number;
   /** Each station: what, its name as said, where one stands to be spoken to, its keeper (none for the board and the rack), and whether come to and not yet left. */
   readonly stations: { kind: Station; name: string; at: Vector3; keeper: Folk | null; met: boolean }[] = [];
+  /** Before the church's door, and the way in at it: where the stair to the crypt under it goes down from (its keeper is within, not at the door). */
+  churchDoor: { at: Vector3; into: Vector3 } | null = null;
   /** Whether the inn is walked into in its own house (its keeper within, behind his counter), rather than its room apart (`rooms`). */
   readonly innInside: boolean;
   /** The rooms walked into, and the group they are drawn in (apart from the town's, the land not drawn while one is walked). */
@@ -237,6 +239,7 @@ export class Town {
       const d = door(church, 0.5);
       for (const sgn of [-1, 1]) put('standingTorch', d.p.clone().addScaledVector(d.side, sgn * 1.9).addScaledVector(d.f, 0.6), 0, 1, 0.3);
       this.stations.push({ kind: 'church', name: 'Mother Edda at the church', at: d.p.clone(), keeper: null, met: false });
+      this.churchDoor = { at: door(church, 1.2).p, into: d.f.clone().negate() };
     }
     // The rink (asked: "the lake frozen over, with ice-fishing huts and a rink to skate on"): a round of the ice swept smooth, the snow banked
     // about it, torches at its edge, and skaters going round it.

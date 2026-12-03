@@ -66,6 +66,8 @@ import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, vill
 import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand } from './slopeLand';
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
+import { GATE, Gates, type GateSpot } from './slopeGates';
+import { Air } from './slopeAir';
 import { type Boss, type Den, type FoeKind, Horde, type HordeWay } from './slopeOrcs';
 import { FOES } from './slopeFoes';
 import { ARM_DICE, attack as rollAttack, blow as rollBlow, BURN_EVERY, CHARGED, falloff, GUARD, HP, LEAP, type Roll, rollAt, rollSaid, SETTLE } from './slopeDice';
@@ -84,7 +86,7 @@ import { CaveEcho } from './slopeEcho';
 import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT } from './slopeDungeon';
 import { PROP_KINDS, Props } from './slopeProps';
 import { forkSign } from './slopeSign';
-import { finishMarks } from './slopeFinish';
+import { FINISH_BEFORE, finishMarks } from './slopeFinish';
 import { Deeps, planDeeps } from './slopeDeeps';
 import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
@@ -171,6 +173,11 @@ const kickerSpot = (l: { length: number; edges(s: number): [number, number]; kic
  * where the piste is narrowed through it, at the one place along it not too steep before a lip). Counted from `EXTRA_KICK` on, apart
  * from those every so far, which are found from where the skier is by their spacing.
  */
+/**
+ * The clouds' shadows over the land (`cloudLit`): how much of the sun the heart of one takes, how many metres of land the clouds'
+ * picture is laid over (its blots a tenth to a quarter of that across), and how fast they drift, metres a second east and south.
+ */
+const CLOUDS = { dark: 0.34, across: 1500, wind: [6.5, 2.8] };
 const EXTRA_KICKS: Record<string, number[]> = { 'w2-8': [415, 585] }, EXTRA_KICK = 1000;
 /**
  * Where an extra kicker stands (`EXTRA_KICKS`), `s` down a way: as near the middle of its path as a kicker of size 1 may stand, as
@@ -627,8 +634,7 @@ async function start() {
     });
     return mix(float(1), lit, uRidge);
   })();
-  // (`?ridge=0`: none, and none read.)
-  if (query.get('ridge') !== '0') (sun as unknown as { colorNode: RidgeN }).colorNode = (uSunLight as RidgeN).mul(ridgeLit);
+  // (`?ridge=0`: none, and none read. Given to the sun below, with the clouds' shadows: `cloudLit`.)
   const sunLightNow = () => uSunLight.value.copy(sun.color).multiplyScalar(sun.intensity);
   sunLightNow();
 
@@ -669,6 +675,25 @@ async function start() {
     col.assign(mix(col, vec3(1, 0.97, 0.93).mul(max(dot(dir, uSun), 0).mul(0.25).add(0.95)), cloud));
     return vec4(col.mul(float(1).sub(uGloom.mul(0.45))).mul(float(1).sub(uUnder)), 1);
   })();
+  // The clouds' shadows (asked: "find and implement ways to improve graphics and visual fidelity"): the sky has its clouds, and the land
+  // under them was lit as under an empty one, a run's broad snow one even white from edge to edge. So their shadows drift over it, soft
+  // and some hundreds of metres across, taking a part of the sun where they lie (the sky's light is left, so they are blue as the
+  // sun's shadows are), over all that the sun lights, as the mountains' own do; moving with the wind, slowly, so that a slope seen
+  // from far up the run changes as it is ridden down to. One more look at a small picture (the sky's own clouds') for each point the
+  // sun lights; none read where there are none (`?clouds=0`, and under the mountain, where no sun is).
+  const uClouds = uniform(query.get('clouds') === '0' ? 0 : CLOUDS.dark);
+  const cloudLit: RidgeN = Fn(() => {
+    const lit: RidgeN = float(1).toVar();
+    If(uClouds.greaterThan(0), () => {
+      const at: RidgeN = positionWorld.xz.add(vec2(time.mul(CLOUDS.wind[0]), time.mul(CLOUDS.wind[1]))).mul(1 / CLOUDS.across);
+      lit.assign(float(1).sub(smoothstep(0.4, 0.74, texture(cloudMap, at, float(0)).r).mul(uClouds)));
+    });
+    return lit;
+  })();
+  {
+    const ridged = query.get('ridge') !== '0', clouded = query.get('clouds') !== '0';
+    if (ridged || clouded) (sun as unknown as { colorNode: RidgeN }).colorNode = [ridged ? ridgeLit : null, clouded ? cloudLit : null].filter(Boolean).reduce((n: RidgeN, k: RidgeN) => n.mul(k), uSunLight as RidgeN);
+  }
   // (The haze's colour worked out at the corners of what is drawn and blended between them, not at every point: it changes slowly
   // across the picture, and worked out at every point of every surface it cost a sixth of a frame of the groomed slope drawn in software.)
   const level: SkyN = normalize(positionWorld.sub(cameraPosition).mul(vec3(1, 0, 1)).add(vec3(1e-4, 0, 0)));
@@ -1949,12 +1974,16 @@ async function start() {
    * piste, where no tree stands.
    */
   const TREE = { person: 0.35, horse: 0.6, hard: 5 };
+  /** The tree being passed close by, and whether it has been touched: `shaveTrees`. */
+  let shaving: { x: number; z: number; touched: boolean } | null = null;
   const treeBody = () => (who === 'person' ? TREE.person : TREE.horse);
   /** Into a tree, going along `go`: kept out of it, turned along it and slowed, or thrown (giving back whether it was thrown). */
   const intoTree = (go: Vector3): boolean => {
     if (mode !== 'ride' || flyingDemo || carting) return false;
     const t = land.treeNear?.(ride.x, ride.z, treeBody());
     if (!t) return false;
+    // (Touched: no close shave, `shaveTrees`.)
+    if (shaving && shaving.x === t.x && shaving.z === t.z) shaving.touched = true;
     const n = new Vector3(ride.x - t.x, 0, ride.z - t.z), d = n.length();
     if (d > 1e-3) n.divideScalar(d); else n.copy(go).setY(0).normalize().negate();
     const into = -(go.x * n.x + go.z * n.z);
@@ -2350,26 +2379,57 @@ async function start() {
    * The run's end as the sheet at the foot says it, on a phone or a tablet (`stepRunEnd`): what became of it, and how far down and how
    * long it had gone when it did; and over the run, the tricks landed and what was found. Set as it ends, let go of as the next begins.
    */
-  let runOver: { what: string; why: string; bad: boolean; drop: number; time: number; timeSaid?: string } | null = null, tricksRun = 0;
+  let runOver: { what: string; why: string; bad: boolean; drop: number; time: number; timeSaid?: string; medal?: number } | null = null, tricksRun = 0;
   const foundRun: string[] = [];
   /**
    * What a run has come to, for the sheet at its end (asked: an end-of-run summary, and best times kept as the best points are): the
    * tricks landed and what each was worth, the foes brought down by kind, the chest, the blows taken on foot, how fast it went and how
    * long it was in the air. Begun again with the points.
    */
-  const newStats = () => ({ tricks: [] as { name: string; pts: number }[], foes: new Map<string, number>(), chest: false, blows: 0, top: 0, air: 0 });
+  const newStats = () => ({ tricks: [] as { name: string; pts: number }[], foes: new Map<string, number>(), chest: false, blows: 0, top: 0, air: 0, shaves: 0 });
   let runStats = newStats();
   /**
    * The best time to the foot of the run ridden, kept in this browser run by run as the best points are: kept afresh if this run's
    * beats it; and what to say of it beside the time.
    */
+  /** Whether this ride began at the run's top: not one taken over from the demo run part of the way down, whose time is no time for the run. */
+  let fromTop = true;
   const bestTimeSaid = () => {
-    if (!Number.isFinite(land.length)) return '';
+    if (!Number.isFinite(land.length) || !fromTop) return '';
     const was = keptOf('bestTime', landKind), beat = !was || ride.time < was;
     if (beat) keep(`bestTime.${areaKey()}`, ride.time.toFixed(1));
     return !was ? '' : beat ? 'new best' : `best ${Math.round(was)} s`;
   };
-  const resetScore = () => { tricksRun = 0; runStats = newStats(); foundRun.length = 0; score = 0; downedRun = 0; downedUntil = 0; scoreEl.textContent = '0'; land.setWay?.(0); best = bestBefore = keptOf('best', landKind); showBest(); };
+  /**
+   * Medals for a run's time (asked: "find and implement gameplay improvements"): a best time was kept, with nothing to say whether it
+   * was a good one. Each run has a time to beat for bronze, silver and gold, reckoned from the run itself: what it takes tucked
+   * straight down its line, so far at so many metres a second, the faster the steeper it falls on the whole (measured on the nine runs,
+   * within a few hundredths; a run whose bends cost more than that is given so, `slow`), and so much over that for each medal. Gold
+   * wants the run tucked nearly all the way on a good line; silver, ridden without braking; bronze, come down without a fall and not
+   * dawdling. The best won in each place is kept in the browser with its best time, and said on the run's card on the map.
+   */
+  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
+  /** The seconds to beat for gold, silver and bronze on run `id`, so long and falling so far. */
+  const medalTimes = (id: string, length: number, fall: number) => {
+    const par = ((length - FINISH_BEFORE) / (MEDAL.pace[0] + MEDAL.pace[1] * (fall / length))) * (MEDAL.slow[id] ?? 1);
+    return MEDAL.within.map((k) => Math.round(par * k));
+  };
+  /** The medal a time wins there: 1 gold, 2 silver, 3 bronze; none, 0. */
+  const medalFor = (time: number, times: number[]) => { const k = times.findIndex((t) => time <= t); return k < 0 ? 0 : k + 1; };
+  const medalKept = (id: string) => { const area = areaOf(id), all = [area, ...runs.filter((r) => r.area && r.area === area).map((r) => r.id)].map((k) => Number(kept(`medal.${k}`)) || 0).filter((v) => v > 0); return all.length ? Math.min(...all) : 0; };
+  /**
+   * The medal won at the foot of the way come down, kept if it betters the place's; and what to say of it on the run's sheet: the
+   * medal, and the time to beat for the next one up (none won, for bronze).
+   */
+  const medalSaid = () => {
+    if (!Number.isFinite(land.length) || !fromTop) return { medal: 0, said: '' };
+    const id = land.ways?.[ridden()]?.id ?? landKind, times = medalTimes(id, land.length, land.fall), medal = medalFor(ride.time, times), was = medalKept(landKind);
+    if (medal && (!was || medal < was)) keep(`medal.${areaKey()}`, String(medal));
+    const next = medal === 1 ? '' : `${MEDAL.names[(medal || 4) - 2]} at ${times[(medal || 4) - 2]} s`;
+    const said = [medal ? `${MEDAL.names[medal - 1]} medal` : '', next].filter(Boolean).join(' · ');
+    return { medal, said: said.charAt(0).toUpperCase() + said.slice(1) };
+  };
+  const resetScore = () => { tricksRun = 0; runStats = newStats(); foundRun.length = 0; score = 0; downedRun = 0; downedUntil = 0; scoreEl.textContent = '0'; dropFlow(); flowBest = 1; resetGates(); shaved.clear(); shaving = null; land.setWay?.(0); best = bestBefore = keptOf('best', landKind); showBest(); };
   /** An orc downed at `p`: shot (the cross where it was struck), or run down; and the run of them it comes in. */
   /**
    * How many orcs the rider has brought down riding, over every run since the page was opened, which says what it carries
@@ -2386,10 +2446,11 @@ async function start() {
     downedUntil = clock + 1.5;
     // (Up close, run down or cut down, worth half as much again as at a distance.)
     // (A foe harder to bring down worth more: a yeti five times an orc, `FOES`.)
-    const close = how === 'run' || how === 'slain' || how === 'cleaved', pts = Math.round(((how === 'cleaved' ? 200 : close ? 150 : 100) * downedRun * foe.worth * (1 + kit().points)) / 10) * 10, at = overPictureAt(p), named = ['', '', 'double', 'triple', 'quad'][downedRun] ?? `${downedRun} in a row`;
+    const close = how === 'run' || how === 'slain' || how === 'cleaved', pts = withFlow(Math.round(((how === 'cleaved' ? 200 : close ? 150 : 100) * downedRun * foe.worth * (1 + kit().points)) / 10) * 10), at = overPictureAt(p), named = ['', '', 'double', 'triple', 'quad'][downedRun] ?? `${downedRun} in a row`;
     const said = { run: 'run down', slain: 'cut down', cleaved: 'cleaved', burnt: 'burnt', zapped: 'struck down', blown: 'blown up', shot: '' }[how];
     if (at) { if (how === 'shot') hitMark(at); popUp(at, `+${pts}`, close ? 'run' : 'shot', [foe.name, said, named].filter(Boolean).join(' · ')); }
     addScore(pts);
+    feat(FLOW.foe);
     // Riding, counted towards the next arm; and the next taken up, thrown up over the picture (and said, `armUp`).
     if (mode === 'ride') {
       const was = armAfter(slain).arm;
@@ -2401,7 +2462,7 @@ async function start() {
       // (A great one leaves something behind it.)
       if (foe.titles) findLoot('boss', p, `left by ${horde.lastGreat || 'a great one'}`);
       // (A great one felled under the mountain: its gold, and a shard of the Frost Court's crown, for the church in Ashbridge.)
-      if (foe.titles && foe.den && foot && !foot.town) { trophies = [...trophies, horde.lastGreat || 'a great one'].slice(-8); keep('trophies', JSON.stringify(trophies)); pack?.pay(120); pack?.shard(); bountyDone('boss'); raidDue = true; sledDue = true; tell('A shard of the crown', `${horde.lastGreat || 'the great one'} carried it · 120 gold · lay it on the altar in Ashbridge`, false, 4.5); }
+      if (foe.titles && foe.den && foot && !foot.town) { trophies = [...trophies, horde.lastGreat || 'a great one'].slice(-8); keep('trophies', JSON.stringify(trophies)); pack?.pay(120); const piece = !!pack && pack.shards + pack.laid < 3; if (piece) pack!.shard(); bountyDone('boss'); raidDue = true; sledDue = true; tell(piece ? 'A shard of the crown' : 'Laid to rest', piece ? `${horde.lastGreat || 'the great one'} carried it · 120 gold · lay it on the altar in Ashbridge` : `${horde.lastGreat || 'the great one'} · 120 gold`, false, 4.5); }
       runStats.foes.set(foe.name, (runStats.foes.get(foe.name) ?? 0) + 1);
       earnWild(WILD.foe * foe.worth + (foe.titles ? WILD.great : 0));
     }
@@ -2412,6 +2473,161 @@ async function start() {
     // (A barrel roll as a flip; a second flip worth more than the first.)
     const made = 50 + 100 * halvesOf(a) + 400 * flips + 200 * Math.max(0, flips - 1) + 350 * rollsOf(a) + 200 * Math.max(0, rollsOf(a) - 1) + (a.cork ? 150 : 0) + 120 * Math.min(1.5, grab) + (a.fromSwitch ? 100 : 0);
     return Math.round(((made * (1 + 0.5 * a.t) + 3 * far) * (1 + kit().points)) / 10) * 10;
+  };
+
+  // ---------------------------------------------------------------- flow, and the gates
+  /**
+   * Flow (asked: "find and implement gameplay improvements"): a run's points had been so many for each thing done, whenever it was
+   * done; so nothing was won by doing one thing straight after another, and the stretches between the kickers were waited out. Now what
+   * is done on skis, one thing soon after another, is worth more each time: every feat (a trick landed, a gate ridden through, a foe
+   * brought down) is paid at what the flow stands at, and then raises it, from one to `most` times; `hold` seconds on the snow with
+   * nothing done and it is gone, and a fall loses it at once. It does not run down in the air (a long flight is not time wasted), nor
+   * on foot, where nothing is paid by it. Said in a chip under the strip at the top, with what is left of its time, only while it is
+   * more than one.
+   */
+  const FLOW = { most: 4, hold: 7, trick: 0.5, gate: 0.1, foe: 0.1, sweep: 0.5 };
+  const flowEl = $('flow'), flowSays = flowEl.querySelector('b')!;
+  let flow = 1, flowLeft = 0, flowBest = 1;
+  /** Whether what is done now is paid by the flow, and feeds it: riding, on skis (not a demo flown, nor a flight tried out). */
+  const flowing = () => mode === 'ride' && !flyingDemo && !quiet && !foot;
+  const withFlow = (pts: number) => (flowing() ? Math.round((pts * flow) / 10) * 10 : pts);
+  const showFlow = (up: boolean) => {
+    const on = flow > 1.001;
+    if (flowEl.hidden === on) flowEl.hidden = !on;
+    if (!on) return;
+    say(flowSays, `×${flow.toFixed(1)}`);
+    flowEl.style.setProperty('--left', clamp(flowLeft / FLOW.hold, 0, 1).toFixed(3));
+    flowEl.classList.toggle('most', flow >= FLOW.most);
+    if (up) { flowEl.classList.remove('up'); void flowEl.offsetWidth; flowEl.classList.add('up'); }
+  };
+  /** A feat done: the flow raised by so much, and its time begun again. */
+  const feat = (by: number) => {
+    if (!flowing()) return;
+    flow = Math.min(FLOW.most, flow + by); flowLeft = FLOW.hold; flowBest = Math.max(flowBest, flow);
+    showFlow(true);
+  };
+  const dropFlow = () => { flow = 1; flowLeft = 0; showFlow(false); };
+  const stepFlow = (dt: number) => {
+    if (flow <= 1 || dt <= 0 || air || foot || cat || mode !== 'ride') return;
+    flowLeft -= dt;
+    if (flowLeft <= 0) dropFlow(); else flowEl.style.setProperty('--left', (flowLeft / FLOW.hold).toFixed(3));
+  };
+  /** What the flow says of points just paid by it, for the line under what was done: nothing, at one. */
+  const flowSaid = () => (flowing() && flow > 1.001 ? ` · flow ×${flow.toFixed(1)}` : '');
+
+  /**
+   * The gates of the way ridden (`slopeGates.ts`), set in the stretches its kickers leave free: from where a flight off one has come
+   * down and been ridden out, to where the next is lined up on; before the first, and from the last to the run's end. Two or three to
+   * a stretch, thirty metres apart, each to the other side of the line from the one before, about the line from one kicker to the next,
+   * and the last before a kicker nearer to it, so that the course brings a skier onto each kicker rather than past it. The same every
+   * time on each run (set from the run's name), as a course is. Stood in the scene as the kickers are, and let go of with them
+   * (`dropKickers`): on the land as it is ridden, not turned inside out nor ridden back up. `?gates=0` sets none.
+   */
+  const gatesOn = query.get('gates') !== '0';
+  const gateSets = new Map<number, Gates>();
+  /** How many gates have been ridden through without a miss; where the skier was a moment ago, for what it crossed since. */
+  let gateRun = 0, gateFrom: { w: number; s: number } | null = null, gatesSwept = false;
+  const GATES = { every: 30, after: 58, before: 36, top: 26, foot: 48, swing: 5, near: 3.2, inside: 2 };
+  const gateSpots = (w: number): GateSpot[] => {
+    const on = wayOf(w), ks = allKickers(w), out: GateSpot[] = [], rng = new Rng(`gates ${(w === 0 ? land.run : land.ways?.[w]?.id) ?? ''}`);
+    // (On a way that parts from the run's own, only below where it does: above it, the run's own gates are the ones ridden.)
+    let from = w > 0 ? (land.ways?.[w]?.from ?? 0) + GATES.after : GATES.top, side = rng.chance(0.5) ? 1 : -1, last = ks.find((k) => k.s + GATES.after > from)?.left ?? 0;
+    const lay = (a: number, b: number, l0: number, l1: number, toKicker: boolean) => {
+      const n = Math.floor((b - a) / GATES.every) + 1;
+      if (b < a) return;
+      for (let j = 0; j < n; j++) {
+        // (Spread over the stretch, the last at its end.)
+        const s = n === 1 ? b : a + ((b - a) * j) / (n - 1), u = n === 1 ? 1 : j / (n - 1), [lo, hi] = on.edges(s);
+        const swing = toKicker && j === n - 1 ? GATES.near : GATES.swing, room = GATE.wide / 2 + GATES.inside;
+        if (hi - lo < 2 * room + 1) continue;
+        out.push({ s, left: clamp(l0 + (l1 - l0) * u + side * swing, lo + room, hi - room) });
+        side = -side;
+      }
+    };
+    for (const k of ks) {
+      if (k.s - GATES.before >= from) lay(from, k.s - GATES.before, last, k.left, true);
+      // (A bigger kicker throws further: the stretch after it begins as much later as it is longer.)
+      from = Math.max(from, k.s + k.L + (GATES.after - KICK.length) * (k.L / KICK.length)); last = k.left;
+    }
+    lay(from, on.length - FINISH_BEFORE - GATES.foot, last, 0, false);
+    return out;
+  };
+  const gatesOf = (w: number): Gates | null => {
+    if (!gatesOn || !Number.isFinite(land.length) || carting || inside) return null;
+    let g = gateSets.get(w);
+    if (!g) { g = new Gates(wayOf(w), (x, z) => land.height(x, z), gateSpots(w)); gateSets.set(w, g); scene.add(g.group); }
+    return g;
+  };
+  const dropGates = () => { for (const g of gateSets.values()) g.dispose(); gateSets.clear(); gateFrom = null; };
+  const resetGates = () => { for (const g of gateSets.values()) g.reset(); gateRun = 0; gateFrom = null; gatesSwept = false; };
+  /**
+   * The gates come to on this run, counted: how many ridden through and how many missed, down whichever ways it went (on a run that
+   * parts, the gates of the way taken; where two ways meet again, those of each as far as it was ridden).
+   */
+  const gateCount = () => [...gateSets.values()].map((g) => g.count()).reduce((a, n) => ({ passed: a.passed + n.passed, missed: a.missed + n.missed }), { passed: 0, missed: 0 });
+  /** What the skier has crossed since it was last asked: each gate ridden through paid for (the more, the more taken without a miss), and a miss said. */
+  const crossGates = () => {
+    const riding = mode === 'ride' && !flyingDemo && !quiet && !foot && !cat && !crash && !ride.ended;
+    const g = riding ? gatesOf(ridden()) : null, was = gateFrom;
+    gateFrom = g ? { w: ridden(), s: ride.down } : null;
+    if (!g || !was || was.w !== gateFrom!.w || Math.abs(ride.down - was.s) > 15) return;
+    // (None where an arena has the snow, its pen and its pipe: as the kickers are taken away about it.)
+    if (arena) g.takeAway(arena.pipe.foot - 120, arena.pipe.foot + arena.pipe.end + 20);
+    for (const hit of g.cross(was.s, ride.down, ride.left)) {
+      const at = overPictureAt(rider.position.clone().addScaledVector(UP, 1.6));
+      if (!hit.passed) { gateRun = 0; if (at) popUp(at, 'missed', 'gate miss'); continue; }
+      gateRun++;
+      const pts = withFlow(Math.round((Math.min(GATE.most, GATE.points + GATE.more * (gateRun - 1)) * (1 + kit().points)) / 10) * 10);
+      if (at) popUp(at, `+${pts}`, 'gate', gateRun > 1 ? `gate · ${gateRun} in a row` : 'gate');
+      addScore(pts);
+      feat(FLOW.gate);
+      gunSound.hear('gate');
+    }
+  };
+  /** At the foot of the run: every gate of the way ridden through, a sweep, paid and said. */
+  const sweepGates = () => {
+    const n = gateCount();
+    if (gatesSwept || !flowing() || n.passed < 6 || n.missed > 0) return;
+    gatesSwept = true;
+    const pts = Math.round((GATE.sweep * (1 + kit().points)) / 10) * 10, at = overPictureAt(rider.position.clone().addScaledVector(UP, 2.2));
+    if (at) popUp(at, `+${pts.toLocaleString('en')}`, 'trick', `clean sweep · all ${n.passed} gates`);
+    addScore(pts);
+    gunSound.hear('sweep');
+  };
+  /** The gates seen only on a ride, on its own land's snow (not from under the mountain); and what was crossed since the last frame. */
+  const stepGates = (stepping: boolean) => {
+    const seen = mode === 'ride' && !under && !flyingDemo, w = ridden();
+    if (seen) gatesOf(w);
+    // (Of the way ridden only, on a run that parts, as its kickers are: where two ways run together, each has gates of its own there.)
+    for (const [k, g] of gateSets) if (g.group.visible !== (seen && k === w)) g.group.visible = seen && k === w;
+    if (stepping) { crossGates(); shaveTrees(); }
+  };
+
+  /**
+   * A close shave (asked: "find and implement gameplay improvements"): the trees off the piste were only something to be thrown by,
+   * and the snow among them only somewhere not to be for long; so a tree passed close at speed, within `near` metres of its boughs and
+   * not touched, going `fast` metres a second or more, is worth `points` (and the flow, `feat`): the reason to cut through the trees
+   * beside the piste and not round them. Once for each tree in a run, so that one tree is not ridden round and round.
+   */
+  const SHAVE = { near: 1.5, fast: 9, points: 60, flow: 0.1 };
+  const shaved = new Set<string>();
+  const shaveTrees = () => {
+    const riding = mode === 'ride' && !flyingDemo && !quiet && !foot && !cat && !crash && !air && !carting && !ride.ended;
+    const t = riding && ride.speed >= SHAVE.fast ? land.treeNear?.(ride.x, ride.z, treeBody() + SHAVE.near) ?? null : null;
+    if (shaving && (!t || t.x !== shaving.x || t.z !== shaving.z)) {
+      // (Left behind, not touched and still on its skis: paid.)
+      const key = `${shaving.x.toFixed(1)} ${shaving.z.toFixed(1)}`;
+      if (riding && !shaving.touched && !shaved.has(key)) {
+        shaved.add(key); runStats.shaves++;
+        const pts = withFlow(Math.round((SHAVE.points * (1 + kit().points)) / 10) * 10), at = overPictureAt(rider.position.clone().addScaledVector(UP, 1.6));
+        if (at) popUp(at, `+${pts}`, 'gate', 'close shave');
+        addScore(pts);
+        feat(SHAVE.flow);
+        gunSound.hear('gate');
+      }
+      shaving = null;
+    }
+    if (t && !shaving) shaving = { x: t.x, z: t.z, touched: false };
   };
 
   /**
@@ -2434,7 +2650,7 @@ async function start() {
    * going three metres a second, and going up the arena's walls or a rise, slowing, or stood, it could not be turned round.
    */
   const start180 = (dir?: number) => {
-    if (foot) return false;
+    if (foot || carting || cat) return false;
     if (air || crash || ride.turn180 || (ride.brake > 0.3 && Math.abs(ride.speed) > 3) || ride.out > 0.02) return false;
     const kind = GROUND_180[next180++ % GROUND_180.length];
     ride.turn180 = { kind, t: 0, dir: dir ?? (Math.abs(ask.x) > 0.2 ? -Math.sign(ask.x) : next180 % 2 ? 1 : -1) };
@@ -2602,12 +2818,14 @@ async function start() {
     if (a.pipe) ride.switch = Math.abs(wrapAngle(ride.facing - ride.way)) > Math.PI / 2;
     else if (halvesOf(a) % 2) ride.switch = !ride.switch;
     if (a.kind !== 'hop') {
-      const pts = trickPoints(a, far), at = overPictureAt(rider.position.clone().addScaledVector(UP, 1.2));
-      tell(a.name, `+${pts.toLocaleString('en')} · ${far.toFixed(0)} m, ${a.t.toFixed(1)} s in the air`, false, 2.6);
+      // (Paid at what the flow stands at, which it then raises: `feat`.)
+      const pts = withFlow(trickPoints(a, far)), at = overPictureAt(rider.position.clone().addScaledVector(UP, 1.2));
+      tell(a.name, `+${pts.toLocaleString('en')} · ${far.toFixed(0)} m, ${a.t.toFixed(1)} s in the air${flowSaid()}`, false, 2.6);
       if (at) popUp(at, `+${pts.toLocaleString('en')}`, 'trick', a.name);
       addScore(pts);
       if (mode === 'ride' && !flyingDemo && !quiet) { tricksRun++; runStats.tricks.push({ name: a.name, pts }); runStats.air += a.t; }
-      earnWild(clamp(pts / WILD.trickPts, WILD.trick[0], WILD.trick[1]));
+      earnWild(clamp(trickPoints(a, far) / WILD.trickPts, WILD.trick[0], WILD.trick[1]));
+      feat(FLOW.trick);
     }
   };
 
@@ -2631,8 +2849,12 @@ async function start() {
     if (who === 'mounted') rider.add(jockey.model);
     for (const { body, doll } of crash.dolls) body.poseJoints(doll.joints());
     earnWild(-WILD.fall);
+    if (!quiet && !flyingDemo) dropFlow();
+    // (Being sent back to the piste, the off-piste clock run out: fallen first, the run is over, not gone on with from the piste.)
+    if (!quiet && !flyingDemo) backOnto = null;
     tell(`Crashed: ${why}`, `A new run in a moment, or ${document.body.classList.contains('mouse') ? 'click' : 'tap'}`, true, 1e9);
-    if (mode === 'ride' && !flyingDemo && !quiet) runOver = { what: 'Crashed', why: why.charAt(0).toUpperCase() + why.slice(1), bad: true, drop: Number(downEl.textContent) || 0, time: ride.time };
+    // (Not a fall on the way back up, off the cart or on the land turned inside out: the run's own end stays what the sheet says.)
+    if (mode === 'ride' && !flyingDemo && !quiet && !carting && !inside) runOver = { what: 'Crashed', why: why.charAt(0).toUpperCase() + why.slice(1), bad: true, drop: Number(downEl.textContent) || 0, time: ride.time };
     reflect();
   };
 
@@ -2652,7 +2874,7 @@ async function start() {
   };
   /** The skier back at the top, going a little. */
   const resetRide = () => {
-    runOver = null;
+    runOver = null; fromTop = true; toldFor = null;
     // (Down the run's own way, on a run that parts: the demo run flown down it, and each run begun at its top.)
     land.setWay?.(0);
     leaveFoot();
@@ -2677,9 +2899,13 @@ async function start() {
   const restart = () => {
     // (A map found of this run: laid again with its forgotten slope, which begins it again.)
     if (mapLaysOut === landKind && !trip?.swapped && mode === 'ride') { mapLaysOut = null; void setLand(landKind, true); return; }
-    caveNow()?.shutChest();
+    // (Every cave of the land, not only the one nearest: on a run that parts, one plundered and left by the deeps for the other had
+    // stayed plundered, and still coming down, run after run; and a forgotten slope's with the run's own.)
+    for (const c of new Set([caveNow(), (land as CaveLand).cave, ...((land as Land & { caves?: (Cave | undefined)[] }).caves ?? []), (land as TrailLand).forgotten?.cave])) c?.shutChest();
     bossDue = null;
     townLeft = false; closeTown(); stock = []; fished = 0;
+    // (And the dusk slept into at the inn: day again, however the village was left.)
+    nightfall = false; raidAfter = 0;
     if (raid) { raid = null; townNow() && (townNow()!.indoors = false); }
     for (const c of land.group.children) if (c.name === 'finish') c.visible = true;
     (land as DeepsLand).deeps?.restock();
@@ -2687,6 +2913,9 @@ async function start() {
     giveLeft();
     // (Come down at another run's top: that the run now, the old let go of.)
     if (trip?.swapped) arrive();
+    // (Or not yet halfway there: the way to it begun again from the top. Left begun, with no way carrying the rider, it never went on,
+    // and while it stood no run could end: stopped at the foot or fallen, nothing came.)
+    else if (trip?.started) trip.started = false;
     // (The land as it lies first: the ride begins again at its top.)
     showEnding = false;
     unflip();
@@ -3974,7 +4203,7 @@ async function start() {
   /** The land turned inside out built for a land, its old sheets let go of (`toLetGo`). */
   const foldFor = (l: Land) => { for (const m of folding.build(l, l)) letGoOf(m); };
   /** The kickers taken down and forgotten: the land they stood on is not the land now. */
-  const dropKickers = () => { for (const k of kickerAt.values()) if (k) takeDown(k); kickerAt.clear(); kicks = []; };
+  const dropKickers = () => { for (const k of kickerAt.values()) if (k) takeDown(k); kickerAt.clear(); kicks = []; dropGates(); };
   /**
    * Driving the rocket cart back up the run, while it is: the land as it lies; and how hard its engine pushes now (0 to 1, for its flame
    * and its smoke).
@@ -4233,6 +4462,28 @@ async function start() {
     const hazy = land.length < Infinity && !inside && hazeAsked ? 1 : 0;
     uHaze.value += (hazy - uHaze.value) * ease(dt, 3);
     if (Math.abs(hazy - uHaze.value) < 0.002) uHaze.value = hazy;
+  };
+  /**
+   * The air over the run (`slopeAir.ts`): ice hanging in it about the eye, and ravens wheeling beside the piste, one about every two
+   * hundred metres down the way ridden, to one side and the other in turn, out past the piste's edge. Fewer crystals where the
+   * pointer is a finger (a phone or a tablet draws them over more of its picture for what it has to draw with). `?air=0`: none.
+   */
+  const aloft = query.get('air') === '0' ? null : new Air(new Rng('air'), matchMedia('(pointer: coarse)').matches ? 260 : 640);
+  if (aloft) scene.add(aloft.group);
+  let aloftOver: Land | null = null;
+  const stepAloft = (dt: number) => {
+    if (!aloft) return;
+    if (land !== aloftOver && !carting && !inside) {
+      aloftOver = land;
+      const places: Vector3[] = [];
+      if (Number.isFinite(land.length)) for (let s = 110, k = 0; s < land.length - 60; s += 200, k++) {
+        const [lo, hi] = land.edges(s), side = k % 2 ? -1 : 1, p = land.at(s, side > 0 ? hi + 34 : lo - 34);
+        places.push(new Vector3(p.x, land.height(p.x, p.z), p.z));
+      }
+      aloft.roost(places);
+    }
+    camera.updateMatrixWorld();
+    aloft.step(dt, camera.position, new Vector3().setFromMatrixColumn(camera.matrixWorld, 0), new Vector3().setFromMatrixColumn(camera.matrixWorld, 1), !under);
   };
   /** The spent parachute, a step on: sinking down behind where it came down, flattening out on the snow, and gone. */
   const stepSpent = (dt: number) => {
@@ -4581,7 +4832,12 @@ async function start() {
     // Taken onto the stones too fast, thrown (`STONES`).
     if (ride.overStones > STONES.catch && ride.speed > STONES.fast + g.stones / 3.6 && !ride.ended) { ride.overStones = 0; fall('caught an edge on the stones'); }
     // At the foot of a world's run: brought to a stop there.
-    if (!ride.ended && ride.down > land.length - 30 && !freeOnTrail()) { ride.ended = true; if (inside) tell('Back at the top', 'the world turning the right way up', false, 1e9); else if (carting) tell('At the top', 'a new run in a moment', false, 1e9); else { if (!flyingDemo && !quiet) runOver = { what: 'The foot of the run', why: '', bad: false, drop: land.fall, time: ride.time, timeSaid: bestTimeSaid() }; tell('The foot of the run', `${land.fall.toFixed(0)} m vertical in ${ride.time.toFixed(0)} s · ${score.toLocaleString('en')} points${bestBefore > 0 && score > bestBefore ? ' · new best!' : ''}`, false, 1e9); } }
+    if (!ride.ended && ride.down > land.length - 30 && !freeOnTrail()) { ride.ended = true; if (inside) tell('Back at the top', 'the world turning the right way up', false, 1e9); else if (carting) tell('At the top', 'a new run in a moment', false, 1e9); else {
+        // (Every gate ridden through, paid before the points are said; and the medal its time wins.)
+        if (!flyingDemo && !quiet) { sweepGates(); const m = mode === 'ride' ? medalSaid() : { medal: 0, said: '' }; runOver = { what: 'The foot of the run', why: m.said, bad: false, drop: land.fall, time: ride.time, timeSaid: bestTimeSaid(), medal: m.medal }; if (m.medal) gunSound.hear('medal'); }
+        tell('The foot of the run', `${land.fall.toFixed(0)} m vertical in ${ride.time.toFixed(0)} s · ${score.toLocaleString('en')} points${bestBefore > 0 && score > bestBefore ? ' · new best!' : ''}`, false, 1e9);
+      }
+    }
     return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski, skid: Math.max(Math.abs(Math.sin(ski - ride.way)), g180 ? g180.scrape * sideOn : 0), tuck: ride.tuck, brake: ride.brake, deep: ride.deep };
   };
   /** On foot, what it is doing, in words: in the camp, in the tunnel, or in which of the dungeon's rooms. */
@@ -5274,9 +5530,10 @@ async function start() {
     if (rideTrick) {
       const k = rideTrick.k;
       if (!k) { rideTrick = null; return; }
-      const toLip = k.L - ((ride.x - k.x) * k.dx + (ride.z - k.z) * k.dz);
-      // (Gone by it, not off it: steered off its line.)
-      if (toLip < -0.5) { rideTrick = null; return; }
+      const toLip = k.L - ((ride.x - k.x) * k.dx + (ride.z - k.z) * k.dz), off = (ride.x - k.x) * k.dz - (ride.z - k.z) * k.dx;
+      // (Gone by it, not off it: steered off its line. Or steered clear of it to one side before its lip: the trick went on being set
+      // up for, the keys dead and the skis thrown across in a skid beside a kicker not taken.)
+      if (toLip < -0.5 || Math.abs(off) > k.half + k.side + 0.6) { rideTrick = null; return; }
       const o = askAtLip(rideTrick.trick, toLip / Math.max(ride.speed, 1));
       if (o.x !== null) { want.x = o.x; want.auto = true; }
       if (o.y !== null) { want.y = o.y; want.auto = true; }
@@ -5774,7 +6031,9 @@ async function start() {
       newRideRun();
       levelTilt();
       // (Its points from nothing: they had gone on from the last run ridden, before the demo was watched, and a best could be set so.)
+      // (Nor a best time, nor a medal: taken over near the foot, a few seconds was kept as the run's best for good.)
       resetScore();
+      fromTop = false;
       playing = true;
       // (On the snow where the demo run had got to; on a kicker's, if one stands there.)
       putAt(s.down, s.left);
@@ -5787,6 +6046,8 @@ async function start() {
     } else newRideRun();
     air = null; crash = null; joints = jointsBefore = null;
     told = { text: '', small: '', bad: false, until: 0 };
+    // (Nor the sheet of a run that ended before the demo was watched: it came back over the next ride, hiding its controls.)
+    runOver = null;
     mode = m;
     // (Back to watching: the demo run for the skier there is now, flown if a new skier was chosen while riding.)
     if (m === 'watch') { seat(); void useDemo(); }
@@ -5865,7 +6126,7 @@ async function start() {
    */
   const homeStick = () => { if (!stickEl.classList.contains('floating')) return; stickEl.classList.remove('floating'); stickEl.style.left = stickEl.style.top = stickEl.style.bottom = ''; };
   const floatsStick = (e: PointerEvent) => {
-    if (e.pointerType === 'mouse' || stickHeld !== null || mode !== 'ride' || menuOpen || stickEl.hidden || cat || crash || runOver) return false;
+    if (e.pointerType === 'mouse' || stickHeld !== null || mode !== 'ride' || menuOpen || stickEl.hidden || cat || crash || (runOver && !carting && !inside)) return false;
     const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     const strip = parseFloat(getComputedStyle(document.body).getPropertyValue('--under')) || 70;
     return x < r.width * 0.42 && y > strip + 10 && y < r.height - 4;
@@ -5995,7 +6256,8 @@ async function start() {
    */
   let restartAsked = 0;
   const askRestart = () => {
-    if (crash || ride.ended || performance.now() < restartAsked) { restartAsked = 0; restart(); return; }
+    // (Over, too, once the way back has the skier, which is no longer a fall: Enter then had asked to be pressed again, as mid-run.)
+    if (crash || ride.ended || cat || performance.now() < restartAsked) { restartAsked = 0; restart(); return; }
     restartAsked = performance.now() + 2000;
     tell('Enter again to start over', 'from the top of the run', false, 2);
   };
@@ -6023,13 +6285,14 @@ async function start() {
       e.target.blur();
       if (!(mode === 'ride' && armed())) { togglePause(); e.preventDefault(); return; }
     }
-    if (mode === 'ride' && ARROWS[e.key]) { want.keys[ARROWS[e.key]] = true; e.preventDefault(); return; }
+    // (Not while the menu is open, the ride held: they are its sliders' keys then.)
+    if (mode === 'ride' && !menuOpen && ARROWS[e.key]) { want.keys[ARROWS[e.key]] = true; e.preventDefault(); return; }
     // (On foot, W, A, S and D as the arrows, by where the keys are whatever the keyboard's letters: riding, S and A are views.)
     // (And seen from above on the snow, where they are its way to go as on foot: there A and S are not the views.)
     if (mode === 'ride' && (foot || view === 'iso') && WASD[e.code] && !(e.target instanceof HTMLInputElement)) { want.keys[WASD[e.code]] = true; e.preventDefault(); return; }
     if (mode === 'ride' && e.key === 'Shift') { want.brakeKey = true; return; }
     if (mode === 'ride' && foot && e.key.toLowerCase() === 'c' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat) dodgeNow(); e.preventDefault(); return; }
-    if (mode === 'ride' && e.key.toLowerCase() === 'x' && !(e.target instanceof HTMLInputElement)) { start180(); e.preventDefault(); return; }
+    if (mode === 'ride' && e.key.toLowerCase() === 'x' && !(e.target instanceof HTMLInputElement)) { if (!menuOpen && playing) start180(); e.preventDefault(); return; }
     if (mode === 'ride' && e.key.toLowerCase() === 'z' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat) holdSkate(true); e.preventDefault(); return; }
     if (mode === 'ride' && e.key === 'Enter' && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLInputElement) && !menuOpen) { if (!e.repeat) askRestart(); e.preventDefault(); return; }
     // (Carrying arms, Space attacks, held as the button is, in place of pausing; the arms aiming themselves, Q and E, or Tab, lock on
@@ -6056,6 +6319,8 @@ async function start() {
     holdSkate(false); holdBrake(false);
     for (const k of Object.keys(want.keys) as (keyof typeof want.keys)[]) want.keys[k] = false;
     want.brakeKey = false; letGo(); letAimGo();
+    // (And the trigger, held as the window was left: it had gone on firing when the game went on.)
+    firing = false;
     if (mode === 'ride' && playing && !menuOpen && $('choose').hidden && !cat && !trip) togglePause();
   });
 
@@ -6160,7 +6425,8 @@ async function start() {
       return;
     }
     if (!aiming(e) || e.button !== 0 || e.ctrlKey) return;
-    if (cat) { restart(); return; }
+    // (Fallen and lain still, too, as the fall says: "or click". It had begun again only once a way back was chosen.)
+    if (cat || (crash && atRest())) { restart(); return; }
     // (Held onto while the button is down, so that the brake, or the trigger, is not let go of where the pointer crosses a control.)
     // (With the tommy gun, the button is its trigger, and Shift brakes.)
     // (The arms aiming themselves: a foe clicked on is locked on, and attacked.)
@@ -7764,7 +8030,9 @@ async function start() {
     else if (foot?.town) {
       // (In the village: only a raid's foes, as many as are still to come.)
       const t = townNow();
-      if (t && raid) { horde.within(going, townDen(t), { at: rider.position, down: now.down, left: now.left, v, reach: 0.9 }, struck, raid.downed + horde.where().length < raid.of ? 9 : 0); stepRaid(); }
+      // (And for a while after its last has been struck, that it may fall and sink into the snow: it had stood where it was, mid-fall.)
+      raidAfter = raid ? 8 : Math.max(0, raidAfter - going);
+      if (t && (raid || raidAfter > 0)) { horde.within(going, townDen(t), { at: rider.position, down: now.down, left: now.left, v, reach: 0.9 }, struck, raid && raid.downed + horde.where().length < raid.of ? 9 : 0); stepRaid(); }
     } else if (foot && cave) {
       horde.within(going, den(cave), { at: rider.position, down: now.down, left: now.left, v, reach: 0.9 }, struck);
       if (bossDue && horde.summon('barrow-king', bossDue.at.x, bossDue.at.z, bossDue.at.y, bossDue.title, bossDue.strong)) bossDue = null;
@@ -8381,13 +8649,15 @@ async function start() {
    */
   let raidDue = false, raid: { downed: number; of: number; told: boolean } | null = null, dusk = 0;
   /** A night taken at the inn: dusk over the village until it is ridden out of (`offersOf`, the inn's). */
-  let nightfall = false;
+  let nightfall = false, raidAfter = 0;
   /**
    * What the village keeps of the dungeons (asked: "a village that remembers your play"), kept in this browser: those freed from under
    * the mountain, come to live in it; the great ones felled, whose trophies hang in the inn; how many dungeons have been got out of, the
    * more of its windows lit; and whether the bell is to toll, one having been got out of since it was last walked.
    */
-  const remembered = <T,>(k: string, none: T): T => { try { return JSON.parse(kept(k) ?? '') as T; } catch { return none; } };
+  // (Read straight from what the browser keeps, not through `kept`, which is made further down the page than this is asked: asked
+  // through it, it failed every time, quietly, and the village began each visit to the page remembering nothing, and then kept that.)
+  const remembered = <T,>(k: string, none: T): T => { try { return JSON.parse(localStorage.getItem(`slope.${k}`) ?? '') as T; } catch { return none; } };
   let freedFolk = remembered<{ name: string; line: string }[]>('freed', []), trophies = remembered<string[]>('trophies', []), cleared = remembered<number>('cleared', 0), bellDue = false;
   villageCheer.value = Math.min(1, cleared / 5);
   const FREED_SAY = ['"You came back for me. I will not forget it."', '"I swore I would never see snow again. Look at it all."', '"Buy me an ale sometime, and I will tell you what I saw down there."', '"They kept me in the dark so long. The light hurts. I do not mind."', '"If you go under the mountain again, mind the stones that sit proud."', '"Ashbridge took me in. I have you to thank for that."'];
@@ -8478,9 +8748,11 @@ async function start() {
     if (!town || !foot) return;
     if (!v.crypt) {
       await loading.busy('Down the stair under the church');
-      const church = town.stations.find((q) => q.kind === 'church');
-      if (!church?.keeper || land !== made) { loading.idle(); return; }
-      const door = church.keeper.group.position, into = door.clone().sub(church.at).setY(0).normalize(), base = (x: number, z: number) => land.height(x + o.x, z + o.z);
+      // (From before the church's door, in under it: its keeper stood there once and the stair was laid from her, and has not been
+      // gone down since she went in to her altar, there being nobody at the door to lay it from.)
+      const church = town.churchDoor;
+      if (!church || land !== made) { loading.idle(); return; }
+      const door = church.at, into = church.into, base = (x: number, z: number) => land.height(x + o.x, z + o.z);
       const mouth = { x: door.x + into.x * 1.2, z: door.z + into.z * 1.2 }, ax = into.x, az = into.z, y0 = base(mouth.x, mouth.z) - 3.5;
       // (Deep enough under all the land over it, its levels below with it, wherever it lies.)
       let low = Infinity;
@@ -8672,6 +8944,7 @@ async function start() {
     p.pay(-5);
     if (roll >= 19) {
       const it = rollLoot(r.fork('find'), 'chest', p.read, 'fished up through the ice of the lake at Ashbridge', orcsOn, mapsNow()), on = p.add(it);
+      if (it.map?.run === landKind) mapLaysOut = landKind;
       townSays.textContent = `"That is no fish. ${it.name}, out of the lake${it.book ? ', and dry inside its oilcloth: read it by my fire' : it.map ? ': a map, and the ink not run' : on ? ': put it on, it suits you' : ": into your pack with it"}."`;
       gunSound.hear('ring');
     } else if (roll >= 8) {
@@ -8723,18 +8996,18 @@ async function start() {
         if (!stock.length) stock = [0, 1, 2].map((i) => rollLoot(stockRng.fork(`${Date.now()} ${i}`), i === 2 ? 'boss' : 'chest', p.read, "bought from Ylva's stall in Ashbridge", orcsOn, mapsNow()));
         const sell = p.items.filter((it) => !it.book && !it.map && !Object.values(p.worn).includes(it.id)).slice(-4);
         return [
-          ...stock.map((it) => ({ title: `${it.name} · ${RARITY_PRICE[it.rarity]} gold`, line: `${kindOf(it)}: ${linesOf(it).slice(0, 2).join('; ')}`, can: gold >= RARITY_PRICE[it.rarity], take: () => { p.pay(-RARITY_PRICE[it.rarity]); stock = stock.filter((x) => x !== it); const on = p.add(it); townSays.textContent = `"${on ? "It suits you. Wear it well." : "It's in your pack."}"`; } })),
+          ...stock.map((it) => ({ title: `${it.name} · ${RARITY_PRICE[it.rarity]} gold`, line: `${kindOf(it)}: ${linesOf(it).slice(0, 2).join('; ')}`, can: gold >= RARITY_PRICE[it.rarity], take: () => { p.pay(-RARITY_PRICE[it.rarity]); stock = stock.filter((x) => x !== it); const on = p.add(it); if (it.map?.run === landKind) mapLaysOut = landKind; townSays.textContent = `"${on ? "It suits you. Wear it well." : "It's in your pack."}"`; } })),
           ...sell.map((it) => { const price = Math.round(RARITY_PRICE[it.rarity] / 3); return { title: `Sell the ${it.name} · ${price} gold`, line: kindOf(it), take: () => { p.remove(it.id); p.pay(price); townSays.textContent = '"I know a man who will want that."'; } }; }),
         ];
       }
       case 'church': return [
-        ...(p.shards ? [{ title: `Lay ${p.shards === 1 ? 'the shard' : `the ${p.shards} shards`} on the altar`, line: 'the Frost Court\'s crown made whole again, a piece at a time', take: () => { const was = p.laid; p.lay(); townSays.textContent = p.laid >= 3 && was < 3 ? '"The crown is whole. Listen: below us. The crypt door has unbarred itself."' : `"${p.laid} of three. The altar frosts over where they lie."`; gunSound.hear('ring'); } }] : []),
-        { title: 'A blessing · 10 gold', line: 'one blow in five turned aside, in the next dungeon', can: gold >= 10, take: () => { p.pay(-10); blessed = true; townSays.textContent = '"Go with God. And with your horse."'; } },
+        ...(p.shards ? [{ title: `Lay ${p.shards === 1 ? 'the shard' : `the ${p.shards} shards`} on the altar`, line: 'the Frost Court\'s crown made whole again, a piece at a time', take: () => { const was = p.laid; p.lay(); if (foot?.indoor === 'church') townNow()!.rooms.church.cryptOpen = p.laid >= 3; townSays.textContent = p.laid >= 3 && was < 3 ? '"The crown is whole. Listen: below us. The crypt door has unbarred itself."' : `"${p.laid} of three. The altar frosts over where they lie."`; gunSound.hear('ring'); } }] : []),
+        { title: blessed ? 'Blessed' : 'A blessing · 10 gold', line: 'one blow in five turned aside, in the next dungeon', can: !blessed && gold >= 10, take: () => { p.pay(-10); blessed = true; townSays.textContent = '"Go with God. And with your horse."'; } },
         ...(p.laid >= 3 ? [{ title: 'Down into the crypt', line: 'the stair under the church, where the Frost King lies', take: () => void enterCrypt() }] : []),
       ];
       case 'board': {
         // (Those done and not yet paid first; then the run ridden's; then one of each other run's not yet done, the first of its three.)
-        const b = bounties(), list = runs.filter((r) => r.cave && r.trail !== false), all = list.flatMap((r) => (['chest', 'boss', 'escape'] as const).map((what) => ({ r, what, key: `${r.id}:${what}` })));
+        const b = bounties(), list = runs.filter((r) => r.cave), all = list.flatMap((r) => (['chest', 'boss', 'escape'] as const).map((what) => ({ r, what, key: `${r.id}:${what}` })));
         const claim = all.filter((x) => b.done.includes(x.key) && !b.paid.includes(x.key)), here = all.filter((x) => x.r.id === landKind && !b.done.includes(x.key));
         const others = list.filter((r) => r.id !== landKind).map((r) => all.find((x) => x.r === r && !b.done.includes(x.key))).filter((x): x is (typeof all)[number] => !!x);
         return [...claim, ...here, ...others].slice(0, 8).map(({ r, what, key }) => {
@@ -8754,7 +9027,7 @@ async function start() {
         const here_ = runs.find((r) => r.id === landKind), area = here_?.area, ours = runs.filter((r) => r.area && (r.area === area || (area === 'ashbridge' && r.area === 'lake-wall') || (area === 'lake-wall' && r.area === 'ashbridge')));
         return [
           ...ours.map((r) => ({ title: `Up the lift to ${r.label}`, line: r.detail, take: () => { leaveTown(); if (r.id === landKind) restart(); else void setLand(r.id); } })),
-          { title: 'The map of the runs', line: 'any run in the Garway mountains, ridden off to', take: () => { leaveTown(); setMenu(true); } },
+          { title: 'The map of the runs', line: 'any run in the Garway mountains, ridden off to', take: () => { leaveTown(); showMap(); } },
           { title: 'Skis on, and back up the mountain', line: 'the way back up chosen as at the foot of any run', take: () => leaveTown() },
         ];
       }
@@ -9668,11 +9941,13 @@ async function start() {
   const stepRunEnd = () => {
     sayLostBefore();
     // (On foot only once beaten there: the sheet over the cave until the new run.)
-    const over = runOver, on = mode === 'ride' && !!over && (!foot || beaten > 0) && !trip;
+    // (Nor over the way back where it is ridden, on the rocket cart or on the land turned inside out: the sheet hid the stick, the brake
+    // and what is said for the whole ride back up, which wants steering.)
+    const over = runOver, on = mode === 'ride' && !!over && (!foot || beaten > 0) && !trip && !carting && !inside;
     if (document.body.classList.contains('ended') !== on) document.body.classList.toggle('ended', on);
     if (runEndEl.hidden === on) runEndEl.hidden = !on;
     if (!on || !over) { runEndKey = ''; return; }
-    const downed = orcsOn ? horde.downed : 0, key = `${over.what}|${over.why}|${score}|${tricksRun}|${downed}|${foundRun.length}`;
+    const downed = orcsOn ? horde.downed : 0, key = `${over.what}|${over.why}|${score}|${tricksRun}|${downed}|${foundRun.length}|${gateCount().passed}`;
     if (key === runEndKey) return;
     runEndKey = key;
     say($('runEndRun'), runs.find((r) => r.id === landKind)?.label ?? 'The groomed slope');
@@ -9680,6 +9955,8 @@ async function start() {
     say(what, over.what);
     what.classList.toggle('bad', over.bad);
     say($('runEndWhy'), over.why);
+    // (A medal won, in its metal.)
+    runEndEl.dataset.medal = MEDAL.names[(over.medal ?? 0) - 1] ?? '';
     say($('runEndPoints'), score.toLocaleString('en'));
     say($('runEndBest'), bestBefore > 0 && score > bestBefore ? 'points · new best' : best > 0 && score < best ? `points · best ${best.toLocaleString('en')}` : 'points');
     say($('runEndDrop'), `${Math.round(over.drop)} m`);
@@ -9689,6 +9966,11 @@ async function start() {
     const st = runStats, top = st.tricks.reduce<{ name: string; pts: number } | null>((a, b) => (!a || b.pts > a.pts ? b : a), null);
     const said = [`${tricksRun} ${tricksRun === 1 ? 'trick' : 'tricks'} landed${top ? ` (best ${top.name}, +${top.pts.toLocaleString('en')})` : ''}`];
     if (st.top > 0) said.push(`top speed ${(st.top * 3.6).toFixed(0)} km/h`);
+    if (st.air >= 0.5) said.push(`${st.air.toFixed(1)} s in the air`);
+    const gates = gateCount();
+    if (gates.passed + gates.missed > 0) said.push(`${gates.passed} of ${gates.passed + gates.missed} gates${gatesSwept ? ' (a clean sweep)' : ''}`);
+    if (runStats.shaves) said.push(`${runStats.shaves} close ${runStats.shaves > 1 ? 'shaves' : 'shave'}`);
+    if (flowBest > 1.001) said.push(`best flow ×${flowBest.toFixed(1)}`);
     if (orcsOn) said.push(`${downed} brought down${st.foes.size ? ` (${[...st.foes].map(([k, n]) => (n > 1 ? `${k} ×${n}` : k)).join(', ')})` : ''}`);
     if (st.chest) said.push('the chest opened');
     if (st.blows) said.push(`${st.blows} ${st.blows === 1 ? 'blow' : 'blows'} taken`);
@@ -10028,6 +10310,11 @@ async function start() {
   const mapView = new RunMapView($('runMap'), $('runList'), choose, runMap, runs, {
     ride: (id) => rideOn(id),
     best: (id) => keptOf('best', id),
+    // (The best time kept there and the medal it won, and the times to beat.)
+    times: (id, length, fall) => {
+      const t = medalTimes(id, length, fall), time = keptOf('bestTime', id), medal = medalKept(id);
+      return { medal: MEDAL.names[medal - 1] ?? '', said: `${time > 0 ? `your best time ${time.toFixed(1)} s${medal ? `, a ${MEDAL.names[medal - 1]} medal` : ''} · ` : ''}gold ${t[0]} s, silver ${t[1]} s, bronze ${t[2]} s` };
+    },
   });
   if (!query.has('nointro')) { await loading.stage('map'); mapView.draw(); }
   // (The first frames make the shaders, which can take some seconds: the screen goes once two have been drawn. What may come later is
@@ -10233,6 +10520,8 @@ async function start() {
       stepFold(playing && !menuOpen ? dt : 0);
       stepCart(playing && !menuOpen ? dt : 0);
       stepOffPiste(playing && !menuOpen ? dt : 0);
+      stepGates(playing && !menuOpen);
+      stepFlow(playing && !menuOpen ? dt : 0);
       const onSnow = !air && !crash && !cat && !foot;
       if (playing && onSnow) layRide(at);
       else if (!onSnow) rideBreak = true;
@@ -10264,6 +10553,8 @@ async function start() {
     if (look) { villageDusk.value = dusk; look.update(realDt, now / 1000, camera.position.clone().sub(land.group.position)); }
     if (mode === 'ride' && cat) placeCatapultView(dt); else if (mode === 'ride' && foot) (arrival ? placeArrivalView : placeIsoView)(dt); else placeView(at, dt);
     shiftView(dt);
+    // (After the view is placed: the ice is turned to the eye where it now is.)
+    stepAloft((mode === 'watch' ? playing && !scrubbing : playing && !menuOpen) ? dt : 0);
     reinsNow();
     showFoot();
     showTold();
@@ -10414,7 +10705,7 @@ async function start() {
     // (Where the skier's hips are in the picture: -1 to 1 across and up it, 0 its middle.)
     onScreen: () => { const p = focus().addScaledVector(UP, 0.9).project(camera); return [+p.x.toFixed(2), +p.y.toFixed(2)]; },
     // (`camp`: the cave's camp let brake the ride and take the skis off as it goes, as the frames do, until it does.)
-    step: (seconds: number, camp = false) => { let at: Now | null = null; for (let i = 0; i < Math.round(seconds * 120) && !(camp && foot); i++) { askRide(); at = stepRide(1 / 120); if (camp) stepCamp(); } if (at && !air && !crash) layRide(at); placed = false; return { ...ride }; },
+    step: (seconds: number, camp = false) => { let at: Now | null = null; for (let i = 0; i < Math.round(seconds * 120) && !(camp && foot); i++) { askRide(); at = stepRide(1 / 120); crossGates(); shaveTrees(); stepFlow(1 / 120); if (camp) stepCamp(); } if (at && !air && !crash) layRide(at); placed = false; return { ...ride }; },
     // (Riding: what is happening in the air or on the ground, the kickers, and to put the skier anywhere going anyhow.)
     state: () => ({ air: air && { ...air }, crash: crash && { why: crash.why, still: stillFor(), rest: atRest(), at: fallenAt().toArray(), bodies: crash.dolls.map((d) => d.doll.middle().toArray()) }, told: { ...told } }),
     // (The `i`th kicker that stands, counting from the top; and where the skier is put, by how far down the run and across it.)
@@ -10464,6 +10755,8 @@ async function start() {
     rayAt: (x: number, y: number) => { const r = canvas.getBoundingClientRect(), v = new Vector2(((x - r.left) / r.width) * 2 - 1, 1 - ((y - r.top) / r.height) * 2), rc = new Raycaster(); rc.setFromCamera(v, camera); const far = snowAlong(rc.ray.origin, rc.ray.direction, 600); return { from: rc.ray.origin.toArray(), dir: rc.ray.direction.toArray(), snow: Number.isFinite(far) ? rc.ray.origin.clone().addScaledVector(rc.ray.direction, far).toArray() : null, rider: rider.position.toArray() }; },
     // (A run chosen as the map chooses one: riding a world's run, ridden off to it, `trip`; and the trip as it is.)
     rideTo: (id: string) => rideOn(id),
+    // (The gates of the way ridden, each where it stands and how it stands, how many were taken in a row; and the flow.)
+    gates: () => ({ ...gateCount(), way: ridden(), run: gateRun, flow: +flow.toFixed(2), left: +flowLeft.toFixed(1), best: +flowBest.toFixed(2), at: (gatesOf(ridden())?.gates ?? []).map((g) => ({ s: Math.round(g.s), left: +g.left.toFixed(1), state: g.state })) }),
     trip: () => trip && { kind: trip.kind, way: trip.way, made: !!trip.land, started: trip.started, swapped: trip.swapped },
     // (The speed check, on or off, for trying the kickers without it.)
     speedCheck: (on: boolean, blow?: number) => { speedChecks = on; if (blow) { SPEED_CHECK.blow = blow; for (const k of kickerAt.values()) if (k) k.safe = undefined; } },

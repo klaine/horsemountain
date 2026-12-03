@@ -351,6 +351,9 @@ export class Horde {
         for (let k = 0; k < n; k++) {
           const b = waiting[k], s = at0 + this.rng.range(-kind.spread, kind.spread), left = mid + this.rng.range(-0.8, 0.8) * kind.spread;
           Object.assign(b, { s, left, way, sunk: 0, state: 'come', since: 0, pace: this.rng.range(...kind.pace), hp: kind.hp, reel: 0, bumped: 0, met: false, comes: b.comes + 1, kneeling: false, wind: 0, kb: new Vector3() });
+          // (Whatever it was under the mountain or on a tea tray, it is not now: a body that had carried a shield in a den came up the
+          // run still turning aside every blow from in front, and one that had ridden a tray was let go the moment it came.)
+          this.roleOf(b, 'brute');
           if (kind.titles) b.title = this.naming.pick(kind.titles);
           b.gait.go(b.pace, this.rng.next());
           b.gait.model.visible = true;
@@ -365,7 +368,9 @@ export class Horde {
       if (b.state === 'gone' || b.state === 'taken') continue;
       b.since += dt;
       if (b.state === 'come' && b.kneeling) {
-        // (On its knees: where it went down, turned to the skier, waiting.)
+        // (On its knees: where it went down, turned to the skier, waiting. Left far behind up the run, let go of, as one still coming
+        // is: it had knelt there for the rest of the run, its bar across the picture, and its body not to be had for another.)
+        if (b.s < q.down - 60 && !(b.penned && this.pen)) { this.letGo(b); continue; }
         b.p.y = g.ground(b.p.x, b.p.z);
         const want = Math.atan2(q.at.x - b.p.x, q.at.z - b.p.z);
         b.yaw += Math.max(-dt, Math.min(dt, ((want - b.yaw + 3 * Math.PI) % (2 * Math.PI)) - Math.PI));

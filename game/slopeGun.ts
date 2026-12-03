@@ -138,8 +138,9 @@ const Z = new Vector3(0, 0, 1);
  * roar of low noise over the hiss of its jet; the lightning gun's crack and buzz; a sword's swish through the air; the bazooka's rocket
  * rushing off, and its blast, a long low rumble under the crack. The sword's blow struck home, a chop, a dull thud under a short tearing
  * crack; and its blade held drawn up until its cut has all its force, a ring of steel. A booster taken, a rising rush.
+ * A gate ridden through, a pole's knock and a short high note; every gate of a run, three notes rising; a medal won, a bright chord.
  */
-export type Heard = 'shot' | 'grunt' | 'pistol' | 'shotgun' | 'flame' | 'zap' | 'swish' | 'chop' | 'ring' | 'boost' | 'rocket' | 'boom';
+export type Heard = 'shot' | 'grunt' | 'pistol' | 'shotgun' | 'flame' | 'zap' | 'swish' | 'chop' | 'ring' | 'boost' | 'rocket' | 'boom' | 'gate' | 'sweep' | 'medal';
 export class GunSound {
   constructor(private readonly rng: Rng) {}
   private ctx: AudioContext | null = null;
@@ -216,6 +217,13 @@ export class GunSound {
     if (kind === 'swish') { this.hiss(c, out, noise, t, 'bandpass', 900, 2600, 0.2, 0.28); return; }
     if (kind === 'chop') { this.hiss(c, out, noise, t, 'lowpass', 3400, 280, 0.13, 0.75, 0.7); this.tone(c, out, t, 'sine', 160, 48, 0.12, 0.85); return; }
     if (kind === 'boost') { this.hiss(c, out, noise, t, 'bandpass', 500, 3200, 0.45, 0.4, 0.6); this.tone(c, out, t, 'triangle', 330, 990, 0.35, 0.07); return; }
+    if (kind === 'gate') { this.hiss(c, out, noise, t, 'bandpass', 2200, 1400, 0.05, 0.22); this.tone(c, out, t, 'sine', 1320, 1318, 0.16, 0.09); return; }
+    if (kind === 'sweep' || kind === 'medal') {
+      // (The notes of a chord one after another, each rung a little after the last: a major one for a sweep, and higher and longer for a medal.)
+      const notes = kind === 'sweep' ? [784, 988, 1175] : [659, 831, 988, 1319];
+      notes.forEach((f, i) => { this.tone(c, out, t + i * 0.09, 'triangle', f, f, kind === 'sweep' ? 0.4 : 0.7, 0.09); this.tone(c, out, t + i * 0.09, 'sine', f * 2, f * 2, 0.3, 0.03); });
+      return;
+    }
     if (kind === 'ring') { this.tone(c, out, t, 'triangle', 1760, 1700, 0.5, 0.06); this.tone(c, out, t, 'sine', 2640, 2600, 0.35, 0.03); return; }
     if (kind === 'shot') {
       const src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();

@@ -668,7 +668,12 @@ export function plotDungeon(l: Layout, rng: Rng, downhill = 0): Plot {
       const along = (c: number, r: number) => (entry.dc > 0 ? c - room.c0 : entry.dc < 0 ? room.c0 + room.w - 1 - c : entry.dr > 0 ? r - room.r0 : room.r0 + room.h - 1 - r);
       if (!ins.every((d) => { const a = along(d.c + d.dc, d.r + d.dr); return a === 0 || a === deep - 1; })) return;
       const band: number[] = [];
-      for (let j = room.r0; j < room.r0 + room.h; j++) for (let k = room.c0; k < room.c0 + room.w; k++) { const a = along(k, j); if (a > 0 && a < deep - 1) band.push(at(k, j)); }
+      // (Nor any way onto the pit that has no door to be told by: a corridor of one square is cut with a door at its far end only, half
+      // the time, and one such opening onto a middle row left the room beyond it, and all past that, across a pit from the bridge.)
+      let onto = false;
+      const out = (c: number, r: number) => (c < room.c0 || c >= room.c0 + room.w || r < room.r0 || r >= room.r0 + room.h) && !solid(c, r);
+      for (let j = room.r0; j < room.r0 + room.h; j++) for (let k = room.c0; k < room.c0 + room.w; k++) { const a = along(k, j); if (a > 0 && a < deep - 1) { band.push(at(k, j)); if (WAYS.some(([dc, dr]) => out(k + dc, j + dr))) onto = true; } }
+      if (onto) return;
       can.push({ room: i, dc: entry.dc, dr: entry.dr, lane: entry.dc ? entry.r + entry.dr : entry.c + entry.dc, band });
     });
     if (can.length) {
@@ -3360,6 +3365,10 @@ export class Cave {
       const along = (lat - ex) * d.dc + (t - et) * d.dr, across = Math.abs((lat - ex) * d.dr - (t - et) * d.dc), dist = Math.abs(along);
       if (across > half + 0.4 || Math.abs(y - f) > 1.7) continue;
       if (s.kind === 'locked') {
+        // (Crashed down as the place comes down, it stays down: the key held and the winch on this side, it had risen again at once,
+        // and the way back out by the front left the skier on foot at the camp, the ground still shaking, with the only way to its
+        // skis the tunnel it had turned from.)
+        if (this.quake && !this.quake.done) continue;
         if (dist < 1.8) {
           if (this.keyTaken || along > 0) { s.going = true; out.push({ kind: 'unlock' }); say('The portcullis rises', this.keyTaken ? 'the key turns in the winch' : 'its winch is on this side'); }
           else if (!this.met.locked) { this.met.locked = true; say('Shut fast', 'the portcullis is down, its winch locked: somewhere there is a key'); }
