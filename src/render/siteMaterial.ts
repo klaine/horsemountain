@@ -24,8 +24,8 @@ import type { PaveFrame } from './scene';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
 const {
-  Break, Fn, If, Loop, abs, attribute, cameraPosition, clamp, cos, cross, dFdx, dFdy, dot, exp, float, floor, fract, fwidth, ivec2, length, materialRoughness, max, min, mix,
-  normalMap, normalView, normalViewGeometry, normalWorld, normalWorldGeometry, normalize, positionView, positionViewDirection, positionWorld, pow, select, sin, smoothstep, step, texture, transformNormalToView,
+  Break, Fn, If, Loop, abs, attribute, cameraPosition, cameraProjectionMatrix, clamp, cos, cross, dFdx, dFdy, dot, exp, float, floor, fract, fwidth, int, ivec2, length, log2, mat3, materialRoughness, max, min, mix,
+  normalMap, normalView, normalViewGeometry, normalWorld, normalWorldGeometry, normalize, positionView, positionViewDirection, positionWorld, pow, screenSize, select, sin, smoothstep, step, texture, transformNormalToView,
   time, uniform, uv, vec2, vec3, vec4, vertexColor,
 } = TSL as N;
 
@@ -1213,16 +1213,19 @@ export function makeGroundMaterial(turf: TextureSet, soil: TextureSet, shingle: 
  * cover nearly all of it with snow (asked, of the downhill run: "can we have some kind of optimized versions of the game side
  * landscape materials"). Here, by the same rule for where snow lies (`snowOn`, at `uSnow`) and the same snow: its colour, the drifts
  * the wind has worked into it at three sizes as light and shade, and a grain catching the sun near the eye; under it, where the
- * ground is too steep for snow to hold, the mountain's rock in beds, its grain from the scree's picture. Four reads of two textures.
+ * ground is too steep for snow to hold, the mountain's rock (`cragOf`: its beds, ledges and gullies, its broken planes from `rock`'s
+ * picture; `fine: false` leaves out the depth it has near the eye, the line of sight followed into it; `lies`, the sheet's fourth field says how nearly level the
+ * ground itself lies, 1 level, where its points face otherwise than it does; a sheet that leaves it nought, as the ground re-laid
+ * about a cave's mouth does, is taken to lie as it faces, where it had been taken for a wall). Two reads of one texture, and where rock shows three of the other.
  *
  * And snow that has been groomed, where the sheet says so: its first field how far groomed (0 to 1), its second and third the way the
  * machines went (level, a unit long). Groomed snow is smooth, the drifts gone, in lanes the breadth of a machine each a shade apart,
  * pressed into the fine ridges of corduroy along its way, which fade out where they are finer than a point of the picture.
  */
-export function makeSnowMaterial(turf: TextureSet, scree: TextureSet): MeshStandardNodeMaterial {
+export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?: boolean; lies?: boolean; rock?: TextureSet } = {}): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 0.7, metalness: 0, color: new Color(1, 1, 1) });
   const f = fieldOf(), bk = bakeOf();
-  const P: N = positionWorld, at0: N = P.xz, far: N = length(positionView), blur: N = smoothstep(70, 260, far).mul(5);
+  const P: N = positionWorld, at0: N = P.xz, far: N = length(positionView);
   const up: N = normalize(normalWorldGeometry).y;
   // The same slow changes of tone the ground has, from its turf read very large: no repeat is seen in them.
   const macro: N = (texture(turf.map, at0.div(41).add(0.37)) as N).a, mid: N = (texture(turf.map, at0.div(9.7).add(0.11)) as N).a;
@@ -1235,13 +1238,13 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet): MeshStand
   // noise `snowOn` sums for them.)
   const drift: N = macro.mul(0.65).add(mid.mul(0.35));
   const snowy: N = smoothstep(0, 0.12, mix(-1.15, 0.75, snowUniforms.uSnow as N).add(up.sub(0.8).mul(2.4)).add(drift.sub(0.5).mul(1.5)).add(fringe.sub(0.5).mul(0.35))).mul(step(0.001, snowUniforms.uSnow as N)).toVar();
-  // Where it does not lie, the mountain's rock, as the far land draws it (`makeFarMaterial`): in beds some metres thick, each its own
-  // shade; its grain from the scree's picture read at two sizes, so that no repeat of it shows; tinted by the colour the sheet carries.
-  // (The scree's picture alone, at a stride, showed the same pebbles over and over across a face.)
-  const bedAt: N = P.y.add(macro.mul(34)).add(at0.x.mul(0.06)).div(7).toVar();
-  const bed: N = mix(farHash(vec2(floor(bedAt), 3)), 0.5, smoothstep(0.25, 0.8, fwidth(bedAt)));
-  const grit: N = mix((texture(scree.map, at0.mul(0.62)) as N).bias(blur).rgb, (texture(scree.map, at0.mul(0.13).add(0.31)) as N).bias(blur).rgb, 0.5);
-  const stones: N = vertexColor().rgb.mul(vec3(0.62, 0.6, 0.58)).mul(bed.mul(0.5).add(0.62)).mul(dot(grit, vec3(0.3, 0.5, 0.2)).mul(0.9).add(0.45)).mul(mid.mul(0.3).add(0.85)).toVar();
+  // Where it does not lie, the mountain's rock (`cragOf`), as the far land draws it too: bedded, ledged and gullied, on the
+  // face's own plane; tinted by the colour the sheet carries, in slow changes of tone from the turf read large; its planes, its
+  // cracks and its depth from the rock's own picture (`rock`; the scree's, where none is given). (It had been that picture laid flat from above at two sizes, in level beds: drawn out down every steep face, and
+  // with no relief, so that a crag was brown gravel painted on a smooth hill.)
+  const n0: N = normalize(normalWorldGeometry).toVar(), grain: N = grainOf(far, abs(dot(normalize(cameraPosition.sub(P)), n0))).toVar();
+  const crag = cragOf({ P, n0, under: n0, base: vertexColor().rgb.mul(vec3(0.5, 0.5, 0.505)).mul(macro.mul(0.3).add(0.84)).mul(mid.mul(0.22).add(0.89)), grain, weight: sstep(0.95, 0.74, up), shown: one(snowy), away: far, lie: o.lies ? select(f.w.greaterThan(0.001), f.w, n0.y) : undefined, dust: snowUniforms.uSnow as N, deep: o.fine !== false, rock: o.rock ?? scree });
+  const stones: N = crag.colour;
   // Groomed: lanes some five metres broad across the way the machines went, each its own shade; and in each the corduroy, a ridge
   // every six centimetres.
   const groomed: N = clamp(f.x, 0, 1).toVar();
@@ -1269,11 +1272,12 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet): MeshStand
     })().toVar();
     const corduroy: N = across.mul(cos(fract(ridgePos).mul(Math.PI * 2)).mul(0.12).mul(ridgeSeen));
     const tilt: N = mix(drifted, corduroy, groomed).mul(snowy).add(vec2(mid.sub(0.5).mul(0.15)).mul(one(snowy)));
-    m.normalNode = normalMap(vec3(tilt, 1).mul(0.5).add(0.5));
+    // (And the rock's own relief where the snow does not lie.)
+    m.normalNode = normalize(mix(transformNormalToView(crag.normal), normalMap(vec3(tilt, 1).mul(0.5).add(0.5)), snowy));
   }
-  m.roughnessNode = mix(float(0.95), mix(0.66, 0.58, groomed), snowy);
+  m.roughnessNode = mix(crag.rough, mix(0.66, 0.58, groomed), snowy);
   // (And the sun flashing off grains of ice in it, more on loose snow than packed: `snowGlints`.)
-  lit(m, { irradiance: irradianceOf(normalWorldGeometry, bk), sun: one(underHill(bk)), sky: mix(0.3, smoothstep(0, 0.5, bk.x), uBake), gleam: mix(0.12, 0.55, snowy), glint: snowGlints(mix(0.45, 0.28, groomed).mul(snowy)) });
+  lit(m, { irradiance: irradianceOf(normalWorldGeometry, bk).mul(mix(mix(1, crag.cavity, 0.8), 1, snowy)), sun: one(underHill(bk)).mul(mix(crag.sun, 1, snowy)), sky: mix(0.3, smoothstep(0, 0.5, bk.x), uBake), gleam: mix(0.12, 0.55, snowy), glint: snowGlints(mix(0.45, 0.28, groomed).mul(snowy)) });
   return m;
 }
 
@@ -1702,6 +1706,264 @@ const rockRelief = (P: N, n0: N, base: N, grain: N, weight: N, strength = 3.4, d
   return { normal, cavity };
 };
 
+/** `farNoise` at a point with how it rises along each axis there (`farNoiseSlope`), from the same four corners: its value, then its two slopes. */
+const farNoiseBoth: N = Fn(([p]: [N]) => {
+  const i: N = floor(p).toVar(), f0: N = fract(p).toVar();
+  const f: N = f0.mul(f0).mul(f0.mul(-2).add(3)).toVar(), df: N = f0.mul(one(f0)).mul(6);
+  const a: N = farHash(i).toVar(), b: N = farHash(i.add(vec2(1, 0))).toVar(), c: N = farHash(i.add(vec2(0, 1))).toVar(), d: N = farHash(i.add(vec2(1, 1)));
+  const k: N = a.sub(b).sub(c).add(d).toVar();
+  return vec3(a.add(b.sub(a).mul(f.x)).add(c.sub(a).mul(f.y)).add(k.mul(f.x).mul(f.y)), df.x.mul(b.sub(a).add(k.mul(f.y))), df.y.mul(c.sub(a).add(k.mul(f.x))));
+});
+/**
+ * A line of the noise where it crosses its middle, 1 on the line and falling away either side, the more sharply the higher `sharp`
+ * (2, a broad ridge; 6, a crack), with its two slopes: (value, slope along x, slope along y), in the noise's own measure. Its crest
+ * rounded over (`round`, how far either side of the line, of the noise's half range): come to a knife's edge, a rib twenty metres
+ * across was two flat planes folded along a ruled line, one in the sun and one out of it, which from near was all that was seen of it.
+ */
+const lineBoth = (q: N, sharp: 2 | 6, round = 0.22): N => {
+  const n: N = farNoiseBoth(q).toVar(), t: N = n.x.mul(2).sub(1).toVar(), far2: N = TSL.sqrt(t.mul(t).add(round * round)).toVar(), v: N = one(far2).add(round).toVar();
+  const v2: N = v.mul(v);
+  const value: N = sharp === 2 ? v2 : v2.mul(v2).mul(v2), rise: N = (sharp === 2 ? v.mul(-4) : v2.mul(v2).mul(v).mul(-12)).mul(t.div(far2));
+  return vec3(value, n.y.mul(rise), n.z.mul(rise));
+};
+
+/**
+ * How many metres of the ground a point of the picture covers, at a point so far from the eye, facing it so squarely (`facing`, 1
+ * square on): by how far off it is and how wide the eye sees, and more where the ground is seen at a glance, by the root of that,
+ * between its long way and its short. For letting the rock's detail go as it becomes too small to draw. (It had been measured as how
+ * far the ground moves from one point of the picture to the next, which is one number to a triangle and a different one to the
+ * next: where the ground was seen at a glance, of two triangles side by side, four or sixteen metres across, one had the rock's
+ * shape and the other was let go smooth, with the edge between them ruled across the face.)
+ */
+const grainOf = (away: N, facing: N): N => away.mul(2).div((cameraProjectionMatrix as N).element(int(1)).element(int(1)).mul((screenSize as N).y)).div(TSL.sqrt(clamp(facing, 0.08, 1)));
+
+/**
+ * The rock of a mountain, where its snow does not lie (asked: "anything to make the rocky parts of the mountains look more realistic?
+ * material improvements for near and far?"): one rock for the ground near the eye (`makeSnowMaterial`) and the country far off
+ * (`makeFarMaterial`, where asked), so that a face is the same rock a mile off and under the skis. Near, it had been the scree's
+ * picture laid flat from above, drawn out down every steep face, in level stripes seven metres thick, with no relief at all: brown
+ * gravel painted on a cast; far off, the same stripes ruled across the faces, and (in the game) none of the far land's own relief.
+ *
+ * Near the eye it has depth (asked, of joints drawn on it as lines: "that looks like man made.. cant we use some displacement shader
+ * magic to make it have depth and look naturally rocky"): a picture of a crag (`rock`: blocks at four sizes, each a plane tilted its
+ * own way, stepping from one to the next and meeting in clefts, some of them open) is read as how high the stone stands, five metres
+ * to its repeat and a little over a metre from its highest to its deepest, and the line of sight is followed down into it until it meets stone
+ * (`deep`): the blocks stand out of their clefts and hide what is behind them as the eye moves; and from there the sun is followed
+ * back out, so that the clefts and the foot of each block lie in the shadow of what stands on their sunward side. Laid on from three
+ * sides by which way the ground faces, so that nothing is drawn out down a steep face; down such a face it steps besides, in ledges
+ * along its beds; and it is more broken in some places than in others. The way it faces, for the light, is how that height changes
+ * about the point, so that what is lit is what is seen to stand; its grain, its colour, its lichen and its rust are the picture's
+ * own, read small. Nothing on it is ruled.
+ *
+ * And at every distance, what a mountain's rock has that a picture a few metres across cannot hold: bedded, the beds dipping, folding
+ * and wavering, each its own shade, a dark one and a pale one here and there, finely laminated within, a ledge along the top of a
+ * bed where it has not broken away (planes through the mountain, so that they come out across a face, round a corner and over the
+ * ground as one); gullies some twenty metres apart and ribs some seven running down its faces (worked out on the face's own plane,
+ * along the world's x for faces looking along z and its z for those looking along x, as `rockRelief`), swells in their place where it
+ * lies as ground; stained down the face where water runs off it; and snow lodged where the rock turns its face up (`dust`). That
+ * relief comes with its slopes exactly (`farNoiseBoth`), two reads of each size in place of the six `rockRelief` makes; each size is
+ * let go as it becomes smaller than a few points of the picture (`grain`, metres to a point); and none of any of it is worked out
+ * where no rock shows (`shown`), which is most of a winter's picture.
+ *
+ * `base`, the rock's own colour; `under`, the surface's normal before the relief, and `n0`, the face's own; `weight`, how much of a
+ * face's relief (none on the level); `lie`, how nearly level the ground itself lies (1, level), where that is not `n0`'s to say;
+ * `away`, how far from the eye. What it gives: its colour, its normal, how much of the sky's light reaches it, how rough, and how
+ * much of the sun's.
+ */
+const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown: N; away?: N; lie?: N; dust?: N; deep?: boolean; rock?: TextureSet }): { colour: N; normal: N; cavity: N; rough: N; sun: N } => {
+  const { P, n0, grain } = o, DIP = 0.09, STRENGTH = 3.4;
+  // The picture's measures: metres to its repeat where it is the rock's shape, and where it is its grain; how deep the rock is
+  // broken, in metres, and how deep its grain; how far apart its ledges step, up the face; how many steps the line of sight is
+  // followed down in.
+  const TILE = 5, FINE = 1.4, DEPTH = 1.2, GRAIN = 0.16, LEDGE = 1.7, STEPS = 20;
+  // (How nearly level the ground itself lies, where its points do not say so by how they face: where a run's land has been brought
+  // lower they still face as the mountain's did, and a face's gullies laid on ground that hardly rises are drawn out along it.)
+  const lie: N = o.lie ?? n0.y;
+  const packed: N = Fn(() => {
+    const out: N = mat3(o.base, o.under, vec3(1, 0.95, 1)).toVar();
+    // (How the point moves from one point of the picture to the next, across it and down it: asked here, before anything is left
+    // out, as it must be; for reading the rock's picture sharp where the ground is seen at a glance, drawn out one way only.)
+    const dPx: N = dFdx(P).toVar(), dPy: N = dFdy(P).toVar();
+    If(o.shown.greaterThan(0.004), () => {
+      const side: N = smoothstep(0.1, 0.4, one(lie)).toVar();
+      const fade = (a: number, b: number): N => one(smoothstep(a, b, grain)).toVar();
+      const wz: N = n0.x.mul(n0.x).toVar(), wx: N = n0.z.mul(n0.z).toVar(), wsum: N = max(wx.add(wz), 0.0001).toVar();
+      const o1 = fade(2.2, 4.5), o2 = fade(0.9, 1.8), o3 = fade(0.35, 0.7), oBed = fade(2.5, 6), oLam = fade(0.12, 0.3), oStreak = fade(0.5, 1.3);
+      // How high the rock stands at this point (in the relief's own measure) and which way it rises, in the world.
+      const high: N = float(0).toVar(), rise: N = vec3(0).toVar();
+      // The beds: planes dipping across the mountain (`along`, the way they dip), folded over tens of metres and wavering by a metre
+      // or two over ten (ruled level, each ledge and each change of shade was a line drawn across a face); each its own shade, one in
+      // seven dark and one in twelve pale, going over into the next within its last two metres; laminated within.
+      const along: N = P.x.mul(0.8).add(P.z.mul(0.6)).toVar();
+      const waver: N = farNoise(vec2(along.div(70), P.y.div(90)).add(2.1)).mul(16).add(farNoise(vec2(along.div(8.3), P.y.div(12.7)).add(6.6)).mul(2.6)).toVar();
+      const bedY: N = P.y.add(along.mul(DIP)).add(waver).toVar();
+      const bedUp: N = vec3(0.8 * DIP, 1, 0.6 * DIP);
+      const bedK: N = floor(bedY.div(11)).toVar(), b: N = fract(bedY.div(11)).toVar();
+      const shadeOf = (k: N): N => { const kind: N = farHash(vec2(k, 3)).toVar(); return mix(0.88, 1.08, fract(kind.mul(7.31))).mul(mix(1, 0.84, step(0.86, kind))).mul(mix(1, 1.14, step(kind, 0.08))); };
+      // (Less of it on rock that lies as ground, where a bed comes out as a broad patch with an edge and not as a band across a face.)
+      const tone: N = mix(float(0.97), mix(shadeOf(bedK), shadeOf(bedK.add(1)), smoothstep(0.8, 1, b)), oBed.mul(mix(0.3, 1, side))).add(farNoise(vec2(bedY.div(0.42), along.div(13)).add(17.7)).sub(0.5).mul(0.16).mul(oLam).mul(side)).toVar();
+      // (A ledge along the top of a bed, where it has not broken away: rising to its edge over its last couple of metres and falling
+      // sheer from it. On ground that lies level it comes to nothing, there being no way up it. From far off, where it is a line of
+      // light and shade along a face; near the eye, where the rock has its own shape, it was a flat band two metres broad with a
+      // ruled edge, lit as one plane, and is all but let go.)
+      {
+        // (Long and faint: tens of metres of it, coming and going slowly. Short and strong, each was a pale hooked stroke with a dark
+        // one under it, and a far face was strewn with them like staples.)
+        const there: N = smoothstep(0.3, 0.8, farNoise(vec2(along.div(46), bedK.mul(1.31)).add(4.4))).mul(step(0.35, farNoise(vec2(bedK.mul(0.73), 7.7)))).mul(o2).mul(0.15).mul(o.rock ? mix(1, 0.3, fade(0.06, 0.3)) : 1).toVar();
+        const t1: N = clamp(b.sub(0.72).div(0.18), 0, 1).toVar(), t2: N = clamp(b.sub(0.9).div(0.1), 0, 1).toVar();
+        const s1: N = t1.mul(t1).mul(t1.mul(-2).add(3)), s2: N = one(t2.mul(t2).mul(t2.mul(-2).add(3)));
+        high.addAssign(s1.mul(s2).mul(there));
+        rise.addAssign(bedUp.mul(t1.mul(one(t1)).mul(6 / 0.18).mul(s2).sub(s1.mul(t2.mul(one(t2)).mul(6 / 0.1))).mul(there).div(11)));
+      }
+
+      // ---- Its own picture, on the three planes of the ground as it truly lies; and the way down into it.
+      const flatWay: N = n0.xz.div(max(length(n0.xz), 0.0001)).mul(TSL.sqrt(max(one(lie.mul(lie)), 0)));
+      const tn: N = normalize(vec3(flatWay.x, max(lie, 0.02), flatWay.y)).toVar();
+      const at: N = vec3(P).toVar(), lit: N = float(1).toVar();
+      const pic = o.rock;
+      const K1 = 1 / TILE, K2 = 1 / FINE;
+      // (A plane with less than a twentieth of the whole is left out, and the others make it up: most points read one or two.)
+      const w0: N = pow(abs(tn), vec3(4)).toVar(), wAct: N = w0.mul(step(w0.x.add(w0.y).add(w0.z).mul(0.05), w0)).toVar(), w: N = wAct.div(wAct.x.add(wAct.y).add(wAct.z)).toVar();
+      // (For how high it stands, read many times: at the one fineness `grain` gives. For its colour and its grain, read once: given
+      // how the point moves across the picture each way, so that it is sharp along a face seen at a glance.)
+      const lod1: N = pic ? log2(max(grain.mul(K1 * pic.size), 1)).toVar() : float(0);
+      const sharp = (map: N, uv2: N, plane: 'x' | 'y' | 'z', k: number): N => {
+        const pick = (v: N): N => (plane === 'x' ? v.zy : plane === 'y' ? v.xz : v.xy).mul(k);
+        return (texture(map, uv2) as N).grad(pick(dPx), pick(dPy));
+      };
+      const planes = (S: N, read: (uv2: N, plane: 'x' | 'y' | 'z') => N, zero: N): N => {
+        const sum: N = zero.toVar();
+        If(w.x.greaterThan(0), () => { sum.addAssign(read(S.zy, 'x').mul(w.x)); });
+        If(w.y.greaterThan(0), () => { sum.addAssign(read(S.xz, 'y').mul(w.y)); });
+        If(w.z.greaterThan(0), () => { sum.addAssign(read(S.xy, 'z').mul(w.z)); });
+        return sum;
+      };
+      // How broken it is here: in places to its whole depth, in places half of it, a smoother face.
+      const broken: N = mix(0.5, 1, smoothstep(0.3, 0.65, farNoise(vec2(P.x.add(P.y.mul(0.7)), P.z.sub(P.y.mul(0.6))).div(13).add(9.4)))).toVar();
+      // Ledges stepping down a steep face, along its beds: each a tread, less steep than the face, out to an edge, and a riser back
+      // from it, steeper; the steeper the face the shorter the tread (`tread`, its share of a step). Here and there, near the eye, and
+      // none on rock that lies as ground, where they were terraces. (So much of the rock's depth is theirs, `ledged`.)
+      const ledged: N = side.mul(smoothstep(0.4, 0.7, farNoise(vec2(along.div(11), bedY.div(5)).add(14.4)))).mul(0.24).mul(fade(0.03, 0.09)).toVar();
+      const tread: N = clamp(lie.mul(lie), 0.15, 0.6).toVar();
+      const ledgeAt = (S: N): N => {
+        // (Not evenly apart: some close on one another and some far, or from across a valley they were a face ruled like a page.)
+        const up: N = S.y.add(S.x.mul(0.8 * DIP)).add(S.z.mul(0.6 * DIP)).add(waver).toVar();
+        const t: N = fract(up.add(sin(up.mul(1.31)).mul(0.55)).add(sin(up.mul(0.37).add(1.9)).mul(1.3)).div(-LEDGE));
+        return min(t.div(tread), one(t).div(one(tread)));
+      };
+      // How high the rock stands at a point: 1, at the ground as it is drawn; 0, at its deepest.
+      const stands = (S: N): N => planes(S, (uv2) => (texture(pic!.map, uv2.mul(K1), lod1) as N).a, float(0)).mul(one(ledged)).add(ledgeAt(S).mul(ledged));
+      const sunk: N = float(0).toVar();
+      if (pic && o.deep && o.away) {
+        const near: N = one(smoothstep(26, 44, o.away)).toVar();
+        If(near.greaterThan(0.01), () => {
+          const eye: N = normalize(cameraPosition.sub(P)).toVar();
+          const deepHere: N = near.mul(broken).mul(DEPTH).toVar();
+          // (All the way down: so far along the line of sight, the further the more nearly it grazes the rock, but no more than three
+          // times as far as it is deep.)
+          const reach: N = eye.negate().mul(deepHere.div(max(dot(eye, tn), 0.33))).toVar();
+          // (`over`, how far the stone was under the line of sight at the last step above it; `into`, how far the line is into it.)
+          const last: N = float(0).toVar(), over: N = float(1).toVar(), into: N = float(0).toVar();
+          Loop(STEPS, () => {
+            const gap: N = one(stands(P.add(reach.mul(sunk)))).sub(sunk).toVar();
+            If(gap.lessThanEqual(0), () => { into.assign(gap.negate()); Break(); });
+            last.assign(sunk);
+            over.assign(gap);
+            sunk.addAssign(1 / STEPS);
+          });
+          // (And between that step and the one in the stone, where a straight line between the two would meet it.)
+          sunk.assign(min(mix(last, sunk, over.div(max(over.add(into), 0.0001))), 1));
+          at.assign(P.add(reach.mul(sunk)));
+          // The sun followed back out from there: what stands higher than its line, on the way, shades the point.
+          const sun: N = paveUniforms.uSun as N, sunUp: N = dot(sun, tn);
+          If(sunUp.greaterThan(0.03), () => {
+            const out2: N = sun.mul(deepHere.div(max(sunUp, 0.18))).toVar();
+            for (const k of [0.08, 0.2, 0.38, 0.6, 0.85]) {
+              const t: N = sunk.mul(k);
+              lit.assign(min(lit, smoothstep(-0.09, -0.01, one(stands(at.add(out2.mul(t)))).sub(sunk.sub(t)))));
+            }
+          });
+        });
+      }
+
+      // ---- What a face has besides, larger than the picture, on its own plane (`sx` along it, `y` up it): its gullies and ribs, its
+      // chips; how stained down it. (height, its slope along the world's x, up the face, along the world's z.)
+      const face: N = vec4(0).toVar(), stain: N = float(0).toVar();
+      // (Less of the gullies and the ribs near the eye, where the rock has its own shape and they are slopes too long to be seen as such.)
+      const eased: N = pic ? mix(1, 0.55, fade(0.06, 0.3)).toVar() : float(1);
+      const faceAt = (sx: N, y: N, ax: 'x' | 'z', share: N) => {
+        const wv: N = farNoise(vec2(sx.div(37), y.div(61)).add(5.3)).toVar();
+        const gully: N = lineBoth(vec2(sx.div(19).add(wv.mul(1.6)), y.div(48)).add(1.7), 2).mul(o1.mul(0.8)).mul(eased).toVar();
+        const rib: N = lineBoth(vec2(sx.div(7.3).add(wv.mul(2.4)), y.div(17)).add(8.2), 2).mul(o2.mul(0.5)).mul(eased).toVar();
+        const chip: N = farNoiseBoth(vec2(sx.div(2.6), y.div(3.1)).add(3.3)).mul(o3.mul(pic ? 0.1 : 0.25)).toVar();
+        const h: N = gully.x.add(rib.x).add(chip.x), run: N = gully.y.div(19).add(rib.y.div(7.3)).add(chip.y.div(2.6)), up: N = gully.z.div(48).add(rib.z.div(17)).add(chip.z.div(3.1));
+        face.addAssign((ax === 'x' ? vec4(h, run, up, 0) : vec4(h, 0, up, run)).mul(share));
+        stain.addAssign(smoothstep(0.6, 0.86, farNoise(vec2(sx.div(2.3).add(wv.mul(2)), y.div(31)).add(31.7))).mul(oStreak).mul(share));
+      };
+      If(side.greaterThan(0.01), () => {
+        faceAt(P.x, P.y, 'x', side.mul(wx).div(wsum));
+        faceAt(P.z, P.y, 'z', side.mul(wz).div(wsum));
+      });
+      // And where the rock lies as ground: swells a few metres across, and chips, in their place.
+      If(side.lessThan(0.99), () => {
+        const share: N = one(side);
+        const swell: N = farNoiseBoth(vec2(P.x.div(6.1), P.z.div(4.3)).add(2.9)).mul(o2.mul(0.5)).toVar(), chip: N = farNoiseBoth(vec2(P.x.div(2.6), P.z.div(3.1)).add(3.3)).mul(o3.mul(pic ? 0.1 : 0.25)).toVar();
+        face.addAssign(vec4(swell.x.add(chip.x).add(0.4), swell.y.div(6.1).add(chip.y.div(2.6)), 0, swell.z.div(4.3).add(chip.z.div(3.1))).mul(share));
+      });
+
+      // ---- Put together.
+      let colour: N = o.base.mul(tone).mul(one(stain.mul(0.2)));
+      let under: N = o.under, standing: N = float(0.5), seen: N = float(0);
+      if (pic) {
+        // The picture where the line of sight met the stone: its colour (its lichen and its rust with it), the larger read for its
+        // slow changes and the smaller for its grain; how high it stands there; and the way it faces, which is how its height
+        // changes about the point (three more reads of it, a little way along each of the world's ways), bent off the ground's own.
+        const m1: N = planes(at, (uv2, plane) => sharp(pic.map, uv2.mul(K1), plane, K1), vec4(0)).toVar(), m2: N = planes(at, (uv2, plane) => sharp(pic.map, uv2.mul(K2).add(0.37), plane, K2), vec4(0)).toVar();
+        const h0: N = m1.a.mul(one(ledged)).add(ledgeAt(at).mul(ledged)).toVar();
+        standing = h0;
+        // (Let go with distance as its blocks become smaller than a point of the picture: there the beds and the gullies are the rock.)
+        seen = fade(0.3, 1);
+        colour = colour.mul(mix(vec3(1), mix(m1.rgb, m2.rgb, 0.35).mul(1.4), mix(0.5, 1, seen)));
+        const d: N = max(grain.mul(1.5), 0.03).toVar();
+        const g: N = vec3(stands(at.add(vec3(d, 0, 0))), stands(at.add(vec3(0, d, 0))), stands(at.add(vec3(0, 0, d)))).sub(h0).div(d).toVar();
+        // (A little more than it stands, for the light: a face a metre deep in five is lit nearly as a flat one, square to the sun.)
+        const shaped: N = normalize(tn.sub(g.sub(tn.mul(dot(g, tn))).mul(broken.mul(DEPTH * 1.4).mul(seen)))).toVar();
+        // (Its grain from the picture's own record of how it faces, read small: so much to a point of that as the grain is deep.)
+        const grainy: N = planes(at, (uv2, plane) => {
+          const t: N = sharp(pic.normalMap, uv2.mul(K2).add(0.37), plane, K2).xyz.mul(2).sub(1).toVar(), tilt: N = t.xy.div(max(t.z, 0.25)).mul((GRAIN * K2 * 512) / 24);
+          return plane === 'x' ? vec3(0, tilt.y, tilt.x) : plane === 'y' ? vec3(tilt.x, 0, tilt.y) : vec3(tilt.x, tilt.y, 0);
+        }, vec3(0));
+        under = normalize(o.under.add(normalize(shaped.add(grainy)).sub(tn))).toVar();
+        // (Darker where the grain is hollow, too.)
+        colour = colour.mul(mix(0.86, 1.05, smoothstep(0.2, 0.7, m2.a)));
+      }
+      const upFace: N = normalize(vec3(0, 1, 0).sub(n0.mul(n0.y)).add(vec3(0, 0.0001, 0))).toVar();
+      // (A face's relief only where the land is rock for being steep, `weight`; a slab's wherever it shows; the beds', which rise
+      // through the rock, as much of them as lies along the surface.)
+      const faced: N = vec3(face.y, 0, face.w).add(upFace.mul(face.z.mul(upFace.y))).mul(mix(pic ? 1 : o.weight, o.weight, side));
+      const through: N = rise.sub(o.under.mul(dot(rise, o.under))).mul(o.weight);
+      const normal: N = normalize(under.sub(faced.add(through).mul(STRENGTH))).toVar();
+      // (Darker down in the gullies, the clefts and the hollows, paler on the ribs and the blocks that stand: the sky's light reaches
+      // less far into them.)
+      const cavity: N = mix(1, mix(0.7, 1.12, smoothstep(0.05, 1.2, face.x.add(high))), o.weight.mul(0.9)).mul(mix(1, mix(0.42, 1.12, smoothstep(0.1, 0.62, standing)), seen)).toVar();
+      colour = colour.mul(mix(1, cavity, 0.3));
+      let rough: N = float(0.95);
+      if (o.dust) {
+        // Snow lodged where the rock turns its face up more than the ground itself does, on its ledges and the tops of its blocks,
+        // not down in its clefts. (Wherever the rock faced up at all, the snow lay over every swell of a gentle slope in whorls.)
+        const lodged: N = smoothstep(0.2, 0.42, normal.y.sub(o.under.y)).mul(o.dust).mul(smoothstep(0.3, 0.85, side)).mul(o.weight).mul(pic ? smoothstep(0.3, 0.5, standing) : float(1))
+          .mul(smoothstep(0.3, 0.55, farNoise(vec2(along.div(5.3), P.y.div(3.1)).add(13.9)))).toVar();
+        colour = mix(colour, vec3(...SNOW).mul(0.93), lodged.mul(0.9));
+        rough = mix(rough, 0.7, lodged);
+      }
+      out.assign(mat3(colour, normal, vec3(cavity, rough, lit)));
+    });
+    return out;
+  })().toVar();
+  const last: N = packed.element(int(2));
+  return { colour: packed.element(int(0)), normal: packed.element(int(1)), cavity: last.x, rough: last.y, sun: last.z };
+};
+
 const farCrowns: N = Fn(([p]: [N]) => {
   const i: N = floor(p).toVar(), f: N = fract(p).toVar();
   const best: N = float(9).toVar(), id: N = float(0).toVar(), to: N = vec2(0).toVar();
@@ -1734,7 +1996,7 @@ const farCrowns: N = Fn(([p]: [N]) => {
  * the height where rock takes over) and how much of a hollow it is, in the fields other
  * materials use for moss and damp.
  */
-export function makeFarMaterial(o: { light?: boolean } = {}): MeshStandardNodeMaterial {
+export function makeFarMaterial(o: { light?: boolean; crag?: boolean } = {}): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 1, metalness: 0, color: new Color(1, 1, 1) });
   const f = fieldOf();
   const uWood = farUniforms.uFarWood as N, uGrass = farUniforms.uFarGrass as N;
@@ -1813,10 +2075,14 @@ export function makeFarMaterial(o: { light?: boolean } = {}): MeshStandardNodeMa
   const rocky: N = sstep(0.86, 0.6, n0.y).mul(one(wood)).mul(smoothstep(0.3, 0.55, high)).toVar();
   // (`light`: none of it, for a page that must draw quickly on what it has, a tablet's: the relief is worked out six times over at
   // every point of a face, some fifty samples of noise, the most of all this material does.)
-  const relief = o.light ? { normal: farN, cavity: float(1) } : rockRelief(P, n0, farN, grain, rocky);
+  // (`crag`: the rock of the heights as the winter ground draws its own (`cragOf`), so that a face is one rock far and near: its beds
+  // folded and of all shades in place of the level stripes, its relief with it, worked out only where rock shows.)
+  const cragged = o.crag ? cragOf({ P, n0, under: farN, base: vertexColor().rgb.mul(1.12).mul(broad.mul(0.3).add(0.85)).mul(one(max(hollow, 0).mul(0.28))), grain: grainOf(length(positionView), abs(dot(normalize(cameraPosition.sub(P)), n0))), weight: rocky, shown: rocky }) : null;
+  if (cragged) land = mix(land, cragged.colour, rocky);
+  const relief = cragged ?? (o.light ? { normal: farN, cavity: float(1) } : rockRelief(P, n0, farN, grain, rocky));
   const faceN: N = relief.normal;
   const cavity: N = relief.cavity;
-  land = land.mul(cavity);
+  if (!cragged) land = land.mul(cavity);
   // Snow on what is high, lying deeper in hollows and blown off what is steep.
   // (On a face too steep to hold it, snow still lodges in the gullies and on the ledges of the beds, and lies down the face in
   // streaks and bands; without them a steep face high up was all one dark grey.)

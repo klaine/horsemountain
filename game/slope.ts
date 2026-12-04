@@ -91,7 +91,7 @@ import { Deeps, planDeeps } from './slopeDeeps';
 import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
 import { doneGenerating, generateTextureSet } from '../src/render/textures';
-import { farUniforms, makeFarMaterial, makeSnowMaterial, siteUniforms, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
+import { farUniforms, makeFarMaterial, makeSnowMaterial, paveUniforms, siteUniforms, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // (Begun: the page's own watch for a program that never begins, `game.html`, has nothing to say.)
@@ -762,7 +762,7 @@ async function start() {
   const gameLookOf = (): GameLook => {
     if (gameLook) return gameLook;
     const size = Number(query.get('tex')) || 512;
-    const turf = generateTextureSet('ground', size, 17), scree = generateTextureSet('scree', size, 23);
+    const turf = generateTextureSet('ground', size, 17), scree = generateTextureSet('scree', size, 23), crag = generateTextureSet('crag', size, 41);
     doneGenerating();
     // (A whole winter: snow wherever the ground holds it, near and far; and the sky's light, which no bake brings here, as the game
     // has it before its bake arrives.)
@@ -772,11 +772,17 @@ async function start() {
     farUniforms.uFarDeep.value = 1;
     const skyLight: [number, number, number] = [0.5, 0.65, 0.95];
     siteUniforms.uFallback.value.set(...skyLight);
-    const far = makeFarMaterial({ light: query.get('relief') !== '1' });
+    // (The way to the sun, for the shadows the rock's planes cast into its hollows: the land's own, kept as it changes from run to run.)
+    paveUniforms.uSun.value = sunFrom;
+    // (The mountain's rock, `cragOf` in the game's materials: the far land's as the near ground's; the depth the near rock has close
+    // to, the line of sight followed down into its broken planes, on a computer, where a point of the picture costs less. `?rock=plain` for the far land
+    // as it had been, in level beds without relief; `?rock=fine` or `coarse`, either anywhere.)
+    const rockAsked = query.get('rock'), fineRock = rockAsked === 'fine' || (rockAsked !== 'coarse' && matchMedia('(hover: hover) and (pointer: fine)').matches);
+    const far = makeFarMaterial({ light: query.get('relief') !== '1', crag: rockAsked !== 'plain' });
     // (The far land whole: the game cuts it away in patches where its near ground lies over it and about a valley, neither of which
     // is here, but each point of it still worked the patches out, four readings of noise, to be thrown away or kept, and it was kept.)
     Object.assign(far, { opacityNode: null, alphaTestNode: null });
-    gameLook = { snow: makeSnowMaterial(turf, scree), far, sky: skyLight, snowAt: (up, x, z) => snowLiesAt(up, x, z, turf) };
+    gameLook = { snow: makeSnowMaterial(turf, scree, { fine: fineRock, lies: true, rock: crag }), far, sky: skyLight, snowAt: (up, x, z) => snowLiesAt(up, x, z, turf) };
     return gameLook;
   };
   /**

@@ -389,6 +389,81 @@ void surfaceFn(vec2 uv, float h, float cavity, out vec3 albedo, out float rough)
   rough = clamp(.9 + cavity * .08 - smoothstep(.6, .9, h) * .1, .55, 1.);
 }`,
   },
+  // A crag: living rock broken into blocks, for a mountain's faces seen from near, where the eye
+  // is followed down into it (`cragOf` in the materials) and so it must have depth to be followed
+  // into: `rock` above is a face a few centimetres deep, for a wall. Blocks at four sizes, the
+  // lesser on the greater, each a plane tilted its own way and steeply, meeting in clefts, some of
+  // them open; nothing in it is level or ruled, and there are no beds (the shader lays those).
+  crag: {
+    normalStrength: 24.,
+    height: /* glsl */ `
+// The highest of the tilted planes about a point (x), and how far it stands over the next (y):
+// little, in the cleft where two blocks meet.
+vec2 blocks(vec2 x, vec2 per, float tilt) {
+  vec2 i = floor(x), f = fract(x);
+  float best = -9., next = -9.;
+  // (Two cells out each way, not one: a plane tilted so steeply still stands high a cell and a
+  // half from its own, and left out there, the rock was cut off square along the cells' edges.)
+  for (int yy = -2; yy <= 2; yy++) for (int xx = -2; xx <= 2; xx++) {
+    vec2 g = vec2(float(xx), float(yy));
+    vec2 c = mod(i + g, per);
+    vec2 d = f - g - hash22(c);
+    vec2 n = hash22(c + 31.7) * 2. - 1.;
+    n *= min(1., 1. / length(n));
+    float h = hash21(c + 5.1) * .6 - dot(d, n) * tilt - dot(d, d) * .4;
+    if (h > best) { next = best; best = h; } else if (h > next) next = h;
+  }
+  return vec2(best, best - next);
+}
+// A slab to each cell, the nearest's: its top a plane tilted its own way, standing at its own
+// height, so that the rock steps from one to the next (x); and how far in from its edge (y).
+vec2 slabs(vec2 x, vec2 per, float tilt) {
+  vec2 i = floor(x), f = fract(x);
+  float near = 9., next = 9., h = 0.;
+  for (int yy = -1; yy <= 1; yy++) for (int xx = -1; xx <= 1; xx++) {
+    vec2 g = vec2(float(xx), float(yy));
+    vec2 c = mod(i + g, per);
+    vec2 d = f - g - hash22(c);
+    float l = dot(d, d);
+    if (l < near) { next = near; near = l; h = hash21(c + 5.1) - dot(d, hash22(c + 31.7) * 2. - 1.) * tilt; } else if (l < next) next = l;
+  }
+  return vec2(h, sqrt(next) - sqrt(near));
+}
+float heightFn(vec2 uv) {
+  vec2 warp = vec2(fbm(uv + 1.3, vec2(3.), 4, .55), fbm(uv + 8.9, vec2(3.), 4, .55));
+  // (Longer one way than the other, as rock breaks along its beds: laid on a face from the side,
+  // that way is along it.)
+  vec2 a = blocks(uv * vec2(2., 3.) + warp * .5, vec2(2., 3.), 1.);
+  vec2 b = blocks(uv * vec2(4., 7.) + warp * 1.1 + 4.3, vec2(4., 7.), 1.15);
+  vec2 c = blocks(uv * vec2(9., 14.) + warp * 1.6 + 9.1, vec2(9., 14.), 1.2);
+  vec2 d = blocks(uv * vec2(23., 31.) + 2.7, vec2(23., 31.), 1.2);
+  // The steps: slabs a couple of metres long and half a metre long, each standing proud of its
+  // neighbours or back from them, where the rest only folds.
+  vec2 s1 = slabs(uv * vec2(3., 5.) + warp * .7 + 6.6, vec2(3., 5.), .35), s2 = slabs(uv * vec2(8., 13.) + warp * 1.4 + 2.2, vec2(8., 13.), .4);
+  float stepped = (s1.x - .5) * .3 * smoothstep(-.2, .15, fbm(uv + 6.1, vec2(3.), 3, .5)) + (s2.x - .5) * .14 * smoothstep(-.1, .2, fbm(uv + 17.3, vec2(5.), 3, .5));
+  // The clefts: open between the great blocks here and there, between the lesser more seldom.
+  float open = smoothstep(.08, .3, fbm(uv + 11.3, vec2(4.), 3, .5)), wide = smoothstep(-.1, .2, fbm(uv + 4.9, vec2(3.), 3, .5));
+  float cleft = (1. - smoothstep(.0, .035, a.y)) * .22 * wide + (1. - smoothstep(.0, .05, b.y)) * .12 * open;
+  float grain = fbm(uv + 1.7, vec2(64.), 4, .6);
+  return clamp(.55 + (a.x - .85) * .36 + (b.x - .85) * .32 + (c.x - .85) * .17 + (d.x - .85) * .06 + stepped + grain * .03 - cleft, 0., 1.);
+}`,
+    surface: /* glsl */ `
+void surfaceFn(vec2 uv, float h, float cavity, out vec3 albedo, out float rough) {
+  float blot = fbm(uv + 9.1, vec2(4.), 4, .5);
+  float speck = hash21(floor(uv * 512.));
+  vec3 base = mix(vec3(.5, .5, .52), vec3(.7, .69, .66), smoothstep(-.3, .35, blot));
+  // Iron in the stone, weathering out warm.
+  base = mix(base, vec3(.64, .5, .37), smoothstep(.1, .4, fbm(uv + 13.7, vec2(5.), 4, .55)) * .3);
+  // Lichen: pale grey-green and ochre crusts on what stands.
+  vec3 w = worleyId(uv * 11. + 5., vec2(11.));
+  float crust = smoothstep(.2, .36, fbm(uv + 21.4, vec2(9.), 4, .6)) * smoothstep(.4, .7, h) * smoothstep(.5, .3, w.x);
+  base = mix(base, mix(vec3(.62, .66, .52), vec3(.7, .58, .33), step(.6, w.z)), crust * .5);
+  base *= 1. - cavity * .5;
+  base *= .95 + speck * .1;
+  albedo = base;
+  rough = clamp(.92 + cavity * .06, .55, 1.);
+}`,
+  },
   // Scree: broken stone lying loose. Stones of three sizes, each a lump highest in its middle,
   // the larger lying on the smaller, with earth and shadow in the gaps.
   scree: {

@@ -610,13 +610,16 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // (And over several metres, as snow lies on a slope and not on each knob of it: from the next points, the snow's edges ran along
       // the grid's triangles.)
       const s = g.cell < 2 ? 3 : 2;
-      const nrm = (i: number, j: number, onPath: boolean): [number, number, number] => {
+      const nrm = (i: number, j: number, onPath: boolean): [number, number, number, number] => {
         const y = H(i, j), l = H(i - s, j), r = H(i + s, j), u = H(i, j - s), d = H(i, j + s);
         let gx = ((Number.isNaN(r) ? y : r) - (Number.isNaN(l) ? y : l)) / ((Number.isNaN(r) || Number.isNaN(l) ? 1 : 2) * s * g.cell);
         let gz = ((Number.isNaN(d) ? y : d) - (Number.isNaN(u) ? y : u)) / ((Number.isNaN(d) || Number.isNaN(u) ? 1 : 2) * s * g.cell);
+        // (And how nearly level the ground itself lies there, as it is drawn: for the rock, which is drawn as a face only where it
+        // stands as one, `cragOf`.)
+        const lies = 1 / Math.hypot(gx, 1, gz);
         if (!onPath) { const k = worldSlope(y); gx *= k; gz *= k; }
         const nl = Math.hypot(gx, 1, gz);
-        return [-gx / nl, 1 / nl, -gz / nl];
+        return [-gx / nl, 1 / nl, -gz / nl, lies];
       };
       // (Each point's place against the line, once: how groomed it is and which way the machines went.)
       const groom = new Float32Array(g.nx * g.nz * 3);
@@ -628,8 +631,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       const vertex = (i: number, j: number, drop = 0): number => {
         const k = j * g.nx + i;
         if (!drop && ids[k] >= 0) return ids[k];
-        const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell, y = H(i, j) + lift(x, z) - drop, [nx, ny, nz] = nrm(i, j, groom[k * 3] > 0.5);
-        const id = B.addVertex(x, y, z, nx, ny, nz, x * 2.3, z * 2.3, tint.r, tint.g, tint.b, groom[k * 3], groom[k * 3 + 1], groom[k * 3 + 2], 0);
+        const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell, y = H(i, j) + lift(x, z) - drop, [nx, ny, nz, lies] = nrm(i, j, groom[k * 3] > 0.5);
+        const id = B.addVertex(x, y, z, nx, ny, nz, x * 2.3, z * 2.3, tint.r, tint.g, tint.b, groom[k * 3], groom[k * 3 + 1], groom[k * 3 + 2], lies);
         if (!drop) ids[k] = id;
         return id;
       };

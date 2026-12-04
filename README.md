@@ -323,6 +323,15 @@ The shadows of clouds drift over all of it on the wind, broad and soft, dimming 
 And the snow throws light back up onto what stands on it, the skier and what comes up the run, as bright snow does, so that seen
 against the sun they are not black shapes on the white.
 
+Where the ground is too steep for snow to hold, the mountain's rock shows (`cragOf` in `src/render/siteMaterial.ts`), the same rock
+under the skis and a mile off. Near the eye it has depth: a picture of a crag (the `crag` recipe in `src/render/textures.ts`: blocks at
+four sizes, tilted, stepping from one to the next, meeting in clefts) is read as how high the stone stands, and the line of sight is
+followed down into it until it meets stone, so that the blocks stand out of their clefts and hide what is behind them, and the sun is
+followed back out, so that the clefts lie in shadow; on a steep face it steps in ledges besides. At every distance it is bedded, each
+bed its own shade, gullied and ribbed down its faces, stained where water runs off it, and snow lodges where it turns its face up.
+`?rock=coarse` leaves out the depth (as a phone or a tablet does), `?rock=fine` has it anywhere, and `?rock=plain` draws the far
+land's rock as it had been, in level beds.
+
 The info at the top left (what the skier is doing, how fast, how far down, the points and the orcs brought down) is hidden at
 first, the picture clear: *Info at the top left* in the menu under *Picture* shows it (`I`; `?info=1`), kept in the browser.
 
@@ -334,7 +343,7 @@ the groomed slope, which has no foot.)
 
 In the address (for this visit only: none of these is kept as a choice made in the menu is): `?nointro` (no title, no map), `?pack=0` (nothing found worn), `?offpiste=0` (kept between the poles), `?skier=person` or `?skier=horse`, `?skis=four`, `#w2-3` (the second run; `#w2-8`, `#w2-10`, `#w2-2`, `#w2-14`, `#w2-17`, `#w2-25`, the third to the eighth), `?land=groomed`, `?snow=plain`, `?orcs=1` (*Orcs & tommy gun* on), `?coat=plain` (the horse's coat as it is drawn on a phone; `?coat=hair`, as on a computer), `?trees=plain` (the snowy firs, as on a phone; `?trees=game`, the game's own trees, as on a computer),
 `?dungeon=` (the cave's dungeon from a given seed, rather than a new one), `?tags=` (its tags: `?tags=prison,large,winding`), `?view=behind` (or `beside`, `above`; watching), `?rideView=cinema` (or another; riding), `?menus=1` (the menu open), `?blur=0` to `2`, `?res=1` (or `0.75`, `0.5`; otherwise drawn finer or coarser as
-frames come), `?glare=0`, `?ridge=0` and `?haze=0` (no glare, no mountains' shadows, no haze in the low ground), `?clouds=0`, `?air=0` and `?gates=0` (no clouds' shadows, nothing in the air, no gates), `?bounce=` (how much light the
+frames come), `?glare=0`, `?ridge=0` and `?haze=0` (no glare, no mountains' shadows, no haze in the low ground), `?clouds=0`, `?air=0` and `?gates=0` (no clouds' shadows, nothing in the air, no gates), `?rock=coarse`, `fine` or `plain` (the rock without its depth, with it anywhere, or the far land's as it had been), `?bounce=` (how much light the
 snow throws back up, 1.8 otherwise, 1 as it had been), `?tone=agx` or
 `neutral` and `?exposure=` (another curve for the picture's tones, or more light; 0.92 otherwise), `?webgl` (WebGL 2 rather than WebGPU). Where the graphics report that they could not draw something as the page opens, it opens
 again drawn more simply (the plain snow; then by WebGL 2) and keeps to it in that browser, said in the menu under *Picture* with a way
