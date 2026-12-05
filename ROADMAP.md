@@ -24,14 +24,15 @@ ties it together. The stages are in the order they should be taken.
 
 ## 2. The first ten minutes
 
-- **What a new player sees:** *Orcs & weapons* is off at first, and the dungeon fights, loot and weapon ladder all sit behind it.
-  Offer the choice on the title: *Adventure* or *Free ski*.
+- **What a new player sees:** done. The map of the runs, the page the game opens on, asks first how it is to be played: *Free ski*
+  or *Adventure*, with a line saying what each is; the same choice as *Orcs & weapons* in the menu, which had been the unmarked
+  door to the dungeon fights, the loot and the weapon ladder.
 - **Sound:** done. The snow is heard (`game/slopeSnow.ts`): skis on it by speed, the edge in a skid, wind, powder, stone, the
   take-off and the landing, a fall, footsteps on snow, floor and ice, a hearth indoors; and sound is on as the game opens. Made by
   measuring it, not by ear: its levels want listening to.
 - **Tricks by hand:** done, as a choice (*Tricks*: *Done for you*, as it opens, or *By hand*). The stance at the lip is the trick, a
-  spin or a flip goes on while it is held, and it pays half as much again. Still owed: barrel rolls and double corks by hand, a go at
-  it on a phone's stick, and whether it should be how the game opens.
+  spin or a flip goes on while it is held, and it pays half as much again. Barrel rolls (a straight air leaned hard to a side) and double corks (a cork kept tucked) are by hand
+  too, each begun only if the air has the time for it. Still owed: a go at it on a phone's stick, and whether it should be how the game opens.
 
 ## 3. A reason to come back
 

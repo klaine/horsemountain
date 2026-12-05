@@ -363,6 +363,13 @@
     #choose .what { font: 900 21px/1.15 "Cinzel", var(--serif); letter-spacing: .08em; text-wrap: balance; }
     #choose .why { font: italic 600 16px/1.3 "Cormorant Garamond", var(--serif); color: var(--ink-dim); text-wrap: balance; }
     #choose .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 2px; }
+    /* How to play (the roadmap's "Offer the choice on the title: Adventure or Free ski"): the first choice made, on the page the game
+       opens on, where it had been a switch three taps into the menu that nothing said was the door to the dungeons and the loot. */
+    #choose .as { display: grid; gap: 4px; }
+    #choose .as .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border-radius: 10px; background: rgba(29, 26, 23, .07); border: 1px solid var(--rule); }
+    #choose .as .seg button { min-height: 38px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-dim); font: 700 12.5px/1 "Cinzel", var(--serif); letter-spacing: .1em; }
+    #choose .as .seg button.on { background: var(--brass); color: var(--on-brass); }
+    #choose .as .says { font-size: 12.5px; line-height: 1.3; color: var(--ink-dim); text-wrap: balance; }
     #choose button { font-weight: 650; }
     #choose .two button { min-height: 46px; font-size: 13.5px; line-height: 1.2; padding: 4px 10px; }
     #choose .map { grid-area: map; position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; }
@@ -420,7 +427,8 @@
       #choose .map { aspect-ratio: var(--map-aspect, 1); max-height: 56dvh; }
       #choose .head { padding-right: 34px; gap: 6px; }
       #choose .what { font-size: 18px; }
-      #choose .why { font-size: 14.5px; }
+      /* (Its sentence left out on a phone held upright, since how to play is chosen, and said, under it: the list's foot had gone under the page's.) */
+      #choose .why { display: none; }
       #choose .list { grid-template-columns: 1fr 1fr; gap: 5px; }
       #choose .list button { min-height: 44px; padding: 5px 8px; column-gap: 7px; }
       #choose .list button .name { font-size: 12.5px; }
@@ -1000,6 +1008,7 @@
     <div class="head">
       <div class="what" id="chooseWhat">Grand Horse Mountain</div>
       <div class="why">Watch a run down the mountain, or choose one on the map and take it yourself.</div>
+      <div class="as"><div class="seg" id="playAs" role="group" aria-label="How to play"></div><div class="says" id="playSays" aria-live="polite"></div></div>
       <button id="watchShow" type="button">Watch the showcase</button>
       <div class="two"><button id="watchDemo" type="button">Watch the demo run</button><button id="watchHunt" type="button">Watch the orc hunt</button></div>
     </div>

@@ -6,7 +6,8 @@ A horse and its rider skiing down a mountain in winter: watched, or ridden. Play
 It opens on its title over the showcase, and then on the map of the runs: an old map in ink of the mountains about them, as the
 world's map is drawn in klaine/dungeons, the hachures heavier the steeper, woods as little trees, rivers, lakes, roads, villages and
 the great peaks, and over it, as a ski resort's map has them, the six pistes of the resort in the inks of their grades (blue, red, black, each with
-a mark of its own), numbered and named, a flag at each top, under a cartouche with the range's name and a compass rose. Beside it,
+a mark of its own), numbered and named, a flag at each top, under a cartouche with the range's name and a compass rose. Beside it, how it is to be played, *Free ski* (the piste to yourself: kickers and tricks, gates, medals) or *Adventure* (arms in
+hand, orcs up the run, the dungeon in the cave and what is found there; the same choice as *Orcs & weapons* in the menu), and
 *Watch the showcase*, *Watch the demo run* or *Watch the orc hunt*; or a run, clicked on the map or in the list, opens its card: its grade, how long it is,
 how far it falls, how steep it is on the whole and at its steepest, its profile from top to foot (the pointer over it says how far
 down, how high and how steep there), how broad its path is, and the best won on it; and *Ride* it, from its top. (Or the groomed
@@ -89,9 +90,11 @@ tones as it is wanted; there are no sound files.
   how you stand as you leave the lip is the trick (turning, a spin that way; tucked, a ski-jump flight, and turning with it a cork;
   stood straight, a backflip; none of them, a straight air), said over the picture as you come up to the kicker; in the air a spin
   goes on by another half turn for as long as the turn is held, and a backflip by another turn while you hold a tuck (two at the
-  most, three once a guidebook has taught them); a grab is held with up and a side, a spread or a layout with down; and let go
+  most, three once a guidebook has taught them); a cork kept tucked a third of a second off the lip is a double cork, if the air
+  has the time for it; a grab is held with up and a side, a spread or a layout with down; a straight air leaned hard to a side,
+  neither up nor down, is rolled over that way, a barrel roll, if there is time to come round; and let go
   in time it comes round to land. Held too long, or let go too late, it lands short and you
-  fall. (No barrel rolls or double corks by hand yet.) Done for you: line up on a kicker
+  fall. Done for you: line up on a kicker
   and one is chosen at random among those that should come round in the time that jump will keep you in the air at your
   speed (from a straight air or a grab, through 180s to 1080s, corks, backflips and barrel rolls, rolled over sideways, to double
   backflips and double corks at the wildest), milder or wilder as the upright slider at the lower right says, *Wild* at its top and *Mild* at its foot. Each trick's turns are paced

@@ -2140,6 +2140,8 @@ async function start() {
     spinDir: number; holding: boolean; fromSwitch: boolean;
     /** Made by the rider's own hand (`tricksByHand`), not done for it; and, so made, its flip held on round another turn. */
     hand: boolean; flipHold: boolean;
+    /** When a barrel roll begun in the air, by hand, was begun; one set off the lip begins `ROLL.from` after it. */
+    rollAt?: number;
     /** Off the arena's pipe, thrown up off its lip: which way is up its face, and which way along it the skis are held (`PipeAir`). */
     pipe: PipeAir | null;
   }
@@ -2176,7 +2178,7 @@ async function start() {
    */
   const ROLL = { from: 0.1, left: 0.4, least: 0.75, most: 2.4, tuck: 0.9 };
   /** How far through a barrel roll it is at `t` seconds into the air, eased (0 to 1). */
-  const rolledAt = (a: Air, t: number) => smooth((t - ROLL.from) / a.rollFor);
+  const rolledAt = (a: Air, t: number) => smooth((t - (a.rollAt ?? ROLL.from)) / a.rollFor);
   /** How hard a turn is held to keep a spin going round. */
   const HOLD = 0.6;
   let air: Air | null = null;
@@ -2192,13 +2194,15 @@ async function start() {
    * no trick is chosen for the rider coming up to a kicker, and none set up for; how it stands at the lip is the trick, as it is the
    * demo run's pilot's. Turning there, a spin, which goes on round a half turn at a time for as long as the turn is held; tucked and
    * turning, a cork; tucked and straight, a ski jumper's flight; stood tall, a backflip, which goes on round another turn for as long
-   * as it is held tucked in the air (to two; three, once a guidebook has taught it); and in the air, up and to a side a grab, down a spread eagle or a flip laid out.
+   * as it is held tucked in the air (to two; three, once a guidebook has taught it); a cork held tucked on, a double cork, if the air
+   * has `HAND.double` seconds left for it; and in the air, up and to a side a grab, down a spread eagle or a flip laid out, and to a
+   * side alone, in a straight air, a barrel roll.
    * Nothing asked, a straight air, which cannot fall short: so a rider who does nothing comes to no harm, and one who asks for more
    * than the air has time for falls. What is made so and landed pays `HAND.pays` times what it would done for the rider. Chosen in
    * the menu (*Tricks*: *Done for you*, as it was and still is at first, or *By hand*), kept in this browser; `?tricks=hand`.
    */
   let tricksByHand = false;
-  const HAND = { pays: 1.5 };
+  const HAND = { pays: 1.5, double: 1.4 };
   const byHand = () => tricksByHand && mode === 'ride' && !flyingDemo;
   /** Gone limp, every body of it (a horse and its rider each their own), and why. */
   let crash: { dolls: { body: Body; doll: Ragdoll }[]; why: string; settled: number; anchors: Vector3[] } | null = null;
@@ -2934,7 +2938,7 @@ async function start() {
     if (a.kind !== 'hop') {
       // (Paid at what the flow stands at, which it then raises: `feat`.)
       // (By hand, and something made: a straight air with nothing held is what doing nothing gives, and is paid as it was.)
-      const byHand_ = a.hand && (!!a.spinTo || !!a.flipTo || STYLES.some((k) => a.held[k] > 0.3));
+      const byHand_ = a.hand && (!!a.spinTo || !!a.flipTo || !!a.rollTo || STYLES.some((k) => a.held[k] > 0.3));
       const pts = withFlow(Math.round((trickPoints(a, far) * (byHand_ ? HAND.pays : 1)) / 10) * 10), at = overPictureAt(rider.position.clone().addScaledVector(UP, 1.2));
       tell(a.name, `+${pts.toLocaleString('en')} · ${far.toFixed(0)} m, ${a.t.toFixed(1)} s in the air${byHand_ ? ' · by hand' : ''}${flowSaid()}`, false, 2.6);
       if (at) popUp(at, `+${pts.toLocaleString('en')}`, 'trick', a.name);
@@ -4712,6 +4716,13 @@ async function start() {
       if (!a.spinDir) { a.spinDir = dir; a.spinTo = dir * Math.PI; a.done = null; }
       if (a.spinDir === dir) a.holding = true;
     }
+    // (And a barrel roll by hand (the roadmap's "Still owed: barrel rolls and double corks by hand"): in a straight air with nothing
+    // made of it, the stick hard to a side and neither up nor down, once the moment in which that is still a spin has gone by: rolled
+    // over to that side, in the time the air has left. Begun only if that is time enough to come round in, so that a lean in the air
+    // is never a fall. Not off the arena's pipe, where the skis are held along its face.)
+    if (a.hand && a.kind === 'air' && !a.spinDir && !a.flipTo && !a.rollTo && !a.pipe && a.t >= 0.3 && Math.abs(ask.x) > HOLD && Math.abs(ask.y) < 0.35 && a.style.spread < 0.3 && left - ROLL.left >= ROLL.least) {
+      a.kind = 'roll'; a.rollAt = a.t; a.rollTo = Math.sign(ask.x) * TURN; a.rollFor = Math.min(left - ROLL.left, ROLL.most); a.done = null;
+    }
     if (a.holding) {
       a.holding = ask.x * -a.spinDir > HOLD && (ask.y < 0.35 || a.t < 0.25);
       if (a.holding && Math.abs(a.spinTo - a.spin) < deg(200) && halvesOf(a) < 10) a.spinTo += a.spinDir * Math.PI;
@@ -4723,6 +4734,15 @@ async function start() {
       // (A third only once a guidebook has taught it, as done for the rider: `slopeLoot.ts`.)
       const most = learned().some((p) => (p.t.flips ?? 0) >= 3) ? 3 : 2;
       if (a.flipHold && Math.abs(a.flipTo - a.flip) < deg(200) && flipsOf(a) < most) a.flipTo -= TURN;
+    }
+    // (And a cork held on is a double cork: still tucked a third of a second off the lip, which it left tucked, two flips made through
+    // its spin; a third, held on, once a guidebook has taught it. The double begun only if the air has the time for it: the stance
+    // that sets a cork off is the one that asks for it, and a thumb slow to let go is not a fall.)
+    if (a.hand && a.cork && a.kind === 'air') {
+      a.flipHold = a.t > 0.35 && ask.y > HOLD;
+      const most = learned().some((p) => !!p.t.cork && (p.t.flips ?? 0) >= 3) ? 3 : 2;
+      if (a.flipHold && !a.flipTo && left > HAND.double) { a.flipTo = -2 * TURN; a.done = null; }
+      else if (a.flipHold && a.flipTo && Math.abs(a.flipTo - a.flip) < deg(200) && flipsOf(a) < most) a.flipTo -= TURN;
     }
     // (Over its last moments, no slower than it was going: paced only by what is left and the time left, both coming to nothing, it went
     // slower and slower, and crept through its last tenth of a turn for half a second.)
@@ -4750,7 +4770,7 @@ async function start() {
     // (How far round the flip is, for the head to look back for the snow over its second half.)
     const flipped = a.flipTo ? a.flip / a.flipTo : 0;
     // (Rolling, drawn up into a tuck over its first quarter, held, and opened out over its last: `ROLL`.)
-    const rollU = a.rollTo ? clamp((a.t - ROLL.from) / a.rollFor, 0, 1) : 0, rollTuck = a.rollTo ? ROLL.tuck * smooth(rollU / 0.25) * (1 - smooth((rollU - 0.72) / 0.28)) : 0;
+    const rollU = a.rollTo ? clamp((a.t - (a.rollAt ?? ROLL.from)) / a.rollFor, 0, 1) : 0, rollTuck = a.rollTo ? ROLL.tuck * smooth(rollU / 0.25) * (1 - smooth((rollU - 0.72) / 0.28)) : 0;
     posed = { air: true, c: {
       tuck: Math.max(0, ask.y, rollTuck), flight: a.kind === 'flight' ? smooth(a.t / 0.3) : 0, open,
       throw: a.kind === 'flip' ? (1 - smooth(a.t / 0.35)) * (1 - a.style.layout) : 0, wrap: a.spinTo ? smooth(a.t / 0.2) : 0, ski: wrapAngle(ride.way + switched() - ride.facing), spin: a.spin, flip: a.flip,
@@ -5109,7 +5129,7 @@ async function start() {
    */
   const askInAir = (trick: DemoTrick | undefined, a: Air) => {
     const left = a.T - a.t, style = trick?.style, spinning = !!trick && a.holding && halvesOf(a) < trick.halves;
-    const toGo = Math.max(Math.abs(a.spinTo - a.spin) / (SPIN_RATE * TURN), Math.abs(a.flipTo - a.flip) / (FLIP_RATE * TURN * a.rate.flip), a.rollTo ? Math.max(0, ROLL.from + a.rollFor - a.t) : 0);
+    const toGo = Math.max(Math.abs(a.spinTo - a.spin) / (SPIN_RATE * TURN), Math.abs(a.flipTo - a.flip) / (FLIP_RATE * TURN * a.rate.flip), a.rollTo ? Math.max(0, (a.rollAt ?? ROLL.from) + a.rollFor - a.t) : 0);
     const behind = toGo > left - 0.42, styling = !!style && a.t > 0.14 && left > 0.5 && !spinning;
     let x = spinning ? (trick?.side ?? 1) * 0.9 : 0, y = behind && !spinning ? 1 : 0;
     if (styling && (style === 'mute' || style === 'tail')) { x = style === 'mute' ? -0.8 : 0.8; y = 0.75; }
@@ -5555,9 +5575,9 @@ async function start() {
   /** What the lip would make of the rider as it stands now, by hand, as `takeOff` reads it; and, with nothing asked, how to ask. */
   const lipSays = () => {
     const turning = Math.abs(ask.x) > 0.3, tucked = ride.tuck > 0.55, tall = ride.tall > 0.5;
-    if (tucked) return turning ? 'a cork, held round' : 'a ski-jump flight · turn for a cork';
+    if (tucked) return turning ? 'a cork · stay tucked for a double' : 'a ski-jump flight · turn for a cork';
     if (tall) return turning ? 'a backflip with a spin' : 'a backflip · tuck in the air for another';
-    return turning ? 'a spin, held round' : 'straight air · turn to spin, tuck to cork, stand tall to flip';
+    return turning ? 'a spin, held round' : 'straight air · turn to spin, tuck to cork, stand tall to flip, lean in the air to roll';
   };
   /** The kicker the skier is coming up on, lined up on it and going its way, within a second and a half: and how far its lip is. */
   const kickerAhead = () => {
@@ -5778,7 +5798,7 @@ async function start() {
   });
   // Who makes the tricks (`tricksByHand`): kept in this browser; `?tricks=hand` or `auto`.
   const trickButtons = (['Done for you', 'By hand'] as const).map((label, k) => button('tricksSeg', label, () => setTricks(k === 1), k
-    ? `Yours to make, and worth half as much again: at the lip, turn to spin (held, it goes on round), tuck to cork or to fly, stand tall to flip (tucked in the air, another); in the air, up and to a side grabs. Ask for nothing and it is a straight air`
+    ? `Yours to make, and worth half as much again: at the lip, turn to spin (held, it goes on round), tuck to cork (kept tucked, a double) or to fly, stand tall to flip (tucked in the air, another); in the air, up and to a side grabs, and a side alone rolls a straight air over. Ask for nothing and it is a straight air`
     : 'Line up on a kicker and a trick is chosen for you, one that should come round, as wild as the slider says'));
   const setTricks = (hand: boolean) => {
     tricksByHand = hand;
@@ -5904,6 +5924,14 @@ async function start() {
     soundButtons.forEach((b, k) => b.classList.toggle('on', (['arms', 'always', 'never'] as SoundMode[])[k] === m));
     if (soundHeard()) wakeSound(); else hush();
   };
+  /**
+   * How the game is played, chosen on the map of the runs, the page it opens on (the roadmap's "What a new player sees: *Orcs & weapons*
+   * is off at first, and the dungeon fights, loot and weapon ladder all sit behind it. Offer the choice on the title: *Adventure* or
+   * *Free ski*"): the same choice as *Orcs & weapons* in the menu, by what it is for.
+   */
+  const PLAY_AS = ['The piste to yourself: kickers and tricks, gates, and medals to beat.', 'Arms in hand: orcs come up the run, the cave halfway down has its dungeon, and what is found there is kept.'];
+  const playButtons = (['Free ski', 'Adventure'] as const).map((label, k) => button('playAs', label, () => { if (k === 1) wakeSound(); setOrcs(k === 1); }, PLAY_AS[k]));
+  const playSays = $('playSays');
   const setOrcs = (on: boolean) => {
     orcsOn = on;
     if (!soundHeard()) hush();
@@ -6168,6 +6196,8 @@ async function start() {
     showButton.classList.toggle('on', mode === 'watch' && demoKind === 'show');
     orcHuntButton.hidden = !orcsOn;
     orcsButtons.forEach((b, k) => b.classList.toggle('on', (k === 1) === orcsOn));
+    playButtons.forEach((b, k) => b.classList.toggle('on', (k === 1) === orcsOn));
+    say(playSays, PLAY_AS[orcsOn ? 1 : 0]);
     rateButtons.forEach((b, i) => b.classList.toggle('on', rates[i][1] === rate));
     viewButtons.forEach((b, i) => { b.classList.toggle('on', views[i][1] === view); b.hidden = mode === 'ride' && views[i][1] === 'free'; });
     $('playback').hidden = mode === 'ride';
@@ -10652,11 +10682,29 @@ async function start() {
    * whose clock is called once a second and less, is counted the same way, and waits the longer: counted there by the clock as it
    * is, the same pipelines were refused again.
    */
-  const idleFor = (ms: number) => new Promise<boolean>((r) => {
-    let left = ms, last = performance.now();
-    const tick = () => { const now = performance.now(); left -= Math.min(now - last, 120); last = now; if (left <= 0) r(false); else setTimeout(tick, 60); };
+  // (And begun again each time some of what is waited on is heard to have come, `heard.n`: given up on only once nothing has come of
+  // it for so long. Counted from when it was asked, a machine that made its shaders slowly but steadily (another program using its
+  // graphics card, or none to use, as where the checks run by themselves) was given up on while they were still coming, with the same
+  // pipelines refused; found by `npm run check` run while the machine was busy, in both games.)
+  const idleFor = (ms: number, heard?: { n: number }) => new Promise<boolean>((r) => {
+    let left = ms, last = performance.now(), had = heard?.n ?? 0;
+    const tick = () => {
+      const now = performance.now();
+      if (heard && heard.n !== had) { had = heard.n; left = ms; } else left -= Math.min(now - last, 120);
+      last = now;
+      if (left <= 0) r(false); else setTimeout(tick, 60);
+    };
     setTimeout(tick, 60);
   });
+  /**
+   * A pass's shaders made ready ahead (its `compileAsync`), with word each time some of them are (`heard.n`): the renderer says how
+   * far it has got to whoever asks it, and the pass, which asks it for us, does not pass the word on.
+   */
+  const readied = (p: typeof scenePass, heard: { n: number }): Promise<void> => {
+    const r = renderer as unknown as { compileAsync: (scene: unknown, camera: unknown, target?: unknown, onProgress?: unknown) => Promise<void> }, own = r.compileAsync;
+    r.compileAsync = (scene, camera, target = null) => own.call(renderer, scene, camera, target, () => { heard.n++; });
+    try { return p.compileAsync(renderer); } finally { r.compileAsync = own; }
+  };
   const frameOnce = async () => {
     if (benching) return;
     // (What was taken out of the scene since the last frame let go of, now that no frame is making shaders ready: `toLetGo`.)
@@ -10673,10 +10721,10 @@ async function start() {
       if (warmWanted && !warming) {
         warmWanted = false;
         const undo = showEverything(), target = renderer.getRenderTarget(), mrt = renderer.getMRT(), context = renderer.contextNode;
-        const made = (blurNow() > 0 ? scenePass : sharpPass).compileAsync(renderer).catch((e) => console.warn(e));
+        const heard = { n: 0 }, made = readied(blurNow() > 0 ? scenePass : sharpPass, heard).catch((e) => console.warn(e));
         const done = made.then(() => { if (warming === done) warming = null; });
         warming = done;
-        const inTime = await Promise.race([made.then(() => true), idleFor(WARM_WAIT)]);
+        const inTime = await Promise.race([made.then(() => true), idleFor(WARM_WAIT, heard)]);
         if (!inTime) { console.warn('Grand Horse Mountain went on without waiting longer for its shaders'); renderer.setRenderTarget(target); renderer.setMRT(mrt); renderer.contextNode = context; warming = null; }
         undo();
       }
@@ -10801,10 +10849,10 @@ async function start() {
         // (The pass sets the renderer drawing into its own target while it waits, and puts it back once done: put back here too if it
         // is given up on, so that the frame draws to the picture.)
         const target = renderer.getRenderTarget(), mrt = renderer.getMRT(), context = renderer.contextNode;
-        const made = (blurNow() > 0 ? scenePass : sharpPass).compileAsync(renderer).catch((e) => console.warn(e));
+        const heard = { n: 0 }, made = readied(blurNow() > 0 ? scenePass : sharpPass, heard).catch((e) => console.warn(e));
         const done = made.then(() => { if (warming === done) warming = null; });
         warming = done;
-        const inTime = await Promise.race([made.then(() => true), idleFor(opening ? WARM_WAIT_OPENING : WARM_WAIT)]);
+        const inTime = await Promise.race([made.then(() => true), idleFor(opening ? WARM_WAIT_OPENING : WARM_WAIT, heard)]);
         // (Given up on, no longer waited on at all: what was taken out of the scene let go of as ever, and what is wanted made ready next
         // time. Waited on until it came, which on an iPad it might never, nothing let go of was let go of, and the land turned inside out,
         // which is the whole land made again, piled up behind it each time.)
