@@ -17,9 +17,9 @@ by stage (painting the snow and rock, laying the snow, teaching the rider to ski
 demo run, inking the map, lighting the mountain), with what is being done and how much has come under it.
 
 **Two games.** The site opens on a page of a few kilobytes that offers two, and fetches nothing of either until one is chosen: *The
-Resort*, the whole mountain (some 8 MB to fetch, and over a gigabyte of memory once its land is laid), and *The Old Runs*, the light
+Resort*, the whole mountain (some 8 MB to fetch, and some 600 MB of memory once its land is laid), and *The Old Runs*, the light
 game: six of the runs there were before the resort (Silent Warden, Pale Crown, Carndale, Warden's Spur, Balestead and Warden's Fall,
-0.8 to 1.8 km), each fetched as it is chosen, with the same riding, tricks, caves and dungeons and no village (some 4 MB, a fifth of
+0.8 to 1.8 km), each fetched as it is chosen, with the same riding, tricks, caves and dungeons and no village (some 4 MB, a third of
 the memory, open in a third of the time). The page marks the one that suits what it is opened on (the light one on a phone, or with
 little memory) and the one played last, and *Mountain* in the game's menu changes one for the other. They are one program
 (`play.js`) run by two pages, `resort.html` and `light.html`; an address the game was given while it was the opening page
@@ -319,6 +319,15 @@ begun has its own: clear half the time, and the first always; or snow falling ou
 into it; or a whiteout, a gale of snow with nothing seen past a hundred metres; or a night run, the moon where the sun was, stars, the
 village's windows and lamps lit, and a torch carried that lights the snow some tens of metres about. It changes what is seen, not how
 the snow rides (`?weather=clear`, `snow`, `white`, `night` or `any`).
+
+**A gamepad, a ghost, the day's dungeons, and no network.** A gamepad is taken up as it is plugged in: its left stick (or its
+cross) steers as the stick on the picture does, riding and on foot; A or the right trigger attacks, and begins a run again once it is
+over; B or the left trigger brakes (on foot, B dodges); X turns round, Y skates, the shoulders lock on the foe to the left or the right,
+Start pauses and the button beside it opens the menu. The fastest run kept for a piste leaves a ghost, a pale figure that rides the
+piste again beside you from the top, where that run was at the same moment (*Ghost* in the menu hides it). *Dungeons* in the menu
+chooses between dungeons dug afresh each time the game is opened and the dungeons of the day, dug from the date, the same all that
+day for everyone (`?daily`). And the site can be installed and played with no network: what a game fetches is kept as it is fetched
+(`sw.js`), so each of the two opens offline once it has been opened online, the light game with the runs that were chosen.
 
 **The season.** What is won is kept in the browser as a season: the arm carried (how many foes have been brought down), how
 full the trick meter is, and the great ones laid to rest under each piste, beside the pack, the gold, the medals and what the village

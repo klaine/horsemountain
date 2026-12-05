@@ -68,6 +68,7 @@ import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
 import { Air } from './slopeAir';
+import { Ghost, ghostOf, ghostText } from './slopeGhost';
 import { type Boss, type Den, type FoeKind, Horde, type HordeWay } from './slopeOrcs';
 import { FOES } from './slopeFoes';
 import { ARM_DICE, attack as rollAttack, blow as rollBlow, BURN_EVERY, CHARGED, falloff, GUARD, HP, LEAP, type Roll, rollAt, rollSaid, SETTLE } from './slopeDice';
@@ -487,7 +488,15 @@ async function start() {
    * open, so that the cave is the same each time the run is come back to; `?dungeon=` a given one, to find it again.
    * (Its tags, `slopeDungeon.ts`, are dealt from it too; `?tags=` names any of them, `?tags=prison,large,winding`.)
    */
-  const dungeonSeed = query.get('dungeon') ?? Math.floor(Math.random() * 36 ** 6).toString(36);
+  /**
+   * The dungeon of the day (the roadmap's "a dungeon of the day seeded from the date"): the dungeons under the mountain are dug anew
+   * each time the game is opened, from a seed made up then; chosen (*Dungeons* in the menu, `?daily`; kept in this browser), they are
+   * dug from the day's date instead, so that they are the same all that day, for anyone who opens the game, and others the next.
+   * (The day by the clock at Greenwich, so that it is the same day everywhere.)
+   */
+  const today = new Date().toISOString().slice(0, 10);
+  const daily = query.has('daily') ? query.get('daily') !== '0' : (() => { try { return localStorage.getItem('slope.daily') === '1'; } catch { return false; } })();
+  const dungeonSeed = query.get('dungeon') ?? (daily ? `day ${today}` : Math.floor(Math.random() * 36 ** 6).toString(36));
   let caveMade = 0;
   /** A land, and the cave in it, if it has one. */
   type CaveLand = Land & { cave?: Cave };
@@ -2504,10 +2513,13 @@ async function start() {
    */
   /** Whether this ride began at the run's top: not one taken over from the demo run part of the way down, whose time is no time for the run. */
   let fromTop = true;
+  /** The run just ridden kept as the ghost, if it is the fastest kept (set where the ghost is made). */
+  let keepGhost: () => void = () => {};
   const bestTimeSaid = () => {
     if (!Number.isFinite(land.length) || !fromTop) return '';
     const was = keptOf('bestTime', runKind), beat = !was || ride.time < was;
     if (beat) keep(`bestTime.${areaKey()}`, ride.time.toFixed(1));
+    keepGhost();
     return !was ? '' : beat ? 'new best' : `best ${Math.round(was)} s`;
   };
   /**
@@ -3135,6 +3147,8 @@ async function start() {
   };
   /** What the tommy gun leaves about to be cleared away for a new run: its orcs, their blood and its rounds in flight (set where it is made). */
   let clearGun: (() => void) | null = null;
+  /** The ghost of the best run begun again with a run, and a new one kept from its first moment (set where it is made). */
+  let beginGhost: (() => void) | null = null;
   /** The run again from the top, going a little. */
   const restart = () => {
     // (A map found of this run: laid again with its forgotten slope, which begins it again.)
@@ -3167,6 +3181,7 @@ async function start() {
     newRideRun();
     clearSpray();
     clearGun?.();
+    beginGhost?.();
     pushOff();
     placed = false;
     reflect();
@@ -6633,7 +6648,7 @@ async function start() {
   stickEl.addEventListener('pointercancel', letGo);
   const showStick = () => {
     // (Put away under a thumb, as the run ends or the way back is asked: let go of.)
-    if (stickHeld !== null && !(stickEl.offsetWidth > 1)) letGo();
+    if (stickHeld !== null && stickHeld !== PAD_HELD && !(stickEl.offsetWidth > 1)) letGo();
     const half = stickEl.offsetWidth / 2 || 66, x = stickHeld !== null ? stick.x : ask.x, y = stickHeld !== null ? stick.y : tilting() ? ask.y : 0;
     const to = `translate(${(x * half * 0.82).toFixed(1)}px, ${(-y * half * 0.82).toFixed(1)}px)`;
     if (to !== knobAt) { knobAt = to; knob.style.transform = to; }
@@ -10983,8 +10998,93 @@ async function start() {
     r.compileAsync = (scene, camera, target = null) => own.call(renderer, scene, camera, target, () => { heard.n++; });
     try { return p.compileAsync(renderer); } finally { r.compileAsync = own; }
   };
+  /**
+   * A gamepad (the roadmap's "Gamepad support"): asked each frame, as a gamepad is, and none of it done until one is there. Its left
+   * stick, or its cross, is the stick on the picture, held (so riding, seen from above and on foot all take it as they take that);
+   * A or the right trigger attacks, held as Space is, and where a run is over begins it again; B or the left trigger brakes, and on
+   * foot B dodges; X turns round, Y skates; the shoulders lock on the foe to the left or the right; Start pauses, and the button
+   * beside it opens the menu. The buttons by their places on a pad of the usual layout, whatever is printed on them.
+   */
+  const PAD_HELD = -2, PAD = { dead: 0.18 };
+  /**
+   * The ghost of the best run (`slopeGhost.ts`): kept with its time as a run from the top comes to the foot faster than the one kept
+   * (or with none kept yet, so that a best time from before there were ghosts does not stand in a ghost's way); shown riding the
+   * piste from its top, on the snow, until it has reached the foot. *Ghost* in the menu shows it or not.
+   */
+  const ghost = new Ghost();
+  scene.add(ghost.group);
+  let ghostOn = kept('ghost') !== '0';
+  const ghostKept = (id: string): { time: number; at: number[] } | null => {
+    const v = kept(`ghost.${areaOf(id)}`), cut = v ? v.indexOf('|') : -1, at = cut > 0 ? ghostOf(v!.slice(cut + 1)) : null, time = cut > 0 ? Number(v!.slice(0, cut)) : 0;
+    return at && time > 0 ? { time, at } : null;
+  };
+  keepGhost = () => {
+    const run = ghost.run(), was = ghostKept(runKind);
+    if (run && mode === 'ride' && fromTop && Number.isFinite(land.length) && (!was || ride.time < was.time)) keep(`ghost.${areaKey()}`, `${ride.time.toFixed(1)}|${ghostText(run)}`);
+  };
+  beginGhost = () => ghost.begin(ghostOn && mode === 'ride' && Number.isFinite(land.length) ? ghostKept(runKind)?.at ?? null : null);
+  const stepGhost = () => {
+    const o = land.group.position, going = mode === 'ride' && fromTop && !ride.ended && Number.isFinite(land.length);
+    if (going && playing && !quiet) ghost.keep(ride.time, (foot ? new Vector3(foot.x, foot.y, foot.z) : rider.position.clone()).sub(o));
+    ghost.show(ride.time, o, ghostOn && going && !foot && !cat && !under);
+  };
+  {
+    const buttons = (['Shown', 'Hidden'] as const).map((label, k) => button('ghostSeg', label, () => { ghostOn = k === 0; keep('ghost', ghostOn ? '1' : '0'); show(); if (!ghostOn) ghost.begin(null); },
+      k ? 'No ghost on the snow' : 'Your best run down the piste rides beside you, a pale figure where it was at the same moment'));
+    const show = () => buttons.forEach((b, k) => b.classList.toggle('on', (k === 0) === ghostOn));
+    show();
+    // (The dungeons: dug anew each visit, or from the day's date; the page opened again with the other, as the land is dug with them.)
+    (['New each visit', 'Of the day'] as const).forEach((label, k) => {
+      const b = button('dailySeg', label, () => {
+        if ((k === 1) === daily) return;
+        keep('daily', k ? '1' : '0');
+        const q = new URLSearchParams(location.search); q.delete('daily'); q.delete('dungeon');
+        location.href = `${location.pathname}${q.size ? `?${q}` : ''}${location.hash}`;
+      }, k ? `The dungeons of ${today}: the same all day, for everyone who opens the game, and others tomorrow` : 'The dungeons under the mountain dug afresh each time the game is opened');
+      b.classList.toggle('on', (k === 1) === daily);
+    });
+    say($('dailySays'), daily ? `The dungeons of ${today}` : '');
+  }
+  const pad = { was: [] as boolean[], brake: false, said: false };
+  const stepPad = () => {
+    const g = [...(navigator.getGamepads?.() ?? [])].find((p) => !!p && p.connected && p.axes.length >= 2 && p.buttons.length >= 4);
+    if (!g) {
+      if (stickHeld === PAD_HELD) letGo();
+      if (pad.brake) { pad.brake = false; want.brakeKey = false; }
+      pad.was = [];
+      return;
+    }
+    if (!pad.said) { pad.said = true; if (!quiet) tell('Gamepad', 'stick to steer · A attack · B brake · X turn round · Y skate · Start pause', false, 5); }
+    const down = (i: number) => !!g.buttons[i] && (g.buttons[i].pressed || g.buttons[i].value > 0.4), hit = (i: number) => down(i) && !pad.was[i], let_ = (i: number) => !down(i) && !!pad.was[i];
+    const live = (v: number) => (Math.abs(v) < PAD.dead ? 0 : (v - Math.sign(v) * PAD.dead) / (1 - PAD.dead));
+    let x = live(g.axes[0] ?? 0) + (down(15) ? 1 : 0) - (down(14) ? 1 : 0), y = -live(g.axes[1] ?? 0) + (down(12) ? 1 : 0) - (down(13) ? 1 : 0);
+    const l = Math.hypot(x, y);
+    if (l > 1) { x /= l; y /= l; }
+    // (The stick on the picture, held by the pad: unless a finger has it.)
+    if (l > 0 && (stickHeld === null || stickHeld === PAD_HELD)) { if (stickHeld === null) letAimGo(); stickHeld = PAD_HELD; stick.x = x; stick.y = y; }
+    else if (stickHeld === PAD_HELD) letGo();
+    const riding = mode === 'ride' && !menuOpen && $('choose').hidden && tutorialEl.hidden;
+    if (hit(9)) { if (!tutorialEl.hidden) closeTutorial(); else if ($('choose').hidden && !menuOpen) togglePause(); }
+    if (hit(8) && $('choose').hidden) setMenu(!menuOpen);
+    if (hit(0) && !tutorialEl.hidden) closeTutorial();
+    else if (riding) {
+      if ((hit(0) || hit(7)) && (crash || ride.ended)) askRestart();
+      else if (hit(0) || hit(7)) attackDown();
+      if (let_(0) || let_(7)) attackUp();
+      if (hit(1) && foot) dodgeNow();
+      if (hit(2) && playing) start180();
+      if (hit(3)) holdSkate(true);
+      if (let_(3)) holdSkate(false);
+      if (rolling() && hit(4)) cycleLock(-1);
+      if (rolling() && hit(5)) cycleLock(1);
+    }
+    const brake = riding && (down(1) || down(6));
+    if (brake !== pad.brake) { pad.brake = brake; want.brakeKey = brake; }
+    pad.was = g.buttons.map((_, i) => down(i));
+  };
   const frameOnce = async () => {
     if (benching) return;
+    stepPad();
     // (What was taken out of the scene since the last frame let go of, now that no frame is making shaders ready: `toLetGo`.)
     if (!warming) for (const f of toLetGo.splice(0)) f();
     // (`?dt=` steps every frame by so many seconds whatever time has passed: for pictures, made by a browser too slow to keep pace.)
@@ -11095,6 +11195,7 @@ async function start() {
     rideTrackGroup.visible = (mode === 'ride' || tracksWatched) && !under;
     gloom(dt);
     torch(now / 1000);
+    stepGhost();
     stepRidge(dt);
     land.lod?.(camera.position.x, camera.position.z);
     land.trees?.(camera.position, now / 1000);
@@ -11254,6 +11355,12 @@ async function start() {
     // (Tricks by the rider's own hand, or done for it: set, and said; and the trick in the air, as it stands.)
     byHand: (on?: boolean) => { if (on !== undefined) setTricks(on); return tricksByHand; },
     blow: () => ({ ...lastBlow, falls: FALL_BLOW + kit().landing }),
+    // (The ghost of the best run: whether it is shown, how many moments are kept of this run and of the best, the best's time, and where it is.)
+    ghost: () => ({ on: ghostOn, ...ghost.kept, time: ghostKept(runKind)?.time ?? null, shown: ghost.group.visible, at: ghost.group.visible ? ghost.group.position.toArray().map((v) => +v.toFixed(1)) : null }),
+    // (The dungeons' seed, and whether it is the day's.)
+    daily: () => ({ daily, today, seed: dungeonSeed }),
+    // (A gamepad: whether one is held to the stick on the picture, and what it asks.)
+    pad: () => ({ there: [...(navigator.getGamepads?.() ?? [])].some((p) => !!p && p.connected), held: stickHeld === PAD_HELD, stick: { ...stick }, brake: pad.brake }),
     // (The weather: as it is, what was asked, and how far the sky and the haze have come round to it; given, asked for so (`'any'`, as it comes).)
     weather: (to?: Weather | 'any') => { if (to === 'any' || isWeather(to ?? null)) unsaved(() => setWeather(to!, false)); return { now: weather, asked: weatherAsked, over: +wx.over.toFixed(2), night: +wx.night.toFixed(2), haze: [Math.round(wx.near), Math.round(wx.far)], torch: +caveLights.lantern.intensity.toFixed(1), sun: +sun.intensity.toFixed(2), sky: +sky.intensity.toFixed(2) }; },
     // (The season: as it stands, with what is due; given, set so (`{ king: true }`, `{ felled: { g2: 'x' } }`, `{ won: false }`); `'win'`, its last beaten; `'new'` begins another.)

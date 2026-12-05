@@ -52,9 +52,9 @@ ties it together. The stages are in the order they should be taken.
 - **One resort:** done, and further than this asked. The mountain is one land of six pistes, 1.4 to 3.8 km, all down to one village,
   Threewaters, whose lift goes to the top of any of them; the ten runs and Ashbridge are out of the game's list. Threewaters has its tarn, with
   the bridge, the rink, the ice-fishers and the lodge Ashbridge had. For a phone
-  there is now a light game beside it (`light.html`: six of the old runs, no village, a fifth of the memory), and the site opens on a
-  page that offers the two. Still owed: the resort itself on a real phone (it holds some 1.4 GB once its land is laid, which wants
-  bringing down), and the north-east cirque, which has no piste.
+  there is now a light game beside it (`light.html`: six of the old runs, no village, a third of the memory), and the site opens on a
+  page that offers the two. Still owed: the resort itself on a real phone (it holds some 600 MB once its land is laid, see *Reach*),
+  and the north-east cirque, which has no piste.
 - **A second village:** not yet. A piste to another valley would want one.
 - **Weather and time of day per run:** done. Snowfall, a whiteout and a night run by torchlight, chosen in the menu (*Weather*) or as
   it comes, each run its own (`WEATHER` in `game/slope.ts`, the snow falling in `game/slopeAir.ts`). Seen only: it does not change
@@ -62,10 +62,23 @@ ties it together. The stages are in the order they should be taken.
 
 ## 5. Reach
 
-- **Gamepad support and an installable, offline page:** neither exists yet.
-- **Load weight:** `play.js` is 2.7 MB (0.8 as it comes) and the resort's land 7.3 MB (4.7 as it comes), which matters on phones; and the
-  resort's memory, 1.4 GB against the light game's 0.2.
-- **Competition without a server:** a ghost of your own best run, and a dungeon of the day seeded from the date.
+- **Gamepad support:** done (`stepPad` in `game/slope.ts`: the stick or the d-pad steers, A attacks, B or the left trigger brakes, X
+  the 180, Y skates, the bumpers change the foe locked on, Start pauses). Tried only with a made-up pad in the preview, down a whole
+  piste and begun again with A: not yet with one held in the hand.
+- **An installable, offline page:** done (`sw.js`, `manifest.webmanifest`, the icons). What a game fetches is kept as it is fetched,
+  and the game opens from what was kept when there is no network. Tried on the light game with the server stopped; the worker is
+  registered over https only, so not yet from GitHub Pages itself, and installing it from a phone's browser is not yet tried.
+- **Load weight:** `play.js` is 2.7 MB (0.8 as it comes) and the resort's land 7.3 MB (4.7 as it comes), which matters on phones. The
+  resort's memory was 1.3 GB and is 600 MB: each of its six caves had kept the whole mountain's snow as it was before its hole was
+  cut (`carve` in `game/slopeDungeon.ts`, now a patch about the hole), 570 MB of it, and the village's bridge its builders, 80 MB.
+  `npm run check -- --heap` says what holds the rest. Still owed, of that 600: the snow at a metre is kept as one lattice over the
+  whole box the six pistes lie in (`readGrid` in `src/core/skiSlice.ts`), 95 MB of which one point in eighteen has snow, and every
+  shape drawn is kept beside what the graphics card was given of it, some 250 MB. The first is the dungeons project's file too, and
+  everything that asks the snow's height reads the lattice by its rows; the second is three's, and some of it is read again (tracks
+  settling, what is walked on). The light game holds some 240 MB.
+- **Competition without a server:** done. A ghost of your own best run down each piste (`game/slopeGhost.ts`, *Ghost* in the menu),
+  and the dungeons of the day, seeded from the date (*Dungeons* in the menu, `?daily`). No table of anyone else's times: that wants
+  somewhere to keep them, or the peer-to-peer play below.
 
 ## What to leave alone
 

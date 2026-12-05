@@ -32,6 +32,9 @@ try {
   });
   let html = readFileSync(join(tmp, 'game.html'), 'utf8');
   html = html.replace(/<link rel="modulepreload"[^>]*>\s*/g, '');
+  // (The manifest and the icons are files at the repository's top, written by hand and served as they are: named so again, where
+  // the build gave them names of its own in a folder that is not kept.)
+  html = html.replace(/\.\/assets\/(manifest|icon-180|icon)-[\w-]{6,}\.(webmanifest|svg|png)/g, '$1.$2');
   const scripts = [...html.matchAll(/<script type="module" crossorigin src="([^"]+)"><\/script>/g)];
   if (scripts.length !== 1) throw new Error(`expected one script in the built page, found ${scripts.length}`);
   const code = readFileSync(join(tmp, scripts[0][1]), 'utf8'), mark = createHash('sha256').update(code).digest('hex').slice(0, 10);
@@ -41,7 +44,8 @@ try {
   console.log(`${join(out, 'play.js')}: ${(code.length / 1e6).toFixed(2)} MB`);
   // (Its figures and slices beside it: so it finds them wherever it is served from, at the top of a domain or in a folder of one.)
   for (const [file, says, title] of [['resort.html', '', 'Grand Horse Mountain'], ['light.html', ' window.__light = true;', 'Grand Horse Mountain: the old runs']]) {
-    const carried = `window.__figureBase = 'figures/'; window.__slopeBase = 'slopes/';${says}`;
+    // (And the page kept for when there is no network, `sw.js`: over https, where it is served, not where it is being worked on.)
+    const carried = `window.__figureBase = 'figures/'; window.__slopeBase = 'slopes/';${says} if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});`;
     const page = html.replace(/<title>[^<]*<\/title>/, () => `<title>${title}</title>`).replace('</body>', () => `<script>${carried}</script>\n<script type="module" src="play.js?v=${mark}"></script>\n</body>`);
     writeFileSync(join(out, file), page);
     console.log(`${join(out, file)}: ${(page.length / 1e3).toFixed(0)} kB`);

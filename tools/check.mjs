@@ -11,6 +11,9 @@
 //   npm run check                     (node tools/check.mjs: the built pages, resort.html and light.html, served from the repository)
 //   npm run check -- --game light     (one of the two)
 //   npm run check -- --only demo      (one or more of demo, medals, gates, by commas)
+//   npm run check -- --heap           (says what holds the memory once a game is open: the largest things held, and by what
+//                                      they are held, from the browser's own picture of its heap; with `--url
+//                                      http://localhost:5173/game.html`, the page being worked on, by its own names)
 //   npm run check -- --quick          (one skier for the demo, not four)
 //   npm run check -- --url http://localhost:5173/game.html     (a page already served, the dev server's)
 //   npm run check -- --lands g2-3,g2-6     (only those slopes)
@@ -73,25 +76,92 @@ const open = async (url) => {
     const ws = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = () => bad(new Error('no word from Chrome')); });
     let id = 0;
-    const waiting = new Map(), errors = [];
+    const waiting = new Map(), errors = [], chunks = [];
     const said = (a) => (a.value !== undefined ? String(a.value) : a.description ?? a.type);
     ws.onmessage = (m) => {
       const d = JSON.parse(m.data);
       if (d.id) { const w = waiting.get(d.id); waiting.delete(d.id); if (d.error) w.bad(new Error(d.error.message)); else w.ok(d.result); return; }
+      if (d.method === 'HeapProfiler.addHeapSnapshotChunk') { chunks.push(d.params.chunk); return; }
       if (d.method === 'Runtime.exceptionThrown') errors.push(`thrown: ${d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text}`);
       if (d.method === 'Runtime.consoleAPICalled' && d.params.type === 'error') errors.push(`console: ${d.params.args.map(said).join(' ')}`);
     };
     const send = (method, params = {}) => new Promise((ok, bad) => { const i = ++id; waiting.set(i, { ok, bad }); ws.send(JSON.stringify({ id: i, method, params })); });
     await send('Runtime.enable');
     await send('Page.enable');
+    // (`--heap`: how much is held, each quarter of a second as it opens. Nothing else is put into the page: an earlier way, which
+    // overheard each array of numbers being made, stood in for the arrays' own makers, and three's graphics no longer knew them.)
+    if (flag('heap')) {
+      await send('HeapProfiler.enable');
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+        const line = [], t0 = performance.now();
+        setInterval(() => line.push([Math.round(performance.now() - t0), Math.round((performance.memory?.usedJSHeapSize ?? 0) / 1e6)]), 250);
+        globalThis.__heapLine = () => line;
+      })()` });
+    }
     await send('Page.navigate', { url });
     const evaluate = async (expression) => {
       const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
       return r.result.value;
     };
-    return { evaluate, errors, close: () => { ws.close(); close(); } };
+    /** The browser's picture of the page's heap, as it gives it: every thing held, and what holds what. */
+    const snapshot = async () => { chunks.length = 0; await send('HeapProfiler.takeHeapSnapshot', { reportProgress: false }); const text = chunks.join(''); chunks.length = 0; return JSON.parse(text); };
+    return { evaluate, errors, send, snapshot, close: () => { ws.close(); close(); } };
   } catch (e) { close(); throw e; }
+};
+
+/**
+ * What holds the memory, from the browser's picture of the heap: the sum by kind of thing, and the largest things each with the
+ * way to it from the page's roots (the nearest way: what holds it, and what holds that), which is what says whose it is. Most of
+ * this game's memory is arrays of numbers, which belong to no function's objects and which sampling what is allocated does not
+ * count; here each is one thing with its size, held by an array's view, held by a geometry or a grid, held by a name.
+ */
+const heapSaid = (snap) => {
+  const { node_fields: NF, edge_fields: EF, node_types: NT, edge_types: ET } = snap.snapshot.meta, { nodes, edges, strings } = snap;
+  const nf = NF.length, ef = EF.length, T = NF.indexOf('type'), N = NF.indexOf('name'), S = NF.indexOf('self_size'), C = NF.indexOf('edge_count');
+  const eT = EF.indexOf('type'), eN = EF.indexOf('name_or_index'), eTo = EF.indexOf('to_node'), kinds = NT[0], ekinds = ET[0];
+  const count = nodes.length / nf, first = new Uint32Array(count + 1);
+  for (let i = 0; i < count; i++) first[i + 1] = first[i] + nodes[i * nf + C];
+  // (The nearest way to each thing from the roots, by what holds it strongly: breadth first.)
+  const by = new Int32Array(count).fill(-1), edge = new Int32Array(count).fill(-1), queue = new Uint32Array(count);
+  let head = 0, tail = 0;
+  by[0] = 0; queue[tail++] = 0;
+  while (head < tail) {
+    const i = queue[head++];
+    for (let e = first[i]; e < first[i + 1]; e++) {
+      const kind = ekinds[edges[e * ef + eT]];
+      if (kind === 'weak' || kind === 'shortcut') continue;
+      const to = edges[e * ef + eTo] / nf;
+      if (by[to] < 0) { by[to] = i; edge[to] = e; queue[tail++] = to; }
+    }
+  }
+  const named = (i) => `${strings[nodes[i * nf + N]].slice(0, 48) || kinds[nodes[i * nf + T]]}`;
+  const way = (i) => {
+    const steps = [];
+    for (let k = i, n = 0; k > 0 && by[k] >= 0 && n < 9; k = by[k], n++) {
+      const e = edge[k], kind = ekinds[edges[e * ef + eT]], name = kind === 'element' || kind === 'hidden' ? `[${edges[e * ef + eN]}]` : strings[edges[e * ef + eN]];
+      steps.push(`${named(by[k])}.${String(name).slice(0, 40)}`);
+    }
+    return steps.join(' < ');
+  };
+  const sums = new Map(), big = [];
+  let all = 0;
+  for (let i = 0; i < count; i++) {
+    const size = nodes[i * nf + S];
+    all += size;
+    const kind = kinds[nodes[i * nf + T]], k = kind === 'native' || kind === 'object' ? `${kind} ${named(i)}` : kind;
+    sums.set(k, (sums.get(k) ?? 0) + size);
+    if (size >= 1 << 20) big.push(i);
+  }
+  const mb = (n) => (n / 1e6).toFixed(0).padStart(5);
+  const lines = [`  held in all, by the browser's count of each thing's own size: ${(all / 1e6).toFixed(0)} MB, of it by kind:`];
+  for (const [k, v] of [...sums].sort((a, b) => b[1] - a[1]).slice(0, 10)) lines.push(`    ${mb(v)} MB  ${k}`);
+  // (The largest: those held the same way said once, with how many and their sum.)
+  const ways = new Map();
+  for (const i of big) { const w = way(i).replace(/\[\d+\]/g, '[n]'), at = ways.get(w) ?? [0, 0]; at[0] += nodes[i * nf + S]; at[1]++; ways.set(w, at); }
+  lines.push(`  the things of a megabyte and more (${big.length} of them, ${(big.reduce((a, i) => a + nodes[i * nf + S], 0) / 1e6).toFixed(0)} MB), by what holds them:`);
+  for (const [w, [size, n]] of [...ways].sort((a, b) => b[1][0] - a[1][0]).slice(0, 40)) lines.push(`    ${mb(size)} MB${n > 1 ? ` in ${n}` : ''}  ${w}`);
+  return lines;
 };
 
 // What is asked of the page. Each is a function written out into it, with what it is given, and comes to plain values.
@@ -176,7 +246,15 @@ const checkGame = async (name, url, lands) => {
   try {
     page = await open(`${url}${url.includes('?') ? '&' : '?'}nointro`);
     const opened = await page.evaluate(inPage(ready));
+    // (What it holds, once what it has done with is let go of: asked as it opens, half of the figure was what laying the land had
+    // thrown away and the browser had not yet swept up.)
+    await page.send('HeapProfiler.collectGarbage');
+    opened.heap = (await page.evaluate('Math.round((performance.memory?.usedJSHeapSize ?? 0) / 1e6)')) || opened.heap;
     console.log(`${name}: opened in ${((Date.now() - t0) / 1000).toFixed(0)} s (${opened.times.map(([stage, ms]) => `${stage} ${(ms / 1000).toFixed(1)}`).join(', ')})${opened.heap ? `, holding ${opened.heap} MB` : ''}`);
+    if (flag('heap')) {
+      console.log(`  held, each half second as it opened (ms: MB): ${(await page.evaluate('__heapLine()')).filter((_, i) => i % 2 === 0).map(([t, mb]) => `${t}: ${mb}`).join(', ')}`);
+      for (const line of heapSaid(await page.snapshot())) console.log(line);
+    }
     const pistes = lands.filter((l) => l !== 'groomed');
     if (only.includes('demo')) {
       console.log('the demo run: every trick landed, for each skier');

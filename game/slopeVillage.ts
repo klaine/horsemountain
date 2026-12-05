@@ -1139,6 +1139,13 @@ function trodden(ways: { points: Pt[]; wide: number }[], sq: VillageSquare | nul
 const BRIDGE = { half: 1.3, rail: 1.05, posts: 2.4, trestles: 6, arch: 1.2 };
 
 /**
+ * A bridge's deck: how high it is, `t` of the way across. Made out here and not where the bridge is laid: it is kept for as long as
+ * the village is, to be walked on, and made in there it kept all that the bridge was laid with too, the village's builders of wood
+ * and metal with every point they had been given, eighty megabytes of them.
+ */
+const deckOf = (y0: number, y1: number, lift: number) => (t: number) => y0 + (y1 - y0) * t + lift * Math.sin(Math.PI * t);
+
+/**
  * What is laid by the lake (`Lakeside`): the bridge across its bay, of timber, its deck arched a little over the ice between its
  * shores, railed either side, on trestles where it stands up off the ice; the jetty off its shore, on posts; the ice-fishers' huts, of
  * boards, each with a door and a stovepipe. Into the village's own meshes; what glows (the lamps on the bridge's and the jetty's ends)
@@ -1148,7 +1155,7 @@ function laidLakeside(lake: Lakeside, ground: (x: number, z: number) => number, 
   const timber: Colour = [0.5, 0.36, 0.24], dark: Colour = [0.34, 0.24, 0.16], iron: Colour = [0.16, 0.16, 0.17];
   const [[ax, az], [bx, bz]] = lake.bridge, L = Math.hypot(bx - ax, bz - az), dx = (bx - ax) / L, dz = (bz - az) / L, yaw = Math.atan2(dx, dz);
   const y0 = ground(ax, az) + 0.25, y1 = ground(bx, bz) + 0.25, lift = Math.max(BRIDGE.arch, lake.level + 2.2 - (y0 + y1) / 2);
-  const deck = (t: number) => y0 + (y1 - y0) * t + lift * Math.sin(Math.PI * t);
+  const deck = deckOf(y0, y1, lift);
   const at = (t: number, off: number): Pt => [ax + dx * L * t - dz * off, az + dz * L * t + dx * off];
   // (The deck, a plank's length at a time, tipped as it climbs and falls.)
   for (let a = 0; a < L; a += 1.2) {

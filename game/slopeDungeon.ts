@@ -327,7 +327,19 @@ export function carve(slice: SkiSlice, site: CaveSite): BaseHeight {
   // (The land at four metres under the snow levelled as well, so that the land as it was, read from it where the snow is cut, is the
   // camp's.)
   each(near, reach, (k, x, z) => level(near, k, x, z));
-  const was = { snow: { ...snow, data: snow.data.slice() }, near: { ...near, data: near.data.slice() } };
+  // (The land as it was before the hole: kept of each lattice only what the hole and the camp reach, a patch of it. The whole of
+  // each had been kept, which on a run of a kilometre was a megabyte or two; on the resort's land, six caves in one mountain, it was
+  // six mountains, a hundred megabytes each, more than half of all the page held.)
+  const patch = (g: Grid): Grid => {
+    const c = sitePoint(site, (site.holeTo - CAVE.campR * 2) / 2, 0), r = reach + 2 * g.cell;
+    const i0 = clamp(Math.floor((c.x - r - g.x0) / g.cell), 0, g.nx - 1), i1 = clamp(Math.ceil((c.x + r - g.x0) / g.cell), 0, g.nx - 1);
+    const j0 = clamp(Math.floor((c.z - r - g.z0) / g.cell), 0, g.nz - 1), j1 = clamp(Math.ceil((c.z + r - g.z0) / g.cell), 0, g.nz - 1);
+    const nx = i1 - i0 + 1, nz = j1 - j0 + 1, data = new Float32Array(nx * nz);
+    for (let j = 0; j < nz; j++) data.set(g.data.subarray((j0 + j) * g.nx + i0, (j0 + j) * g.nx + i0 + nx), j * nx);
+    return { x0: g.x0 + i0 * g.cell, z0: g.z0 + j0 * g.cell, cell: g.cell, nx, nz, data };
+  };
+  const within = (g: Grid, x: number, z: number) => x >= g.x0 && z >= g.z0 && x <= g.x0 + (g.nx - 1) * g.cell && z <= g.z0 + (g.nz - 1) * g.cell;
+  const was = { snow: patch(snow), near: patch(near) };
   const inHole = (x: number, z: number) => { const [t, lat] = siteLocal(site, x, z); return t >= CAVE.holeFrom && t <= site.holeTo && Math.abs(lat) <= HOLE_HALF; };
   each(snow, reach, (k, x, z) => { if (inHole(x, z)) snow.data[k] = NaN; });
   // (The run's snow drawn from far off takes every fourth point: where one is inside the hole with the hole all about it, it is kept,
@@ -337,12 +349,13 @@ export function carve(slice: SkiSlice, site: CaveSite): BaseHeight {
     const i = k % snow.nx, j = (k / snow.nx) | 0;
     if (i % 4 || j % 4 || !inHole(x, z)) return;
     for (const [a, b] of [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]]) if (!inHole(x + a * snow.cell, z + b * snow.cell)) return;
-    snow.data[k] = was.snow.data[k] - 4;
+    snow.data[k] = was.snow.data[Math.round((z - was.snow.z0) / snow.cell) * was.snow.nx + Math.round((x - was.snow.x0) / snow.cell)] - 4;
   });
   each(near, reach, (k, x, z) => { if (inHole(x, z)) near.data[k] = NaN; });
+  // (Past the patch, where this cave cut nothing, the land as it is.)
   return (x, z) => {
-    let h = gridAt(was.snow, x, z);
-    if (Number.isNaN(h)) h = gridAt(was.near, x, z);
+    let h = gridAt(within(was.snow, x, z) ? was.snow : snow, x, z);
+    if (Number.isNaN(h)) h = gridAt(within(was.near, x, z) ? was.near : near, x, z);
     if (Number.isNaN(h)) h = gridAt(far, x, z);
     return Number.isNaN(h) ? site.y0 : h;
   };

@@ -4,6 +4,10 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Grand Horse Mountain</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="theme-color" content="#0b0a09" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon-180.png" />
   <meta name="description" content="A horse and its rider, or a skier, down a winter mountain, watched or ridden. Choose the resort or the light game." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -64,7 +68,7 @@
           <li>All of them down to the village of Threewaters: its inn, its lift, its tarn</li>
           <li>Best on a computer, or a recent phone with memory to spare</li>
         </ul>
-        <span class="go"><span>about 8 MB to fetch, and over 1 GB of memory once open</span><b>Play</b></span>
+        <span class="go"><span>about 8 MB to fetch, and some 600 MB of memory once open</span><b>Play</b></span>
       </a>
       <a class="card" id="light" href="light.html">
         <span class="tag" data-tag="suits" hidden>Suits this device</span><span class="tag was" data-tag="last" hidden>Last played</span>
@@ -92,6 +96,8 @@
       tag(suits, 'suits');
       document.getElementById(suits).classList.add('first');
       for (const id of ['resort', 'light']) document.getElementById(id).addEventListener('click', () => { try { localStorage.setItem('slope.version', id); } catch { /* (not kept) */ } });
+      // (Kept for when there is no network, `sw.js`: over https, which is where it is served; not where it is being worked on.)
+      if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { /* (not kept: played from the network as ever) */ });
     })();
   </script>
 </body>
