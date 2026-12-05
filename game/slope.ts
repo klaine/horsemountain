@@ -2513,9 +2513,11 @@ async function start() {
    * again when the land is written again. Measured so by the checks (`npm run check`, by several pilots, the best of them counted):
    * Black Tooth took 213 s on the land as it was written with the blue moved, and its gold, still 199, could not be had; and The
    * Spire, the blue and Ridgeway were made by a fifth of a second to a second and a half. Black Tooth's is as it is ridden now, and
-   * those three have a second or two more, so that a pilot's line is not the only one that wins.)
+   * those three have a second or two more, so that a pilot's line is not the only one that wins. And The Spire's a few more again:
+   * seven pilots in eight had fallen off its drop 573 metres down, and the one that had not set its gold; with a hard landing there
+   * a loss of speed and not a fall (`OFF_DROP`), all eight come down in 233 to 236.5 s.)
    */
-  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.16, 'g2-2': 1.33, 'g2-3': 1.15, 'g2-4': 1.39, 'g2-5': 1.1, 'g2-6': 1.08 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
+  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.18, 'g2-2': 1.33, 'g2-3': 1.15, 'g2-4': 1.39, 'g2-5': 1.1, 'g2-6': 1.08 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
   /** The piste begun, on a land that carries several, each with a top of its own (`of`, in the runs); none, the land's own run. */
   const begunWay = (): LandWay | null => (land.ways && runKind !== landKind ? land.ways[startWay()] ?? null : null);
   const wayTall = (w: LandWay, d: number) => { const p = w.at(d, 0); return land.height(p.x, p.z); };
@@ -2643,22 +2645,59 @@ async function start() {
   const gateSets = new Map<number, Gates>();
   /** How many gates have been ridden through without a miss; where the skier was a moment ago, for what it crossed since. */
   let gateRun = 0, gateFrom: { w: number; s: number } | null = null, gatesSwept = false;
-  const GATES = { every: 30, after: 58, before: 36, top: 26, foot: 48, swing: 5, near: 3.2, inside: 2 };
+  const GATES = { every: 30, after: 58, before: 36, top: 26, foot: 48, swing: 5, near: 3.2, inside: 2, turn: 0.34 };
+  /**
+   * Whether a gate stood at (`s`, `left`) of the way `w` would take a skier steering for it off that way and onto another piste
+   * (`wayAt` in `slopeLand.ts`: onto another once its path is six metres nearer, unless the two have come together as one line), at
+   * either of its poles, so that it can be ridden through anywhere between them. Where two pistes come together their snow is one,
+   * each one's edges out over the other's, and a gate out by the far edge stood on the other piste: steered for, the skier was on
+   * the other, and the course it was riding was gone from under it.
+   */
+  const gateStrays = (w: number, s: number, left: number): boolean => {
+    const ws = land.ways;
+    if (!ws || ws.length < 2) return false;
+    const mine = ws[w].at(s, 0);
+    const others = ws.filter((q, i) => {
+      if (i === w) return false;
+      const theirs = q.at(q.frame(mine.x, mine.z).s, 0);
+      return !(Math.hypot(theirs.x - mine.x, theirs.z - mine.z) < 1.5 && theirs.dx * mine.dx + theirs.dz * mine.dz > 0.98);
+    });
+    // (And a little past each pole: a skier is on a piste by where it is, and comes through a gate from wide of it.)
+    return [-GATE.wide / 2 - 2.5, GATE.wide / 2 + 2.5].some((by) => {
+      const p = ws[w].at(s, left + by);
+      const out = (q: (typeof ws)[number]) => { const f = q.frame(p.x, p.z), [lo, hi] = q.edges(f.s); return Math.max(lo - f.left, f.left - hi, -4 - f.s, f.s - q.length - 4); };
+      const own = out(ws[w]) - 6;
+      return others.some((q) => out(q) < own);
+    });
+  };
   const gateSpots = (w: number): GateSpot[] => {
     const on = wayOf(w), ks = allKickers(w), out: GateSpot[] = [], rng = new Rng(`gates ${(w === 0 ? land.run : land.ways?.[w]?.id) ?? ''}`);
     // (On a way that parts from the run's own, only below where it does: above it, the run's own gates are the ones ridden.)
     let from = w > 0 ? (land.ways?.[w]?.from ?? 0) + GATES.after : GATES.top, side = rng.chance(0.5) ? 1 : -1, last = ks.find((k) => k.s + GATES.after > from)?.left ?? 0;
     const lay = (a: number, b: number, l0: number, l1: number, toKicker: boolean) => {
-      const n = Math.floor((b - a) / GATES.every) + 1;
+      const n = Math.floor((b - a) / GATES.every) + 1, row: (GateSpot & { lo: number; hi: number })[] = [];
       if (b < a) return;
       for (let j = 0; j < n; j++) {
         // (Spread over the stretch, the last at its end.)
         const s = n === 1 ? b : a + ((b - a) * j) / (n - 1), u = n === 1 ? 1 : j / (n - 1), [lo, hi] = on.edges(s);
         const swing = toKicker && j === n - 1 ? GATES.near : GATES.swing, room = GATE.wide / 2 + GATES.inside;
         if (hi - lo < 2 * room + 1) continue;
-        out.push({ s, left: clamp(l0 + (l1 - l0) * u + side * swing, lo + room, hi - room) });
+        // (Not on another piste, where two come together: brought in toward the way's own line until it is on its own.)
+        let left = clamp(l0 + (l1 - l0) * u + side * swing, lo + room, hi - room);
+        const mid = clamp(0, lo + room, hi - room);
+        for (let k = 0; k < 4 && gateStrays(w, s, left); k++) left = mid + (left - mid) * 0.6;
+        row.push({ s, left, lo: lo + room, hi: hi - room });
         side = -side;
       }
+      // (And none further across from the next than can be turned to between them, `GATES.turn` metres for each metre down: where the
+      // line from one kicker to the next goes across the piste as well, every other gate stood its swing and the line's own shift
+      // from the one before, fourteen metres and more over thirty, and was not to be taken at any speed worth riding at. From the
+      // stretch's last back to its first, so that the one that brings the skier onto the kicker stands where it did.)
+      for (let j = row.length - 2; j >= 0; j--) {
+        const next = row[j + 1], g = row[j], most = GATES.turn * (next.s - g.s);
+        g.left = clamp(clamp(g.left, next.left - most, next.left + most), g.lo, g.hi);
+      }
+      for (const g of row) if (!gateStrays(w, g.s, g.left)) out.push({ s: g.s, left: g.left });
     };
     for (const k of ks) {
       if (k.s - GATES.before >= from) lay(from, k.s - GATES.before, last, k.left, true);
@@ -2899,16 +2938,25 @@ async function start() {
    * a fall would happen also"): 14, where it had been 12.5.
    */
   const FALL_BLOW = 14;
+  /** A coming down off a drop of the land's own: how much harder than off a kicker before it is a fall, and how much of its speed a heavy one keeps. */
+  const OFF_DROP = { more: 5, keeps: 0.78 };
   /** When the skier may next spring off a knoll (by `ride.time`): a moment after it last came down. (Or at once, on a run begun since, whose clock has gone back.) */
   let knollAfter = 0;
+  /** The last coming down onto the snow: how hard (metres a second into it), how far down the run, after how long in the air, and whether off a kicker (`__slope.blow`). */
+  let lastBlow = { blow: 0, down: 0, air: 0, kicker: false };
   const land_ = () => {
-    const a = air!, up = normalAt(ride.x, ride.z, 0.5), into = a.v.dot(up), blow = Math.max(0, -into);
+    const a = air!, up = normalAt(ride.x, ride.z, 0.5), into = a.v.dot(up), blow = Math.max(0, -into), wasKicker = kickerAir;
+    lastBlow = { blow: +blow.toFixed(2), down: Math.round(ride.down), air: +a.t.toFixed(2), kicker: a === wasKicker };
     const flipShort = Math.max(Math.abs(a.flipTo - a.flip), Math.abs(a.rollTo - a.roll)), spinShort = Math.abs(a.spinTo - a.spin);
     const far = Math.hypot(ride.x - a.from.x, ride.z - a.from.z);
     air = null;
     knollAfter = ride.time + KNOLL.after;
     // (Boots found that take a harder landing, or forgive a spin or a flip come up short.)
-    const g = kit(), hard = FALL_BLOW + g.landing, short = deg(g.forgive);
+    // (And off a drop of the land's own, not a kicker's lip nor the pipe's: `OFF_DROP.more` harder before it is a fall, a heavy landing
+    // that costs speed. Found by `npm run check`, which rides every piste tucked for its gold: The Spire's snow rolls over into a
+    // steep pitch 573 metres down, a skier at 80 km/h is three seconds in the air off it and comes into the snow at 13 to 16 metres
+    // a second, and seven rides in eight fell there, off no jump they had chosen.)
+    const g = kit(), heavy = FALL_BLOW + g.landing, natural = wasKicker !== a && !a.pipe, hard = heavy + (natural ? OFF_DROP.more : 0), short = deg(g.forgive);
     if (a.pipe?.open && !a.pipe.gone) chuteDown();
     if (flipShort > deg(55) + short || spinShort > deg(75) + short || blow > hard) {
       const why = blow > hard ? 'landed too hard' : flipShort > deg(55) + short ? (flipShort > deg(200) ? (a.rollTo ? 'landed on its side' : 'landed on its back') : a.rollTo ? 'short of the roll' : 'short of the flip') : `short of the ${halvesOf(a) * 180}`;
@@ -2917,7 +2965,8 @@ async function start() {
     }
     // (Going on as it was going, along the snow: what of its going was into the snow is taken up in the landing.)
     const along_ = a.v.clone().addScaledVector(up, -into);
-    ride.speed = along_.length() * (blow > 9 ? 0.9 : 1);
+    ride.speed = along_.length() * (blow > heavy ? OFF_DROP.keeps : blow > 9 ? 0.9 : 1);
+    if (blow > heavy && !quiet && !flyingDemo) tell('A heavy landing', 'off a drop · speed lost', true, 2);
     // (Down onto the pipe's face, going straight down it, the way the skis were held: across it, it had gone on sideways. Onto its deck,
     // where it has no fall, back the way it came, to drop in again.)
     const fallLine = new Vector3(up.x, 0, up.z), goes = !a.pipe ? along_ : fallLine.lengthSq() > 0.01 ? fallLine : a.pipe.out.clone().negate();
@@ -10974,6 +11023,7 @@ async function start() {
     meter: () => ({ earned: +wildEarned.toFixed(2), of: WILD.blocks, full: wildFull(), wildness: +wildness().toFixed(3) }), trick: () => (rideTrick ? demoName(rideTrick.trick) : null),
     // (Tricks by the rider's own hand, or done for it: set, and said; and the trick in the air, as it stands.)
     byHand: (on?: boolean) => { if (on !== undefined) setTricks(on); return tricksByHand; },
+    blow: () => ({ ...lastBlow, falls: FALL_BLOW + kit().landing }),
     airNow: () => (air ? { name: air.name, kind: air.kind, halves: halvesOf(air), flips: flipsOf(air), hand: air.hand, holding: air.holding, flipHold: air.flipHold, t: +air.t.toFixed(2), T: +air.T.toFixed(2) } : null),
     // (How long the `i`th kicker that stands is reckoned to keep a skier going at `speed` in the air.)
     airtime: (i: number, speed: number) => { const all = allKickers(); return airtimeOff(all[i] ?? all[0], speed); },

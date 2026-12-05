@@ -100,7 +100,7 @@ tones as it is wanted; there are no sound files.
   backflips and double corks at the wildest), milder or wilder as the upright slider at the lower right says, *Wild* at its top and *Mild* at its foot. Each trick's turns are paced
   to the time the jump gives it, to come round about a third of a second before the snow. Over the slider, *180* (`X`; lit
   while you ride switch) turns you round on the snow, to switch or back, each time the next of a pop 180, a nose butter, a smooth 180 and a tail butter, at any speed, going up a rise or an arena's wall, or stood (not on a kicker, nor braking hard at speed). And over that, *Skate* (held, or `Z`) skates you on, a stride
-  with each leg in turn, at any speed: a little more speed, the less the faster you go, none past some 86 km/h. A run ends after a fall (a body sliding on down steep snow dug in after a second and a half, and soon stopped) or at
+  with each leg in turn, at any speed: a little more speed, the less the faster you go, none past some 86 km/h. A jump come down too hard is a fall; off a drop of the land's own, which no one chose to jump, it takes a good deal harder, and short of that is a heavy landing that costs speed. A run ends after a fall (a body sliding on down steep snow dug in after a second and a half, and soon stopped) or at
   the foot of the run, and you are asked how to get back to the top: one of nine ways, or *Random*. Tick *Remember my choice* and
   you are not asked again; *Back to the top* in the menu changes it (or sets it to be asked again). By chance, each way comes once
   in every round of them, in an order shuffled afresh. A huge robot arm rises out of

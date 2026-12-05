@@ -145,7 +145,9 @@ const rideOf = async (land, kp, kd, top, gates) => {
   let prev = __slope.ride(), n = 0, fell = null;
   const set = G.length;
   for (; n < 60000; n++) {
-    const r = __slope.ride(), st = __slope.state(), on = n % 15 ? way : __slope.ways().way;
+    // (Asked every half second; and at once where how far down it is has leapt, which is another piste's measure of it: left for
+    // the next asking, the old piste's length was held against the new one's distance, and the ride taken for over.)
+    const r = __slope.ride(), st = __slope.state(), on = n % 15 && Math.abs(r.down - prev.down) < 30 ? way : __slope.ways().way;
     if (on !== way) { way = on; length = lengthOf(way); G = __slope.gates().at.map((g) => ({ s: g.s, left: g.left })); prev = r; }
     if (r.ended || r.down >= length - 3) break;
     if (st.crash) { fell = `${st.crash.why} ${Math.round(r.down)} m down`; break; }
@@ -204,7 +206,8 @@ const checkGame = async (name, url, lands) => {
       // (Slower than a tucked run, as one riding the gates is: braked over twenty metres a second and less.)
       for (const land of pistes) {
         let best = null;
-        for (const [kp, kd, top] of [[0.12, 3.5, 20], [0.16, 3.5, 17], [0.1, 3, 22], [0.2, 4, 15]]) {
+        // (The first of them turns hard for each gate, as one riding a course does; the rest come round to it more gently.)
+        for (const [kp, kd, top] of [[0.3, 2.5, 20], [0.12, 3.5, 20], [0.16, 3.5, 17], [0.1, 3, 22], [0.2, 4, 15]]) {
           const r = await page.evaluate(inPage(rideOf, land, kp, kd, top, true));
           if (flag('say')) console.log(`    ${land} ${kp} ${kd} ${top}: ${JSON.stringify(r)}`);
           if (!r.fell && r.ended && (!best || r.passed > best.passed)) best = r;
