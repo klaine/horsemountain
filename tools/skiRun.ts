@@ -33,7 +33,7 @@ import { landOfWorld } from '../src/core/worldLand';
 import { HeightField, leastPath, smoothLine } from '../src/core/terrain';
 import { GRADES, type GradeName, planPiste } from './piste';
 import { type MapRun, writeRunMap } from '../src/core/runMap';
-import { VILLAGES } from '../game/slopeVillage';
+import { offTarn, VILLAGES, type Lakeside } from '../game/slopeVillage';
 import type { River, WorldWay } from '../src/core/world';
 
 // (Each `--option` takes the word after it.)
@@ -603,6 +603,31 @@ function frozen(g: Grid): Grid {
   return { ...g, data };
 }
 
+/**
+ * A tarn made where the world has none (`made`, in a village's `lake`): the slice's land inside its shore, an oval, laid flat at the
+ * ice's height, at a metre, at four and at sixteen, and banked up or down to the land as it lay over `bank` metres outside it; and
+ * what lies there said to be a lake, for the land's colour and for the village, which keeps its houses off water. (Asked, of
+ * Threewaters, which had none of what Ashbridge had by its lake, the rink, the ice-fishers and the lodge across it: "proceed with
+ * both". The hollow it stands in has three streams and no lake: the nearest is a kilometre off and four hundred metres up.)
+ */
+function tarned(slice: SkiSlice, lake: Lakeside): SkiSlice {
+  const m = lake.made!, ease = (u: number) => { const t = Math.max(0, Math.min(1, u)); return t * t * (3 - 2 * t); };
+  const flat = (g: Grid): Grid => {
+    const data = g.data.slice(), reach = m.long / 2 + m.bank + g.cell;
+    const i0 = Math.max(0, Math.floor((m.at[0] - reach - g.x0) / g.cell)), i1 = Math.min(g.nx - 1, Math.ceil((m.at[0] + reach - g.x0) / g.cell));
+    const j0 = Math.max(0, Math.floor((m.at[1] - reach - g.z0) / g.cell)), j1 = Math.min(g.nz - 1, Math.ceil((m.at[1] + reach - g.z0) / g.cell));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const k = j * g.nx + i, d = offTarn(m, g.x0 + i * g.cell, g.z0 + j * g.cell);
+      if (Number.isNaN(data[k]) || d >= m.bank) continue;
+      data[k] = d <= 0 ? lake.level : lake.level + (data[k] - lake.level) * ease(d / m.bank);
+    }
+    return { ...g, data };
+  };
+  const far = slice.far, cover = slice.cover.slice();
+  for (let j = 0; j < far.nz; j++) for (let i = 0; i < far.nx; i++) if (offTarn(m, far.x0 + i * far.cell, far.z0 + j * far.cell) <= 0) cover[j * far.nx + i] = COVER.lake;
+  return { ...slice, snow: flat(slice.snow), near: flat(slice.near), far: flat(slice.far), cover };
+}
+
 for (const pick of picks) {
   const run = kept[pick - 1];
   if (!run) { console.log(`  no run ${pick} kept`); process.exitCode = 1; continue; }
@@ -626,6 +651,8 @@ for (const pick of picks) {
   if (grounds.length) {
     slice = { ...slice, snow: frozen(slice.snow) };
     console.log(`  run ${pick}: with the land along its village's valley${grounds.length > 1 ? ` and ${grounds.length - 1} more of its ground` : ''}, its lake frozen flat`);
+    const lake = Object.values(VILLAGES).find((v) => v.ways.includes(idOf(pick)) || v.also?.includes(idOf(pick)))?.lake;
+    if (lake?.made) { slice = tarned(slice, lake); console.log(`  run ${pick}: a tarn made by its village, ${lake.made.long} by ${lake.made.broad} m at ${lake.level} m`); }
   }
   if (parts.length) console.log(`  run ${pick}: forked, its branches ${(slice as ReturnType<typeof forked>).branches.map((b) => `${b.id} from ${b.from} m`).join(', ')}`);
   const text = writeSlice(slice), out = `slopes/${idOf(pick)}.json`;

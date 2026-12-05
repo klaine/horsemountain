@@ -93,6 +93,25 @@ export const VILLAGES: Record<string, { name: string; ways: string[]; also?: str
     name: 'Threewaters', ways: ['g2'], hub: [-1218, -3518],
     valley: [[-1218, -3518], [-1228, -3498], [-1234, -3484], [-1236, -3470], [-1246, -3456], [-1248, -3442], [-1250, -3428], [-1262, -3414], [-1272, -3400], [-1278, -3386], [-1288, -3372], [-1296, -3358], [-1304, -3344], [-1310, -3330]],
     square: 160,
+    // (Its tarn (asked, of Threewaters, which had none of what Ashbridge has by its lake, the rink, the ice-fishers and the lodge across
+    // it: "proceed with both"). The hollow has three streams and no lake, the nearest a kilometre off and four hundred metres up: so one
+    // is made (`made`, `tarned` in `tools/skiRun.ts`), an oval of sixty-two metres by forty in the gully that comes down to the square's
+    // south-west, lengthways along it, where its floor is a shelf at 221 to 227 metres: cut five metres into it at the most, at its far
+    // end, and filled two at the end by the street. Its bridge across its bay by the street, from shore to shore; the jetty off its
+    // north-west shore; the rink toward the street and the huts toward the far end; the path round it from the bridge's one end to its
+    // other, out behind the boathouse on its south shore and past the lodge beyond its far end, on the shelf the gully goes on up.)
+    lake: {
+      level: 223, made: { at: [-1353, -3299], turn: 2.4859, long: 62, broad: 40, bank: 12 },
+      bridge: [[-1346.8, -3325.4], [-1325.9, -3298.2]], jetty: [[-1374.9, -3307.9], [-1367.6, -3298.3]], rink: [-1350.6, -3300.8, 9],
+      huts: [[-1361.2, -3285.1], [-1372.5, -3291.6], [-1348.2, -3286.3]],
+      shore: [
+        [-1325.9, -3298.2], [-1326.9, -3293.4], [-1332.1, -3286.5], [-1338.7, -3280.4], [-1346.1, -3275.3], [-1352.9, -3271.2], [-1359.8, -3266.7], [-1366.6, -3262.6], [-1374.1, -3263.5], [-1380.4, -3268.6], [-1384.3, -3274.9],
+        [-1385.7, -3281.9], [-1384.9, -3289], [-1382.9, -3295.8], [-1380.4, -3302.2], [-1375.9, -3309], [-1371.9, -3313.7], [-1365.9, -3318.7], [-1359.2, -3322.7], [-1352.3, -3325.5], [-1346.8, -3325.4],
+      ],
+      lodge: [-1393.4, -3267.9], boathouse: [-1364.3, -3272.9], houses: 4,
+    },
+    // (The gully laid at a metre, from the street's end along the tarn and up the shelf past the lodge.)
+    ground: [[[-1322.1, -3322.8], [-1412.4, -3253.3]]],
   },
 };
 /**
@@ -101,8 +120,16 @@ export const VILLAGES: Record<string, { name: string; ways: string[]; also?: str
  * and how far across); the huts the ice-fishers sit in. And its far side, where there is one: the path round it from the bridge's far
  * end, houses along it where they fit; its lodge, walked into, where they sell a hot drink and fish through the ice; and its boathouse;
  * each about where it is given, stood where it fits nearest, facing down to the ice.
+ * `made`: a tarn made where the world has no lake (Threewaters'), an oval: its middle, which way its length lies, how long and how broad,
+ * and over how many metres outside its shore the land is banked to it. `houses`: how many along the path round it at the most.
  */
-export interface Lakeside { level: number; bridge: [Pt, Pt]; jetty: [Pt, Pt]; rink: [number, number, number]; huts: Pt[]; shore?: Pt[]; lodge?: Pt; boathouse?: Pt }
+export interface Lakeside { level: number; bridge: [Pt, Pt]; jetty: [Pt, Pt]; rink: [number, number, number]; huts: Pt[]; shore?: Pt[]; lodge?: Pt; boathouse?: Pt; made?: Tarn; houses?: number }
+export interface Tarn { at: Pt; turn: number; long: number; broad: number; bank: number }
+/** How far outside a made tarn's shore a point is, metres, as near as an oval lets it be said simply; less than nothing, out on its ice. */
+export function offTarn(m: Tarn, x: number, z: number): number {
+  const c = Math.cos(m.turn), sn = Math.sin(m.turn), dx = x - m.at[0], dz = z - m.at[1], u = dx * c + dz * sn, v = -dx * sn + dz * c, r = Math.hypot(u / (m.long / 2), v / (m.broad / 2));
+  return r < 1e-6 ? -Math.min(m.long, m.broad) / 2 : Math.hypot(u, v) * (1 - 1 / r);
+}
 
 /**
  * A house of the village, as the builders take it, and the height of its floor (the ground before its door, levelled); and, for those
@@ -335,7 +362,9 @@ export function layVillage(slice: SkiSlice, id: string, others: SkiSlice[] = [])
     const i = Math.round((x - far.x0) / far.cell), j = Math.round((z - far.z0) / far.cell);
     return i < 0 || j < 0 || i >= far.nx || j >= far.nz ? COVER.sea : slice.cover[j * far.nx + i];
   };
-  const wet = (x: number, z: number) => [[0, 0], [5, 0], [-5, 0], [0, 5], [0, -5]].some(([dx, dz]) => { const c = coverAt(x + dx, z + dz); return c === COVER.lake || c === COVER.sea; });
+  // (A made tarn by its own shore, and its bank: what covers the land is said every sixteen metres, too coarsely for sixty of ice.)
+  const tarn = plan.lake?.made;
+  const wet = (x: number, z: number) => (!!tarn && offTarn(tarn, x, z) < tarn.bank / 2) || [[0, 0], [5, 0], [-5, 0], [0, 5], [0, -5]].some(([dx, dz]) => { const c = coverAt(x + dx, z + dz); return c === COVER.lake || c === COVER.sea; });
 
   // What is asked of the land over and over as the lanes grow and the houses are dealt, read once onto a lattice of two metres over the
   // village's box: how far off either piste a point is, how thickly settled it is, and whether a lane may cross it.
@@ -564,7 +593,8 @@ export function layVillage(slice: SkiSlice, id: string, others: SkiSlice[] = [])
   // about the foot), their fronts to them. After all else, on streams of their own, so that the village laid before them is as it was.
   const lk = plan.lake, shore = lk?.shore ?? [], walked = [...ways_, ...joins, ...(shore.length > 1 ? [shore] : [])].map((points) => ({ points }));
   const clearOfWalks = (b: Building, m: number) => clearOfWays(walked, b.x, b.z, b.w, b.d, b.turn!, m);
-  if (lk && shore.length > 1) {
+  const byLake = (): void => {
+    if (!lk || shore.length <= 1) return;
     /**
      * Whether a house may stand by the lake: off the pistes, clear of the others and of the ways walked, its ground falling no more
      * than its footing takes; dry (its ground half a metre over the ice), unless it is the boathouse, whose front stands out on the ice.
@@ -600,7 +630,7 @@ export function layVillage(slice: SkiSlice, id: string, others: SkiSlice[] = [])
     // (The houses along the path: thinly, within thirty metres of it.)
     const byShore: GivenWay[] = [{ points: shore, clear: 2.2, setback: 3.4, span: [0, Infinity] }];
     const shoreLand: GrowLand = { open: () => true, density: (x, z) => (offLine(shore, x, z) < 30 ? 0.45 : 0), height };
-    lineWays(byShore.map((g) => ({ points: g.points, kind: 'road' as const, end: 'given' as const, lined: Infinity })), byShore, shoreLand, { ...grow, houses: 14 }, lq.fork('houses'), (_, d) => deal(d), (lot) => {
+    lineWays(byShore.map((g) => ({ points: g.points, kind: 'road' as const, end: 'given' as const, lined: Infinity })), byShore, shoreLand, { ...grow, houses: lk.houses ?? 14 }, lq.fork('houses'), (_, d) => deal(d), (lot) => {
       const b = { ...lot.house, x: round(lot.x), z: round(lot.z), faces: Math.cos(lot.turn) < 0 ? 'w' : 'e', turn: Math.round(lot.turn * 1000) / 1000 } as Building;
       const ring = oblong(b.x, b.z, b.w, b.d, b.turn!, 0.4), y = sitsBy(b, ring, true);
       if (y === null) return false;
@@ -608,13 +638,16 @@ export function layVillage(slice: SkiSlice, id: string, others: SkiSlice[] = [])
       kept.push(ring);
       return true;
     });
-  }
+  };
+  // (A made tarn's, Threewaters', after the rows along the pistes, which were laid before it had one and are to stay as they were.)
+  if (!lk?.made) byLake();
   // (Along the other side's pistes, within the village as it is settled about the foot.)
   const otherSide: GivenWay[] = more.flatMap((l) => [edgeLine(l, 1, footFrom(l)), edgeLine(l, -1, footFrom(l))]).filter((p) => p.length > 2).map((points) => ({ points, clear: 2.2, setback: 3.4, span: [0, Infinity] as [number, number] }));
   if (otherSide.length) lineWays(otherSide.map((g) => ({ points: g.points, kind: 'road' as const, end: 'given' as const, lined: Infinity })), otherSide, land, { ...grow, houses: 12 }, rng.fork('other side'), (_, d) => deal(d), (lot) => {
     const b = { ...lot.house, x: round(lot.x), z: round(lot.z), faces: Math.cos(lot.turn) < 0 ? 'w' : 'e', turn: Math.round(lot.turn * 1000) / 1000 } as Building;
     return clearOfWalks(b, grow.laneClear) && place(b);
   });
+  if (lk?.made) byLake();
   // (What is laid by the lake, which is given, kept off the pistes: said, if not, for it to be moved.)
   if (plan.lake) for (const [x, z] of [...plan.lake.bridge, ...plan.lake.jetty, ...plan.lake.huts, [plan.lake.rink[0], plan.lake.rink[1]] as Pt]) if (outside(x, z) < 3) console.warn(`${plan.name}: by the lake, (${x}, ${z}) is ${outside(x, z).toFixed(1)} m off a piste`);
   // (The valley's street among the lanes, for its ground cut level across as theirs is, and for being in the village.)
@@ -825,7 +858,9 @@ export class VillageLook {
     // jetty, and from the street's start to the foot, where the runs end.)
     // (The path round the lake, the last of them where there is one, a narrow footpath.)
     const paths: { points: Pt[]; wide: number }[] = lanes.map((points, i) => ({ points, wide: i === 0 ? 4.4 : points.length <= 2 ? 2 : lake?.shore && i === lanes.length - 1 ? 2.2 : 2.8 }));
-    if (lake) for (const end of [lake.bridge[0], lake.jetty[0]]) paths.push({ points: [foot, end], wide: 2.4 });
+    // (To a made tarn, which is not by the foot, from the street where it comes nearest, to both ends of its bridge: the path round it goes by its jetty.)
+    const nearest = (to: Pt): Pt => lanes[0].reduce((best, q) => (Math.hypot(q[0] - to[0], q[1] - to[1]) < Math.hypot(best[0] - to[0], best[1] - to[1]) ? q : best));
+    if (lake) for (const end of lake.made ? lake.bridge : [lake.bridge[0], lake.jetty[0]]) paths.push({ points: [lake.made ? nearest(end) : foot, end], wide: 2.4 });
     if (street.length) paths.push({ points: [foot, street[0]], wide: 4.4 });
     this.group.add(trodden(paths, sq, ground, kitOf(texSize).textures));
     const wood = mesh('wood'), metal = mesh('metal'), glow: [number, number, number][] = [];

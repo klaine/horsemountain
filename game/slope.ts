@@ -379,7 +379,7 @@ const loading = (() => {
  * A file the page needs, fetched once and counted as it comes in. (Where the host packs it for the way, its size on arrival is not
  * said; then it is taken as about as large as the file is kept, and grown if it comes larger.)
  */
-const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.22e6, 'g2-map.json': 0.38e6 };
+const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.26e6, 'g2-map.json': 0.38e6 };
 const fetching = new Map<string, Promise<ArrayBuffer>>();
 const fetchCounted = (url: string): Promise<ArrayBuffer> => {
   let made = fetching.get(url);
@@ -2120,6 +2120,8 @@ async function start() {
     t: number; T: number; v: Vector3; from: Vector3; nose: number; name: string;
     cork: number; rate: { spin: number; flip: number }; set: number; pop0: number; style: Record<Style, number>; held: Record<Style, number>; done: number | null;
     spinDir: number; holding: boolean; fromSwitch: boolean;
+    /** Made by the rider's own hand (`tricksByHand`), not done for it; and, so made, its flip held on round another turn. */
+    hand: boolean; flipHold: boolean;
     /** Off the arena's pipe, thrown up off its lip: which way is up its face, and which way along it the skis are held (`PipeAir`). */
     pipe: PipeAir | null;
   }
@@ -2167,6 +2169,19 @@ async function start() {
    * cannot say of it, `takeOff` takes from it: a barrel roll, and a second flip.
    */
   let planned: DemoTrick | null = null;
+  /**
+   * Tricks by the rider's own hand (asked, of the roadmap's "Tricks by hand: today the rider makes no tricks": "proceed with both"):
+   * no trick is chosen for the rider coming up to a kicker, and none set up for; how it stands at the lip is the trick, as it is the
+   * demo run's pilot's. Turning there, a spin, which goes on round a half turn at a time for as long as the turn is held; tucked and
+   * turning, a cork; tucked and straight, a ski jumper's flight; stood tall, a backflip, which goes on round another turn for as long
+   * as it is held tucked in the air (to two; three, once a guidebook has taught it); and in the air, up and to a side a grab, down a spread eagle or a flip laid out.
+   * Nothing asked, a straight air, which cannot fall short: so a rider who does nothing comes to no harm, and one who asks for more
+   * than the air has time for falls. What is made so and landed pays `HAND.pays` times what it would done for the rider. Chosen in
+   * the menu (*Tricks*: *Done for you*, as it was and still is at first, or *By hand*), kept in this browser; `?tricks=hand`.
+   */
+  let tricksByHand = false;
+  const HAND = { pays: 1.5 };
+  const byHand = () => tricksByHand && mode === 'ride' && !flyingDemo;
   /** Gone limp, every body of it (a horse and its rider each their own), and why. */
   let crash: { dolls: { body: Body; doll: Ragdoll }[]; why: string; settled: number; anchors: Vector3[] } | null = null;
   /** The skier's bodies' joints as the last two steps left them, and how long the last step was: what a body gone limp goes on from. */
@@ -2841,6 +2856,8 @@ async function start() {
       cork: cork ? deg(42) : 0, rate: { spin: 1, flip: pace(flips, FLIP_RATE) }, set: ride.tall, pop0: pop,
       style: { mute: 0, tail: 0, spread: 0, layout: 0 }, held: { mute: 0, tail: 0, spread: 0, layout: 0 }, done: spinning || flips || rolls ? null : 0,
       spinDir: dir, holding: spinning && Math.abs(ask.x) > HOLD, fromSwitch: ride.switch,
+      // (Not a flight tried out unseen, nor one a pilot asks for: `want.auto`.)
+      hand: !plain && !plan && byHand() && !want.auto && !quiet, flipHold: false,
       pipe: out && { out, nose: along(ride.way + switched(), here).dot(out) >= 0 ? out.clone() : out.clone().negate(), chute: 0, open: false, gone: false, check: 0 },
     };
     // (A trick done for the rider, or by the demo run's pilot, is known: its spin set its whole length off the lip, to be paced over the
@@ -2895,8 +2912,10 @@ async function start() {
     else if (halvesOf(a) % 2) ride.switch = !ride.switch;
     if (a.kind !== 'hop') {
       // (Paid at what the flow stands at, which it then raises: `feat`.)
-      const pts = withFlow(trickPoints(a, far)), at = overPictureAt(rider.position.clone().addScaledVector(UP, 1.2));
-      tell(a.name, `+${pts.toLocaleString('en')} · ${far.toFixed(0)} m, ${a.t.toFixed(1)} s in the air${flowSaid()}`, false, 2.6);
+      // (By hand, and something made: a straight air with nothing held is what doing nothing gives, and is paid as it was.)
+      const byHand_ = a.hand && (!!a.spinTo || !!a.flipTo || STYLES.some((k) => a.held[k] > 0.3));
+      const pts = withFlow(Math.round((trickPoints(a, far) * (byHand_ ? HAND.pays : 1)) / 10) * 10), at = overPictureAt(rider.position.clone().addScaledVector(UP, 1.2));
+      tell(a.name, `+${pts.toLocaleString('en')} · ${far.toFixed(0)} m, ${a.t.toFixed(1)} s in the air${byHand_ ? ' · by hand' : ''}${flowSaid()}`, false, 2.6);
       if (at) popUp(at, `+${pts.toLocaleString('en')}`, 'trick', a.name);
       addScore(pts);
       if (mode === 'ride' && !flyingDemo && !quiet) { tricksRun++; runStats.tricks.push({ name: a.name, pts }); runStats.air += a.t; }
@@ -4664,16 +4683,32 @@ async function start() {
     // as the turn is held hard its way (and not drawn up into a tuck or a grab, a moment after the lip: a cork leaves tucked); let go,
     // it stops at the next half turn ahead, paced to come round a little before the snow as a flip is off the lip (held, it goes as
     // quick as it can).
+    // (By hand, a turn come to a moment late is still the spin's: within the first three tenths of a second off the lip, a hard turn
+    // sets a straight air spinning, or takes hold of a spin the lip set off without it. The lip reads the stick at one instant, which
+    // a pilot hits and a thumb does not: turned a tenth of a second late, every spin was a 180 that could not be held round.)
+    if (a.hand && a.kind === 'air' && !a.holding && a.t < 0.3 && Math.abs(ask.x) > HOLD && ask.y < 0.35 && halvesOf(a) <= 1) {
+      const dir = -Math.sign(ask.x);
+      if (!a.spinDir) { a.spinDir = dir; a.spinTo = dir * Math.PI; a.done = null; }
+      if (a.spinDir === dir) a.holding = true;
+    }
     if (a.holding) {
       a.holding = ask.x * -a.spinDir > HOLD && (ask.y < 0.35 || a.t < 0.25);
       if (a.holding && Math.abs(a.spinTo - a.spin) < deg(200) && halvesOf(a) < 10) a.spinTo += a.spinDir * Math.PI;
+    }
+    // (By hand, a flip held goes on round as a spin does: another turn each time it comes within some two hundred degrees of where it
+    // is to stop, as long as it is held tucked, a moment after the lip, which it left stood tall; let go, it stops at the turn ahead.)
+    if (a.hand && a.kind === 'flip') {
+      a.flipHold = a.t > 0.15 && ask.y > HOLD;
+      // (A third only once a guidebook has taught it, as done for the rider: `slopeLoot.ts`.)
+      const most = learned().some((p) => (p.t.flips ?? 0) >= 3) ? 3 : 2;
+      if (a.flipHold && Math.abs(a.flipTo - a.flip) < deg(200) && flipsOf(a) < most) a.flipTo -= TURN;
     }
     // (Over its last moments, no slower than it was going: paced only by what is left and the time left, both coming to nothing, it went
     // slower and slower, and crept through its last tenth of a turn for half a second.)
     const until = Math.max(0.15, left - TRICK_END), last = until < 0.3;
     const pace = (short: number, rate: number, was: number) => { const p = clamp(short / (rate * TURN * until), SLOWEST, 1); return last ? Math.max(p, was) : p; };
     a.rate.spin = a.holding || !a.spinDir ? 1 : pace(Math.abs(a.spinTo - a.spin), SPIN_RATE, a.rate.spin);
-    if (a.flipTo) a.rate.flip = pace(Math.abs(a.flipTo - a.flip), FLIP_RATE, a.rate.flip);
+    if (a.flipTo) a.rate.flip = a.flipHold ? 1 : pace(Math.abs(a.flipTo - a.flip), FLIP_RATE, a.rate.flip);
     const quick = (1 + 0.45 * Math.max(0, ask.y) - 0.1 * Math.max(a.style.layout, a.style.spread)) * (1 - 0.5 * open);
     const turned = (now: number, to: number, rate: number) => {
       const short = to - now;
@@ -4935,6 +4970,8 @@ async function start() {
     if (cat && !crash) return WAYS[cat.by].coming;
     if (ride.turn180) return `${G180[ride.turn180.kind].name}…`;
     if (rideTrick && !rideTrick.air && !air && !crash) return `Up to the kicker: ${demoName(rideTrick.trick)}`;
+    // (By hand, what the lip will make of how the rider stands, said as it changes: the trick is the rider's to choose until it leaves.)
+    if (byHand() && !air && !crash && !ride.ended && kickerAhead()) return `Up to the kicker: ${lipSays()}`;
     if (crash) return stillFor() > 0.5 || atRest() ? 'Down in the snow' : 'Tumbling';
     if (air) return air.kind === 'hop' ? 'In the air' : `${air.name}…`;
     if (ride.brake > 0.5) return who === 'person' ? 'Braking' : 'Sliding stop';
@@ -5494,6 +5531,13 @@ async function start() {
   /** The trick being made riding, if one is: off which kicker, what, and the time in the air it is made in once off the lip. */
   // (No kicker, flown out of the ice tunnel's mouth: `burstOut`.)
   let rideTrick: { k: Kicker | null; trick: DemoTrick; air: Air | null } | null = null;
+  /** What the lip would make of the rider as it stands now, by hand, as `takeOff` reads it; and, with nothing asked, how to ask. */
+  const lipSays = () => {
+    const turning = Math.abs(ask.x) > 0.3, tucked = ride.tuck > 0.55, tall = ride.tall > 0.5;
+    if (tucked) return turning ? 'a cork, held round' : 'a ski-jump flight · turn for a cork';
+    if (tall) return turning ? 'a backflip with a spin' : 'a backflip · tuck in the air for another';
+    return turning ? 'a spin, held round' : 'straight air · turn to spin, tuck to cork, stand tall to flip';
+  };
   /** The kicker the skier is coming up on, lined up on it and going its way, within a second and a half: and how far its lip is. */
   const kickerAhead = () => {
     const go = along(ride.way, here);
@@ -5635,7 +5679,8 @@ async function start() {
       if (o.y !== null) { want.y = o.y; want.auto = true; }
       return;
     }
-    const ahead = checking ? null : kickerAhead();
+    // (By hand, none chosen and none set up for: `tricksByHand`.)
+    const ahead = checking || byHand() ? null : kickerAhead();
     if (ahead) { rideTrick = { k: ahead.k, trick: pickTrick(ahead.k, ahead.toLip / Math.max(ride.speed, 1)), air: null }; planned = rideTrick.trick; }
   };
 
@@ -5695,6 +5740,17 @@ async function start() {
     offPisteOn = on;
     keep('offpiste', on ? '1' : '0');
     pisteButtons.forEach((b, k) => b.classList.toggle('on', (k === 0) === on));
+  };
+  // Who makes the tricks (`tricksByHand`): kept in this browser; `?tricks=hand` or `auto`.
+  const trickButtons = (['Done for you', 'By hand'] as const).map((label, k) => button('tricksSeg', label, () => setTricks(k === 1), k
+    ? `Yours to make, and worth half as much again: at the lip, turn to spin (held, it goes on round), tuck to cork or to fly, stand tall to flip (tucked in the air, another); in the air, up and to a side grabs. Ask for nothing and it is a straight air`
+    : 'Line up on a kicker and a trick is chosen for you, one that should come round, as wild as the slider says'));
+  const setTricks = (hand: boolean) => {
+    tricksByHand = hand;
+    keep('tricks', hand ? 'hand' : 'auto');
+    trickButtons.forEach((b, k) => b.classList.toggle('on', (k === 1) === hand));
+    // (One being set up for is let go of: the stick is the rider's again at once.)
+    if (hand && rideTrick && !rideTrick.air) { rideTrick = null; planned = null; }
   };
   // The minimap (`slopeMini.ts`), shown or not: kept in this browser; `?minimap=0` or `1`; `N`.
   const miniEl = $<HTMLCanvasElement>('mini'), mini = new MiniMap(miniEl);
@@ -10289,6 +10345,7 @@ async function start() {
     setBlur(query.has('blur') || keptBlur === null ? blurLevel : Number(keptBlur));
     setDistance(Number(kept('distance') ?? 1) || 1);
     setOffPiste(query.has('offpiste') ? query.get('offpiste') !== '0' : kept('offpiste') !== '0');
+    setTricks((query.get('tricks') ?? kept('tricks')) === 'hand');
     setOrcs(query.has('orcs') ? query.get('orcs') !== '0' : kept('orcs') === '1');
     setSound((['arms', 'always', 'never'] as SoundMode[]).find((m) => m === kept('sound')) ?? 'arms');
     setAiming(query.has('aim') ? query.get('aim') !== 'free' : kept('aiming') !== 'free');
@@ -10545,6 +10602,21 @@ async function start() {
   };
   // (Longer as the page opens, behind its loading screen, where a phone was seen to take four seconds over them all.)
   const WARM_WAIT = 3000, WARM_WAIT_OPENING = 12000;
+  /**
+   * So long gone by in which the page could work, and nothing come of what was waited on (`false`): a stretch the page was held up
+   * for is not counted, the shaders having had no chance to be made in it. (On the resort's pistes, three kilometres and more, flying
+   * the demo run holds the page up for two and a half seconds: the shaders asked for just before it were given up on by the clock
+   * half a second after it, half made, and WebGPU then refused the pipelines made of them, frame after frame, "Color target has no
+   * corresponding fragment stage output", until the page gave up on its graphics and opened again drawn more simply. Seen switching
+   * to Black Tooth and watching its demo run; never on the runs there were before, a kilometre or two long.) A page out of sight,
+   * whose clock is called once a second and less, is counted the same way, and waits the longer: counted there by the clock as it
+   * is, the same pipelines were refused again.
+   */
+  const idleFor = (ms: number) => new Promise<boolean>((r) => {
+    let left = ms, last = performance.now();
+    const tick = () => { const now = performance.now(); left -= Math.min(now - last, 120); last = now; if (left <= 0) r(false); else setTimeout(tick, 60); };
+    setTimeout(tick, 60);
+  });
   const frameOnce = async () => {
     if (benching) return;
     // (What was taken out of the scene since the last frame let go of, now that no frame is making shaders ready: `toLetGo`.)
@@ -10564,7 +10636,7 @@ async function start() {
         const made = (blurNow() > 0 ? scenePass : sharpPass).compileAsync(renderer).catch((e) => console.warn(e));
         const done = made.then(() => { if (warming === done) warming = null; });
         warming = done;
-        const inTime = await Promise.race([made.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), WARM_WAIT))]);
+        const inTime = await Promise.race([made.then(() => true), idleFor(WARM_WAIT)]);
         if (!inTime) { console.warn('Grand Horse Mountain went on without waiting longer for its shaders'); renderer.setRenderTarget(target); renderer.setMRT(mrt); renderer.contextNode = context; warming = null; }
         undo();
       }
@@ -10684,7 +10756,7 @@ async function start() {
         const made = (blurNow() > 0 ? scenePass : sharpPass).compileAsync(renderer).catch((e) => console.warn(e));
         const done = made.then(() => { if (warming === done) warming = null; });
         warming = done;
-        const inTime = await Promise.race([made.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), opening ? WARM_WAIT_OPENING : WARM_WAIT))]);
+        const inTime = await Promise.race([made.then(() => true), idleFor(opening ? WARM_WAIT_OPENING : WARM_WAIT)]);
         // (Given up on, no longer waited on at all: what was taken out of the scene let go of as ever, and what is wanted made ready next
         // time. Waited on until it came, which on an iPad it might never, nothing let go of was let go of, and the land turned inside out,
         // which is the whole land made again, piled up behind it each time.)
@@ -10804,6 +10876,9 @@ async function start() {
     // (With orcs and weapons, the meter filled so far, nothing to one; `meter`, how full it is.)
     wild: (w: number) => { if (orcsOn) { wildEarned = clamp(w, 0, 1) * WILD.blocks; showWild(); } else wildInput.value = String(w); },
     meter: () => ({ earned: +wildEarned.toFixed(2), of: WILD.blocks, full: wildFull(), wildness: +wildness().toFixed(3) }), trick: () => (rideTrick ? demoName(rideTrick.trick) : null),
+    // (Tricks by the rider's own hand, or done for it: set, and said; and the trick in the air, as it stands.)
+    byHand: (on?: boolean) => { if (on !== undefined) setTricks(on); return tricksByHand; },
+    airNow: () => (air ? { name: air.name, kind: air.kind, halves: halvesOf(air), flips: flipsOf(air), hand: air.hand, holding: air.holding, flipHold: air.flipHold, t: +air.t.toFixed(2), T: +air.T.toFixed(2) } : null),
     // (How long the `i`th kicker that stands is reckoned to keep a skier going at `speed` in the air.)
     airtime: (i: number, speed: number) => { const all = allKickers(); return airtimeOff(all[i] ?? all[0], speed); },
     // (Where the skier's hips are in the picture: -1 to 1 across and up it, 0 its middle.)

@@ -270,7 +270,13 @@ export class Town {
       this.farSpots.push(d.p.clone().addScaledVector(d.f, 1.6));
       // (Out from its door down the shore to the ice, and on a few metres.)
       let ice: Vector3 | null = null;
-      for (let a = 2; a < 45 && !ice; a += 1) { const q = d.p.clone().addScaledVector(d.f, a); if (ground(q.x, q.z) < lk.level + 0.2) ice = q.addScaledVector(d.f, 5); }
+      // (Straight out first, and if the ice is not that way, a little to either side: a small tarn may lie askew of the way its lodge's
+      // ground falls, as Threewaters' does.)
+      for (const askew of [0, 0.3, -0.3, 0.6, -0.6]) {
+        const way = d.f.clone().applyAxisAngle(new Vector3(0, 1, 0), askew);
+        for (let a = 2; a < 45 && !ice; a += 1) { const q = d.p.clone().addScaledVector(way, a); if (ground(q.x, q.z) < lk.level + 0.2) ice = q.addScaledVector(way, 5); }
+        if (ice) break;
+      }
       if (ice) [0, 1].forEach((k) => this.addHole(props, ice!.clone().addScaledVector(d.side, k ? 4.5 : 0).addScaledVector(d.f, k * 1.5), d.f, lk.level, k === 0, outdoor));
     }
     if (boathouse) { const d = door(boathouse, 1.4); this.farSpots.push(d.p.clone()); }

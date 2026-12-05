@@ -23,7 +23,9 @@ all the way so that it keeps its speed, *Black Tooth*, which comes onto The Spir
 Choosing another piste, or taking the lift from the village to its top, loads nothing; where two pistes meet they are one from
 there down, and a skier can cross from one onto another. (What is said below of the ten runs there were before, the Silent Warden,
 Ashbridge and the rest, and of Ashbridge's lake, is of the world this one replaced: their slices are still in `slopes/`, opened
-with `?world=w2-8` and the like, and what they have that Threewaters does not yet, the lake, the lodge and the rink, is theirs.)
+with `?world=w2-8` and the like. Threewaters has what Ashbridge has by its lake, by a tarn of its own in the gully south-west of
+its square, sixty metres long: a bridge over its bay by the street, a jetty, a rink, the ice-fishers' huts, a boathouse, and at its
+far end the lodge, with its hot drink and its fishing holes.)
 
 - **The showcase**, the opening's (*Showcase* in the menu too), down The Spire: the horse and its rider (or the skier alone)
   taking a trick off six of its kickers, each coming down facing the way it went (a cork 720, a backflip 360, a 720, a barrel roll
@@ -66,8 +68,15 @@ with `?world=w2-8` and the like, and what they have that Threewaters does not ye
   its lip and fly a little less far; well over, some 11 km/h and more, your skis are thrown across to check your speed just before it,
   *Speed check* said over the picture, before the trick off it is chosen. And taken fast over a
   crest that rounds over sharply, you spring off it into the air as a skier does off a roller (not often: at 70 km/h and more, where
-  the snow falls away nearly as fast as you would fall). You make no tricks: line up on a kicker
-  and one is done for you, chosen at random among those that should come round in the time that jump will keep you in the air at your
+  the snow falls away nearly as fast as you would fall). The tricks are done for you, unless you choose to make them (*Tricks* in the
+  menu: *Done for you* or *By hand*, kept; `?tricks=hand`). By hand a jump is what you hold it to be, and pays half as much again:
+  how you stand as you leave the lip is the trick (turning, a spin that way; tucked, a ski-jump flight, and turning with it a cork;
+  stood straight, a backflip; none of them, a straight air), said over the picture as you come up to the kicker; in the air a spin
+  goes on by another half turn for as long as the turn is held, and a backflip by another turn while you hold a tuck (two at the
+  most, three once a guidebook has taught them); a grab is held with up and a side, a spread or a layout with down; and let go
+  in time it comes round to land. Held too long, or let go too late, it lands short and you
+  fall. (No barrel rolls or double corks by hand yet.) Done for you: line up on a kicker
+  and one is chosen at random among those that should come round in the time that jump will keep you in the air at your
   speed (from a straight air or a grab, through 180s to 1080s, corks, backflips and barrel rolls, rolled over sideways, to double
   backflips and double corks at the wildest), milder or wilder as the upright slider at the lower right says, *Wild* at its top and *Mild* at its foot. Each trick's turns are paced
   to the time the jump gives it, to come round about a third of a second before the snow. Over the slider, *180* (`X`; lit
@@ -304,15 +313,12 @@ what you are doing, with *Resume*, *Restart run* (riding) and *Map of the runs*;
 last chosen kept: *Play* (the demos or riding, the orcs and weapons, off piste, steering, the way back, the runs), *Pack*, *Skier & view*
 (the skier, the skis, the camera, slow motion) and *Settings* (the minimap, the info, the snow, resolution and blur, the keys). In
 more detail: *Play* (watch the demo or ride; watching, pause, its speed and its timeline, which names its parts and can be dragged along;
-riding is held while the menu is open), *Slope* (*Map of the runs*, the map the game opens on, or `M`; ten runs down the mountain: *Silent Warden* from beside its highest summit along a crest; *Pale
-Crown*, longer, down a spur into the wooded foothills above a bay; *Ashbridge*, short and steep, along the foot of the range
-under its rock walls to a lake in a glen; *Carndale*, long and gentle, down a wooded spur in the west to a lake; *Warden's Spur*, from
-the summit down its south spur; *Lake Wall*, from a knoll at the head of a long spur, down its broad back and then steeply, with big kickers, across above the lake to where Ashbridge ends; *Balestead*, down a crest inside
-the range; *Ashbridge Bend*, from Ashbridge's top, away round the spur to the south and back under it to the same lake; *Lake Wall
-East*, from Lake Wall's top down the far side of its spur and round under it to the same lake; *Warden's Fall*, the longest and the one that falls furthest, from the summit as Warden's Spur goes
-and on where that turns away, along the spur's back, over a shelf and down its end to the floor of the glen east of it (Ashbridge and Ashbridge Bend part a
-hundred metres down, Lake Wall and Lake Wall East two hundred: either way can be taken from either's top, by steering onto it, a sign above where they part saying which goes where, the minimap
-showing both, a cave and its dungeon on each way, each laid out its own, and a run counts as the one it is come down); or a groomed slope
+riding is held while the menu is open), *Slope* (*Map of the runs*, the map the game opens on, or `M`; the resort's six pistes, all down to Threewaters: *The Spire*, from beside the highest summit down the side of its valley; *The Long
+Blue*, the longest, along the ridge east of the village and down the valley under it, never so flat that it is skated; *Black Tooth*, onto
+The Spire a kilometre down; *Ridgeway*, along a ridge's crest and down its end; *South Face* and *South Wall*, down the face south of the
+village and onto Ridgeway's last stretch. They are one land: where two meet a skier is on the one steered onto, a run counts as the
+piste it was begun on, and each has a cave and its dungeon. The ten runs there were before, Silent Warden, Ashbridge and the rest, are
+opened by address, `?world=w2-8`, where two of them part a sign says which goes where and a run counts as the one it is come down; or a groomed slope
 going on for ever: one run is held at a time, the one left let go of), *Skier* (the horse with its
 rider, the horse alone, or a person on skis, an adventurer with a sword on its back; the horse's skis, two long or four short),
 *Camera* (*Cinema*, *Behind*, *Beside*, *Iso* (isometric: high, looking down across the slope at forty-five degrees, as on foot in the
@@ -400,7 +406,7 @@ npm run skirun -- g2 1 --map 1,2,3,4,5,6
 ```
 
 writes the resort: the world `g2` made again (`WORLDS` in `tools/skiRun.ts`), its six pistes planned from their tops to the hub
-(`PISTES` there, `tools/piste.ts`), and the one land that carries them all, `slopes/g2.json` (7.9 MB, 5.1 as it comes), with its
+(`PISTES` there, `tools/piste.ts`), and the one land that carries them all, `slopes/g2.json` (7.3 MB, 4.7 as it comes), with its
 map, in some six minutes; `npm run village -- g2` then lays out Threewaters at their foot. With no run named, `npm run skirun -- g2`
 only lists the pistes, in half a minute.
 
