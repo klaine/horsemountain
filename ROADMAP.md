@@ -10,8 +10,10 @@ ties it together. The stages are in the order they should be taken.
 ## 0. Land what is in flight
 
 - **Rock relief:** done and committed. Still owed: a check on a phone.
-- **README:** it has fallen behind. It says nothing of the tea-tray goblins or the tutorial, and most of its body is of the ten
-  runs the resort replaced.
+- **README:** done. Set under headings (the two games and the resort; watching and riding, the riding in its parts; under the
+  mountain; the village; weather, a season and company; the screen; the address), with the village walked, a dungeon's plot, the
+  tea-tray goblins and the tutorial written in, and what it said of the ten old runs brought to what is so now. It is still long:
+  it is the game's whole description, and nothing was cut from it.
 
 ## 1. A safety net
 
@@ -19,8 +21,10 @@ ties it together. The stages are in the order they should be taken.
   `__slope`: the demo run on every piste for every skier, gold had tucked down each, the gates taken, nothing thrown and nothing
   refused by the graphics; `.github/workflows/check.yml` runs it with typecheck and build on every push. It found Black Tooth's gold
   out of reach by fifteen seconds, since put right. Still owed: the workflow has not yet run on GitHub.
-- **`game/slope.ts`:** it is 11,264 lines. Split it along seams as they are touched (menu, input, run's end, scoring) rather than in
-  one rewrite.
+- **`game/slope.ts`:** it is some 12,000 lines. Split it along seams as they are touched (menu, input, run's end, scoring) rather
+  than in one rewrite. So far what has been added since is in files of its own (`slopeGates.ts`, `slopeAir.ts`, `slopeSnow.ts`,
+  `slopeGhost.ts`, `slopePeers.ts`), each given what it needs and knowing nothing of the rest; nothing that was in it has been
+  taken out of it yet. The weather and the gamepad, added inside it, are the next that could come out whole.
 
 ## 2. The first ten minutes
 
@@ -79,6 +83,47 @@ ties it together. The stages are in the order they should be taken.
 - **Competition without a server:** done. A ghost of your own best run down each piste (`game/slopeGhost.ts`, *Ghost* in the menu),
   and the dungeons of the day, seeded from the date (*Dungeons* in the menu, `?daily`). No table of anyone else's times: that wants
   somewhere to keep them, or the peer-to-peer play below.
+
+## 6. Riding together
+
+Asked: "figure out how to make peer to peer multiplayer possible for this with still hosting on github pages".
+
+**How it is possible.** GitHub Pages serves files and runs nothing, so it cannot pass one browser's word to another; but two
+browsers can be linked straight to each other (WebRTC, a data channel), once each has been told how the other is reached, an offer
+and an answer of some six hundred characters each. Something has to carry those two messages. There are three ways, and the first
+is built:
+
+1. **The riders carry them** (built: `game/slopePeers.ts`, *Riding together* in the menu). The one who invites is given a link,
+   `resort.html#with=…`, to send by whatever they already talk through; the page it opens answers it and shows a code to send back;
+   pasted into the inviter's menu, the two are linked. Nothing of ours, and no one else's service, stands between them. Its cost is
+   the code sent back: one message more than a room's name would be.
+2. **A public broker carries them:** both browsers join a room by its name on a service that is already there and asks no account
+   (the trackers WebTorrent uses, a Nostr relay, an MQTT broker; the library Trystero wraps them), and the offer and the answer pass
+   through it. A link alone would then join, with no code back. Its cost is that the game would lean on servers that are not ours and
+   may go away, and that they see who joins which room. Not built: it is a choice to be made, not a default.
+3. **A small server of our own carries them** (a Cloudflare Worker or the like, free at this size): a dozen lines that hold an offer
+   under a room's name until it is answered. The pages stay on GitHub Pages; the server is one more thing to keep, and wants an
+   account. Not built.
+
+Whichever carries them, a browser has to learn how it is reached from outside its own network, for which it asks a public STUN
+server (Cloudflare's and Google's, `PEERS.stun`; `?stun=0` asks none, and then only riders on one network are linked). Two riders
+both behind the strictest routers (some mobile networks, some offices) cannot be linked without a relay (TURN), which is a server
+with real traffic through it and is not free: they will see the link fail, and the game says so.
+
+**What is built.** More than two ride as a star: the inviter is its middle, with a link to each of up to three others, and passes
+on what each says. Each says where it is ten times a second, and the others see it on their own mountain as a figure in its colour
+under its name, anywhere on the resort (on the old runs, on the same run). A run come down is told to the others with its time. The
+host's *Start together* puts everyone at the top of the host's piste and counts them in, three, two, one. Each rider's mountain is
+otherwise its own: its foes, its weather, its dungeons and what it finds are not shared (the dungeons of the day make them the same
+dungeons, at least).
+
+**Tried:** two pages of the game in one browser, linked by an invitation's code and by its link, each seeing the other's figure
+move, begun together and counted in, a run's time told across, a rider leaving noticed. **Not tried:** two machines, two networks,
+a phone, three or four riders at once; nor how it holds over a poor connection.
+
+**Next, if it is wanted:** the others drawn as what they ride (a horse and rider, or a skier, posed from what they send) and not
+as a plain figure; a finish order and a board for a run begun together; gates and medals raced; and then the harder thing, foes
+and a dungeon shared, which wants one browser to be the one that decides and the rest to follow it.
 
 ## What to leave alone
 

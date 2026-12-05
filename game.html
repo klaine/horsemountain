@@ -110,6 +110,21 @@
     #menu .row { display: grid; grid-template-columns: 82px minmax(0, 1fr); align-items: center; gap: 10px; margin-top: 10px; }
     #menu .row.slider { grid-template-columns: 82px minmax(0, 1fr) 3.4em; }
     #menu .label { font: 600 12px/1.2 var(--sans); color: var(--ink-dim); }
+    /* (Riding together: a name and the codes passed between riders, written and read as text.) */
+    #menu input[type=text] { width: 100%; min-width: 0; box-sizing: border-box; min-height: 40px; margin: 8px 0 0; padding: 0 10px; border-radius: 8px; border: 1px solid var(--rule);
+      background: rgba(232, 226, 214, .06); color: var(--ink); font: 14px/1 var(--sans); }
+    #menu input[type=text]:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px; }
+    #menu input[type=text][readonly] { color: var(--ink-dim); font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+    #peerCard { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 7; width: min(430px, calc(100vw - 32px)); box-sizing: border-box; padding: 18px 18px 16px;
+      background: rgba(17, 15, 13, .96); border: 1px solid var(--brass); border-radius: 12px; color: var(--ink); box-shadow: 0 18px 60px rgba(0, 0, 0, .55); }
+    #peerCard[hidden] { display: none; }
+    #peerCard h2 { margin: 0 0 6px; font: 700 18px/1.2 "Cinzel", var(--serif); letter-spacing: .06em; }
+    #peerCard p { margin: 0 0 10px; font-size: 14px; line-height: 1.45; color: var(--ink-dim); }
+    #peerCard input { width: 100%; box-sizing: border-box; min-height: 40px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--rule); background: rgba(232, 226, 214, .06);
+      color: var(--ink-dim); font: 12px/1 ui-monospace, Menlo, monospace; }
+    #peerCard .row { display: flex; gap: 8px; margin-top: 10px; }
+    #peerCard .row button { flex: 1; min-height: 44px; font-weight: 650; }
+    #peerCard .row button.quiet { flex: 0 0 auto; padding: 0 14px; background: transparent; color: var(--ink-dim); }
     #menu input[type=range] { width: 100%; min-width: 0; margin: 0; min-height: 34px; accent-color: var(--brass); }
     #menu output { color: var(--ink-dim); font-variant-numeric: tabular-nums; text-align: right; }
     #menu .wide { width: 100%; min-height: 44px; margin-top: 10px; font-weight: 650; }
@@ -948,6 +963,12 @@
   <button id="menuButton" type="button" aria-expanded="false" aria-controls="menu" title="Menu (H)"><span class="bars" aria-hidden="true"></span>Menu</button>
   <canvas id="mini" hidden aria-hidden="true"></canvas>
   <button id="rail" type="button" hidden aria-label="How far down the run: tap for the minimap"><i class="track"></i><i class="done"></i><span class="ticks"></span><i class="me"></i></button>
+  <div id="peerCard" role="dialog" aria-labelledby="peerCardTitle" hidden>
+    <h2 id="peerCardTitle">Invited to ride</h2>
+    <p id="peerCardSays" aria-live="polite"></p>
+    <input id="peerReply" type="text" readonly aria-label="The code to send back">
+    <div class="row"><button id="peerReplyCopy" type="button">Copy the code</button><button id="peerCardClose" class="quiet" type="button">Close</button></div>
+  </div>
   <div id="told" aria-live="polite"><span class="text"></span><span class="small"></span></div>
   <button id="paused" type="button" hidden><b>Paused</b><span class="mouse-only">Click to go on</span><span class="touch-only">Tap to go on</span></button>
   <div id="flow" hidden role="status" aria-label="Flow: what each thing done is multiplied by"><span class="cap">Flow</span><b>×1.0</b><i class="left" aria-hidden="true"></i></div>
@@ -1059,6 +1080,24 @@
         <div class="field" id="pisteField"><span class="label">Off piste</span><div class="seg" id="pisteSeg" role="group" aria-label="Off piste"></div></div>
         <div class="field" id="tiltField" hidden><span class="label">Steering</span><div class="seg" id="tiltSeg" role="group" aria-label="Steering"></div></div>
         <div class="field" id="waysField"><span class="label">Back to the top</span><div class="seg rows" id="waysSeg" role="group" aria-label="How to get back to the top as a run ends"></div></div>
+        <h2>Riding together</h2>
+        <div class="field" id="peersField">
+          <p class="note" id="peersSays" aria-live="polite" style="margin-top: 0"></p>
+          <input id="peerName" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Your name, as the others see it" aria-label="Your name, as the others see it">
+          <div class="seg" id="peersSeg" role="group" aria-label="Riding together" style="margin-top: 8px"></div>
+          <div id="peerInvite" hidden>
+            <p class="note">Send this link to a rider, by whatever you talk through:</p>
+            <input id="peerLink" type="text" readonly aria-label="The invitation's link">
+            <button id="peerCopy" class="wide" type="button">Copy the link</button>
+            <p class="note">They are given a code to send back. Paste it here:</p>
+            <input id="peerAnswer" type="text" autocomplete="off" spellcheck="false" placeholder="The code they send back" aria-label="The code they send back">
+            <button id="peerAdmit" class="wide" type="button">Let them in</button>
+          </div>
+          <div id="peerJoin">
+            <input id="peerCode" type="text" autocomplete="off" spellcheck="false" placeholder="An invitation: its link or its code" aria-label="An invitation: its link or its code">
+            <button id="peerJoinGo" class="wide quiet" type="button">Join with it</button>
+          </div>
+        </div>
         <h2>Runs</h2>
         <div class="cards" id="lands" role="group" aria-label="Slope"></div>
         <div class="field" id="seasonField"><span class="label">Season</span><p class="note" id="seasonSays"></p><button id="newSeason" type="button">Begin the season again</button></div>

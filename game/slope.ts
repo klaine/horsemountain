@@ -69,6 +69,7 @@ import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
 import { Air } from './slopeAir';
 import { Ghost, ghostOf, ghostText } from './slopeGhost';
+import { codeIn, PeerFigures, Peers } from './slopePeers';
 import { type Boss, type Den, type FoeKind, Horde, type HordeWay } from './slopeOrcs';
 import { FOES } from './slopeFoes';
 import { ARM_DICE, attack as rollAttack, blow as rollBlow, BURN_EVERY, CHARGED, falloff, GUARD, HP, LEAP, type Roll, rollAt, rollSaid, SETTLE } from './slopeDice';
@@ -2515,11 +2516,14 @@ async function start() {
   let fromTop = true;
   /** The run just ridden kept as the ghost, if it is the fastest kept (set where the ghost is made). */
   let keepGhost: () => void = () => {};
+  /** The run just come down said to those ridden with (set where they are, `slopePeers.ts`). */
+  let runDown: () => void = () => {};
   const bestTimeSaid = () => {
     if (!Number.isFinite(land.length) || !fromTop) return '';
     const was = keptOf('bestTime', runKind), beat = !was || ride.time < was;
     if (beat) keep(`bestTime.${areaKey()}`, ride.time.toFixed(1));
     keepGhost();
+    runDown();
     return !was ? '' : beat ? 'new best' : `best ${Math.round(was)} s`;
   };
   /**
@@ -6758,6 +6762,8 @@ async function start() {
   window.addEventListener('keydown', (e) => {
     // (The tutorial up, its keys: Escape, Enter or Space close it, and no other key reaches the ride beneath.)
     if (!tutorialEl.hidden) { if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') closeTutorial(); e.preventDefault(); return; }
+    // (Typing in a field, a name or a code pasted: the keys are the field's, and none of them the game's.)
+    if (e.target instanceof HTMLInputElement && e.target.type === 'text') { if (e.key === 'Escape') e.target.blur(); return; }
     if (e.key === 'Escape' && menuOpen) { setMenu(false); return; }
     // (The map of the runs open, the keys are its own: it closes itself on Escape. With the keys' focus gone from it, as a click on its
     // parchment or on the picture beside it takes it, Escape had gone to nothing, and the map could be closed only by its buttons.)
@@ -11045,6 +11051,108 @@ async function start() {
     });
     say($('dailySays'), daily ? `The dungeons of ${today}` : '');
   }
+  /**
+   * Riding together (`slopePeers.ts`; asked: "figure out how to make peer to peer multiplayer possible for this with still hosting
+   * on github pages"): other riders, their browsers linked straight to this one, seen on the mountain where they are on theirs, a
+   * figure each under its name. *Riding together* in the menu makes an invitation, a link to send, and takes the code sent back; a
+   * link opened answers it by itself and shows the code to send. What is shared is where each is, a run come down and its time, and
+   * the host's *Start together*, which puts everyone at the top of the host's piste and counts them in. `?stun=0` asks no server how
+   * this browser is reached (riders on one network only); `?stun=` names another to ask.
+   */
+  const peers = new Peers((kept('name') ?? '').slice(0, 24) || 'A rider', query.get('stun') === '0' ? [] : query.get('stun') ? [query.get('stun')!] : undefined);
+  const peerFigures = new PeerFigures();
+  scene.add(peerFigures.group);
+  const pisteName = (id: string) => runs.find((r) => r.id === id)?.label ?? id;
+  const clockOf = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+  /** A run begun together being counted in: until when (the page's clock), and the last number said. */
+  let countIn: { until: number; said: number } | null = null;
+  const beginTogether = async (piste: string, by: string) => {
+    if (piste !== 'groomed' && !runs.some((r) => r.id === piste)) { tell(`${by} began ${piste}`, 'which this game does not have: the resort and the old runs are two games', true, 6); return; }
+    heldRide = false; playing = true;
+    chosen(); setMenu(false);
+    if (trip && !trip.started) abortTrip();
+    if (mode !== 'ride') setMode('ride');
+    if (piste !== runKind) await setLand(piste); else restart();
+    countIn = { until: performance.now() + 3000, said: 4 };
+  };
+  peers.onEvent = (e) => {
+    if (e.kind === 'joined') tell(`${e.name} rides with you`, 'seen on the mountain, under their name', false, 5);
+    else if (e.kind === 'left') tell(`${e.name} has gone`, '', false, 4);
+    else if (e.kind === 'alone') tell('Riding alone again', 'the link to the others is gone', true, 5);
+    else if (e.kind === 'failed') tell('No way through to that rider', 'their network or yours would not let the two browsers meet', true, 8);
+    else if (e.kind === 'done') tell(`${e.name}: ${clockOf(e.time)}`, `down ${pisteName(e.piste)}`, false, 7);
+    else if (e.kind === 'go') void beginTogether(e.piste, e.name);
+  };
+  // (As the piste it was begun on, which is what a run counts as, whichever it came onto lower down.)
+  runDown = () => { if (peers.linked && mode === 'ride') peers.done(runKind, ride.time); };
+  const stepPeers = (now: number) => {
+    if (countIn) {
+      const left = Math.ceil((countIn.until - now) / 1000);
+      if (left <= 0) { countIn = null; tell('Go', `${pisteName(runKind)}, together`, false, 1.5); }
+      else if (left < countIn.said) { countIn.said = left; tell(String(left), `${pisteName(runKind)}, together`, false, 1e9); }
+    }
+    if (peers.role === 'none') { peerFigures.group.visible = false; return; }
+    const o = land.group.position;
+    // (Said only while riding: watching a demo, this rider is nowhere on the mountain, and its figure goes from the others'.)
+    if (mode === 'ride') peers.say(() => {
+      const p = (foot ? new Vector3(foot.x, foot.y, foot.z) : rider.position.clone()).sub(o);
+      return { k: landKind, p: pisteNow(), x: p.x, y: p.y, z: p.z, s: ride.time, m: foot ? 1 : ride.ended || crash ? 2 : 0 };
+    }, now);
+    peerFigures.group.visible = !under;
+    if (!under) peerFigures.show(peers.riders, landKind, o, camera.quaternion, camera.position, now);
+  };
+  {
+    const says = $('peersSays'), nameEl = $('peerName') as HTMLInputElement, linkEl = $('peerLink') as HTMLInputElement, answerEl = $('peerAnswer') as HTMLInputElement;
+    const codeEl = $('peerCode') as HTMLInputElement, replyEl = $('peerReply') as HTMLInputElement, card = $('peerCard'), cardSays = $('peerCardSays');
+    let wrong = '';
+    const failed = (e: unknown) => { wrong = e instanceof Error ? e.message : String(e); show(); };
+    const copied = (el: HTMLInputElement, b: HTMLElement) => {
+      const was = b.textContent;
+      el.select();
+      void (navigator.clipboard?.writeText(el.value) ?? Promise.reject(new Error('no clipboard'))).then(() => { b.textContent = 'Copied'; }, () => { b.textContent = 'Select it and copy'; }).then(() => setTimeout(() => { b.textContent = was; }, 1600));
+    };
+    nameEl.value = kept('name') ?? '';
+    nameEl.onchange = () => { const n = nameEl.value.trim().slice(0, 24); peers.rename(n || 'A rider'); keep('name', n); };
+    const inviteB = button('peersSeg', 'Invite', () => {
+      wrong = ''; say(says, 'Making an invitation…');
+      void peers.invite().then((code) => { linkEl.value = `${location.origin}${location.pathname}#with=${code}`; $('peerInvite').hidden = false; show(); }, failed);
+    }, 'A link to send to a rider, who sends a code back: your two browsers are then linked straight to each other');
+    const goB = button('peersSeg', 'Start together', () => { peers.go(landKind, runKind); void beginTogether(runKind, 'You'); }, 'Everyone put at the top of the piste you are on, and counted in');
+    const leaveB = button('peersSeg', 'Leave', () => { wrong = ''; peers.leave(); $('peerInvite').hidden = true; card.hidden = true; }, 'The links to the others let go of');
+    $('peerCopy').onclick = () => copied(linkEl, $('peerCopy'));
+    $('peerAdmit').onclick = () => { wrong = ''; void peers.admit(codeIn(answerEl.value)).then(() => { answerEl.value = ''; $('peerInvite').hidden = true; show(); }, failed); };
+    const joinWith = (code: string) => {
+      wrong = ''; say(says, 'Answering the invitation…');
+      void peers.join(codeIn(code)).then((reply) => { codeEl.value = ''; replyEl.value = reply; card.hidden = false; show(); }, (e) => { failed(e); if (!card.hidden || opened) { card.hidden = false; say(cardSays, wrong); } });
+    };
+    $('peerJoinGo').onclick = () => joinWith(codeEl.value);
+    $('peerReplyCopy').onclick = () => copied(replyEl, $('peerReplyCopy'));
+    $('peerCardClose').onclick = () => { card.hidden = true; };
+    const show = () => {
+      const names = [...peers.riders.values()].map((r) => r.name);
+      say(says, wrong || (names.length ? `Riding with ${names.join(', ')}.${peers.role === 'host' ? ' Start together puts everyone at the top of your piste.' : ''}`
+        : peers.role === 'guest' ? 'Send your code back to the one who invited you: you are in as soon as they take it.'
+        : peers.waiting ? 'Waiting for the code your invitation is answered with.'
+        : 'Others can ride the mountain with you, your browsers linked straight to each other: invite a rider, or join with an invitation sent to you.'));
+      inviteB.hidden = peers.role === 'guest'; goB.hidden = !(peers.role === 'host' && peers.linked); leaveB.hidden = peers.role === 'none';
+      $('peerJoin').hidden = peers.role !== 'none' || peers.waiting > 0;
+      if (peers.role === 'none') $('peerInvite').hidden = true;
+      if (!card.hidden) {
+        if (peers.linked) { say(cardSays, `You are in: riding with ${names.join(', ')}.`); replyEl.hidden = true; $('peerReplyCopy').hidden = true; $('peerCardClose').textContent = 'Ride'; }
+        else if (peers.role === 'guest') { say(cardSays, 'Send this code back to the one who invited you. You are in as soon as they take it; keep this page open meanwhile.'); replyEl.hidden = false; $('peerReplyCopy').hidden = false; $('peerCardClose').textContent = 'Close'; }
+      }
+    };
+    peers.onChange = show;
+    show();
+    // (Opened by an invitation's link: answered at once, and the code to send back shown over whatever the page opens on. The link's
+    // end is taken off the address, so that the page opened again does not answer an invitation already answered.)
+    const with_ = /(?:^|[#&])with=([\w.-]+)/.exec(location.hash), opened = !!with_;
+    if (with_) {
+      try { history.replaceState(null, '', `${location.pathname}${location.search}`); } catch { /* (left in the address) */ }
+      card.hidden = false; say(cardSays, 'Answering the invitation…'); replyEl.hidden = true; $('peerReplyCopy').hidden = true;
+      joinWith(with_[1]);
+    }
+  }
   const pad = { was: [] as boolean[], brake: false, said: false };
   const stepPad = () => {
     const g = [...(navigator.getGamepads?.() ?? [])].find((p) => !!p && p.connected && p.axes.length >= 2 && p.buttons.length >= 4);
@@ -11141,7 +11249,7 @@ async function start() {
       if (showBack > 0 && playing && (showBack -= dt) <= 0) { setMode('watch', true); t = 0; placed = false; clearSpray(); }
       // (Stepped in small steps, so that a slow frame does not throw the skier off its line.)
       // (Held while the menu is open.)
-      const steps = playing && !menuOpen ? Math.ceil(dt / (1 / 120)) : 0;
+      const steps = playing && !menuOpen && !countIn ? Math.ceil(dt / (1 / 120)) : 0;
       const p = focus(), f = land.frame(p.x, p.z, ride.down);
       at = { down: f.s, left: f.left, speed: crash ? 0 : ride.speed, way: ride.way, ski: ride.way, skid: 0, tuck: ride.tuck, brake: ride.brake };
       // (Until the arm has it in its claw, the ride goes on: lain in the snow, or stood at the foot of the run.)
@@ -11196,6 +11304,7 @@ async function start() {
     gloom(dt);
     torch(now / 1000);
     stepGhost();
+    stepPeers(now);
     stepRidge(dt);
     land.lod?.(camera.position.x, camera.position.z);
     land.trees?.(camera.position, now / 1000);
@@ -11356,6 +11465,12 @@ async function start() {
     byHand: (on?: boolean) => { if (on !== undefined) setTricks(on); return tricksByHand; },
     blow: () => ({ ...lastBlow, falls: FALL_BLOW + kit().landing }),
     // (The ghost of the best run: whether it is shown, how many moments are kept of this run and of the best, the best's time, and where it is.)
+    // (Riding together, `slopePeers.ts`: who is linked and where each was last heard of; an invitation made, answered and taken, as
+    // the menu does them; and the host's word to begin together.)
+    peers: () => ({ role: peers.role, me: peers.me, linked: peers.linked, waiting: peers.waiting, counting: !!countIn, shown: peerFigures.group.visible ? peerFigures.group.children.filter((c) => c.visible).length : 0,
+      riders: [...peers.riders.values()].map((r) => ({ id: r.id, name: r.name, at: r.at, heard: r.got ? Math.round(performance.now() - r.got) : null })) }),
+    invite: () => peers.invite(), admit: (code: string) => peers.admit(codeIn(code)), join: (code: string) => peers.join(codeIn(code)), leaveRiders: () => peers.leave(),
+    together: () => { peers.go(landKind, runKind); return beginTogether(runKind, 'You'); },
     ghost: () => ({ on: ghostOn, ...ghost.kept, time: ghostKept(runKind)?.time ?? null, shown: ghost.group.visible, at: ghost.group.visible ? ghost.group.position.toArray().map((v) => +v.toFixed(1)) : null }),
     // (The dungeons' seed, and whether it is the day's.)
     daily: () => ({ daily, today, seed: dungeonSeed }),
