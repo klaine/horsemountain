@@ -131,7 +131,7 @@ const blot = (g: CanvasRenderingContext2D, size: number, colour: string, x: numb
  * Each built to its own size (asked: "make so that the jump/kicker sizes can vary! when the landing allows for a larger jump, make the
  * jump larger"): as big as the land after it gives room to land, `kickSize`. `KICK` is a kicker of size 1, the one size they all were.
  */
-const KICK = { first: 70, every: 130, length: 7, height: 1.5, power: 2.0, back: 2.4, half: 2.5, side: 1.2, shift: 60 };
+const KICK = { first: 70, every: 130, length: 7, height: 1.5, power: 2.0, back: 2.4, half: 2.5, side: 1.2, shift: 60, apart: 110 };
 /**
  * The sizes a kicker is built at, the biggest first: from four fifths of `KICK` (a lip a metre high) to nearly twice it (a lip of three
  * and a half metres at the end of a ramp of thirteen). And the speed it is sized for, about what a run is taken at (some 72 km/h); how
@@ -139,6 +139,8 @@ const KICK = { first: 70, every: 130, length: 7, height: 1.5, power: 2.0, back: 
  * and how hard off one of size 1, before it is made smaller.
  */
 const KICK_SIZES = [1.8, 1.55, 1.35, 1.15, 1, 0.88, 0.78], KICK_SPEED = 20, KICK_BLOW = 10, KICK_HARD = 11;
+/** A kicker smaller than size 1 is built only where, come to as slowly as `SMALL_SLOW` metres a second, it still gives `SMALL_AIR` seconds in the air. */
+const SMALL_SLOW = 12.5, SMALL_AIR = 0.9;
 /**
  * A kicker's measures at a size: its ramp and its back as much longer as it is bigger; its lip higher still, so that a bigger kicker
  * throws a little steeper as well as from higher (some 21 degrees over the slope at the least, 28 at the most, against 23 at size 1);
@@ -155,9 +157,23 @@ const kickerLeft = (i: number, most = 14) => { let v = kickLefts.get(i); if (v =
  * is lined up on: one within it, there or where the path is narrower on the way to it, could not be lined up on. (Its own function, so
  * that where the kickers will stand is known before a run's land is made, for the cave to keep out of their way: `kickerZones`.)
  */
+const kickSpots = new WeakMap<object, Map<number, { s: number; left: number; spare: number } | null>>();
 const kickerSpot = (l: { length: number; edges(s: number): [number, number]; kickable(s: number, left: number, length: number): boolean }, i: number): { s: number; left: number; spare: number } | null => {
+  let known = kickSpots.get(l);
+  if (!known) kickSpots.set(l, (known = new Map()));
+  if (known.has(i)) return known.get(i)!;
+  const at = kickerSpotNew(l, i);
+  known.set(i, at);
+  return at;
+};
+const kickerSpotNew = (l: { length: number; edges(s: number): [number, number]; kickable(s: number, left: number, length: number): boolean }, i: number): { s: number; left: number; spare: number } | null => {
   const one = kickDims(1);
-  for (let shift = 0; shift <= (l.length === Infinity ? 0 : KICK.shift); shift += 6) {
+  // (No nearer the one before it than `KICK.apart`: where that one was moved on down the run to where it could stand, and this one
+  // stood where it was first looked for, seventy metres after it, the demo run came down off the one ten and twenty metres to the
+  // side of the next with fifty metres to line up on it in, on the resort's pistes, and went by it.)
+  const before = i > 0 && l.length !== Infinity && KICK.first + i * KICK.every < l.length + KICK.shift ? kickerSpot(l, i - 1) : null;
+  const least = before ? Math.ceil(Math.max(0, before.s + KICK.apart - (KICK.first + i * KICK.every)) / 6) * 6 : 0;
+  for (let shift = least; shift <= (l.length === Infinity ? 0 : KICK.shift); shift += 6) {
     const s = KICK.first + i * KICK.every + shift, [lo, hi] = l.edges(s);
     let room = 14;
     for (let u = s - 60; u <= s; u += 6) { const [a, b] = l.edges(u), mid = (lo + hi) / 2; room = Math.min(room, Math.min(mid - a, b - mid) - Math.min(8, (b - a) / 4) - one.half - one.side - 1); }
@@ -363,7 +379,7 @@ const loading = (() => {
  * A file the page needs, fetched once and counted as it comes in. (Where the host packs it for the way, its size on arrival is not
  * said; then it is taken as about as large as the file is kept, and grown if it comes larger.)
  */
-const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'w2.json': 1.08e6, 'w2-3.json': 1.29e6, 'w2-8.json': 1.19e6, 'w2-10.json': 1.2e6, 'w2-2.json': 0.97e6, 'w2-14.json': 1.81e6, 'w2-17.json': 1.01e6, 'w2-25.json': 1.19e6, 'w2-40.json': 1.81e6, 'w2-map.json': 0.39e6 };
+const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.22e6, 'g2-map.json': 0.38e6 };
 const fetching = new Map<string, Promise<ArrayBuffer>>();
 const fetchCounted = (url: string): Promise<ArrayBuffer> => {
   let made = fetching.get(url);
@@ -420,22 +436,28 @@ async function start() {
   // for a kicker. Then Lake Wall's foot and the whole of the twenty-fifth, which had gone down to the shore above Arford, laid by hand
   // to end where Ashbridge does, the twenty-fifth setting off from Ashbridge's top; and a fortieth, none the search kept, laid from
   // Lake Wall's top round the far side of its spur to the same foot: `LAID` in `tools/skiRun.ts`.)
+  // (And a forty-first, Warden's Fall, asked for as "the summit red": a way planned from the summit to the valley as a resort lays a
+  // piste, rather than let go down the fall line. It sets off down Warden's Spur and goes on where that turns away, along the spur's
+  // back and down its end to the floor of the glen east of it: the longest of the runs, and the one that falls furthest.)
   // (And a cave halfway down each, with a dungeon in it, `slopeDungeon.ts` (asked: "could we have a run have dungeon?"; then "add the
   // caves to warden's spur and balestead; and for other runs find suitable spots to add a mound or adjust land shape"): in a bank
   // beside the piste where there is one, Silent Warden's, Warden's Spur's and Balestead's; elsewhere in a knoll raised for it.)
   // (`trail: false`: no forgotten slope, `slopeTrail.ts`, will go on it with any seed, and no map is found of it.)
   // (`area`: the runs that part from one another (`FORKS` in `tools/skiRun.ts`) are one place, whichever of them is chosen and whichever
   // way is taken down it: one best score and one best time, `areaOf`.)
-  const runs: { id: string; label: string; where?: string; title: string; detail: string; cave?: boolean; trail?: boolean; area?: string }[] = ([
-    { id: 'w2', label: 'Silent Warden', where: 'below The Silent Warden', title: 'From beside the highest summit of the range, along a crest with rock falling away either side; halfway down, a cave in the bank beside the piste, a camp before it and a tomb under the mountain', detail: '1.02 km along a crest, from beside the highest summit; a cave halfway down', cave: true },
-    { id: 'w2-3', label: 'Pale Crown', where: 'below The Pale Crown', title: 'Down a long spur out of the range into the wooded foothills above a bay', detail: '1.43 km down a spur into wooded foothills above a bay' },
-    { id: 'w2-8', area: 'ashbridge', label: 'Ashbridge', where: 'near Ashbridge', title: 'Short and steep, along the foot of the range under its rock walls, down to a lake in a glen below Ashbridge; a hundred metres down, Ashbridge Bend parts from it to the south, and either way can be taken', detail: '0.80 km, the steepest, under rock walls to a lake; Ashbridge Bend parts from it' },
-    { id: 'w2-10', label: 'Carndale', where: 'above Carndale', title: 'Long and gentle, straight down a wooded spur in the west of the range to a lake above Carndale', detail: '1.32 km, gentle, down a wooded spur to a lake' },
-    { id: 'w2-2', label: "Warden's Spur", where: "on the Silent Warden's south spur", title: "From beside the highest summit down its south spur, along the crest for half its length", detail: '0.76 km from the summit, half of it along a crest' },
-    { id: 'w2-14', area: 'lake-wall', label: 'Lake Wall', where: 'above the lake below Ashbridge', title: 'From a knoll at the head of a long spur, down its broad back, then steeply down its end and across above the lake below Ashbridge, to where Ashbridge ends, its kickers big; two hundred metres down, Lake Wall East parts from it, and either way can be taken', detail: '1.54 km, broad above and steep below, big kickers, to where Ashbridge ends; Lake Wall East parts from it' },
-    { id: 'w2-17', label: 'Balestead', where: 'near Balestead', title: 'In among the mountains, down a crest to the glen below Balestead', detail: '0.77 km down a crest inside the range' },
-    { id: 'w2-25', area: 'ashbridge', label: 'Ashbridge Bend', where: 'round the spur below Ashbridge', title: "From Ashbridge's top, away from it to the south, round the spur and through the head of a gully, then back east under it to the lake where Ashbridge ends; or, where it parts, down Ashbridge itself", detail: "0.93 km from Ashbridge's top, round a spur to where it ends" },
-    { id: 'w2-40', area: 'lake-wall', trail: false, label: 'Lake Wall East', where: 'east of the spur above the lake below Ashbridge', title: "From Lake Wall's knoll, away from it to the east, down the far side of its spur and round under it to the west, to the lake where Ashbridge ends; or, where it parts, down Lake Wall itself", detail: "1.64 km from Lake Wall's top, round its spur to where Ashbridge ends" },
+  const runs: { id: string; of?: string; label: string; where?: string; title: string; detail: string; cave?: boolean; trail?: boolean; area?: string }[] = ([
+    // (The resort (asked: "lets reimplement then afterwards our game with a hub village town into the new grown world with larger
+    // pistes"; then, of the ten runs there had been, "we can replace the old world"; and then, "lets make this one world, no seams,
+    // no slices - just one thing to load where player can move along the pistes seamlessly"): six pistes planned down the grown world
+    // `g2` to its hub, Threewaters (`PISTES` in `tools/skiRun.ts`), and all of them one land, the first's slice, which carries the
+    // rest as its ways (`of`): choosing another, or going up the lift to it, is being put at its top, with nothing fetched or laid.
+    // The ten runs of `w2` are no longer offered; their slices are still beside the page, and `?world=w2-8` opens one.)
+    { id: 'g2', label: 'The Spire', where: 'above Threewaters', title: 'From beside The Silent Spire, the highest summit, down the side of its valley and out along the valley floor to the north end of Threewaters', detail: '3.5 km from the summit to Threewaters, falling 600 m' },
+    { id: 'g2-2', of: 'g2', label: 'The Long Blue', where: 'above Threewaters', title: 'From a top on the ridge east of the village, west along it and round its shoulder, then down the valley north of it to the north end of Threewaters', detail: '3.8 km along a ridge and down the valley under it to Threewaters, falling 460 m' },
+    { id: 'g2-3', of: 'g2', label: 'Black Tooth', where: 'above Threewaters', title: 'From under The Black Tooth down to the valley The Spire comes down, onto The Spire a kilometre down, and with it to the north end of Threewaters', detail: '3.3 km from under The Black Tooth to Threewaters, falling 510 m' },
+    { id: 'g2-4', of: 'g2', label: 'Ridgeway', where: 'above Threewaters', title: 'From a top on the ridge south-east of the village, along its crest and down its end to the south end of Threewaters', detail: '2.6 km along a ridge and down to Threewaters, falling 470 m' },
+    { id: 'g2-5', of: 'g2', label: 'South Face', where: 'above Threewaters', title: 'From the top south of the village, winding down its face and onto Ridgeway a hundred metres above the south end of Threewaters', detail: '1.5 km down the face south of Threewaters, falling 430 m' },
+    { id: 'g2-6', of: 'g2', label: 'South Wall', where: 'above Threewaters', title: 'From the top south of the village, steeply down its face, clear of South Face, and onto Ridgeway two hundred metres above the south end of Threewaters', detail: '1.4 km steeply down the face south of Threewaters, falling 430 m' },
   ]).map((r) => ({ ...r, cave: true, title: r.title.includes('cave') ? r.title : `${r.title}; halfway down, a cave beside the piste, a camp before it and a dungeon under the mountain`, detail: r.detail.includes('cave') ? r.detail : `${r.detail}; a cave halfway down` }));
   const asked = query.get('world'), bodyId = query.get('body') ?? 'adventurer';
   if (asked && !runs.some((r) => r.id === asked)) runs.unshift({ id: asked, label: asked, title: `A run down the world ${asked}`, detail: `A run found in the world, ${asked}` });
@@ -451,21 +473,29 @@ async function start() {
   let caveMade = 0;
   /** A land, and the cave in it, if it has one. */
   type CaveLand = Land & { cave?: Cave };
+  /** How far apart two caves' mouths may lie, metres, and the deeps still be laid between them. */
+  const DEEPS_REACH = 1500;
   /** A land with the deeps under it, between the caves of a run that parts. */
   /** A land with deeps: them, its caves by way, and the way down each of their doors is on (`Deeps.doors`, in order). */
   type DeepsLand = Land & { deeps?: Deeps; caves?: Cave[]; deepsWays?: number[]; deepsLater?: { plan: ReturnType<typeof planDeeps>; ways: number[] } };
   /** A land with a forgotten slope a map shows on it (`slopeTrail.ts`): its cave, its way, and the way as it is seen. */
   type TrailLand = Land & { forgotten?: { cave: Cave; trail: Trail; look: TrailLook } };
   /** A run's land with the village where its ways part and meet again (`slopeVillage.ts`). */
-  type VillageLand = Land & { village?: VillageLook; town?: Town; crypt?: Cave };
+  type VillageLand = Land & { village?: VillageLook; villageName?: string; town?: Town; crypt?: Cave };
   const hashed = location.hash.slice(1);
   // (Opened on what the address asks for: after a choice on the page, its end, `#groomed` or `#w2-3`, which the page sets.)
   const opensOn = query.get('land') === 'groomed' ? 'groomed' : asked ?? runs[0].id;
-  let landKind: LandKind = hashed === 'groomed' || runs.some((r) => r.id === hashed) ? hashed : opensOn;
+  /**
+   * The run begun, by its place in the list; and the land it is on, which is the run itself unless the run is one of several pistes a
+   * land carries (`of`): then the land is the first's, and the run is the way down it begun from its own top (`startWay`).
+   */
+  const hostOf = (id: LandKind): LandKind => runs.find((r) => r.id === id)?.of ?? id;
+  let runKind: LandKind = hashed === 'groomed' || runs.some((r) => r.id === hashed) ? hashed : opensOn;
+  let landKind: LandKind = hostOf(runKind);
   if (landKind !== 'groomed' && !win.__slopeFiles?.[`${landKind}.json`]) void fetchCounted(`${slices}${landKind}.json`).catch(() => {});
   const whereOf = (kind: LandKind) => runs.find((r) => r.id === kind)?.where ?? `on ${kind}`;
   // (And the map of the runs, `slopeMap.ts`, which the run finder wrote for them: `npm run skirun -- w2 --map 1,3,8,10,2,14,17,25`.)
-  const MAP_FILE = 'w2-map.json', mapText = win.__slopeFiles?.[MAP_FILE] ? Promise.resolve(win.__slopeFiles[MAP_FILE])
+  const MAP_FILE = 'g2-map.json', mapText = win.__slopeFiles?.[MAP_FILE] ? Promise.resolve(win.__slopeFiles[MAP_FILE])
     : fetchCounted(`${slices}${MAP_FILE}`).then((b) => new TextDecoder().decode(b)).catch(() => null);
   if (!win.__figureFiles) for (const file of new Set(['clips.glb', (BODIES.find((b) => b.id === bodyId) ?? BODIES[0]).file])) void figureBytes(base, file, fetchCounted).catch(() => {});
   // Drawn more simply where the graphics cannot draw it all (asked: "my friend with oneplus 13 ... says that the ground doesn't draw
@@ -962,8 +992,17 @@ async function start() {
       if (slice) topOf.set(made, new Vector3(slice.run.points[0][0], 0, slice.run.points[0][1]));
       const tags = (query.get('tags') ?? '').split(',').map((t) => t.trim());
       // (On a run that parts, each cave given a way out to the deeps toward the others', the middle of their mouths: two, three, more.)
-      const mouths = [site?.mouth, ...branchCaves.map((b) => b?.site.mouth)], toward = (i: number) => {
-        const o = mouths.filter((m, k): m is { x: number; z: number } => !!m && k !== i);
+      // (Only those near one another: on a land that carries a resort's pistes the caves lie kilometres apart, and deeps laid between
+      // them all could not be, `planDeeps` giving up on the way down. The most of them that are each within `DEEPS_REACH` of another of
+      // them are joined; the rest are caves of their own, with no door to the deeps.)
+      const mouths = [site?.mouth, ...branchCaves.map((b) => b?.site.mouth)], band = mouths.map((_, k) => k);
+      for (let again = true; again;) {
+        again = false;
+        mouths.forEach((m, i) => mouths.forEach((o, j) => { if (m && o && band[j] < band[i] && Math.hypot(m.x - o.x, m.z - o.z) <= DEEPS_REACH) { band[i] = band[j]; again = true; } }));
+      }
+      const inBand = (b: number) => mouths.filter((m, k) => m && band[k] === b).length, most = band.reduce((best, b) => (inBand(b) > inBand(best) ? b : best), band[0]);
+      const toward = (i: number) => {
+        const o = mouths.filter((m, k): m is { x: number; z: number } => !!m && k !== i && band[i] === most && band[k] === most);
         return o.length ? { x: o.reduce((n, m) => n + m.x, 0) / o.length, z: o.reduce((n, m) => n + m.z, 0) / o.length } : undefined;
       };
       await loading.part(0.8, caved ? 'Digging the cave and its dungeon' : undefined);
@@ -982,7 +1021,8 @@ async function start() {
         (made as DeepsLand).deepsLater = { plan: planDeeps(joined.map((j) => j.door), (x, z) => made!.height(x, z), `${dungeonSeed} deeps`), ways: joined.map((j) => j.way) };
         took('deeps laid out');
       } catch (e) { console.error('the deeps', e); }
-      if (made.ways) standSign(made, kind);
+      // (Only where a way parts from the run's own: the pistes of a land that carries several set off from tops of their own.)
+      if (made.ways && made.ways[1].from > 0) standSign(made, kind);
       // (The end of each way marked on the snow, where the ride is brought to a stop: `slopeFinish.ts`.)
       // (`?finish=0` lays none, to tell whether they are what a device's graphics cannot draw.)
       for (const w of made.ways ?? [made]) if (Number.isFinite(w.length) && query.get('finish') !== '0') {
@@ -997,6 +1037,7 @@ async function start() {
         const [vx, vz] = slice.run.points[0], look = new VillageLook(village, vx, vz, (x, z) => made!.height(x, z));
         made.group.add(look.group);
         (made as VillageLand).village = look;
+        (made as VillageLand).villageName = village.name;
         // (And walked, at the foot where its runs end: `slopeTown.ts`.)
         try {
           const street = Object.values(VILLAGES).find((e) => e.name === village.name)?.valley ?? [];
@@ -1032,6 +1073,8 @@ async function start() {
   type WayView = Pick<LandWay, 'length' | 'frame' | 'at' | 'edges' | 'kickable'>;
   const wayOf = (w: number): WayView => land.ways?.[w] ?? land;
   const ridden = () => land.way?.() ?? 0;
+  /** The way a run is begun down: the land's own, or the piste chosen of a land that carries several. */
+  const startWay = () => (runKind === landKind ? 0 : Math.max(0, land.ways?.findIndex((w) => w.id === runKind) ?? 0));
   // (The run opened on not fetched: the groomed slope, called so.)
   if (landKind !== 'groomed' && land === lands.get('groomed')) landKind = 'groomed';
   landTop = topOf.get(land) ?? null;
@@ -1068,7 +1111,12 @@ async function start() {
   const kickerOf = (i: number, w = ridden()): Kicker | null => {
     const key = `${w}:${i}`;
     if (kickerAt.has(key)) return kickerAt.get(key)!;
-    const on = wayOf(w), at = i >= EXTRA_KICK ? extraSpot(on, extrasOf(w)[i - EXTRA_KICK] ?? Infinity) : kickerSpot(on, i), p = at && on.at(at.s, at.left), k: Kicker | null = at && p ? { i, s: at.s, left: at.left, ...p, ...kickSize(i, at.s, at.left, p, at.spare, on) } : null;
+    const on = wayOf(w), at = i >= EXTRA_KICK ? extraSpot(on, extrasOf(w)[i - EXTRA_KICK] ?? Infinity) : kickerSpot(on, i), p = at && on.at(at.s, at.left), dims = at && p ? kickSize(i, at.s, at.left, p, at.spare, on) : null;
+    // (None smaller than size 1 that gives too short a time in the air come to slowly, at `SMALL_SLOW`: a small one is built where
+    // the land after it is too flat for size 1 to come down on, and where that land does not fall away at all, on the resort's long
+    // blue, the smallest, come to at 45 km/h, gave six tenths of a second, and the demo run fell short of its flip off it every time.)
+    const tooSlow = !!at && !!p && !!dims && dims.size < 1 && i < EXTRA_KICK && kickFlight(p, dims, SMALL_SLOW).t < SMALL_AIR;
+    const k: Kicker | null = at && p && dims && !tooSlow ? { i, s: at.s, left: at.left, ...p, ...dims } : null;
     kickerAt.set(key, k);
     return k;
   };
@@ -1093,15 +1141,16 @@ async function start() {
     // Without them, a skier was flown a third further than it went, and came down twice as hard.)
     const v = Math.max(1, Math.sqrt(Math.max(1, v0 * v0 - 2 * G * d.H)) - 0.0065 * v0 * d.L);
     const a = Math.atan((h(d.L + 1) - h(d.L - 1)) / 2) + lipLift(d), dt = 1 / 120;
-    let u = d.L, y = h(d.L) + d.H, vu = v * Math.cos(a), vy = v * Math.sin(a);
-    for (let t = 0; t < 6; t += dt) {
+    let u = d.L, y = h(d.L) + d.H, vu = v * Math.cos(a), vy = v * Math.sin(a), t = 0;
+    for (; t < 6; t += dt) {
       const sp = Math.hypot(vu, vy);
       vy -= G * dt; vu -= 0.004 * sp * vu * dt; vy -= 0.004 * sp * vy * dt;
       u += vu * dt; y += vy * dt;
       if (y <= h(u)) break;
     }
     const f = fall(u);
-    return { u, f, after: fall(u + 6), blow: Math.max(0, -(vu * f + vy) / Math.hypot(f, 1)) };
+    // (`t`: how long it was in the air.)
+    return { u, f, after: fall(u + 6), blow: Math.max(0, -(vu * f + vy) / Math.hypot(f, 1)), t };
   };
   const kickSize = (i: number, s: number, left: number, at: { x: number; z: number; dx: number; dz: number }, spare: number, on: WayView): KickDims => {
     if (on.length === Infinity) return kickDims(new Rng('kicker sizes').fork(`kicker ${i}`).pick(KICK_SIZES));
@@ -1293,8 +1342,12 @@ async function start() {
     extrasOf(ridden()).forEach((_, j) => { const k = kickerOf(EXTRA_KICK + j); if (k && k.s < land.length && k.s > s - KICK.every * 2 && k.s < s + KICK.every * 3 && clear(k)) near.push(k); });
     // (On a run that parts, the other ways' kickers past where they part too, while they are as near: seen from the fork down either
     // way, and there to be ridden into, before the skier is on that way and its kickers are its own.)
+    // (Not on a land that carries a resort's pistes, each with a top of its own: there a piste's kickers are found by how far down
+    // itself they stand, which says nothing of where another's are, and where two pistes are one below where they meet, the other's
+    // would stand ahead on the same snow and be taken down again before they were come to.)
+    const pistes = (land.ways ?? []).some((q, n) => n > 0 && q.from === 0);
     for (const [w, way] of (land.ways ?? []).entries()) {
-      if (w === ridden()) continue;
+      if (w === ridden() || pistes) continue;
       const theirs = [...Array.from({ length: 4 }, (_, n) => Math.max(0, i0) + n), ...extrasOf(w).map((_, j) => EXTRA_KICK + j)];
       for (const i of theirs) { const k = kickerOf(i, w); if (k && k.s < way.length && k.s > way.from + 10 && (i < EXTRA_KICK || (k.s > s - KICK.every * 2 && k.s < s + KICK.every * 3)) && clear(k) && !near.some((q) => Math.hypot(q.x - k.x, q.z - k.z) < 5)) near.push(k); }
     }
@@ -2360,7 +2413,8 @@ async function start() {
    * from Ashbridge's top counted as Ashbridge Bend's.
    */
   const areaOf = (id: string) => runs.find((r) => r.id === id)?.area ?? id;
-  const areaKey = () => areaOf(landKind);
+  // (By the run begun: the pistes of a land that carries several each have a best of their own.)
+  const areaKey = () => areaOf(runKind);
   /** What was kept under the place, or under any of its runs as each was kept before they were one (the best of them). */
   const keptOf = (what: 'best' | 'bestTime', id: string) => {
     const area = areaOf(id), all = [area, ...runs.filter((r) => r.area && r.area === area).map((r) => r.id)].map((k) => Number(kept(`${what}.${k}`)) || 0).filter((v) => v > 0);
@@ -2402,7 +2456,7 @@ async function start() {
   let fromTop = true;
   const bestTimeSaid = () => {
     if (!Number.isFinite(land.length) || !fromTop) return '';
-    const was = keptOf('bestTime', landKind), beat = !was || ride.time < was;
+    const was = keptOf('bestTime', runKind), beat = !was || ride.time < was;
     if (beat) keep(`bestTime.${areaKey()}`, ride.time.toFixed(1));
     return !was ? '' : beat ? 'new best' : `best ${Math.round(was)} s`;
   };
@@ -2413,8 +2467,21 @@ async function start() {
    * within a few hundredths; a run whose bends cost more than that is given so, `slow`), and so much over that for each medal. Gold
    * wants the run tucked nearly all the way on a good line; silver, ridden without braking; bronze, come down without a fall and not
    * dawdling. The best won in each place is kept in the browser with its best time, and said on the run's card on the map.
+   *
+   * (The resort's pistes, kilometres long, are not as fast as they fall on the whole: a planned piste keeps to its grade across a
+   * hillside and along a valley's floor, and where the land is all but level it is glided and skated at twenty kilometres an hour.
+   * Tucked down its line by a script, checked above 86 km/h, The Spire took 234 s, Black Tooth 198, Ridgeway 205, South Face 86
+   * and South Wall 79: `slow` for each, so that gold is that time. The Long Blue, laid again down ground that falls 4.7 degrees at
+   * the least, took 301 s, never under 35 km/h; as it had been, round a cirque and 2.2 km along a valley floor, 624. To be measured
+   * again when the land is written again.)
    */
-  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
+  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.15, 'g2-2': 1.32, 'g2-3': 1.05, 'g2-4': 1.38, 'g2-5': 1.1, 'g2-6': 1.07 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
+  /** The piste begun, on a land that carries several, each with a top of its own (`of`, in the runs); none, the land's own run. */
+  const begunWay = (): LandWay | null => (land.ways && runKind !== landKind ? land.ways[startWay()] ?? null : null);
+  const wayTall = (w: LandWay, d: number) => { const p = w.at(d, 0); return land.height(p.x, p.z); };
+  /** How far below the land's own top the piste begun sets off, and how far it falls, in the world's heights: the land's are its first run's. */
+  const begunTop = () => { const w = begunWay(); return w ? land.drop(wayTall(w, 0)) : 0; };
+  const begunFall = () => { const w = begunWay(); return w ? land.drop(wayTall(w, w.length)) - land.drop(wayTall(w, 0)) : land.fall; };
   /** The seconds to beat for gold, silver and bronze on run `id`, so long and falling so far. */
   const medalTimes = (id: string, length: number, fall: number) => {
     const par = ((length - FINISH_BEFORE) / (MEDAL.pace[0] + MEDAL.pace[1] * (fall / length))) * (MEDAL.slow[id] ?? 1);
@@ -2429,13 +2496,16 @@ async function start() {
    */
   const medalSaid = () => {
     if (!Number.isFinite(land.length) || !fromTop) return { medal: 0, said: '' };
-    const id = land.ways?.[ridden()]?.id ?? landKind, times = medalTimes(id, land.length, land.fall), medal = medalFor(ride.time, times), was = medalKept(landKind);
+    // (Judged as the piste begun, so long and falling so far, on a land that carries several: a rider come onto another piste where
+    // two meet ends on that one's way, and had been judged by its length, a kilometre more than was ridden.)
+    const begun = begunWay();
+    const id = begun ? runKind : land.ways?.[ridden()]?.id ?? landKind, times = begun ? medalTimes(id, begun.length, begunFall()) : medalTimes(id, land.length, land.fall), medal = medalFor(ride.time, times), was = medalKept(runKind);
     if (medal && (!was || medal < was)) keep(`medal.${areaKey()}`, String(medal));
     const next = medal === 1 ? '' : `${MEDAL.names[(medal || 4) - 2]} at ${times[(medal || 4) - 2]} s`;
     const said = [medal ? `${MEDAL.names[medal - 1]} medal` : '', next].filter(Boolean).join(' · ');
     return { medal, said: said.charAt(0).toUpperCase() + said.slice(1) };
   };
-  const resetScore = () => { tricksRun = 0; runStats = newStats(); foundRun.length = 0; score = 0; downedRun = 0; downedUntil = 0; scoreEl.textContent = '0'; dropFlow(); flowBest = 1; resetGates(); shaved.clear(); shaving = null; land.setWay?.(0); best = bestBefore = keptOf('best', landKind); showBest(); };
+  const resetScore = () => { tricksRun = 0; runStats = newStats(); foundRun.length = 0; score = 0; downedRun = 0; downedUntil = 0; scoreEl.textContent = '0'; dropFlow(); flowBest = 1; resetGates(); shaved.clear(); shaving = null; land.setWay?.(startWay()); best = bestBefore = keptOf('best', runKind); showBest(); };
   /** An orc downed at `p`: shot (the cross where it was struck), or run down; and the run of them it comes in. */
   /**
    * How many orcs the rider has brought down riding, over every run since the page was opened, which says what it carries
@@ -2881,8 +2951,8 @@ async function start() {
   /** The skier back at the top, going a little. */
   const resetRide = () => {
     runOver = null; fromTop = true; toldFor = null;
-    // (Down the run's own way, on a run that parts: the demo run flown down it, and each run begun at its top.)
-    land.setWay?.(0);
+    // (Down the run's own way, on a run that parts: the demo run flown down it, and each run begun at its top. Or the piste chosen's.)
+    land.setWay?.(startWay());
     leaveFoot();
     // (Nor the plane asked for from a forgotten slope's camp: a fall just after the skis were put on there had left it asked, to come
     // for the skier at the next run's top.)
@@ -2998,7 +3068,7 @@ async function start() {
     loading.hush(true, (text) => makingStep(text));
     let base: Land;
     // (Not laid: the trip given up and said so, the run ridden going on. Left under way, nothing ended the run, a fall nor its foot.)
-    try { base = await landOf(kind); } catch (e) {
+    try { base = await landOf(hostOf(kind)); } catch (e) {
       makingDone();
       if (trip === mine) trip = null;
       console.error('the run ridden to', e);
@@ -3100,7 +3170,7 @@ async function start() {
   const arrive = () => {
     const t = trip!, old = t.from;
     trip = null;
-    landKind = t.kind;
+    landKind = hostOf(t.kind); runKind = t.kind;
     // (Come to another run, laid with any map found of it: none waiting to be laid.)
     mapLaysOut = null;
     landShift = (t.land!.group.position as Vector3).clone();
@@ -4840,8 +4910,8 @@ async function start() {
     // At the foot of a world's run: brought to a stop there.
     if (!ride.ended && ride.down > land.length - 30 && !freeOnTrail()) { ride.ended = true; if (inside) tell('Back at the top', 'the world turning the right way up', false, 1e9); else if (carting) tell('At the top', 'a new run in a moment', false, 1e9); else {
         // (Every gate ridden through, paid before the points are said; and the medal its time wins.)
-        if (!flyingDemo && !quiet) { sweepGates(); const m = mode === 'ride' ? medalSaid() : { medal: 0, said: '' }; runOver = { what: 'The foot of the run', why: m.said, bad: false, drop: land.fall, time: ride.time, timeSaid: bestTimeSaid(), medal: m.medal }; if (m.medal) gunSound.hear('medal'); }
-        tell('The foot of the run', `${land.fall.toFixed(0)} m vertical in ${ride.time.toFixed(0)} s · ${score.toLocaleString('en')} points${bestBefore > 0 && score > bestBefore ? ' · new best!' : ''}`, false, 1e9);
+        if (!flyingDemo && !quiet) { sweepGates(); const m = mode === 'ride' ? medalSaid() : { medal: 0, said: '' }; runOver = { what: 'The foot of the run', why: m.said, bad: false, drop: begunFall(), time: ride.time, timeSaid: bestTimeSaid(), medal: m.medal }; if (m.medal) gunSound.hear('medal'); }
+        tell('The foot of the run', `${begunFall().toFixed(0)} m vertical in ${ride.time.toFixed(0)} s · ${score.toLocaleString('en')} points${bestBefore > 0 && score > bestBefore ? ' · new best!' : ''}`, false, 1e9);
       }
     }
     return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski, skid: Math.max(Math.abs(Math.sin(ski - ride.way)), g180 ? g180.scrape * sideOn : 0), tuck: ride.tuck, brake: ride.brake, deep: ride.deep };
@@ -5000,7 +5070,8 @@ async function start() {
   interface Demo { frames: DemoFrame[]; parts: { label: string; from: number; to: number }[]; length: number; landed: string[]; tries: number[]; fell: string | null; flown: string[] }
   const demos = new Map<Land, Map<string, Demo>>();
   /** Which demo run a skier has: a horse's for each set of skis, as its tricks differ on them. */
-  const demoKey = () => `${demoKind} ${who === 'person' ? who : `${who} ${horse.skis}`}`;
+  // (And, on a land that carries several pistes, the one begun: each has its own demo run, down its own way.)
+  const demoKey = () => `${demoKind} ${who === 'person' ? who : `${who} ${horse.skis}`}${runKind !== landKind ? ` ${runKind}` : ''}`;
   /** The kickers that stand on the run, from the top, as many as `n`. */
   const standing = (n: number) => allKickers().slice(0, n);
   /** Flies the demo run on the land as it is, for the skier as it is. */
@@ -5046,11 +5117,15 @@ async function start() {
      * land falls enough for it to keep going (`rideable`); ended sooner, if it is clear and falls enough only so far; none such, not off
      * the piste at all.
      */
-    type Wander = { from: number; to: number; side: number; out: number };
-    /** Where across the run a wander aims to be `s` along it: out past the poles over some forty-five metres, back in over the last fifty. */
+    type Wander = { from: number; to: number; side: number; out: number; back: number };
+    /**
+     * Where across the run a wander aims to be `s` along it: out past the poles over some forty-five metres, back in over the last fifty,
+     * or more (`back`) where the piste is broad. (On Warden's Fall, eighty metres broad at its foot, the way out lay fifty-seven metres
+     * from the piste's middle; brought back over fifty, it was still thirty short of the next kicker at its lip, and made no trick off it.)
+     */
     const wanderLeft = (w: Wander, s: number) => {
       const [lo, hi] = land.edges(s), mid = (lo + hi) / 2, edge = w.side > 0 ? hi : lo;
-      const outK = smooth((s - w.from) / 45) * (1 - smooth((s - (w.to - 50)) / 50));
+      const outK = smooth((s - w.from) / 45) * (1 - smooth((s - (w.to - w.back)) / w.back));
       return mid + (edge + w.side * w.out - mid) * outK;
     };
     /**
@@ -5089,7 +5164,14 @@ async function start() {
         }
         // (The longest way out that is clear and keeps its pace, at least as long as the way out and back.)
         for (let end = clearTo; end - from >= 90; end -= 15) {
-          const w = { from, to: end, side, out };
+          // (Back in over a metre and a quarter for each metre it has to come across, to the piste's middle: fifty, on a piste up to
+          // thirty-two metres broad, as it was made for.)
+          const [lo, hi] = land.edges(end), back = Math.max(50, 1.25 * ((hi - lo) / 2 + out));
+          if (back > 50 && end - from < 45 + back) continue;
+          // (And begun early enough to come across to the kicker after it, three metres along for each metre across: in the deep snow,
+          // and lining up on a kicker no more than some twenty degrees off the run's way, it came back a metre in three.)
+          if (after && end - back > after.s + after.L - 3 * Math.abs((side > 0 ? hi : lo) + side * out - after.left)) continue;
+          const w = { from, to: end, side, out, back };
           if (rideable(w)) { if (!best || end > best.to) best = w; break; }
         }
       }
@@ -5097,14 +5179,19 @@ async function start() {
     };
     let wander = TRICKS[0] === null ? wanderFor(0) : null;
     const dt = 1 / 120;
-    for (let spent = 0; spent < 600 * 120; spent++, step++) {
+    // (Ten minutes of it at the most, or, on a run so long that it takes more, as long as going down it at four metres a second: a
+    // blue of near five kilometres, a resort's, is twelve minutes down, and the demo run had been stopped three quarters of the way.)
+    for (let spent = 0, most = Math.max(600, (Number.isFinite(land.length) ? land.length : 0) / 4) * 120; spent < most; spent++, step++) {
       const kick = kicked[k], trick = trickAt(k);
       // (Where it is against the kicker ahead, in the kicker's own frame: how far along its ramp from its lip, and how far left of
       // its middle. Against the run instead, where the run bends near a kicker set across it, the skier seemed past the lip while
       // still on the ramp. And only from some way before it along the run: on a run that bends right round, laid by hand, a stretch
       // of it well before a kicker lay past its lip in the kicker's frame, and the demo run, a hundred metres and more to one side of
       // it there, was taken to have gone by it and flown that stretch again and again.)
-      const toLip = kick && ride.down > kick.s - 210 ? kick.L - ((ride.x - kick.x) * kick.dx + (ride.z - kick.z) * kick.dz) : Infinity;
+      // (And never much nearer than it is along the run: a piste planned down a face, winding, sets off beside its first kicker in the
+      // kicker's frame, two hundred metres of run above it, and the demo run lined up on it from its first seconds, riding switch out
+      // of the 180 it begins with, and flew it switch.)
+      const toLip = kick && ride.down > kick.s - 210 ? Math.max(kick.L - ((ride.x - kick.x) * kick.dx + (ride.z - kick.z) * kick.dz), 0.7 * (kick.s - ride.down)) : Infinity;
       // (And gone by it only once it has come up to it along the run: on Ashbridge Bend, where the run swings round under a kicker, the
       // stretch at the foot of the swing lay past its lip in its own frame, within the two hundred metres, and the demo run, thirty
       // metres and more beside it there, was taken to have gone by every time.)
@@ -5113,7 +5200,10 @@ async function start() {
       // (Lined up on from seventy-five metres before its lip; from further, the further across the run it is from the skier, past ten
       // metres: from a kicker far to one side to one far to the other, a skier lined up from only seventy-five metres came up to it
       // some four metres off its middle, and went by it.)
-      const across = kick ? Math.abs((ride.x - kick.x) * kick.dz - (ride.z - kick.z) * kick.dx) : 0, linesUp = 75 + 3 * clamp(across - 10, 0, 30);
+      // (And from no further than the seventy-five while it rides switch out of the first of its two 180s on the snow: the second is
+      // made first, where there is room for it, so that it comes to the kicker as it left the last. Round a bend from a kicker, far
+      // across it in the kicker's frame, it had been lined up on between the two, and flew it switch.)
+      const across = kick ? Math.abs((ride.x - kick.x) * kick.dz - (ride.z - kick.z) * kick.dx) : 0, linesUp = gap180 % 2 === 1 ? 75 : 75 + 3 * clamp(across - 10, 0, 30);
       if (!air) planned = kick && toLip < linesUp && trick ? trick : null;
       if (air) {
         // In the air: the style asked, from a moment off the lip until a moment before the snow; tucked, if its turns would not
@@ -5784,7 +5874,7 @@ async function start() {
   menuButton.onclick = () => setMenu(true);
   $('menuClose').onclick = () => setMenu(false);
   $('menuResume').onclick = () => setMenu(false);
-  doingWhenLost = () => `${runs.find((r) => r.id === landKind)?.label ?? landKind}, ${mode === 'watch' ? `watching (${demoKind})` : inside ? (cat ? 'the land turning back' : inside.reversed ? 'riding the land inside out' : 'the land turning inside out') : cat ? `the way back to the top (${cat.by})` : foot ? 'on foot at the cave' : trip ? `off to ${trip.kind}` : 'riding'}`;
+  doingWhenLost = () => `${runs.find((r) => r.id === runKind)?.label ?? runKind}, ${mode === 'watch' ? `watching (${demoKind})` : inside ? (cat ? 'the land turning back' : inside.reversed ? 'riding the land inside out' : 'the land turning inside out') : cat ? `the way back to the top (${cat.by})` : foot ? 'on foot at the cave' : trip ? `off to ${trip.kind}` : 'riding'}`;
   /** What went wrong last time the page was open, said once riding begins. */
   let lostBefore: { why: string; doing: string } | null = null;
   try { const k = localStorage.getItem('slope.lost'); if (k) { lostBefore = JSON.parse(k); localStorage.removeItem('slope.lost'); } } catch { /* (none) */ }
@@ -5800,7 +5890,7 @@ async function start() {
   showProblem();
   /** The card at the menu's head: the run, and whether it is ridden, watched (which demo) or walked in its cave. */
   const showNow = () => {
-    say($('menuRun'), runs.find((r) => r.id === landKind)?.label ?? 'The groomed slope');
+    say($('menuRun'), runs.find((r) => r.id === runKind)?.label ?? 'The groomed slope');
     say($('menuDoing'), mode === 'ride' ? (foot ? 'On foot at the cave' : 'Riding') : demoKind === 'show' ? 'Watching the showcase' : demoKind === 'orcs' ? 'Watching the orc hunt' : 'Watching the demo run');
     say($('menuResume'), mode === 'ride' ? 'Resume' : 'Watch on');
   };
@@ -5859,10 +5949,15 @@ async function start() {
   // begun again from its top.
   const landKinds: [string, LandKind, string, string][] = [...runs.map((r): [string, LandKind, string, string] => [r.label, r.id, r.title, r.detail]), ['Groomed', 'groomed', 'A groomed slope at sixteen degrees, going on for ever', 'Sixteen degrees, going on for ever']];
   // (Riding a world's run, another of them chosen here is ridden off to as on the map, `rideOn`.)
-  const landButtons = landKinds.map(([label, k, title, detail]) => button('lands', label, () => { if (mode === 'ride' && k !== 'groomed' && landKind !== 'groomed' && k !== landKind) { setMenu(false); rideOn(k); } else void setLand(k); }, title, detail));
+  const landButtons = landKinds.map(([label, k, title, detail]) => button('lands', label, () => { if (mode === 'ride' && k !== 'groomed' && landKind !== 'groomed' && hostOf(k) !== landKind) { setMenu(false); rideOn(k); } else void setLand(k); }, title, detail));
   const snowLooks: [string, SnowLook, string][] = [['Detailed', 'game', 'Snow, rock and far country in full detail'], ['Plain', 'plain', 'Plain snow and rock: lighter to draw']];
   const snowButtons = snowLooks.map(([label, k, title]) => button('snows', label, () => { if (k !== snowLook) { snowLook = k; if (landKind !== 'groomed') void setLand(landKind, true); else reflect(); } }, title));
   const setLand = async (kind: LandKind, again = false) => {
+    // (A piste of a land that carries several: the land is the first's, the piste the way begun down it. Of the land ridden already,
+    // it is only begun: the skier at its top, nothing fetched or laid.)
+    const piste = kind;
+    kind = hostOf(kind);
+    if (kind === landKind && !again && piste !== runKind) { abortTrip(); leaveFoot(); runKind = piste; resetScore(); if (mode === 'ride') restart(); else { land.setWay?.(startWay()); await useDemo(); t = 0; placed = false; clearSpray(); } reflect(); try { history.replaceState(null, '', piste === opensOn ? location.pathname + location.search : `#${piste}`); } catch { /* (not where the page may not change its address) */ } return; }
     // (The slope ridden chosen again: nothing to do, and not out of the cave, nor the way back given up, for it.)
     if (kind === landKind && !again) return;
     abortTrip();
@@ -5884,7 +5979,7 @@ async function start() {
     if (missed) kind = 'groomed';
     unflip();
     dropKickers();
-    landKind = kind;
+    landKind = kind; runKind = missed ? kind : hostOf(piste) === kind ? piste : kind;
     resetScore();
     // (Laid at the middle of the scene again: whatever land was stood elsewhere, ridden off to, taken out of it.)
     land.group.removeFromParent();
@@ -5908,7 +6003,7 @@ async function start() {
     await warmedSoon();
     loading.idle();
     if (missed) tell(`Couldn't fetch ${runs.find((r) => r.id === missed)?.label ?? missed}`, 'the groomed slope in its place: choose the run again to try once more', true, 8);
-    try { history.replaceState(null, '', kind === opensOn ? location.pathname + location.search : `#${kind}`); } catch { /* (not where the page may not change its address) */ }
+    try { history.replaceState(null, '', runKind === opensOn ? location.pathname + location.search : `#${runKind}`); } catch { /* (not where the page may not change its address) */ }
     reflect();
   };
   const skiButtons = skiSets.map(([label, k, title]) => button('skisets', label, () => setSkier(who, k), title));
@@ -5994,10 +6089,10 @@ async function start() {
     $('skisets').hidden = who === 'person';
     // (The game's name is the menu's; here, where and who.)
     $('name').textContent = [land.short, { person: '', horse: 'horse', mounted: 'horse and rider' }[who], mode === 'ride' ? 'riding' : ''].filter(Boolean).join(' · ');
-    landButtons.forEach((b, i) => b.classList.toggle('on', landKinds[i][1] === landKind));
+    landButtons.forEach((b, i) => b.classList.toggle('on', landKinds[i][1] === runKind));
     snowButtons.forEach((b, i) => b.classList.toggle('on', snowLooks[i][1] === snowLook));
     $('snows').hidden = landKind === 'groomed';
-    $('of').textContent = land.fall === Infinity ? '' : ` of ${land.fall.toFixed(0)}`;
+    $('of').textContent = land.fall === Infinity ? '' : ` of ${begunFall().toFixed(0)}`;
     document.body.classList.toggle('riding', mode === 'ride');
   };
   $('play').onclick = () => togglePause();
@@ -6016,7 +6111,7 @@ async function start() {
     showEnding = false; showBack = 0;
     if (m === mode) return;
     // (The demo run watched down the run's own way, which it was flown down, on a run that parts.)
-    if (m === 'watch') land.setWay?.(0);
+    if (m === 'watch') land.setWay?.(startWay());
     leaveFoot();
     abortTrip();
     offPisteFor = 0; $('offPiste').hidden = true;
@@ -8646,6 +8741,8 @@ async function start() {
    * (their panels, `openTown`); left at the rack, the skis on again (`leaveTown`), and the way back asked then. Once a run.
    */
   const townNow = () => (land as VillageLand).town ?? null;
+  /** The village's name, as its folk and what is told of it say it: Ashbridge had been written into them, the one village there was. */
+  const townName = () => (land as VillageLand).villageName ?? 'the village';
   let townLeft = false;
   /**
    * A raid on the village (asked: town events, "the dead come up the valley at dusk and you defend the village"): due once a great one
@@ -8685,11 +8782,11 @@ async function start() {
   /** The raid a moment on: done once as many as come have fallen and none are left coming; the village pays. */
   const stepRaid = () => {
     if (!raid) return;
-    if (!raid.told) { raid.told = true; tell('The dead have followed you down', 'out of the dusk into Ashbridge: hold the square!', true, 4.5); gunSound.hear('boom'); townNow()!.indoors = true; }
+    if (!raid.told) { raid.told = true; tell('The dead have followed you down', `out of the dusk into ${townName()}: hold the square!`, true, 4.5); gunSound.hear('boom'); townNow()!.indoors = true; }
     if (raid.downed >= raid.of && !horde.where().length) {
       raid = null; townNow()!.indoors = false;
       pack?.pay(80);
-      tell('Ashbridge is saved', 'the village chest pays 80 gold, with thanks', false, 4.5);
+      tell(`${townName()} is saved`, 'the village chest pays 80 gold, with thanks', false, 4.5);
       gunSound.hear('ring');
     }
   };
@@ -8814,7 +8911,7 @@ async function start() {
     Object.assign(f, { indoor: kind, x: room.door.x + o.x, z: room.door.z + 0.6 + o.z, y: room.at.y + o.y, heading: 0, speed: 0 });
     roomView(true);
     seeThrough.on.value = 0;
-    tell(kind === 'inn' ? 'The Frozen Hoof' : 'The church', kind === 'inn' ? "Ashbridge's inn: warm, loud, and smelling of wet wool" : 'cold stone, and candles burning by the altar', false, 3);
+    tell(kind === 'inn' ? 'The Frozen Hoof' : 'The church', kind === 'inn' ? `${townName()}'s inn: warm, loud, and smelling of wet wool` : 'cold stone, and candles burning by the altar', false, 3);
     placed = false;
   };
   const exitRoom = () => {
@@ -8949,7 +9046,7 @@ async function start() {
     const p = pack!, r = fishRng.fork(`${landKind} ${Date.now()} ${fished++}`), roll = r.int(1, 20);
     p.pay(-5);
     if (roll >= 19) {
-      const it = rollLoot(r.fork('find'), 'chest', p.read, 'fished up through the ice of the lake at Ashbridge', orcsOn, mapsNow()), on = p.add(it);
+      const it = rollLoot(r.fork('find'), 'chest', p.read, `fished up through the ice of the lake at ${townName()}`, orcsOn, mapsNow()), on = p.add(it);
       if (it.map?.run === landKind) mapLaysOut = landKind;
       townSays.textContent = `"That is no fish. ${it.name}, out of the lake${it.book ? ', and dry inside its oilcloth: read it by my fire' : it.map ? ': a map, and the ink not run' : on ? ': put it on, it suits you' : ": into your pack with it"}."`;
       gunSound.hear('ring');
@@ -8987,7 +9084,7 @@ async function start() {
     switch (at) {
       case 'inn': return [
         { title: 'A bed and a hot meal · 15 gold', line: 'health in full, and blows a quarter softer in the next dungeon', can: gold >= 15, take: () => { p.pay(-15); healAll(); rested = true; townSays.textContent = '"Sleep well. The mountain will still be there."'; } },
-        { title: 'Hear the talk · 2 gold', line: 'what folk say about the mountain', can: gold >= 2, take: () => { p.pay(-2); townSays.textContent = `"${RUMOURS[rumour++ % RUMOURS.length]}"`; } },
+        { title: 'Hear the talk · 2 gold', line: 'what folk say about the mountain', can: gold >= 2, take: () => { p.pay(-2); const heard = RUMOURS.filter((r) => !/lodge|lake/.test(r) || !!townNow()?.stations.some((q) => q.kind === 'lodge')); townSays.textContent = `"${heard[rumour++ % heard.length]}"`; } },
         // (A room for the night (asked: "a bed at the inn to sleep through to dusk"): slept through to dusk, the lamps lit and the village
         // gathered about its brazier; and if a raid is due, it comes.)
         { title: nightfall ? 'Dusk has fallen' : 'A room till dusk · 10 gold', line: 'sleep the day away, and wake to the lamps lit and the village by its fire', can: !nightfall && gold >= 10, take: () => { p.pay(-10); healAll(); nightfall = true; townSays.textContent = '"Up the stair, second door. I will wake you when the lamps are lit."'; if (raidDue && armed()) { raidDue = false; raid = { downed: 0, of: raidOf, told: false }; } } },
@@ -8999,7 +9096,7 @@ async function start() {
         return [{ title: `Temper the ${it.name} · ${done ? 'done all it can' : `${cost} gold`}`, line: t.say, can: !done && gold >= cost, take: () => { p.pay(-cost); p.improve(it.id, t.more); townSays.textContent = '"There. Try that against the dead."'; gunSound.hear('chop'); } }];
       });
       case 'trader': {
-        if (!stock.length) stock = [0, 1, 2].map((i) => rollLoot(stockRng.fork(`${Date.now()} ${i}`), i === 2 ? 'boss' : 'chest', p.read, "bought from Ylva's stall in Ashbridge", orcsOn, mapsNow()));
+        if (!stock.length) stock = [0, 1, 2].map((i) => rollLoot(stockRng.fork(`${Date.now()} ${i}`), i === 2 ? 'boss' : 'chest', p.read, `bought from Ylva's stall in ${townName()}`, orcsOn, mapsNow()));
         const sell = p.items.filter((it) => !it.book && !it.map && !Object.values(p.worn).includes(it.id)).slice(-4);
         return [
           ...stock.map((it) => ({ title: `${it.name} · ${RARITY_PRICE[it.rarity]} gold`, line: `${kindOf(it)}: ${linesOf(it).slice(0, 2).join('; ')}`, can: gold >= RARITY_PRICE[it.rarity], take: () => { p.pay(-RARITY_PRICE[it.rarity]); stock = stock.filter((x) => x !== it); const on = p.add(it); if (it.map?.run === landKind) mapLaysOut = landKind; townSays.textContent = `"${on ? "It suits you. Wear it well." : "It's in your pack."}"`; } })),
@@ -9030,10 +9127,11 @@ async function start() {
       // (The lift (asked: "a lift station on the square: you'd choose your next run there"): up to the top of any of the runs that end in the
       // village, laid at once; the map of them all; or the skis on, the way back up chosen as at the foot of any run.)
       case 'rack': {
-        const here_ = runs.find((r) => r.id === landKind), area = here_?.area, ours = runs.filter((r) => r.area && (r.area === area || (area === 'ashbridge' && r.area === 'lake-wall') || (area === 'lake-wall' && r.area === 'ashbridge')));
+        // (And every piste of a land that carries several: all of them come down to its village.)
+        const here_ = runs.find((r) => r.id === runKind), area = here_?.area, ours = runs.filter((r) => hostOf(r.id) === landKind || (r.area && (r.area === area || (area === 'ashbridge' && r.area === 'lake-wall') || (area === 'lake-wall' && r.area === 'ashbridge'))));
         return [
-          ...ours.map((r) => ({ title: `Up the lift to ${r.label}`, line: r.detail, take: () => { leaveTown(); if (r.id === landKind) restart(); else void setLand(r.id); } })),
-          { title: 'The map of the runs', line: 'any run in the Garway mountains, ridden off to', take: () => { leaveTown(); showMap(); } },
+          ...ours.map((r) => ({ title: `Up the lift to ${r.label}`, line: r.detail, take: () => { leaveTown(); if (r.id === runKind) restart(); else void setLand(r.id); } })),
+          { title: 'The map of the runs', line: 'any run of the mountains about, ridden off to', take: () => { leaveTown(); showMap(); } },
           { title: 'Skis on, and back up the mountain', line: 'the way back up chosen as at the foot of any run', take: () => leaveTown() },
         ];
       }
@@ -9956,7 +10054,7 @@ async function start() {
     const downed = orcsOn ? horde.downed : 0, key = `${over.what}|${over.why}|${score}|${tricksRun}|${downed}|${foundRun.length}|${gateCount().passed}`;
     if (key === runEndKey) return;
     runEndKey = key;
-    say($('runEndRun'), runs.find((r) => r.id === landKind)?.label ?? 'The groomed slope');
+    say($('runEndRun'), runs.find((r) => r.id === runKind)?.label ?? 'The groomed slope');
     const what = $('runEndWhat');
     say(what, over.what);
     what.classList.toggle('bad', over.bad);
@@ -10372,12 +10470,12 @@ async function start() {
     // land turned back, the rider on the snow where it is, and ridden off from there; or the run first chosen let be for this one.)
     const world = mode === 'ride' && landKind !== 'groomed' && id !== 'groomed';
     if (world && trip && !trip.started) abortTrip();
-    const riding = world && id !== landKind && !trip;
+    const riding = world && hostOf(id) !== landKind && !trip;
     heldRide = false; playing = true;
     chosen(); setMode('ride');
     if (riding && (carting || inside)) { const x = ride.x, z = ride.z; unflip(); const f = land.frame(x, z); resumeAt({ s: f.s, left: f.left, way: ridden() }); }
     if (riding) void travelTo(id);
-    else if (id !== landKind) void setLand(id); else restart();
+    else if (id !== runKind) void setLand(id); else restart();
   };
   $('watchDemo').onclick = () => { heldRide = false; playing = true; chosen(); setDemoKind('tricks'); setMode('watch'); };
   $('watchShow').onclick = () => { heldRide = false; playing = true; chosen(); setDemoKind('show'); setMode('watch'); };
@@ -10566,7 +10664,7 @@ async function start() {
     showTold();
     say(speedEl, (at.speed * 3.6).toFixed(0));
     // (How far down, as height come down from the top: vertical metres, as the world's heights have it.)
-    say(downEl, Math.max(0, land.drop(where.y)).toFixed(0));
+    say(downEl, Math.max(0, land.drop(where.y) - begunTop()).toFixed(0));
     stepMini(where, at);
     // (Before the first frame is drawn, its shaders made a few at a time with the page given a moment between them, rather than all at
     // once as it is drawn: made so, the page stood frozen for the four seconds they took, the loading screen's bar with it, and they

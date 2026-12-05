@@ -310,14 +310,16 @@ function descendLong(T: Turtle, kind: Descent, to: number, rng: Rng, ground: (x:
   const short = (turn: number, fall: number) => {
     const { grade, roof } = shape(kind), far = fall / grade, h = T.heading + turn;
     let most = -Infinity;
-    for (let d = 5; d <= far + 5; d += 5) most = Math.max(most, T.y - grade * Math.min(d, far) + roof + COVER - ground(T.x + Math.cos(h) * d, T.z + Math.sin(h) * d));
+    // (Where the land is not known, out past what a run's land carries of the mountain, no cover: on the resort's one land, whose
+    // caves lie far apart, a way down was laid out toward such ground, no side came out better than another, and none was chosen.)
+    for (let d = 5; d <= far + 5; d += 5) { const g = ground(T.x + Math.cos(h) * d, T.z + Math.sin(h) * d); most = Math.max(most, g === g ? T.y - grade * Math.min(d, far) + roof + COVER - g : Infinity); }
     return most;
   };
   const choose = (fall: number, turns: number[]) => {
     const by = turns.map((t) => ({ t, short: short(t, fall) })).sort((p, q) => p.short - q.short);
     // (Two sides as good as each other, either, as the seed has it.)
     const even = by.filter((b) => b.short < by[0].short + 2);
-    return { turn: rng.pick(even).t, short: by[0].short };
+    return { turn: even.length ? rng.pick(even).t : by[0].t, short: by[0].short };
   };
   for (let i = 0; i < parts; i++) {
     const fall = (T.y - to) / (parts - i);

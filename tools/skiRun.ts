@@ -17,17 +17,21 @@
  * A run named in `RAISED` is carried further up its mountain than the search began it, to the point given there; one named in `LAID`
  * has its line laid, or the rest of it, through points given there, to where another run ends. Each is listed, written and mapped so.
  *
+ * A world named in `WORLDS` is made as it says there (a seed's world at another size, its range growing inland), and one named in
+ * `PISTES` is not searched at all: its runs are pistes planned from tops given there down to a hub (`tools/piste.ts`).
+ *
  *   npx tsx tools/skiRun.ts [world seed, w2] [which runs kept to write: 1 3 ...] [--picture <folder>] [--map 1,3,8,10] [--cell 16]
  *
  * (With no runs named it only lists them, and writes nothing.)
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
-import { world } from '../src/core/world';
+import { COVER, world, type WorldSize } from '../src/core/world';
 import { findSkiRun, RUN, skiableLand, sliceOfRun, smoothed, squash, type SkiRun } from '../src/core/skiRun';
 import { gridAt, type Grid, readSlice, writeSlice, type SkiSlice } from '../src/core/skiSlice';
 import { landOfWorld } from '../src/core/worldLand';
-import { HeightField, leastPath } from '../src/core/terrain';
+import { HeightField, leastPath, smoothLine } from '../src/core/terrain';
+import { GRADES, type GradeName, planPiste } from './piste';
 import { type MapRun, writeRunMap } from '../src/core/runMap';
 import { VILLAGES } from '../game/slopeVillage';
 import type { River, WorldWay } from '../src/core/world';
@@ -37,13 +41,41 @@ const args = process.argv.slice(2), option = (name: string) => { const i = args.
 const folder = option('--picture'), mapOf = option('--map')?.split(',').map(Number).filter((n) => n > 0), cell = Number(option('--cell')) || 16;
 const plain = args.filter((a, i) => !a.startsWith('--') && !args[i - 1]?.startsWith('--'));
 const seed = plain.find((a) => !/^\d+$/.test(a)) ?? 'w2', picks = plain.filter((a) => /^\d+$/.test(a)).map(Number);
+
+/**
+ * Worlds that are not a seed's own six kilometres by ten: by the name each is asked for and its slices are written under, the seed
+ * and the size it is made at. `g2` is `w2`'s country four kilometres deeper, its range growing to twice the size at its inland edge
+ * (`WorldPlan.grow`): asked, "if we made the mountains gradually grow taller and larger the more north we go?", for longer runs than
+ * the world as it was has room or height for.
+ */
+const WORLDS: Record<string, { seed: string; size: WorldSize }> = { g2: { seed: 'w2', size: { x: 6000, z: 14000, grow: 2 } } };
+/**
+ * Worlds whose runs are planned, not searched for (`tools/piste.ts`): each run by its number, the top it sets off from, its grade,
+ * and the foot it comes down to, at the hub's village. (Asked: "lets reimplement then afterwards our game with a hub village town
+ * into the new grown world with larger pistes".) `g2`'s hub is Threewaters (`VILLAGES` in `game/slopeVillage.ts`), in the hollow
+ * where three valleys of its range meet: its level floor is the village's street, and the pistes end at either end of it, those
+ * down the valley from the north at its north end and those off the ridge to the south-east at its south end.
+ */
+const HUB = { north: [-1218, -3518] as [number, number], south: [-1300, -3322] as [number, number] };
+const PISTES: Record<string, Record<number, { top: [number, number]; grade: GradeName; foot: [number, number] }>> = {
+  g2: {
+    1: { top: [-2472, -6696], grade: 'red', foot: HUB.north },
+    2: { top: [1760, -2880], grade: 'blue', foot: HUB.north },
+    3: { top: [-1336, -6304], grade: 'red', foot: HUB.north },
+    4: { top: [1096, -2656], grade: 'red', foot: HUB.south },
+    5: { top: [-680, -2176], grade: 'red', foot: HUB.south },
+    6: { top: [-680, -2176], grade: 'black', foot: HUB.south },
+  },
+};
+const made = WORLDS[seed], planned = PISTES[seed];
 let t = performance.now();
-const w = world(seed);
+const w = made ? world(made.seed, made.size) : world(seed);
 console.log(`${seed} (${w.name}): world made in ${((performance.now() - t) / 1000).toFixed(1)} s`);
 console.log(`  great peaks: ${w.peaks.map((q, k) => `${w.peakNames[k]} (${q.y.toFixed(0)} m)`).join(', ')}`);
 t = performance.now();
-const found = findSkiRun(w);
-console.log(`  ${found.tried} starts tried, ${found.kept.length} runs kept, in ${((performance.now() - t) / 1000).toFixed(1)} s`);
+// (A world of planned pistes is not searched: the search takes ten minutes over one so large, and none of what it kept would be used.)
+const found: { kept: SkiRun[]; tried: number } = planned ? { kept: [], tried: 0 } : findSkiRun(w);
+if (!planned) console.log(`  ${found.tried} starts tried, ${found.kept.length} runs kept, in ${((performance.now() - t) / 1000).toFixed(1)} s`);
 
 /**
  * Runs carried further up than the search began them: by the world and their place among the runs kept, the point each is to start
@@ -55,7 +87,7 @@ console.log(`  ${found.tried} starts tried, ${found.kept.length} runs kept, in $
 const RAISED: Record<string, Record<number, [number, number]>> = { w2: { 14: [1664, -2244] } };
 
 /** The world's land as the search reads it: brought lower above `RUN.squash.above`, smoothed, and where a path can be skied. */
-let searched: { h: (x: number, z: number) => number; band: Uint8Array; cellOf: (x: number, z: number) => number } | null = null;
+let searched: { h: (x: number, z: number) => number; band: Uint8Array; cellOf: (x: number, z: number) => number; soft: HeightField } | null = null;
 const searchLand = () => {
   if (searched) return searched;
   const f = new HeightField(w.field.x0, w.field.z0, w.field.cell, w.field.nx, w.field.nz);
@@ -65,7 +97,7 @@ const searchLand = () => {
     const i = Math.round((x - f.x0) / f.cell), j = Math.round((z - f.z0) / f.cell);
     return i < 0 || j < 0 || i >= f.nx || j >= f.nz ? -1 : j * f.nx + i;
   };
-  return (searched = { h: (x, z) => soft.smoothAt(x, z), band, cellOf });
+  return (searched = { h: (x, z) => soft.smoothAt(x, z), band, cellOf, soft });
 };
 const deg = (r: number) => (r * 180) / Math.PI;
 
@@ -135,32 +167,43 @@ function measured(points: [number, number][]): SkiRun {
  * hundred metres, leaves it to the east, down the far side of its spur and round under it to the west, to the same foot. `steep`,
  * how steep a line laid may be at most, degrees, where it is more than the search's `RUN.steep`; and then over land the search would
  * not ski, though only where it must.)
+ *
+ * And a run may end at a point of its own (`to.at`) rather than at another's foot. (Asked: "think of how actual real ski slopes look,
+ * they are not often just straight lines down the fall line", and of a line planned from the summit to low ground at a red's grade,
+ * "Lay the summit red": the forty-first, Warden's Fall. The search lets a line go down the steepest skiable way and stops it where the
+ * ground levels, so Warden's Spur, the second kept, turns west off the spur's back six hundred metres down and ends on a shelf at
+ * 330 m; planned from the summit to the valley, the way down goes on south along the spur's back and down its end to the floor of
+ * the glen east of it, above a small lake, two kilometres in all. It sets off down Warden's Spur to where that turns away, and is
+ * laid through points of the planned way from there, to where the glen's floor levels out. `rise`, how much a line laid may rise, as a
+ * slope: the spur's back is a shelf for three hundred metres there, falling five degrees on the whole over bumps of a few centimetres,
+ * and a line that may never rise at all found no way along it.)
  */
-const LAID: Record<string, Record<number, { after: { run: number; metres: number }; through: [number, number][]; to: { run: number }; steep?: number }>> = {
+const LAID: Record<string, Record<number, { after: { run: number; metres: number }; through: [number, number][]; to: { run: number } | { at: [number, number] }; steep?: number; rise?: number }>> = {
   w2: {
     14: { after: { run: 14, metres: 1360 }, through: [], to: { run: 8 } },
     25: { after: { run: 8, metres: 100 }, through: [[272, -1143]], to: { run: 8 } },
     40: { after: { run: 14, metres: 200 }, through: [[1454, -2014], [1320, -1771], [1340, -1600]], to: { run: 8 }, steep: 40 },
+    41: { after: { run: 2, metres: 540 }, through: [[2775, -2547], [2812, -2354], [2793, -2165], [2719, -2013], [2768, -1858], [2824, -1691]], to: { at: [2794, -1495] }, rise: 0.02 },
   },
 };
 
 /**
  * A line laid from `from`, setting off `heading`, through each of `stops` in turn. First the way of least effort over the search's
  * land (`leastPath`, on the world's lattice): only where a path can be skied (or, `steep` given, dearer where it cannot), never
- * climbing, never steeper than can be skied (or `steep`), and dear where it is flatter than glides well, steeper than the search aims
+ * climbing (or by `rise` at most), never steeper than can be skied (or `steep`), and dear where it is flatter than glides well, steeper than the search aims
  * for, or tilted across more than a path may be. Then followed a step at a time, turning toward a point some way along it no more
  * sharply than the tightest curve, as the search's own lines turn, each step the way nearest that which does not climb. (The way
  * alone went in steps of the lattice, eight metres, and turned in eighths of a circle; and followed so, cut over the bumps between
  * its turns, climbing three metres at a time.)
  */
-function lay(from: [number, number], heading: number, stops: [number, number][], steep = RUN.steep): [number, number][] {
+function lay(from: [number, number], heading: number, stops: [number, number][], steep = RUN.steep, rise = 0): [number, number][] {
   const { h, band } = searchLand(), f = w.field, rad = (d: number) => (d * Math.PI) / 180;
   const cost = (a: number, b: number) => {
     const wild = !band[b];
     if (wild && steep <= RUN.steep) return Infinity;
     const ax = f.x0 + (a % f.nx) * f.cell, az = f.z0 + Math.floor(a / f.nx) * f.cell, bx = f.x0 + (b % f.nx) * f.cell, bz = f.z0 + Math.floor(b / f.nx) * f.cell;
     const len = Math.hypot(bx - ax, bz - az), s = (h(ax, az) - h(bx, bz)) / len;
-    if (s < 0 || s > Math.tan(rad(steep))) return Infinity;
+    if (s < -rise || s > Math.tan(rad(steep))) return Infinity;
     const ux = (bx - ax) / len, uz = (bz - az) / len, gx = (h(bx + 4, bz) - h(bx - 4, bz)) / 8, gz = (h(bx, bz + 4) - h(bx, bz - 4)) / 8;
     const across = Math.abs(-uz * gx + ux * gz);
     return (wild ? 3 : 1) * len * (1 + 6 * Math.max(0, Math.tan(rad(RUN.gentle + 3)) - s) + 2 * Math.max(0, s - Math.tan(rad(RUN.aim))) + 4 * Math.max(0, across - Math.tan(rad(RUN.across))));
@@ -171,6 +214,15 @@ function lay(from: [number, number], heading: number, stops: [number, number][],
     if (!leg) throw new Error(`run laid through ${stops.join(' ')}: no way down to ${stop}`);
     guide.push(...leg.slice(1), stop);
   }
+  return follow(guide, heading, `run laid through ${stops.join(' ')}`);
+}
+
+/**
+ * A way followed a step at a time, as a line of the search's goes: setting off the way given, turning toward a point some way along
+ * the way no more sharply than the tightest curve, each step the way nearest that which does not climb.
+ */
+function follow(guide: [number, number][], heading: number, what: string, longest = RUN.longest, past = false): [number, number][] {
+  const { h } = searchLand(), from = guide[0];
   const cum = [0];
   for (let i = 1; i < guide.length; i++) cum.push(cum[i - 1] + Math.hypot(guide[i][0] - guide[i - 1][0], guide[i][1] - guide[i - 1][1]));
   const along = (d: number): [number, number] => {
@@ -183,10 +235,13 @@ function lay(from: [number, number], heading: number, stops: [number, number][],
   let [x, z] = from, a = heading, d = 0;
   const out: [number, number][] = [[x, z]];
   while (Math.hypot(end[0] - x, end[1] - z) > RUN.step) {
-    if (out.length * RUN.step > RUN.longest) throw new Error(`run laid through ${stops.join(' ')}: lost on the way`);
+    if (out.length * RUN.step > longest) throw new Error(`${what}: lost on the way`);
     // (Where along the way it is: the nearest of it a little ahead of where it was; and toward the way some thirty metres on.)
     let near = Infinity;
     for (let k = d; k < Math.min(cum[cum.length - 1], d + 40); k += 2) { const [qx, qz] = along(k), e = Math.hypot(qx - x, qz - z); if (e < near) { near = e; d = k; } }
+    // (`past`: done where it has come as far along as the way goes, though some metres to the side of its end: a planned piste's way
+    // ends on another piste, across a hillside, where it would not climb the last metres to the very point and went round it for ever.)
+    if (past && d >= cum[cum.length - 1] - RUN.step) break;
     const [tx, tz] = along(d + 28), want = Math.atan2(tz - z, tx - x), turn = Math.max(-turnMost, Math.min(turnMost, Math.atan2(Math.sin(want - a), Math.cos(want - a))));
     const here = h(x, z);
     let pick = a, climbs = Infinity, miss = Infinity;
@@ -201,8 +256,75 @@ function lay(from: [number, number], heading: number, stops: [number, number][],
   return out;
 }
 
-/** The runs kept, those named in `RAISED` carried up, and then those in `LAID` laid (from the runs as carried up). */
-const raised = found.kept.map((r, i) => {
+/**
+ * A piste planned from a top down to its foot at the world's hub at its grade (`planPiste`), its way smoothed (it goes from point to point of
+ * the lattice, up to three off) and then followed as a laid run's is. Longer than the search lets a line go, and meant to be.
+ */
+function pisteTo(n: number, o: { top: [number, number]; grade: GradeName; foot: [number, number] }, earlier: { run: SkiRun; foot: [number, number] }[] = []): { run: SkiRun; onto?: { run: SkiRun; at: number } } {
+  const { soft } = searchLand(), wet = (k: number) => w.cover[k] === COVER.sea || w.cover[k] === COVER.lake || w.cover[k] === COVER.marsh;
+  // (The pistes laid before it: come onto, those to its own foot; the others kept clear of, `KEEP` in `piste.ts`.)
+  const laid = earlier.map(({ run, foot }) => ({ points: run.points, heights: run.heights, step: run.step, join: foot[0] === o.foot[0] && foot[1] === o.foot[1] }));
+  const plan = planPiste({ x0: soft.x0, z0: soft.z0, cell: soft.cell, nx: soft.nx, nz: soft.nz, h: soft.data, wet }, o.top, o.foot, GRADES[o.grade], 6, laid);
+  if (!plan) throw new Error(`piste ${n}: no way down from ${o.top} to its foot at ${o.foot} as a ${o.grade}`);
+  const way = smoothLine(plan.way, 3), ahead = way[Math.min(way.length - 1, 4)], onto = plan.onto && { run: earlier[plan.onto.who].run, at: plan.onto.at };
+  const run = measured(follow(way, Math.atan2(ahead[1] - way[0][1], ahead[0] - way[0][0]), `piste ${n}`, 4 * RUN.longest, !!onto && onto.run.points.length - 1 - onto.at >= 3));
+  console.log(`  piste ${n}, ${o.grade}: planned ${Math.round(plan.length)} m${onto ? ` to where it comes onto another, ${(onto.run.points.length - 1 - onto.at) * RUN.step} m above the foot` : ''}, costing ${plan.cost.toFixed(2)} a metre${plan.cost > 1.35 ? ' (it does not hold its grade)' : ''}`);
+  return { run, onto };
+}
+
+/**
+ * Where a planned piste comes onto one planned before it and stays on it to the foot: by the piste, the one it joins, how far down
+ * itself it does (a count of its points) and how far down the other. From there on it is the other's line, point for point, so that
+ * the two are one piste below where they meet: one line, graded and benched once (`graded`, `terrace`), not two a metre or two apart
+ * with a seam between their benches.
+ */
+const joins = new Map<SkiRun, { onto: SkiRun; from: number; at: number }>();
+/**
+ * A piste whose way ends on another's line, laid on down it: brought round onto the other's line over `ROUND` metres, from the way it
+ * was going to the way the other goes, and the other's points from there. (Laid by following the other's line from where its own way
+ * ended, as its own way is followed, it had turned no sharper than a run may bend and no way that climbed, and gone wide across the
+ * other piste and down beside it for two hundred metres.)
+ */
+const ROUND = 100;
+function joinedOnto(run: SkiRun, onto: { run: SkiRun; at: number }): SkiRun {
+  const P = run.points, n = P.length, E = onto.run.points, step = RUN.step, last = P[n - 1];
+  // (The other's point nearest where its own way ended; and none of the other's left to come round onto, its line ends where it is.)
+  let at = onto.at, near = Infinity;
+  E.forEach(([x, z], j) => { const d = Math.hypot(x - last[0], z - last[1]); if (d < near) { near = d; at = j; } });
+  const over = Math.min(Math.round(ROUND / step), E.length - 1 - at);
+  if (over < 3) return run;
+  const back = P[Math.max(0, n - 4)], l = Math.hypot(last[0] - back[0], last[1] - back[1]) || 1, dx = (last[0] - back[0]) / l, dz = (last[1] - back[1]) / l;
+  const ease = (u: number) => u * u * (3 - 2 * u);
+  // Straight on as it was going, and the other's line, each a step at a time; from the one to the other.
+  const curve: [number, number][] = [last];
+  for (let j = 1; j <= over; j++) { const t = ease(j / over), sx = last[0] + dx * step * j, sz = last[1] + dz * step * j, [ox, oz] = E[at + j]; curve.push([sx + (ox - sx) * t, sz + (oz - sz) * t]); }
+  // (And its points set a step apart along that, as a run's are; the last of them left out where the other's next is nearer than half a step.)
+  const round: [number, number][] = [];
+  let want = step, gone = 0;
+  for (let k = 1; k < curve.length; k++) {
+    const [ax, az] = curve[k - 1], [bx, bz] = curve[k], d = Math.hypot(bx - ax, bz - az);
+    while (gone + d >= want) { const t = (want - gone) / (d || 1); round.push([ax + (bx - ax) * t, az + (bz - az) * t]); want += step; }
+    gone += d;
+  }
+  const end = E[at + over], tail = round[round.length - 1];
+  if (tail && Math.hypot(tail[0] - end[0], tail[1] - end[1]) < step / 2) round.pop();
+  const joined = measured([...P, ...round, ...E.slice(at + over)]);
+  joins.set(joined, { onto: onto.run, from: n + round.length, at: at + over });
+  return joined;
+}
+const plannedRuns = (): (SkiRun | undefined)[] => {
+  const out: (SkiRun | undefined)[] = [];
+  for (let n = 1; n <= Math.max(...Object.keys(planned!).map(Number)); n++) {
+    const before = out.flatMap((r, k) => (r ? [{ run: r, foot: planned![k + 1].foot }] : []));
+    const o = planned![n], made = o && pisteTo(n, o, before), run = made && (made.onto ? joinedOnto(made.run, made.onto) : made.run), j = run && joins.get(run);
+    if (j) console.log(`    piste ${n} joins piste ${out.indexOf(j.onto) + 1} ${j.from * RUN.step} m down, ${(run!.points.length - 1 - j.from) * RUN.step} m above their foot`);
+    out.push(run);
+  }
+  return out;
+};
+
+/** The runs kept, those named in `RAISED` carried up, and then those in `LAID` laid (from the runs as carried up); or the world's planned pistes. */
+const raised = planned ? plannedRuns() : found.kept.map((r, i) => {
   const top = RAISED[seed]?.[i + 1];
   return top ? raise(r, top) : r;
 });
@@ -211,10 +333,10 @@ const laidPast = Object.keys(LAID[seed] ?? {}).map(Number).filter((n) => n > rai
 const kept: (SkiRun | undefined)[] = Array.from({ length: Math.max(raised.length, ...laidPast) }, (_, i) => raised[i]).map((r, i) => {
   const o = LAID[seed]?.[i + 1];
   if (!o) return r;
-  const from = raised[o.after.run - 1], to = raised[o.to.run - 1];
-  if (!from || !to) throw new Error(`run ${i + 1} laid from or to a run not kept`);
+  const from = raised[o.after.run - 1], to = 'at' in o.to ? null : raised[o.to.run - 1];
+  if (!from || ('run' in o.to && !to)) throw new Error(`run ${i + 1} laid from or to a run not kept`);
   const first = from.points.slice(0, Math.round(o.after.metres / RUN.step) + 1), [p, q] = [first[first.length - 1], first[first.length - 2]];
-  const rest = lay(p, Math.atan2(p[1] - q[1], p[0] - q[0]), [...o.through, to.points[to.points.length - 1]], o.steep);
+  const rest = lay(p, Math.atan2(p[1] - q[1], p[0] - q[0]), [...o.through, 'at' in o.to ? o.to.at : to!.points[to!.points.length - 1]], o.steep, o.rise);
   return measured([...first, ...rest.slice(1)]);
 });
 
@@ -225,17 +347,64 @@ const peaks = w.peaks.map((q, k) => ({ ...q, name: w.peakNames[k] ?? '' }));
 kept.forEach((r, i) => {
   if (!r) return;
   const [a, b] = [r.points[0], r.points[r.points.length - 1]], peak = nearest(peaks, a), town = nearest(w.towns, b);
-  const more = LAID[seed]?.[i + 1] ? ` (laid by hand: \`LAID\`)` : r === found.kept[i] ? '' : ` (carried ${r.length - found.kept[i]!.length} m further up than the search began it)`;
+  const more = planned ? ` (planned, ${planned[i + 1]?.grade})` : LAID[seed]?.[i + 1] ? ` (laid by hand: \`LAID\`)` : r === found.kept[i] ? '' : ` (carried ${r.length - found.kept[i]!.length} m further up than the search began it)`;
   console.log(`  ${String(i + 1).padStart(2)}. from ${a.map((v) => v.toFixed(0))} at ${r.heights[0].toFixed(0)} m to ${b.map((v) => v.toFixed(0))} at ${r.heights[r.heights.length - 1].toFixed(0)} m: ${r.length} m long, falling ${r.drop.toFixed(0)} m, ${r.mean.toFixed(1)} degrees on the whole, ${r.steepest.toFixed(1)} at most over ${RUN.ahead} m, ${r.crest} m along a crest; ${(peak.d / 1000).toFixed(1)} km from ${peak.it?.name}, its foot ${(town.d / 1000).toFixed(1)} km from ${town.it?.name} (${town.it?.kind})${more}`);
 });
 
+/**
+ * The country a planned world's slices are laid in: about the middle of all its pistes, and two kilometres past the furthest of
+ * them, so that the one land that carries them all (`forksOf`) has the mountains about every one of them, not only its first.
+ */
+const resort = () => {
+  if (!planned) return undefined;
+  const all = kept.filter((r): r is SkiRun => !!r).flatMap((r) => r.points), xs = all.map((q) => q[0]), zs = all.map((q) => q[1]);
+  const [x0, x1, z0, z1] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
+  return { x: Math.round((x0 + x1) / 2), z: Math.round((z0 + z1) / 2), far: Math.ceil((Math.max(x1 - x0, z1 - z0) / 2 + 2000) / 16) * 16 };
+};
+
+/**
+ * A planned piste's line graded, as a piste is: its heights down the line, read off its snow at a metre, cut and filled until it
+ * falls all the way, its grade's `least` degrees at the least. (The way is planned over the land smoothed at eight metres, and the snow at a
+ * metre has humps the plan never saw: a line laid over them climbed six metres in twenty in one place, and the demo run, and any
+ * skier, stopped at it.) Half of what would be cut were the line only ever cut down to falling ground, taken off the humps; then
+ * filled up behind what is left, from the foot, which stays where it lies. A piste that joins another has the other's heights from
+ * where it joins it, and is filled up from there.
+ */
+const grades = new Map<SkiRun, number[]>();
+function graded(run: SkiRun, natural: number[]): number[] {
+  const had = grades.get(run);
+  if (had) return had;
+  const least = GRADES[planned![kept.indexOf(run) + 1].grade].least;
+  const fall = run.step * Math.tan((least * Math.PI) / 180), join = joins.get(run), n = join ? join.from : natural.length - 1;
+  const cut = natural.slice(0, n + 1);
+  for (let k = 1; k <= n; k++) cut[k] = Math.min(natural[k], cut[k - 1] - fall);
+  const out = natural.slice();
+  // (The heights it is filled up from: the foot's own, or the piste's it joins, which it then keeps to the foot.)
+  if (join) { const theirs = grades.get(join.onto)!; for (let k = n; k < out.length; k++) out[k] = theirs[join.at + k - n]; }
+  for (let k = n - 1; k >= 0; k--) out[k] = Math.max((cut[k] + natural[k]) / 2, out[k + 1] + fall);
+  grades.set(run, out);
+  return out;
+}
+
 /** A run's slice, made as it would be alone. */
-const sliceAlone = (run: SkiRun) => {
+const alone = new Map<SkiRun, SkiSlice>();
+const sliceAlone = (run: SkiRun): SkiSlice => {
+  const had = alone.get(run);
+  if (had) return had;
+  // (A piste that joins another is graded from the other's heights: the other's first.)
+  const join = joins.get(run);
+  if (join && !grades.has(join.onto)) sliceAlone(join.onto);
   // (The world's land keeps the tiles a slice makes, and the country about the next, read from them where they reach it, came out a
   // little different from the same run's slice written by itself.)
   landOfWorld(w).tiles.clear();
-  const pick = kept.indexOf(run) + 1, slice = sliceOfRun(w, run), bench = TERRACED[seed]?.[pick];
-  return bench ? terrace(slice, bench, forksOf(pick).map((o) => kept[o - 1]!.points)) : slice;
+  // (A planned piste is benched all the way down: it is laid across hillsides, a third of it in places, as no run of the search's is.)
+  // (And named for the world as it is asked for, where that is not its seed's own: its village's file is named by it.)
+  const pick = kept.indexOf(run) + 1, slice = { ...sliceOfRun(w, run, resort()), world: seed }, bench = TERRACED[seed]?.[pick] ?? (planned ? { from: 0, most: 6, half: 14, bank: 16 } : undefined);
+  // (A planned world's pistes all lie in one land, and each is benched to its own graded line whatever lies beside it: where two
+  // come together they are one line, `joinedOnto`.)
+  const made = !bench ? slice : planned ? terrace(slice, bench, [], graded(run, slice.run.heights)) : terrace(slice, bench, forksOf(pick).map((o) => kept[o - 1]!.points));
+  alone.set(run, made);
+  return made;
 };
 
 /**
@@ -257,8 +426,9 @@ const TERRACED: Record<string, Record<number, { from: number; most: number; half
  * parts from it (`others`, their lines): eased back to the snow as it lay by the time it is as near the other's line as its own, where
  * the slices of the two, each with the land of both (`forked`), take the other's snow; else there a step had stood between them.
  */
-function terrace(slice: SkiSlice, o: { from: number; most: number; half: number; bank: number }, others: [number, number][][] = []): SkiSlice {
-  const { points: P, heights: Hs, step, piste } = slice.run, g = slice.snow, d = g.data, natural = Float32Array.from(d), n = P.length;
+function terrace(slice: SkiSlice, o: { from: number; most: number; half: number; bank: number }, others: [number, number][][] = [], profile?: number[]): SkiSlice {
+  // (`profile`: the line's heights as they are to be, graded; none, as they lie.)
+  const { points: P, step, piste } = slice.run, Hs = profile ?? slice.run.heights, g = slice.snow, d = g.data, natural = Float32Array.from(d), n = P.length;
   const H = (x: number, z: number) => gridAt({ ...g, data: natural }, x, z);
   // (The left of the line at each point, as the piste's edges have it: positive to the left.)
   const left = P.map((_, k) => { const [ax, az] = P[Math.max(0, k - 1)], [bx, bz] = P[Math.min(n - 1, k + 1)], l = Math.hypot(bx - ax, bz - az) || 1; return [(bz - az) / l, -(bx - ax) / l] as [number, number]; });
@@ -298,7 +468,8 @@ function terrace(slice: SkiSlice, o: { from: number; most: number; half: number;
     d[c] = natural[c] + (centre + lean_ * off[c] - natural[c]) * keep * w;
   }
   const broad = piste.map(([r, l], k) => [Math.min(r, -o.half * on(k)), Math.max(l, o.half * on(k))] as [number, number]);
-  return { ...slice, run: { ...slice.run, piste: broad } };
+  // (Graded, the line's heights are the bench's along it.)
+  return { ...slice, run: { ...slice.run, piste: broad, ...(profile ? { heights: P.map(([x, z], k) => { const v = gridAt(g, x, z); return Number.isNaN(v) ? Hs[k] : v; }) } : {}) } };
 }
 /** A run's name in the game, as its slice is named. */
 const idOf = (pick: number) => (pick === 1 ? seed : `${seed}-${pick}`);
@@ -310,7 +481,12 @@ const idOf = (pick: number) => (pick === 1 ? seed : `${seed}-${pick}`);
  * down from the top whichever was chosen.
  */
 const FORKS: Record<string, [number, number][]> = { w2: [[8, 25], [14, 40]] };
-const forksOf = (pick: number) => (FORKS[seed] ?? []).flatMap(([a, b]) => (a === pick ? [b] : b === pick ? [a] : []));
+/**
+ * A world of planned pistes is one land (asked: "lets make this one world, no seams, no slices - just one thing to load where player
+ * can move along the pistes seamlessly"): its first run's slice carries every other's land and line, as a run that parts carries
+ * its branch's, each from its own top. The others' slices are written alone, for looking at; the game reads only the first.
+ */
+const forksOf = (pick: number) => (planned ? (pick === 1 ? Object.keys(planned).map(Number).filter((n) => n !== 1) : []) : (FORKS[seed] ?? []).flatMap(([a, b]) => (a === pick ? [b] : b === pick ? [a] : [])));
 /** How far a point lies from a line, in metres, from its points (a step apart, near enough for which of two lines is nearer). */
 const offLine = (line: [number, number][], x: number, z: number) => { let d = Infinity; for (const [px, pz] of line) d = Math.min(d, (px - x) ** 2 + (pz - z) ** 2); return Math.sqrt(d); };
 /**
@@ -318,7 +494,7 @@ const offLine = (line: [number, number][], x: number, z: number) => { let d = In
  * whose run's line is nearer (`b`'s where `nearerB`). (The snow at a metre lies on the world's own lattice in every slice; the land
  * about the run, at four metres, on one begun where the slice begins, so `b`'s is read between its points.)
  */
-function grown(a: Grid, b: Grid, nearerB: (x: number, z: number) => boolean): Grid {
+function grown(a: Grid, b: Grid, nearerB: (x: number, z: number) => boolean | number): Grid {
   const c = a.cell, ax1 = a.x0 + (a.nx - 1) * c, az1 = a.z0 + (a.nz - 1) * c, bx1 = b.x0 + (b.nx - 1) * b.cell, bz1 = b.z0 + (b.nz - 1) * b.cell;
   const x0 = a.x0 - Math.ceil(Math.max(0, a.x0 - b.x0) / c) * c, z0 = a.z0 - Math.ceil(Math.max(0, a.z0 - b.z0) / c) * c;
   const nx = Math.round((ax1 + Math.ceil(Math.max(0, bx1 - ax1) / c) * c - x0) / c) + 1, nz = Math.round((az1 + Math.ceil(Math.max(0, bz1 - az1) / c) * c - z0) / c) + 1;
@@ -326,20 +502,30 @@ function grown(a: Grid, b: Grid, nearerB: (x: number, z: number) => boolean): Gr
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
     const x = x0 + i * c, z = z0 + j * c, ai = Math.round((x - a.x0) / c), aj = Math.round((z - a.z0) / c);
     const va = ai < 0 || aj < 0 || ai >= a.nx || aj >= a.nz ? NaN : a.data[aj * a.nx + ai], vb = gridAt(b, x, z);
-    data[j * nx + i] = Number.isNaN(va) ? vb : Number.isNaN(vb) ? va : nearerB(x, z) ? vb : va;
+    // (`nearerB` may say how much of `b`'s, 0 to 1, where the two are brought over into one another.)
+    const how = Number.isNaN(va) || Number.isNaN(vb) ? 0 : Number(nearerB(x, z));
+    data[j * nx + i] = Number.isNaN(va) ? vb : Number.isNaN(vb) ? va : va + (vb - va) * how;
   }
   return { x0, z0, cell: c, nx, nz, data };
 }
 /** A run's slice with the land of the runs that part from it, and their lines as its branches. */
 function forked(main: SkiSlice, others: { id: string; slice: SkiSlice }[]) {
   let { snow, near } = main;
+  const lines = [main.run.points];
   const branches = others.map(({ id, slice: o }) => {
     const a = main.run.points, b = o.run.points;
     let k = 0;
     while (k < Math.min(a.length, b.length) - 1 && Math.hypot(a[k][0] - b[k][0], a[k][1] - b[k][1]) < 0.5) k++;
-    const from = k * main.run.step, nearerB = (x: number, z: number) => offLine(b, x, z) < offLine(a, x, z) - 1;
+    // (A planned world's pistes, several in one land: each point of it from the piste whose line is nearest of them all, and across
+    // `MEET` metres either side of where two are as near, from the one's bench over to the other's, so that where two come together
+    // down a hillside at different heights there is a bank between them, not a step.)
+    const before = lines.slice(), MEET = 6, ease = (u: number) => { const v = Math.max(0, Math.min(1, u)); return v * v * (3 - 2 * v); };
+    const from = k * main.run.step, nearerB = planned
+      ? (x: number, z: number) => ease((Math.min(...before.map((l) => offLine(l, x, z))) - offLine(b, x, z) + MEET) / (2 * MEET))
+      : (x: number, z: number) => offLine(b, x, z) < offLine(a, x, z) - 1;
     snow = grown(snow, o.snow, nearerB);
     near = grown(near, o.near, nearerB);
+    lines.push(b);
     return { id, from, run: o.run };
   });
   return { ...main, snow, near, branches };

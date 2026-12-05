@@ -377,6 +377,8 @@ export interface LiftAndErode {
   creep: number;
   /** How much ground must drain through a point, square metres, before a river wears it: above that, a hillside, which only creeps. */
   channel: number;
+  /** How many times larger the land's forms are to come out at each point, taller and broader alike (none given: as they are, everywhere). */
+  scale?: Float32Array;
 }
 
 /**
@@ -395,7 +397,9 @@ export function liftAndErode(f: HeightField, uplift: Float32Array, outlet: Uint8
   const heap = new Int32Array(n), key = new Float32Array(n), tmp = new Float32Array(n);
   const NB = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
   // (Creep is taken in as many small passes as keep it steady: a pass may move a point no more than a fifth of the way to its neighbours' mean.)
-  const creepAll = (o.creep * o.dt) / (cell * cell), passes = Math.ceil(creepAll / 0.2), creep = creepAll / Math.max(1, passes);
+  // (Where the land's forms are larger, `scale`, the slopes creep as many times faster: the passes are short enough for the largest.)
+  const sc = o.scale, scMost = sc ? sc.reduce((a, b) => Math.max(a, b), 1) : 1;
+  const creepAll = (o.creep * o.dt) / (cell * cell), passes = Math.ceil((creepAll * scMost) / 0.2), creep = creepAll / Math.max(1, passes);
   /** A number from 0 to 1 belonging to a point and a step: the same each time the land is made. */
   const chance = (k: number, step: number) => { let x = Math.imul(k, 374761393) ^ Math.imul(step + 1, 668265263); x = Math.imul(x ^ (x >>> 13), 1274126177); return ((x ^ (x >>> 16)) >>> 0) / 4294967296; };
   for (let step = 0; step < o.steps; step++) {
@@ -465,8 +469,11 @@ export function liftAndErode(f: HeightField, uplift: Float32Array, outlet: Uint8
       const k = order[o2], r = rec[k];
       if (outlet[k]) continue;
       h[k] += o.dt * uplift[k];
-      if (r < 0 || area[k] < o.channel) continue;
-      const F = (o.dt * o.k * Math.pow(area[k], o.m)) / len[k];
+      // (Forms `s` times larger alike, taller and broader: a hillside s times as long before a river wears it, so s squared the land
+      // draining to where one begins; the river wearing 1/s as readily; and, below, the slopes creeping s times as fast.)
+      const s = sc ? sc[k] : 1;
+      if (r < 0 || area[k] < o.channel * s * s) continue;
+      const F = (o.dt * (o.k / s) * Math.pow(area[k], o.m)) / len[k];
       h[k] = (h[k] + F * h[r]) / (1 + F);
     }
     // Creep: each point drawn a little towards the mean of its neighbours.
@@ -481,7 +488,7 @@ export function liftAndErode(f: HeightField, uplift: Float32Array, outlet: Uint8
         if (i < nx - 1) { sum += tmp[k + 1]; count++; }
         if (j > 0) { sum += tmp[k - nx]; count++; }
         if (j < nz - 1) { sum += tmp[k + nx]; count++; }
-        h[k] = tmp[k] + creep * (sum - count * tmp[k]);
+        h[k] = tmp[k] + creep * (sc ? sc[k] : 1) * (sum - count * tmp[k]);
       }
     }
   }

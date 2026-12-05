@@ -216,8 +216,12 @@ export function findSkiRun(w: RunWorld): { best: SkiRun | null; kept: SkiRun[]; 
  */
 export const SLICE = { near: 250, nearCell: 4, far: 3000, farCell: 16, blur: 2, depth: 0.3, edge: 6, ringBlend: 60 };
 
-/** The snow on a world's land about a run: at a metre within `RUN.half` of its line, and coarser further out (`skiSlice.ts`). */
-export function sliceOfRun(w: World, run: SkiRun): SkiSlice {
+/**
+ * The snow on a world's land about a run: at a metre within `RUN.half` of its line, and coarser further out (`skiSlice.ts`). The
+ * country is laid about the middle of the run, `SLICE.far` each way; or, `about` given, about that point and so far each way: for a
+ * slice that is to carry more runs than this one, the country about all of them.
+ */
+export function sliceOfRun(w: World, run: SkiRun, about?: { x: number; z: number; far: number }): SkiSlice {
   const p = w.plan, grid: TileGrid = { stride: TILE.stride, over: TILE.over, hx: p.hx, hz: p.hz }, land = landOfWorld(w);
   const xs = run.points.map(([x]) => x), zs = run.points.map(([, z]) => z);
   const x0 = Math.max(-p.hx, Math.floor(Math.min(...xs) - SLICE.near)), x1 = Math.min(p.hx - 1, Math.ceil(Math.max(...xs) + SLICE.near));
@@ -248,8 +252,8 @@ export function sliceOfRun(w: World, run: SkiRun): SkiSlice {
   // The snow on it: the land smoothed over a few metres (hollows filled, knobs rounded over), and a little deeper.
   const snowAll = boxBlur(boxBlur(ground, nx, nz, SLICE.blur), nx, nz, SLICE.blur).map((v) => v + SLICE.depth);
   // The country about it, from the world's land (its tiles near, its lattice of 8 metres beyond, mirrored past its edges).
-  const [mx, mz] = run.points[Math.floor(run.points.length / 2)], fc = SLICE.farCell, fn = Math.round((2 * SLICE.far) / fc) + 1;
-  const far: Grid = { x0: Math.round(mx - SLICE.far), z0: Math.round(mz - SLICE.far), cell: fc, nx: fn, nz: fn, data: new Float32Array(fn * fn) };
+  const [mx, mz] = about ? [about.x, about.z] : run.points[Math.floor(run.points.length / 2)], farOut = about?.far ?? SLICE.far, fc = SLICE.farCell, fn = Math.round((2 * farOut) / fc) + 1;
+  const far: Grid = { x0: Math.round(mx - farOut), z0: Math.round(mz - farOut), cell: fc, nx: fn, nz: fn, data: new Float32Array(fn * fn) };
   const cover = new Uint8Array(fn * fn), f8 = w.field, mirror = (v: number, h: number) => (v > h ? 2 * h - v : v < -h ? -2 * h - v : v);
   /** The world's lattice point nearest a point (mirrored past its edges, as its land is). */
   const cellOf = (x: number, z: number) => {

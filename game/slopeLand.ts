@@ -58,7 +58,7 @@ export interface Land {
   /** The point `s` along the run and `left` to its left, and which way the run goes there. */
   at(s: number, left: number): { x: number; z: number; dx: number; dz: number };
   /** Whether a kicker may be built with its foot at (`s`, `left`): the land after its lip falls away enough to land on. */
-  kickable(s: number, left: number, length: number): boolean;
+  kickable(s: number, left: number, length: number, least?: number): boolean;
   /** What is seen of it, and keeping that about a point as it moves (the groomed slope's goes on with the skier). */
   group: Group;
   keepAbout(x: number, z: number): void;
@@ -359,7 +359,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       const f = frame(x, z, hint), k = Math.floor(hint / step), lo = Math.max(0, k - 16) * step, hi = (Math.min(n - 2, k + 16) + 1) * step;
       return (lo > 0 && f.s <= lo + 0.01) || (hi < length && f.s >= hi - 0.01) ? frame(x, z) : f;
     };
-    return { id, from, length, frame, near, edges, at, outside, kickable: (s: number, left: number, kick: number): boolean => kickableOn(at, length, s, left, kick) };
+    return { id, from, length, frame, near, edges, at, outside, kickable: (s: number, left: number, kick: number, least?: number): boolean => kickableOn(at, length, s, left, kick, least) };
   };
   const ways = [wayOf(slice.run, undefined, 0), ...((slice as SkiSlice & { branches?: Branch[] }).branches ?? []).map((b) => wayOf(b.run, b.id, b.from))];
   let way = ways[0];
@@ -564,30 +564,56 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   // within some 120 metres of the eye are drawn at a metre (`lod`); further off, a metre's triangle is smaller than a point of the
   // picture, and the material was worked out for each again and again. (Drawn whole at a metre, from behind the skier looking down
   // the run, it was a third of a frame.) Each tile's edges have skirts, so that a tile at a metre beside one at four leaves no crack.
-  const TILE = 64, FINE_WITHIN = 120, runTiles: { x0: number; z0: number; x1: number; z1: number; fine: Mesh; coarse: Mesh }[] = [];
+  // (The tile at a metre is made when the eye first comes within reach of it, not as the land is laid (asked: "lets make this one
+  // world, no seams, no slices - just one thing to load where player can move along the pistes seamlessly": a land that carries
+  // every piste of a resort, seventeen kilometres of them, has nine hundred tiles, and made all at once at a metre they took half a
+  // minute and a gigabyte, of which a ride ever comes near a few dozen. The nearest wanting one first, `FINE_A_TURN` a turn; until
+  // its own is made, a tile is drawn at four metres. And let go of again once the eye is `FINE_KEPT` from it: kept, every tile a
+  // long piste had been ridden past stayed made, and after three or four pistes the page ran out of memory and was opened again.)
+  const TILE = 64, FINE_WITHIN = 120, FINE_KEPT = 500, FINE_A_TURN = 2, runTiles: { x0: number; z0: number; x1: number; z1: number; i0: number; j0: number; fine: Mesh | null; coarse: Mesh }[] = [];
   const subGrid = (i0: number, j0: number, every: number): Grid => {
     const nx = Math.floor(Math.min(TILE, snow.nx - 1 - i0) / every) + 1, nz = Math.floor(Math.min(TILE, snow.nz - 1 - j0) / every) + 1, data = new Float32Array(nx * nz);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) data[j * nx + i] = snow.data[(j0 + j * every) * snow.nx + i0 + i * every];
     return { x0: snow.x0 + i0 * snow.cell, z0: snow.z0 + j0 * snow.cell, cell: snow.cell * every, nx, nz, data };
+  };
+  /** Whether any snow lies in a tile: looked for along its rows, without the tile being cut out. */
+  const snowIn = (i0: number, j0: number) => {
+    const i1 = Math.min(i0 + TILE, snow.nx - 1), j1 = Math.min(j0 + TILE, snow.nz - 1);
+    for (let j = j0; j <= j1; j++) for (let i = i0, k = j * snow.nx + i0; i <= i1; i++, k++) if (snow.data[k] === snow.data[k]) return true;
+    return false;
   };
   const runGroup = new Group();
   runGroup.name = 'run';
   const tiles = Math.ceil((snow.nz - 1) / TILE) * Math.ceil((snow.nx - 1) / TILE);
   let tilesDone = 0;
   for (let j0 = 0; j0 < snow.nz - 1; j0 += TILE) for (let i0 = 0; i0 < snow.nx - 1; i0 += TILE) {
-    if (pause && ++tilesDone % 4 === 0) await pause(0.25 + (0.55 * tilesDone) / tiles);
-    const fineGrid = subGrid(i0, j0, 1);
-    if (fineGrid.data.every((v) => Number.isNaN(v))) continue;
-    const fine = runOf(fineGrid), coarse = runOf(subGrid(i0, j0, 4));
-    coarse.visible = false;
-    runGroup.add(fine, coarse);
-    runTiles.push({ x0: fineGrid.x0, z0: fineGrid.z0, x1: fineGrid.x0 + (fineGrid.nx - 1) * fineGrid.cell, z1: fineGrid.z0 + (fineGrid.nz - 1) * fineGrid.cell, fine, coarse });
+    tilesDone++;
+    if (!snowIn(i0, j0)) continue;
+    if (pause && runTiles.length % 8 === 0) await pause(0.25 + (0.55 * tilesDone) / tiles);
+    const coarse = runOf(subGrid(i0, j0, 4));
+    runGroup.add(coarse);
+    runTiles.push({ x0: snow.x0 + i0 * snow.cell, z0: snow.z0 + j0 * snow.cell, x1: snow.x0 + Math.min(i0 + TILE, snow.nx - 1) * snow.cell, z1: snow.z0 + Math.min(j0 + TILE, snow.nz - 1) * snow.cell, i0, j0, fine: null, coarse });
   }
   group.add(runGroup);
   const lod = (x: number, z: number) => {
+    let wanting: { t: (typeof runTiles)[number]; d: number }[] | null = null;
     for (const t of runTiles) {
-      const near = Math.hypot(Math.max(t.x0 - x, 0, x - t.x1), Math.max(t.z0 - z, 0, z - t.z1)) < FINE_WITHIN;
-      t.fine.visible = near; t.coarse.visible = !near;
+      const d = Math.hypot(Math.max(t.x0 - x, 0, x - t.x1), Math.max(t.z0 - z, 0, z - t.z1)), near = d < FINE_WITHIN;
+      if (near && !t.fine) (wanting ??= []).push({ t, d });
+      if (t.fine && d > FINE_KEPT) { t.fine.removeFromParent(); t.fine.geometry.dispose(); t.fine = null; }
+      if (t.fine) t.fine.visible = near;
+      t.coarse.visible = !near || !t.fine;
+    }
+    if (!wanting) return;
+    wanting.sort((a, b) => a.d - b.d);
+    // (The tile under the eye, and any hard by it, at once: a skier put at a top stands on it. The rest as the turns allow.)
+    let made = 0;
+    for (const { t, d } of wanting) {
+      if (made >= FINE_A_TURN && d > 8) break;
+      t.fine = runOf(subGrid(t.i0, t.j0, 1));
+      runGroup.add(t.fine);
+      t.coarse.visible = false;
+      made++;
     }
   };
 
@@ -769,14 +795,14 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
 
   // Where a kicker may stand: where the land falls away after its lip at least as steeply as a landing wants, and is not too steep
   // or too tilted across where it is built; and where it can be come up to (`kickerReachable`).
-  function kickableOn(at: (s: number, left: number) => { x: number; z: number; dx: number; dz: number }, length: number, s: number, left: number, kick: number) {
+  function kickableOn(at: (s: number, left: number) => { x: number; z: number; dx: number; dz: number }, length: number, s: number, left: number, kick: number, least?: number) {
     if (s + kick + 40 > length - 30) return false;
-    if (!kickerReachable(at, height, s, kick)) return false;
+    if (!kickerReachable(at, height, s, kick, least)) return false;
     const h = (u: number, l = left) => { const p = at(u, l); return height(p.x, p.z); };
     const fallAfter = (h(s + kick + 4) - h(s + kick + 30)) / 26, fallOn = (h(s) - h(s + kick)) / kick, tilt = Math.abs(h(s + kick / 2, left - 3) - h(s + kick / 2, left + 3)) / 6;
     return fallAfter > Math.tan((13 * Math.PI) / 180) && fallOn < Math.tan((30 * Math.PI) / 180) && fallOn > Math.tan((5 * Math.PI) / 180) && tilt < 0.2;
   }
-  const kickable = (s: number, left: number, kick: number) => way.kickable(s, left, kick);
+  const kickable = (s: number, left: number, kick: number, least?: number) => way.kickable(s, left, kick, least);
   // (The mountains' shadows under its sun, worked out once: `ridgeShade`.)
   const SUN: [number, number, number] = [-0.6, 0.42, -0.5], shade = ridgeShade(far, near, SUN);
 
@@ -796,8 +822,18 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       setWay: (w: number) => { way = ways[Math.max(0, Math.min(ways.length - 1, w))]; },
       wayAt: (x: number, z: number) => {
         const at = (w: (typeof ways)[number]) => { const i = ways.indexOf(w), f = w.near(x, z, askHints[i]); askHints[i] = f.s; return w.outside(f); };
-        let best = way, out = at(way) - 2;
-        for (const w of ways) { if (w === way) continue; const o = at(w); if (o < out) { best = w; out = o; } }
+        // (And where each way is a piste with a top of its own, only once another's path is six metres nearer: where two come
+        // together, a skier between them went from the one to the other and back within a second.)
+        let best = way, out = at(way) - (ways.some((q, n) => n > 0 && q.from === 0) ? 6 : 2);
+        // (Never onto a way that is the one ridden, here: two pistes that have come together are one line to the foot, each with its
+        // own breadth along it, and a skier wide of the one's was taken onto the other, its kickers and gates changed under it.)
+        const mine = way.at(askHints[ways.indexOf(way)] ?? 0, 0);
+        for (const w of ways) {
+          if (w === way) continue;
+          const o = at(w), theirs = w.at(askHints[ways.indexOf(w)] ?? 0, 0);
+          if (Math.hypot(theirs.x - mine.x, theirs.z - mine.z) < 1.5 && theirs.dx * mine.dx + theirs.dz * mine.dz > 0.98) continue;
+          if (o < out) { best = w; out = o; }
+        }
         return ways.indexOf(best);
       },
     } : {}),
@@ -876,7 +912,7 @@ function snowyFir(tiers: number, sides: number, trunked: boolean): BufferGeometr
  * some 20 km/h, and the demo run, slowed for the kicker before, came up to it at 19 whatever it tried, and made no trick on it. Every
  * other kicker of every run is come up to at 45 and more.
  */
-export function kickerReachable(at: (s: number, left: number) => { x: number; z: number; dx: number; dz: number }, height: (x: number, z: number) => number, s: number, kick: number): boolean {
+export function kickerReachable(at: (s: number, left: number) => { x: number; z: number; dx: number; dz: number }, height: (x: number, z: number) => number, s: number, kick: number, least = 35 / 3.6): boolean {
   const a = at(s - 10, 0), heading = Math.atan2(a.dz, a.dx);
   for (let u = s - 6; u <= s + kick + 40; u += 4) {
     const b = at(u, 0), d = Math.atan2(b.dz, b.dx) - heading;
@@ -887,5 +923,6 @@ export function kickerReachable(at: (s: number, left: number) => { x: number; z:
     const p = at(u, 0), q = at(u + 4, 0), slope = Math.atan((height(p.x, p.z) - height(q.x, q.z)) / 4);
     v = Math.sqrt(Math.max(0, v * v + 2 * 4 * (9.8 * (Math.sin(slope) - 0.06 * Math.cos(slope)) - 0.003 * v * v)));
   }
-  return v >= 35 / 3.6;
+  // (`least`: how fast it is to be come up to, metres a second; more is asked of a small kicker, which gives little time in the air.)
+  return v >= least;
 }

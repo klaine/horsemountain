@@ -54,7 +54,13 @@ const ASHBRIDGE_SHORE: Pt[] = [
   [707, -1166], [711, -1160], [718, -1151], [726, -1143], [733, -1136], [740, -1129], [746, -1122], [752, -1114], [757, -1106], [759, -1098], [757, -1089],
   [751, -1080], [740, -1078], [728, -1080], [716, -1082], [706, -1086], [698, -1090], [688, -1098], [680, -1106], [672, -1114], [666, -1122], [664, -1131],
 ];
-export const VILLAGES: Record<string, { name: string; ways: [string, string]; also?: string[]; valley?: Pt[]; square?: number; lake?: Lakeside; ground?: Pt[][] }> = {
+/**
+ * Or (`hub`) a village that no two runs part about: one that runs come down to from tops of their own, on every side, as a resort's
+ * village is come down to (asked: "lets reimplement then afterwards our game with a hub village town into the new grown world with
+ * larger pistes"). Its foot is given, there being no two ways to meet at it; `ways` is the one run whose slice carries them all, as
+ * its branches, on which it is laid out; it has no spur, and is its street along the valley, its square, and what stands about its foot.
+ */
+export const VILLAGES: Record<string, { name: string; ways: string[]; also?: string[]; hub?: Pt; valley?: Pt[]; square?: number; lake?: Lakeside; ground?: Pt[][] }> = {
   // (And Lake Wall and Lake Wall East, which end where Ashbridge does, by the lake, and are skied into the village from the other side
   // (asked: "make the lake wall also part of the village ski area"; "the intent that the village is down in the valley ending of both
   // sides"): their slices carry its land (`VILLAGE_LAND` in `tools/skiRun.ts`), and their pistes are narrowed about the foot.)
@@ -77,6 +83,16 @@ export const VILLAGES: Record<string, { name: string; ways: [string, string]; al
     // (The rest of its ground laid at a metre in all four runs' slices, as the valley is (`valleyLand` in `tools/skiRun.ts`): the far
     // side of the lake, which lay at four metres in all of them; and the hillside between the street and Lake Wall's finish, in Ashbridge's.)
     ground: [ASHBRIDGE_SHORE, [[690, -1268], [745, -1272]]],
+  },
+  // (Threewaters, the grown world's hub (`g2`, `WORLDS` and `PISTES` in `tools/skiRun.ts`): in the hollow where three valleys of the
+  // range meet, 216 to 222 metres up. Its street is the hollow's floor, level for two hundred metres and some fifty broad, traced down
+  // its lowest ground from north to south; the pistes from the north (the summit's red, the long blue and the red between them) end at
+  // its north end, the foot, where the valley they come down runs out onto the floor, and those from the ridge to the south-east at
+  // its south end, where the ground opens into a gentle apron: the square is there, a hundred and sixty metres down the street.)
+  threewaters: {
+    name: 'Threewaters', ways: ['g2'], hub: [-1218, -3518],
+    valley: [[-1218, -3518], [-1228, -3498], [-1234, -3484], [-1236, -3470], [-1246, -3456], [-1248, -3442], [-1250, -3428], [-1262, -3414], [-1272, -3400], [-1278, -3386], [-1288, -3372], [-1296, -3358], [-1304, -3344], [-1310, -3330]],
+    square: 160,
   },
 };
 /**
@@ -237,6 +253,7 @@ function spurOf(slice: SkiSlice, id: string) {
   const entry = Object.entries(VILLAGES).find(([, v]) => v.ways.includes(id));
   if (!entry) return null;
   const [key, plan] = entry;
+  if (plan.hub) return null;
   const runs = new Map<string, SkiSlice['run']>([[id, slice.run], ...((slice as SkiSlice & { branches?: Branch[] }).branches ?? []).map((b) => [b.id, b.run] as [string, SkiSlice['run']])]);
   const runA = runs.get(plan.ways[0]), runB = runs.get(plan.ways[1]);
   if (!runA || !runB) return null;
@@ -262,6 +279,10 @@ function spurOf(slice: SkiSlice, id: string) {
 export function narrowPistes(slice: SkiSlice, id: string, v?: Pick<Village, 'foot'>): boolean {
   // (A run that comes into the village from another side: its pistes, its own and its branch's, narrowed either side about the foot.)
   if (v && Object.values(VILLAGES).some((q) => q.also?.includes(id))) { for (const run of linesOf(slice)) narrowFoot(run, v.foot); return true; }
+  // (A hub's runs, every one of them: about its foot, which its plan gives.)
+  const hub = hubOf(id);
+  // (Each about its own end: they end at either end of its street, not all at its foot.)
+  if (hub) { for (const run of linesOf(slice)) narrowFoot(run, run.points[run.points.length - 1]); return true; }
   const at = spurOf(slice, id);
   if (!at) return false;
   const { A, B, runA, runB, handA, handB, iA, iB, foot } = at;
@@ -280,6 +301,8 @@ export function narrowPistes(slice: SkiSlice, id: string, v?: Pick<Village, 'foo
   return true;
 }
 
+/** The hub a run comes down to (`hub` in `VILLAGES`), if it does. */
+const hubOf = (id: string) => { const e = Object.entries(VILLAGES).find(([, v]) => v.hub && (v.ways.includes(id) || v.also?.includes(id))); return e ? { key: e[0], plan: e[1] } : null; };
 /** A slice's lines: its own run's and its branches'. */
 const linesOf = (slice: SkiSlice): SkiSlice['run'][] => [slice.run, ...((slice as SkiSlice & { branches?: Branch[] }).branches ?? []).map((b) => b.run)];
 /** A run that comes into the village from another side: its piste narrowed either side about the village's foot, as its own runs' are. */
@@ -296,12 +319,13 @@ function narrowFoot(run: SkiSlice['run'], foot: Pt) {
  * is of no village's runs, or where too few houses fit.
  */
 export function layVillage(slice: SkiSlice, id: string, others: SkiSlice[] = []): Village | null {
-  const at = spurOf(slice, id);
-  if (!at) return null;
-  const { key, plan, A, B, iA, iB, handA, handB, spur, foot } = at;
-  // (The pistes of the runs that come into it from another side, narrowed about its foot as they will be: kept off as its own are.)
-  const more = others.flatMap((o) => linesOf(o)).map((run) => { narrowFoot(run, foot); return lineOf(run); });
-  const outside = (x: number, z: number) => Math.min(A.outside(x, z), B.outside(x, z), ...more.map((l) => l.outside(x, z)));
+  const at = spurOf(slice, id), hub = at ? null : hubOf(id);
+  if (!at && !hub) return null;
+  const { key, plan } = (at ?? hub)!, spur: Pt[] = at?.spur ?? [], foot: Pt = at?.foot ?? hub!.plan.hub!;
+  // (The pistes of the runs that come into it from another side, narrowed about its foot as they will be: kept off as its own are.
+  // A hub's runs all come into it so, the one it is laid out on with the rest: narrowed already, `narrowPistes`.)
+  const more = [...(hub ? linesOf(slice).map(lineOf) : []), ...others.flatMap((o) => linesOf(o)).map((run) => { narrowFoot(run, hub ? run.points[run.points.length - 1] : foot); return lineOf(run); })];
+  const outside = (x: number, z: number) => Math.min(...(at ? [at.A.outside(x, z), at.B.outside(x, z)] : []), ...more.map((l) => l.outside(x, z)));
   const rng = new Rng(`${slice.world} ${key} village`);
 
   // The land as both runs have it: the snow at a metre, and below it what lies on the country (a lake, frozen).
@@ -387,10 +411,12 @@ export function layVillage(slice: SkiSlice, id: string, others: SkiSlice[] = [])
   // (Both edges at the foot, where the village reaches round the pistes' ends to the lake.)
   const footFrom = (l: Line) => { let k = l.n - 1; while (k > 0 && Math.hypot(l.points[k][0] - foot[0], l.points[k][1] - foot[1]) < V.foot + V.footFade) k--; return k; };
   const given: GivenWay[] = [
-    { points: edgeLine(A, handA, iA), clear: 2.2, setback: 3.4, span: [0, Infinity] as [number, number] },
-    { points: edgeLine(B, handB, iB), clear: 2.2, setback: 3.4, span: [0, Infinity] as [number, number] },
-    { points: edgeLine(A, -handA, footFrom(A)), clear: 2.2, setback: 3.4, span: [0, Infinity] as [number, number] },
-    { points: edgeLine(B, -handB, footFrom(B)), clear: 2.2, setback: 3.4, span: [0, Infinity] as [number, number] },
+    ...(at ? [
+      { points: edgeLine(at.A, at.handA, at.iA), clear: 2.2, setback: 3.4, span: [0, Infinity] as [number, number] },
+      { points: edgeLine(at.B, at.handB, at.iB), clear: 2.2, setback: 3.4, span: [0, Infinity] as [number, number] },
+      { points: edgeLine(at.A, -at.handA, footFrom(at.A)), clear: 2.2, setback: 3.4, span: [0, Infinity] as [number, number] },
+      { points: edgeLine(at.B, -at.handB, footFrom(at.B)), clear: 2.2, setback: 3.4, span: [0, Infinity] as [number, number] },
+    ] : []),
     // (The street up the valley from the foot, houses either side of it.)
     { points: valley, clear: 3, setback: 4, span: [0, Infinity] as [number, number] },
   ].filter((g) => g.points.length > 2);

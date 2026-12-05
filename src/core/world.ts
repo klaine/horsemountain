@@ -59,19 +59,26 @@ export interface WorldPlan {
    * it reaches.
    */
   bay: { at: number; width: number; depth: number };
+  /** How many times larger the range's forms are at the world's inland edge than at its foot (`growAt`); 1, the same throughout. */
+  grow: number;
 }
+
+/** How large a world is to be: so far east and west, and north and south; and, asked for, a range growing inland (`WorldPlan.grow`). */
+export interface WorldSize { x: number; z: number; grow?: number }
 
 /** How large a world is unless asked otherwise: six kilometres east and west, ten from the sea to the hills, as asked (a world as deep as it is long gives each zone room, the range most). */
 export const WORLD_SIZE = { x: 6000, z: 10000 };
 
-export function planWorld(seed: string, size: { x: number; z: number } = WORLD_SIZE): WorldPlan {
+export function planWorld(seed: string, size: WorldSize = WORLD_SIZE): WorldPlan {
   const rng = new Rng(`world/${seed}`), q = rng.fork('plan');
   const hx = size.x / 2, hz = size.z / 2;
   // (Inland is north, turned a little: the sea and its islands to the south, the mountains to the north, as asked.)
   const inland = -Math.PI / 2 + q.range(-0.3, 0.3);
   const span = hx * Math.abs(Math.cos(inland)) + hz * Math.abs(Math.sin(inland));
   // (The zones' depths are shares of the world's depth from the sea to the hills, set for ten kilometres.)
-  const k = hz / 5000, shelf = q.range(1700, 2300) * k;
+  // (Where the range is to grow inland, a deeper world is deeper in range alone: the sea, the low country and the upland keep the
+  // depths they have in ten kilometres, and the mountains take the rest.)
+  const grow = Math.max(1, size.grow ?? 1), k = grow > 1 ? 1 : hz / 5000, shelf = q.range(1700, 2300) * k;
   const p: WorldPlan = {
     seed, n: 1000 + Math.floor(q.next() * 90000), hx, hz, inland,
     // (Some eight hundred metres of open sea beyond the shelf, at the world's edge.)
@@ -79,7 +86,7 @@ export function planWorld(seed: string, size: { x: number; z: number } = WORLD_S
     // (Broad in some worlds, a strip in others, and in places none at all: there the upland comes down to the sea.)
     // (The range takes what is left, some third of the world: with more, it filled half of it and the rest was squeezed.)
     plains: q.range(600, 1800) * k, upland: q.range(2400, 3200) * k,
-    bay: { at: 0, width: 0, depth: 0 },
+    bay: { at: 0, width: 0, depth: 0 }, grow,
   };
   // The bay: somewhere along the coast, not hard by the world's edge; broad, and reaching well inland, past the low country into
   // the upland. (From a stream of its own, so the rest of the plan stays as it was.) Nothing else is planned: no peak, no island.
@@ -125,6 +132,18 @@ export function zonesAt(p: WorldPlan, x: number, z: number): Zones {
   ZN.d0 = d0; ZN.bay = sunk; ZN.mouth = mouth; ZN.P = P; ZN.U = U; ZN.up = b; ZN.high = c;
   ZN.wI = 1 - a; ZN.wP = a * (1 - b); ZN.wU = a * b * (1 - c); ZN.wR = a * b * c;
   return ZN;
+}
+
+/**
+ * How many times larger the land's forms are at a point, taller and broader alike, in a world whose range grows inland
+ * (`WorldPlan.grow`): 1 from the sea to the range's foot, growing evenly from there to a kilometre short of the world's inland edge.
+ * As a range does that is the foothills of a greater one: the same country, drawn larger the further in.
+ */
+export function growAt(p: WorldPlan, x: number, z: number): number {
+  if (p.grow <= 1) return 1;
+  const zn = zonesAt(p, x, z), d0 = zn.d0, U = zn.U;
+  const span = p.hx * Math.abs(Math.cos(p.inland)) + p.hz * Math.abs(Math.sin(p.inland)), far = span - p.coast - 1000;
+  return 1 + (p.grow - 1) * clamp01((d0 - U) / Math.max(1, far - U));
 }
 
 /**
@@ -175,9 +194,14 @@ function drownAt(p: WorldPlan, zn: Zones): number {
  * into them. (Tried on a crop of the mountains against making the rivers' valleys closer and the creep less, which only folded the
  * mountains into an even maze, and against sharpening the land as it was, which did little.)
  */
-function crestsAt(x: number, z: number, y: number, seed: number): number {
-  const w = smooth((y - 120) / 350);
-  return w <= 0 ? 0 : w * (100 * (ridgedFbm(x / 380 + 4.1, z / 380 - 2.3, 4, seed + 92) - 0.45) + 35 * (ridgedFbm(x / 150 - 1.7, z / 150 + 3.2, 3, seed + 93) - 0.45));
+function crestsAt(x: number, z: number, y: number, seed: number, s = 1, most = 1): number {
+  const w = smooth((y / s - 120) / 350);
+  if (w <= 0) return 0;
+  const at = (q: number) => q * (100 * (ridgedFbm(x / (380 * q) + 4.1, z / (380 * q) - 2.3, 4, seed + 92) - 0.45) + 35 * (ridgedFbm(x / (150 * q) - 1.7, z / (150 * q) + 3.2, 3, seed + 93) - 0.45));
+  // (Where the land has grown, `s` times of `most`: between the crests as they are and the same crests as large as they come, by
+  // how far it has; a noise cannot be stretched by an amount that changes from place to place without tearing.)
+  const u = most > 1 ? (s - 1) / (most - 1) : 0;
+  return w * (u <= 0 ? at(1) : (1 - u) * at(1) + u * at(most));
 }
 
 /** Detail finer than the lifted land holds, in metres: some where the ground is gentle and more where it is steep. */
@@ -457,14 +481,14 @@ const SEARCH = { isleTiles: 8, uplandTiles: 8, keep: 4 };
 const WORLDS = new Map<string, World>();
 
 /** The world of a seed: made when first asked for, and kept. */
-export function world(seed: string, size: { x: number; z: number } = WORLD_SIZE): World {
+export function world(seed: string, size: WorldSize = WORLD_SIZE): World {
   const steps = worldSteps(seed, size);
   for (;;) { const s = steps.next(); if (s.done) return s.value; }
 }
 
 /** The world made a stage at a time: each `yield` says what is being done next, so a page can paint between stages. */
-export function* worldSteps(seed: string, size: { x: number; z: number } = WORLD_SIZE): Generator<string, World> {
-  const key = `${seed}@${size.x}x${size.z}`, had = WORLDS.get(key);
+export function* worldSteps(seed: string, size: WorldSize = WORLD_SIZE): Generator<string, World> {
+  const key = `${seed}@${size.x}x${size.z}${(size.grow ?? 1) > 1 ? `^${size.grow}` : ''}`, had = WORLDS.get(key);
   if (had) return had;
   const p = planWorld(seed, size), rng = new Rng(`world/${seed}`), timing: Record<string, number> = {}, why: Record<string, Record<string, number>> = { island: {}, valley: {}, mountain: {}, coast: {} };
   let t0 = performance.now();
@@ -474,23 +498,27 @@ export function* worldSteps(seed: string, size: { x: number; z: number } = WORLD
   // It starts nearly level, a little higher inland and a little uneven, so that the rivers have somewhere to begin.
   const LX = Math.round((2 * p.hx) / LIFT.cell) + 1, LZ = Math.round((2 * p.hz) / LIFT.cell) + 1;
   const g = new HeightField(-p.hx, -p.hz, LIFT.cell, LX, LZ), uplift = new Float32Array(LX * LZ), outlet = new Uint8Array(LX * LZ);
+  // (How many times larger the land is to come out at each point, where the range grows inland: 1 everywhere, where it does not.)
+  const grown = new Float32Array(LX * LZ).fill(1);
   for (let j = 0; j < LZ; j++) for (let i = 0; i < LX; i++) {
     const x = g.x0 + i * LIFT.cell, z = g.z0 + j * LIFT.cell, k = j * LX + i, d0 = zonesAt(p, x, z).d0;
     uplift[k] = upliftAt(p, x, z);
+    if (p.grow > 1) grown[k] = growAt(p, x, z);
     outlet[k] = d0 < -p.shelf ? 1 : 0;
     g.data[k] = outlet[k] ? 0 : 1 + Math.max(0, d0) * 0.002 + 3 * (0.5 + fbmd(x / 600, z / 600, 3, p.n + 86));
   }
-  liftAndErode(g, uplift, outlet, LIFT);
+  liftAndErode(g, uplift, outlet, p.grow > 1 ? { ...LIFT, scale: grown } : LIFT);
   // (Brought to the height wanted: the highest three points in a thousand at `TOP`, every height in the same proportion, so the
   // rivers' courses and the falls along them stay as they were made; then the mountains raised, the ground over `STRETCH_FROM` the
   // more the higher it stands, until the highest summit is at `HIGHEST`. Raising only ever adds, the more the higher, so nothing
-  // that drained stops draining.)
+  // that drained stops draining. Where the range grows inland, each height is measured in its own size, `grown`: the range's foot
+  // stands as high as it would have, and the rest as many times higher as it has grown.)
   {
-    const sorted = Float32Array.from(g.data).sort(), top = sorted[Math.floor(sorted.length * 0.997)], scale = TOP / Math.max(1, top);
+    const sorted = Float32Array.from(g.data, (y, k) => y / grown[k]).sort(), top = sorted[Math.floor(sorted.length * 0.997)], scale = TOP / Math.max(1, top);
     let high = 0;
-    for (let k = 0; k < g.data.length; k++) { g.data[k] *= scale; high = Math.max(high, g.data[k]); }
+    for (let k = 0; k < g.data.length; k++) { g.data[k] *= scale; high = Math.max(high, g.data[k] / grown[k]); }
     const over = Math.max(1e-6, Math.pow((high - STRETCH_FROM) / 400, 1.5)), raise = Math.max(0, (HIGHEST - high) / over);
-    for (let k = 0; k < g.data.length; k++) if (g.data[k] > STRETCH_FROM) g.data[k] += raise * Math.pow((g.data[k] - STRETCH_FROM) / 400, 1.5);
+    for (let k = 0; k < g.data.length; k++) { const y = g.data[k] / grown[k]; if (y > STRETCH_FROM) g.data[k] += grown[k] * raise * Math.pow((y - STRETCH_FROM) / 400, 1.5); }
   }
   lap('lift');
   yield 'Shaping the land';
@@ -501,7 +529,7 @@ export function* worldSteps(seed: string, size: { x: number; z: number } = WORLD
     const x = f.x0 + i * CELL, z = f.z0 + j * CELL, k = j * NX + i;
     const slope = Math.hypot(g.smoothAt(x + 12, z) - g.smoothAt(x - 12, z), g.smoothAt(x, z + 12) - g.smoothAt(x, z - 12)) / 24;
     const y0 = g.smoothAt(x, z);
-    f.data[k] = y0 + detailAt(x, z, slope, 4, p.n + 90) + crestsAt(x, z, y0, p.n) - drownAt(p, zonesAt(p, x, z));
+    f.data[k] = y0 + detailAt(x, z, slope, 4, p.n + 90) + crestsAt(x, z, y0, p.n, growAt(p, x, z), p.grow) - drownAt(p, zonesAt(p, x, z));
     // (The floor of the sea is spared the wear: what the water brought down would build it up into flats and false islands.)
     keep[k] = smooth(-f.data[k] / 15);
   }

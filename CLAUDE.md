@@ -14,19 +14,20 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
   length and fall (`MEDAL` there): after a change to a run's kickers or its slice, ride its gates to see that each can still be taken on
   the way to the next kicker, and that gold can still be had tucked straight down it.
 - This game was split from klaine/dungeons (`lab/slope.html` there, `lab/` here as `game/`); the files are kept the same as there,
-  so that a change made in either can be carried to the other; the world the runs are found in, and the finding (`src/core/`), too, and the world's ink map
+  so that a change made in either can be carried to the other; the world the runs are found in, and the finding (`src/core/`), too (changed here and to be carried there: `world.ts` and `terrain.ts` for a world that grows, `skiRun.ts` for a slice's far land about a given point, `skiSlice.ts` for rows kept in several stretches), and the world's ink map
   (`src/maps/inkWorld.ts`); and the dungeons village's growing (`src/core/grown.ts`) and its buildings' plans and builders (`src/core/building.ts`,
   `brick.ts`, `canal.ts`, `interior.ts`, `src/render/buildings.ts`, `brick.ts`, `canal.ts`, `interior.ts`, `housePlacing.ts`, `builtMaterials.ts`, which has
-  a `snowed` option here, and `src/render/geom/`). `src/render/scene.ts`, `src/core/runMap.ts`, `game/slopeMap.ts`, `game/slopeArms.ts`, `game/slopeMini.ts`, `game/slopePlane.ts`, `game/slopeIce.ts`, `game/slopeDungeon.ts`, `game/slopeFolk.ts`, `game/slopeEcho.ts`, `game/slopeTown.ts`, `game/slopeFoot.ts`, `game/slopeProps.ts`, `game/slopeFoes.ts`, `game/slopeArena.ts`, `game/slopeLoot.ts`, `game/slopeDice.ts`, `game/slopeSign.ts`, `game/slopeDeeps.ts`, `game/slopeTrail.ts`, `game/slopeVillage.ts`, `game/slopeGates.ts`, `game/slopeAir.ts`, `tools/skiRun.ts`, `tools/village.ts` and `tools/trimClips.mjs` are this repository's own (and `game/slopeOrcs.ts`
+  a `snowed` option here, and `src/render/geom/`). `src/render/scene.ts`, `src/core/runMap.ts`, `game/slopeMap.ts`, `game/slopeArms.ts`, `game/slopeMini.ts`, `game/slopePlane.ts`, `game/slopeIce.ts`, `game/slopeDungeon.ts`, `game/slopeFolk.ts`, `game/slopeEcho.ts`, `game/slopeTown.ts`, `game/slopeFoot.ts`, `game/slopeProps.ts`, `game/slopeFoes.ts`, `game/slopeArena.ts`, `game/slopeLoot.ts`, `game/slopeDice.ts`, `game/slopeSign.ts`, `game/slopeDeeps.ts`, `game/slopeTrail.ts`, `game/slopeVillage.ts`, `game/slopeGates.ts`, `game/slopeAir.ts`, `tools/skiRun.ts`, `tools/piste.ts`, `tools/village.ts` and `tools/trimClips.mjs` are this repository's own (and `game/slopeOrcs.ts`
   has gone its own way since, made a horde of every kind of foe in `slopeFoes.ts`).
 - `npm run skirun -- w2 [n ...]` finds the runs down the world, lists them, and writes the slices of the `n`th into `slopes/` (a run
   named in `RAISED` in `tools/skiRun.ts` carried further up than the search began it, as Lake Wall is; one in `LAID` laid, or the rest of it,
-  through points given there to another run's foot, as Lake Wall's foot, the eighth run, Ashbridge Bend, and the ninth, Lake Wall East, are;
-  a number past the search's own, as Lake Wall East's 40, is a run of its own; one in `TERRACED` has its snow cut and filled into a bench where it is out on its own, as Lake Wall East's is across the far side of its spur; two named together in `FORKS` part from one another,
+  through points given there to another run's foot, as Lake Wall's foot, the eighth run, Ashbridge Bend, and the ninth, Lake Wall East, are, or to a point of the land itself (`to: { at }`), as the tenth's, Warden's Fall's, is, which may also
+  climb a little over a shelf (`rise`);
+  a number past the search's own, as Lake Wall East's 40 and Warden's Fall's 41, is a run of its own; one in `TERRACED` has its snow cut and filled into a bench where it is out on its own, as Lake Wall East's is across the far side of its spur; two named together in `FORKS` part from one another,
   each written with the land of both and the other's line as a branch, `branches` in its slice, which the game rides as `Land.ways`:
   `__slope.ways()` and `onWay(w, down)`; what is laid on such a run or comes along it keeps to its own way and asks that way, not the
   land, which is the way ridden; and the two are one place, `area` in the game's list of runs, with one best score and time);
-  `--map 1,3,8,10,2,14,17,25,40` writes the map of the runs the game offers (`slopes/w2-map.json`): remake it when a run is added.
+  `--map 1,3,8,10,2,14,17,25,40,41` writes the map of the runs the game offers (`slopes/w2-map.json`): remake it when a run is added.
 - `npm run village -- w2` lays out the village where a run's two ways part and meet again (`VILLAGES` in `game/slopeVillage.ts`: Ashbridge's,
   its heart along a street up the valley from the foot where Ashbridge, Ashbridge Bend, Lake Wall and Lake Wall East all end, by the lake, and
   rows along Ashbridge's two pistes on the spur between them) and writes it beside the slices (`slopes/w2-ashbridge.json`), the same for all four,
@@ -40,4 +41,19 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
   about its foot as it reads a slice, finds the caves
   and the forgotten slope's way clear of it, levels each house's ground in the slice, and builds its timber and wooden houses and its church with
   dungeons' builders. A skier is kept out of its houses, and is off the piste but not out of bounds in it.
+- The game opens on the resort: the grown world `g2` (`WORLDS` in `tools/skiRun.ts`: seed `w2` made 6 by 14 km, its mountains twice
+  as large toward the inland edge, `world(seed, { x, z, grow })`), six pistes planned down it to the hub village Threewaters (`PISTES`
+  there; `tools/piste.ts` plans each from a top to a foot at a grade, across hillsides and along valleys, merging onto one laid before
+  or keeping clear of it, `KEEP`), and all of them one land, `slopes/g2.json`: the first piste's slice carrying the rest as its ways
+  (`branches`, each `from` 0). In the game's list of runs a piste is `of: 'g2'`; `runKind` is the piste begun and `landKind` the land
+  loaded, and choosing another piste, or taking the lift to it, puts the skier at its top with nothing fetched or laid. Its snow at a
+  metre is made tile by tile as the eye comes near and let go of behind it (`lod` in `game/slopeLand.ts`).
+  `npm run skirun -- g2` lists the pistes (half a minute); `npm run skirun -- g2 1 --map 1,2,3,4,5,6` writes the land and its map
+  (six minutes), and `npm run village -- g2` Threewaters after it (`VILLAGES.threewaters`, a `hub`: its foot given, no spur). A
+  piste's line is graded as it is written (`graded`: falling all the way, its grade's `least` degrees at the least, `GRADES` in `tools/piste.ts`: a blue 4.7, on which a skier still glides, and a blue's plan pays five times a red's for flat ground, `flat`) and benched to that
+  (`terrace`); where one comes onto another it is the other's line from there, brought round onto it over `ROUND` metres
+  (`joinedOnto`), and the snow between two is the nearer's, a bank between (`forked`). After writing the land again: the demo run on
+  every piste (`setLand('g2-3')`, then *Watch the demo run*), and the medal times (`MEDAL.slow` in `game/slope.ts`, measured tucked
+  down each line). The ten runs of `w2` and Ashbridge are no longer in the game's list; their slices are still in `slopes/`, and
+  `?world=w2-8` opens one. `tools/` is not in `npm run typecheck`: a tool is checked by running it.
 - Comments say why, in plain prose; random choices go through `Rng.fork(label)`.

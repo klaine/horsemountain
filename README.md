@@ -5,7 +5,7 @@ A horse and its rider skiing down a mountain in winter: watched, or ridden. Play
 
 It opens on its title over the showcase, and then on the map of the runs: an old map in ink of the mountains about them, as the
 world's map is drawn in klaine/dungeons, the hachures heavier the steeper, woods as little trees, rivers, lakes, roads, villages and
-the great peaks, and over it, as a ski resort's map has them, the nine runs in the inks of their grades (blue, red, black, each with
+the great peaks, and over it, as a ski resort's map has them, the six pistes of the resort in the inks of their grades (blue, red, black, each with
 a mark of its own), numbered and named, a flag at each top, under a cartouche with the range's name and a compass rose. Beside it,
 *Watch the showcase*, *Watch the demo run* or *Watch the orc hunt*; or a run, clicked on the map or in the list, opens its card: its grade, how long it is,
 how far it falls, how steep it is on the whole and at its steepest, its profile from top to foot (the pointer over it says how far
@@ -15,7 +15,17 @@ fetched at once, some 6 MB: the slice of the mountain, the map, the figures' cli
 by stage (painting the snow and rock, laying the snow, teaching the rider to ski, dressing the rider and saddling the horse, flying the
 demo run, inking the map, lighting the mountain), with what is being done and how much has come under it.
 
-- **The showcase**, the opening's (*Showcase* in the menu too), down the Silent Warden: the horse and its rider (or the skier alone)
+**The resort.** The mountain is one land, loaded once: six pistes, 1.4 to 3.8 km long and falling 430 to 600 m, planned down a
+larger world whose mountains grow toward its inland edge, all coming down to one village, Threewaters: *The Spire* from beside the
+highest summit, *The Long Blue* along the ridge east of the village and down the valley under it, falling
+all the way so that it keeps its speed, *Black Tooth*, which comes onto The Spire a kilometre down,
+*Ridgeway* along a ridge, and *South Face* and *South Wall* down the face south of the village onto Ridgeway's last stretch.
+Choosing another piste, or taking the lift from the village to its top, loads nothing; where two pistes meet they are one from
+there down, and a skier can cross from one onto another. (What is said below of the ten runs there were before, the Silent Warden,
+Ashbridge and the rest, and of Ashbridge's lake, is of the world this one replaced: their slices are still in `slopes/`, opened
+with `?world=w2-8` and the like, and what they have that Threewaters does not yet, the lake, the lodge and the rink, is theirs.)
+
+- **The showcase**, the opening's (*Showcase* in the menu too), down The Spire: the horse and its rider (or the skier alone)
   taking a trick off six of its kickers, each coming down facing the way it went (a cork 720, a backflip 360, a 720, a barrel roll
   with a superman whip, a double cork 1080, a double backflip), and passing the sixth by off the piste, out in the deep powder beside it on whichever side no
   stones show and no tree stands; orcs coming up the run all the while (whether or not *Orcs & weapons* is on), met with every arm in
@@ -294,12 +304,13 @@ what you are doing, with *Resume*, *Restart run* (riding) and *Map of the runs*;
 last chosen kept: *Play* (the demos or riding, the orcs and weapons, off piste, steering, the way back, the runs), *Pack*, *Skier & view*
 (the skier, the skis, the camera, slow motion) and *Settings* (the minimap, the info, the snow, resolution and blur, the keys). In
 more detail: *Play* (watch the demo or ride; watching, pause, its speed and its timeline, which names its parts and can be dragged along;
-riding is held while the menu is open), *Slope* (*Map of the runs*, the map the game opens on, or `M`; nine runs down the mountain: *Silent Warden* from beside its highest summit along a crest; *Pale
+riding is held while the menu is open), *Slope* (*Map of the runs*, the map the game opens on, or `M`; ten runs down the mountain: *Silent Warden* from beside its highest summit along a crest; *Pale
 Crown*, longer, down a spur into the wooded foothills above a bay; *Ashbridge*, short and steep, along the foot of the range
 under its rock walls to a lake in a glen; *Carndale*, long and gentle, down a wooded spur in the west to a lake; *Warden's Spur*, from
 the summit down its south spur; *Lake Wall*, from a knoll at the head of a long spur, down its broad back and then steeply, with big kickers, across above the lake to where Ashbridge ends; *Balestead*, down a crest inside
 the range; *Ashbridge Bend*, from Ashbridge's top, away round the spur to the south and back under it to the same lake; *Lake Wall
-East*, from Lake Wall's top down the far side of its spur and round under it to the same lake (Ashbridge and Ashbridge Bend part a
+East*, from Lake Wall's top down the far side of its spur and round under it to the same lake; *Warden's Fall*, the longest and the one that falls furthest, from the summit as Warden's Spur goes
+and on where that turns away, along the spur's back, over a shelf and down its end to the floor of the glen east of it (Ashbridge and Ashbridge Bend part a
 hundred metres down, Lake Wall and Lake Wall East two hundred: either way can be taken from either's top, by steering onto it, a sign above where they part saying which goes where, the minimap
 showing both, a cave and its dungeon on each way, each laid out its own, and a run counts as the one it is come down); or a groomed slope
 going on for ever: one run is held at a time, the one left let go of), *Skier* (the horse with its
@@ -341,7 +352,7 @@ and its foot a dark bar; and the skier on it, an arrow the way it goes, gold whi
 further out than it shows. Light to draw: the run is drawn once for each run, and each frame only the arrow set over it. (None on
 the groomed slope, which has no foot.)
 
-In the address (for this visit only: none of these is kept as a choice made in the menu is): `?nointro` (no title, no map), `?pack=0` (nothing found worn), `?offpiste=0` (kept between the poles), `?skier=person` or `?skier=horse`, `?skis=four`, `#w2-3` (the second run; `#w2-8`, `#w2-10`, `#w2-2`, `#w2-14`, `#w2-17`, `#w2-25`, the third to the eighth), `?land=groomed`, `?snow=plain`, `?orcs=1` (*Orcs & tommy gun* on), `?coat=plain` (the horse's coat as it is drawn on a phone; `?coat=hair`, as on a computer), `?trees=plain` (the snowy firs, as on a phone; `?trees=game`, the game's own trees, as on a computer),
+In the address (for this visit only: none of these is kept as a choice made in the menu is): `?nointro` (no title, no map), `?pack=0` (nothing found worn), `?offpiste=0` (kept between the poles), `?skier=person` or `?skier=horse`, `?skis=four`, `#w2-3` (the second run; `#w2-8`, `#w2-10`, `#w2-2`, `#w2-14`, `#w2-17`, `#w2-25`, `#w2-40`, `#w2-41`, the third to the tenth), `?land=groomed`, `?snow=plain`, `?orcs=1` (*Orcs & tommy gun* on), `?coat=plain` (the horse's coat as it is drawn on a phone; `?coat=hair`, as on a computer), `?trees=plain` (the snowy firs, as on a phone; `?trees=game`, the game's own trees, as on a computer),
 `?dungeon=` (the cave's dungeon from a given seed, rather than a new one), `?tags=` (its tags: `?tags=prison,large,winding`), `?view=behind` (or `beside`, `above`; watching), `?rideView=cinema` (or another; riding), `?menus=1` (the menu open), `?blur=0` to `2`, `?res=1` (or `0.75`, `0.5`; otherwise drawn finer or coarser as
 frames come), `?glare=0`, `?ridge=0` and `?haze=0` (no glare, no mountains' shadows, no haze in the low ground), `?clouds=0`, `?air=0` and `?gates=0` (no clouds' shadows, nothing in the air, no gates), `?rock=coarse`, `fine` or `plain` (the rock without its depth, with it anywhere, or the far land's as it had been), `?bounce=` (how much light the
 snow throws back up, 1.8 otherwise, 1 as it had been), `?tone=agx` or
@@ -385,6 +396,15 @@ first and `slopes/w2-<n>.json` for the `n`th (here the eighth and the tenth, the
 in the game once it is added to the runs in `game/slope.ts` (or at once, with `?world=w2-5` in the address, for the fifth).
 
 ```bash
+npm run skirun -- g2 1 --map 1,2,3,4,5,6
+```
+
+writes the resort: the world `g2` made again (`WORLDS` in `tools/skiRun.ts`), its six pistes planned from their tops to the hub
+(`PISTES` there, `tools/piste.ts`), and the one land that carries them all, `slopes/g2.json` (7.9 MB, 5.1 as it comes), with its
+map, in some six minutes; `npm run village -- g2` then lays out Threewaters at their foot. With no run named, `npm run skirun -- g2`
+only lists the pistes, in half a minute.
+
+```bash
 npm run skirun -- w2 --map 1,3,8,10,2,14,17,25
 ```
 
@@ -416,15 +436,16 @@ run's line, its profile and what it is like, from its slice. The game draws the 
   random numbers (`rng.ts`); and, for finding runs (the game takes of it only the little the ink map reads), the generated world (`world.ts` and what it is made with: its land
   `terrain.ts`, `worldLand.ts`, `stream.ts`, its places `site.ts`, `valley.ts`, `highlands.ts`, `castle.ts`, `archipelago.ts`,
   `coastland.ts`, `fit.ts`, its ways `way.ts`, its names `names.ts`) and the runs found down it and sliced (`skiRun.ts`).
-- `tools/skiRun.ts`: finds runs down the world and writes their slices and their map (`npm run skirun`); `tools/build.mjs`, the game built;
+- `tools/skiRun.ts`: finds runs down the world, or plans a resort's pistes down it (`tools/piste.ts`), and writes their slices and their map (`npm run skirun`); `tools/village.ts`, a village laid out at their foot (`npm run village`); `tools/build.mjs`, the game built;
   `tools/trimClips.mjs`, `figures/clips.glb` cut down to the clips the game names (to play another, take the whole file from
   klaine/dungeons again, name the clip in the program, and run it).
 - `figures/`: the figures, by Quaternius, CC0 (see `figures/LICENSE.txt`): `clips.glb` (the mannequin and the clips it plays), and
   `superhero-male.glb` (the body the adventurer is dressed on).
-- `slopes/w2.json`, `slopes/w2-3.json` and seven more (`w2-8`, `w2-10`, `w2-2`, `w2-14`, `w2-17`, `w2-25`, `w2-40`): the slices of the mountain:
-  nine runs found in a generated world, by their place among those its search kept, or laid by hand (`npm run skirun`; *Lake Wall* carried further up its
+- `slopes/g2.json`, the resort's one land, with all six pistes; `slopes/g2-map.json`, its map (fetched as the page opens); `slopes/g2-threewaters.json`, its village.
+- `slopes/w2.json`, `slopes/w2-3.json` and eight more (`w2-8`, `w2-10`, `w2-2`, `w2-14`, `w2-17`, `w2-25`, `w2-40`, `w2-41`): the slices of the mountain:
+  ten runs found in a generated world, by their place among those its search kept, or laid by hand (`npm run skirun`; *Lake Wall* carried further up its
   spur than the search began it, `RAISED` there; its foot, and the whole of *Ashbridge Bend*, laid by hand to end where *Ashbridge*
-  does, and *Lake Wall East* from Lake Wall's top, `LAID`; Lake Wall East's stretch out on its own across the far side of the spur
+  does, and *Lake Wall East* from Lake Wall's top, `LAID`, as *Warden's Fall* is from where it leaves *Warden's Spur* to a point on the floor of its glen; Lake Wall East's stretch out on its own across the far side of the spur
   terraced, `TERRACED`: its snow cut and filled into a bench along a hillside it had crossed tilted twenty to forty-five degrees, six
   now, banks above and below it, none of it where it runs beside Lake Wall), and the land about each, a metre apart
   near the run (each fetched only when it is skied, about a megabyte, some 0.6 to 0.7 of it as it comes); `slopes/w2-map.json`, the
