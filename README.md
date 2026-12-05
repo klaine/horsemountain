@@ -15,6 +15,15 @@ fetched at once, some 6 MB: the slice of the mountain, the map, the figures' cli
 by stage (painting the snow and rock, laying the snow, teaching the rider to ski, dressing the rider and saddling the horse, flying the
 demo run, inking the map, lighting the mountain), with what is being done and how much has come under it.
 
+**Two games.** The site opens on a page of a few kilobytes that offers two, and fetches nothing of either until one is chosen: *The
+Resort*, the whole mountain (some 8 MB to fetch, and over a gigabyte of memory once its land is laid), and *The Old Runs*, the light
+game: six of the runs there were before the resort (Silent Warden, Pale Crown, Carndale, Warden's Spur, Balestead and Warden's Fall,
+0.8 to 1.8 km), each fetched as it is chosen, with the same riding, tricks, caves and dungeons and no village (some 4 MB, a fifth of
+the memory, open in a third of the time). The page marks the one that suits what it is opened on (the light one on a phone, or with
+little memory) and the one played last, and *Mountain* in the game's menu changes one for the other. They are one program
+(`play.js`) run by two pages, `resort.html` and `light.html`; an address the game was given while it was the opening page
+(`#g2-3`, `?world=w2-8`) is sent on to it.
+
 **The resort.** The mountain is one land, loaded once: six pistes, 1.4 to 3.8 km long and falling 430 to 600 m, planned down a
 larger world whose mountains grow toward its inland edge, all coming down to one village, Threewaters: *The Spire* from beside the
 highest summit, *The Long Blue* along the ridge east of the village and down the valley under it, falling
@@ -26,6 +35,13 @@ Ashbridge and the rest, and of Ashbridge's lake, is of the world this one replac
 with `?world=w2-8` and the like. Threewaters has what Ashbridge has by its lake, by a tarn of its own in the gully south-west of
 its square, sixty metres long: a bridge over its bay by the street, a jetty, a rink, the ice-fishers' huts, a boathouse, and at its
 far end the lodge, with its hot drink and its fishing holes.)
+
+**Sound.** The game is heard from the first click, tap or key (*Sound* in the menu under *Settings*: *Always*, as it opens, *With
+arms*, only while the arms are carried, or *Never*; kept): the skis' hiss on the snow, higher and louder the faster you go and
+sharper on an edge, duller in deep snow and grating over stone; the wind, rising with your speed; a jump's hush, and the snow struck
+as it ends, harder the longer the flight; a fall; on foot, your steps in the snow and on the boards, skates on the rink and a fire
+in the inn; with the caves' drips, the smith's hammer, the church's bell and the arms as before. All of it is made of noise and
+tones as it is wanted; there are no sound files.
 
 - **The showcase**, the opening's (*Showcase* in the menu too), down The Spire: the horse and its rider (or the skier alone)
   taking a trick off six of its kickers, each coming down facing the way it went (a cork 720, a backflip 360, a 720, a barrel roll
@@ -386,9 +402,20 @@ npm run typecheck
 npm run build
 ```
 
-writes `index.html`: the game as one page, its program and three.js written into it, finding `figures/` and `slopes/` beside it.
-GitHub Pages serves it from the top of `main` (with `.nojekyll`, and `CNAME` for the domain), so rebuild it and commit it with any
-change to the game.
+writes the game as it is served: `play.js`, its program with three.js, and two pages that run it, `resort.html` and `light.html`,
+finding `figures/` and `slopes/` beside them. GitHub Pages serves them from the top of `main` (with `.nojekyll`, and `CNAME` for the
+domain), so rebuild them and commit them with any change to the game. `index.html`, the page the site opens on, is written by hand
+and not built.
+
+```bash
+npm run check
+```
+
+opens the built page in Chrome without a window and asks the game itself, on every piste: that the demo run lands every trick for
+every skier, that gold can be had tucked straight down, that the gates can be taken, and that nothing was thrown or refused by the
+graphics (`tools/check.mjs`; `--quick`, `--only demo,medals,gates`, `--lands g2-3`, `--say`; some ten minutes, and no package to
+install: it talks to Chrome over its debugging port). GitHub runs it on every push, with the types and the build
+(`.github/workflows/check.yml`).
 
 ```bash
 npm run skirun -- w2 8 10 --picture runs
@@ -428,7 +455,7 @@ run's line, its profile and what it is like, from its slice. The game draws the 
   `game/slopeArm.ts`, the robot arm at the run's end, the parachute, and the throw's flight; `game/slopeStorm.ts`, the tornado,
   `game/slopeBlast.ts`, the blast, `game/slopeSaucer.ts`, the flying saucer, `game/slopeSnowman.ts`, the snowman, `game/slopePlane.ts`, the airplane, `game/slopeIce.ts`, the ice jump, and
   `game/slopeInvert.ts`, the land turned inside out, and `game/slopeCart.ts`, the rocket cart, the run's other ends; `game/slopeGun.ts`, the tommy gun, its
-  tracers, flash and sound; `game/slopeGates.ts`, the gates set down a run; `game/slopeAir.ts`, the ice in the air and the birds over it; `game/slopeArms.ts`, the weapons taken up in turn, the flamethrower's fire and the lightning's bolts; `game/slopeOrcs.ts`, the hordes coming up the run; `game/slopeFoes.ts`, what they are made of (orcs, goblins, wolves, the draugr and yetis, their hit points and guard); `game/slopeDice.ts`, the dice the fight is rolled with; `game/slopeArena.ts`, the arena laid where yetis come (the quarter-pipe and the boosters); `game/slopeLoot.ts`, the loot (what may be found, drawn, kept, worn and shown);
+  tracers, flash and sound; `game/slopeSnow.ts`, the run's own sound, the skis, the wind and the steps; `game/slopeGates.ts`, the gates set down a run; `game/slopeAir.ts`, the ice in the air and the birds over it; `game/slopeArms.ts`, the weapons taken up in turn, the flamethrower's fire and the lightning's bolts; `game/slopeOrcs.ts`, the hordes coming up the run; `game/slopeFoes.ts`, what they are made of (orcs, goblins, wolves, the draugr and yetis, their hit points and guard); `game/slopeDice.ts`, the dice the fight is rolled with; `game/slopeArena.ts`, the arena laid where yetis come (the quarter-pipe and the boosters); `game/slopeLoot.ts`, the loot (what may be found, drawn, kept, worn and shown);
   `game/slopeSplatter.ts`, their blood on the snow; `game/slopeDungeon.ts`, the cave on Silent Warden, its camp and the dungeon in it (where it is, the snow levelled and cut for it, the rooms grown, the torches' light worked out); `game/slopeFoot.ts`, on foot there, the person by the packs' walk and jog and the horse's walk and trot made here; `game/slopeProps.ts`, the props the dungeon is furnished with; `game/slopeDeeps.ts`, the deeps between two dungeons (laid out from their seed, built, lit, walked, and their foes' dens and chests); `game/slopeSign.ts`, the sign where a run parts; `game/slopeMap.ts`, the map of the runs, the runs over it, their cards and profiles.
 - `src/maps/inkWorld.ts`: the world's ink map, as klaine/dungeons draws it (the map of the runs is a stretch of it).
 - `src/figures/`: the figures: the person (`alpine.ts`, posed by a handful of numbers, on the ground and in the air), the horse

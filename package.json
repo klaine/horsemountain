@@ -6,6 +6,7 @@
     "dev": "vite --open /game.html",
     "build": "node tools/build.mjs",
     "typecheck": "tsc --noEmit",
+    "check": "node tools/check.mjs",
     "skirun": "tsx tools/skiRun.ts",
     "village": "tsx tools/village.ts"
   },

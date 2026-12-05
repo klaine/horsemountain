@@ -1,23 +1,32 @@
-// The game as one page, `index.html` at the top of the repository, which GitHub Pages serves from `main`: `game.html` built with its
-// program and three.js as a single script written into it, finding its figures (`figures/`) and its slices of the world (`slopes/`)
-// beside it, wherever the page is served from.
+// The game as built, at the top of the repository, which GitHub Pages serves from `main`: `game.html` built with its program and
+// three.js as one script, `play.js`, and two pages that run it, finding their figures (`figures/`) and their slices of the world
+// (`slopes/`) beside them, wherever they are served from:
 //
-//   npm run build        (node tools/build.mjs [out.html], by default index.html)
+//   resort.html   the resort: one land of six pistes down to Threewaters;
+//   light.html    the light game (`__light`): six of the runs there were before it, each fetched as it is chosen, no village.
+//
+// `index.html`, the page the site opens on, is not built: it is written by hand, a few kilobytes, and only offers the two. (Asked:
+// "create a opening page where the user chooses between the light and heavy version before loading further". The game had been one
+// page with its program written into it; two pages of the same program share it as a file, so that it is fetched and kept once, and
+// each names it with a mark of what is in it, `?v=`, so that a page is never run with a program older than itself.)
+//
+//   npm run build        (node tools/build.mjs [folder], by default the repository's top)
 import { build } from 'vite';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = resolve(process.argv[2] ?? join(root, 'index.html'));
+const out = resolve(process.argv[2] ?? root);
 const tmp = mkdtempSync(join(tmpdir(), 'horsemountain-'));
 try {
   await build({
     root, configFile: false, base: './', logLevel: 'warn',
     build: {
       outDir: tmp, emptyOutDir: true, target: 'es2022', modulePreload: false, assetsInlineLimit: 1e9, cssCodeSplit: false,
-      // (One input and its imports in one chunk, written into the page.)
+      // (One input and its imports in one chunk.)
       rollupOptions: { input: { game: join(root, 'game.html') }, output: { inlineDynamicImports: true } },
     },
   });
@@ -25,16 +34,18 @@ try {
   html = html.replace(/<link rel="modulepreload"[^>]*>\s*/g, '');
   const scripts = [...html.matchAll(/<script type="module" crossorigin src="([^"]+)"><\/script>/g)];
   if (scripts.length !== 1) throw new Error(`expected one script in the built page, found ${scripts.length}`);
-  let code = readFileSync(join(tmp, scripts[0][1]), 'utf8');
-  // (Inside an inline script the page's parser stops at the first `</script`; written `<\/script` it means the same to the program.)
-  code = code.replace(/<\/script/gi, '<\\/script');
-  if (code.includes('<!--')) throw new Error('the program has "<!--" in it, which an inline script cannot carry safely');
+  const code = readFileSync(join(tmp, scripts[0][1]), 'utf8'), mark = createHash('sha256').update(code).digest('hex').slice(0, 10);
   html = html.replace(scripts[0][0], '');
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, 'play.js'), code);
+  console.log(`${join(out, 'play.js')}: ${(code.length / 1e6).toFixed(2)} MB`);
   // (Its figures and slices beside it: so it finds them wherever it is served from, at the top of a domain or in a folder of one.)
-  const carried = `window.__figureBase = 'figures/'; window.__slopeBase = 'slopes/';`;
-  html = html.replace('</body>', () => `<script>${carried}</script>\n<script type="module">${code}</script>\n</body>`);
-  writeFileSync(out, html);
-  console.log(`${out}: ${(html.length / 1e6).toFixed(2)} MB`);
+  for (const [file, says, title] of [['resort.html', '', 'Grand Horse Mountain'], ['light.html', ' window.__light = true;', 'Grand Horse Mountain: the old runs']]) {
+    const carried = `window.__figureBase = 'figures/'; window.__slopeBase = 'slopes/';${says}`;
+    const page = html.replace(/<title>[^<]*<\/title>/, () => `<title>${title}</title>`).replace('</body>', () => `<script>${carried}</script>\n<script type="module" src="play.js?v=${mark}"></script>\n</body>`);
+    writeFileSync(join(out, file), page);
+    console.log(`${join(out, file)}: ${(page.length / 1e3).toFixed(0)} kB`);
+  }
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

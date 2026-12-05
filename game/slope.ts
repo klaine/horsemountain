@@ -83,6 +83,7 @@ import { SNOWMAN, Snowman } from './slopeSnowman';
 import { type Fold, Folding, heightIn } from './slopeInvert';
 import { CART_DECK, RocketCart } from './slopeCart';
 import { CaveEcho } from './slopeEcho';
+import { SnowSound } from './slopeSnow';
 import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT } from './slopeDungeon';
 import { PROP_KINDS, Props } from './slopeProps';
 import { forkSign } from './slopeSign';
@@ -379,7 +380,7 @@ const loading = (() => {
  * A file the page needs, fetched once and counted as it comes in. (Where the host packs it for the way, its size on arrival is not
  * said; then it is taken as about as large as the file is kept, and grown if it comes larger.)
  */
-const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.26e6, 'g2-map.json': 0.38e6 };
+const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.26e6, 'g2-map.json': 0.38e6, 'w2.json': 1.08e6, 'w2-3.json': 1.29e6, 'w2-10.json': 1.2e6, 'w2-2.json': 0.97e6, 'w2-17.json': 1.01e6, 'w2-41.json': 1.41e6, 'w2-map.json': 0.3e6 };
 const fetching = new Map<string, Promise<ArrayBuffer>>();
 const fetchCounted = (url: string): Promise<ArrayBuffer> => {
   let made = fetching.get(url);
@@ -445,7 +446,15 @@ async function start() {
   // (`trail: false`: no forgotten slope, `slopeTrail.ts`, will go on it with any seed, and no map is found of it.)
   // (`area`: the runs that part from one another (`FORKS` in `tools/skiRun.ts`) are one place, whichever of them is chosen and whichever
   // way is taken down it: one best score and one best time, `areaOf`.)
-  const runs: { id: string; of?: string; label: string; where?: string; title: string; detail: string; cave?: boolean; trail?: boolean; area?: string }[] = ([
+  /**
+   * The light game (asked: "also create a parallel version on different page / url with the old simpler w2 runs without a village,
+   * easier to use on mobile"): the same game on a page of its own, `light.html`, which says so (`__light`; `?light` on any page), with
+   * six of the runs there were before the resort, each a slice of a megabyte or so fetched as it is chosen and let go of as another
+   * is, none of them with a village at its foot: nothing of eight megabytes to fetch and lay before the first frame. (Ashbridge's
+   * four, which part and meet about its village, are not among them; `?world=w2-8` still opens one.)
+   */
+  const light = (win as { __light?: boolean }).__light === true || query.has('light');
+  const RESORT: { id: string; of?: string; label: string; where?: string; title: string; detail: string; cave?: boolean; trail?: boolean; area?: string }[] = [
     // (The resort (asked: "lets reimplement then afterwards our game with a hub village town into the new grown world with larger
     // pistes"; then, of the ten runs there had been, "we can replace the old world"; and then, "lets make this one world, no seams,
     // no slices - just one thing to load where player can move along the pistes seamlessly"): six pistes planned down the grown world
@@ -458,7 +467,16 @@ async function start() {
     { id: 'g2-4', of: 'g2', label: 'Ridgeway', where: 'above Threewaters', title: 'From a top on the ridge south-east of the village, along its crest and down its end to the south end of Threewaters', detail: '2.6 km along a ridge and down to Threewaters, falling 470 m' },
     { id: 'g2-5', of: 'g2', label: 'South Face', where: 'above Threewaters', title: 'From the top south of the village, winding down its face and onto Ridgeway a hundred metres above the south end of Threewaters', detail: '1.5 km down the face south of Threewaters, falling 430 m' },
     { id: 'g2-6', of: 'g2', label: 'South Wall', where: 'above Threewaters', title: 'From the top south of the village, steeply down its face, clear of South Face, and onto Ridgeway two hundred metres above the south end of Threewaters', detail: '1.4 km steeply down the face south of Threewaters, falling 430 m' },
-  ]).map((r) => ({ ...r, cave: true, title: r.title.includes('cave') ? r.title : `${r.title}; halfway down, a cave beside the piste, a camp before it and a dungeon under the mountain`, detail: r.detail.includes('cave') ? r.detail : `${r.detail}; a cave halfway down` }));
+  ];
+  const OLD_RUNS: typeof RESORT = [
+    { id: 'w2', label: 'Silent Warden', where: 'below The Silent Warden', title: 'From beside the highest summit of the range, along a crest with rock falling away either side; halfway down, a cave in the bank beside the piste, a camp before it and a tomb under the mountain', detail: '1.02 km along a crest, from beside the highest summit; a cave halfway down', cave: true },
+    { id: 'w2-3', label: 'Pale Crown', where: 'below The Pale Crown', title: 'Down a long spur out of the range into the wooded foothills above a bay', detail: '1.43 km down a spur into wooded foothills above a bay' },
+    { id: 'w2-10', label: 'Carndale', where: 'above Carndale', title: 'Long and gentle, straight down a wooded spur in the west of the range to a lake above Carndale', detail: '1.32 km, gentle, down a wooded spur to a lake' },
+    { id: 'w2-2', label: "Warden's Spur", where: "on the Silent Warden's south spur", title: "From beside the highest summit down its south spur, along the crest for half its length", detail: '0.76 km from the summit, half of it along a crest' },
+    { id: 'w2-17', label: 'Balestead', where: 'near Balestead', title: 'In among the mountains, down a crest to the glen below Balestead', detail: '0.77 km down a crest inside the range' },
+    { id: 'w2-41', label: "Warden's Fall", where: 'below The Silent Warden', title: "From the summit down Warden's Spur and on where it turns away, along the spur's back and down its end to the floor of the glen east of it: the longest of these runs, and the one that falls furthest", detail: '1.76 km from the summit to the glen east of its spur: the longest, and the furthest fall' },
+  ];
+  const runs: typeof RESORT = (light ? OLD_RUNS : RESORT).map((r) => ({ ...r, cave: true, title: r.title.includes('cave') ? r.title : `${r.title}; halfway down, a cave beside the piste, a camp before it and a dungeon under the mountain`, detail: r.detail.includes('cave') ? r.detail : `${r.detail}; a cave halfway down` }));
   const asked = query.get('world'), bodyId = query.get('body') ?? 'adventurer';
   if (asked && !runs.some((r) => r.id === asked)) runs.unshift({ id: asked, label: asked, title: `A run down the world ${asked}`, detail: `A run found in the world, ${asked}` });
   // (A land is a run, by its slice's name, or the groomed slope.)
@@ -495,7 +513,7 @@ async function start() {
   if (landKind !== 'groomed' && !win.__slopeFiles?.[`${landKind}.json`]) void fetchCounted(`${slices}${landKind}.json`).catch(() => {});
   const whereOf = (kind: LandKind) => runs.find((r) => r.id === kind)?.where ?? `on ${kind}`;
   // (And the map of the runs, `slopeMap.ts`, which the run finder wrote for them: `npm run skirun -- w2 --map 1,3,8,10,2,14,17,25`.)
-  const MAP_FILE = 'g2-map.json', mapText = win.__slopeFiles?.[MAP_FILE] ? Promise.resolve(win.__slopeFiles[MAP_FILE])
+  const MAP_FILE = light ? 'w2-map.json' : 'g2-map.json', mapText = win.__slopeFiles?.[MAP_FILE] ? Promise.resolve(win.__slopeFiles[MAP_FILE])
     : fetchCounted(`${slices}${MAP_FILE}`).then((b) => new TextDecoder().decode(b)).catch(() => null);
   if (!win.__figureFiles) for (const file of new Set(['clips.glb', (BODIES.find((b) => b.id === bodyId) ?? BODIES[0]).file])) void figureBytes(base, file, fetchCounted).catch(() => {});
   // Drawn more simply where the graphics cannot draw it all (asked: "my friend with oneplus 13 ... says that the ground doesn't draw
@@ -2488,9 +2506,12 @@ async function start() {
    * Tucked down its line by a script, checked above 86 km/h, The Spire took 234 s, Black Tooth 198, Ridgeway 205, South Face 86
    * and South Wall 79: `slow` for each, so that gold is that time. The Long Blue, laid again down ground that falls 4.7 degrees at
    * the least, took 301 s, never under 35 km/h; as it had been, round a cirque and 2.2 km along a valley floor, 624. To be measured
-   * again when the land is written again.)
+   * again when the land is written again. Measured so by the checks (`npm run check`, by several pilots, the best of them counted):
+   * Black Tooth took 213 s on the land as it was written with the blue moved, and its gold, still 199, could not be had; and The
+   * Spire, the blue and Ridgeway were made by a fifth of a second to a second and a half. Black Tooth's is as it is ridden now, and
+   * those three have a second or two more, so that a pilot's line is not the only one that wins.)
    */
-  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.15, 'g2-2': 1.32, 'g2-3': 1.05, 'g2-4': 1.38, 'g2-5': 1.1, 'g2-6': 1.07 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
+  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.16, 'g2-2': 1.33, 'g2-3': 1.15, 'g2-4': 1.39, 'g2-5': 1.1, 'g2-6': 1.08 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
   /** The piste begun, on a land that carries several, each with a top of its own (`of`, in the runs); none, the land's own run. */
   const begunWay = (): LandWay | null => (land.ways && runKind !== landKind ? land.ways[startWay()] ?? null : null);
   const wayTall = (w: LandWay, d: number) => { const p = w.at(d, 0); return land.height(p.x, p.z); };
@@ -5741,6 +5762,20 @@ async function start() {
     keep('offpiste', on ? '1' : '0');
     pisteButtons.forEach((b, k) => b.classList.toggle('on', (k === 0) === on));
   };
+  // Which of the two games this is, the resort or the light one (`light`), and the way to the other: its page, where the game is as
+  // built (`resort.html` and `light.html`, beside the page the site opens on, which offers the two), or this page asked the other
+  // way, where it is being worked on. Kept as the opening page keeps it, so that it says which was played last.
+  (['The resort', 'The old runs'] as const).forEach((label, k) => {
+    const b = button('versionSeg', label, () => {
+      if ((k === 1) === light) return;
+      try { localStorage.setItem('slope.version', k ? 'light' : 'resort'); } catch { /* (not kept) */ }
+      const built = /(resort|light)\.html$/.test(location.pathname), q = new URLSearchParams(location.search);
+      q.delete('light'); q.delete('world');
+      if (!built && k) q.set('light', '1');
+      location.href = `${built ? (k ? 'light.html' : 'resort.html') : location.pathname}${q.size ? `?${q}` : ''}`;
+    }, k ? 'The light game: six of the runs there were before the resort, each fetched as it is chosen, no village; quicker to open, and easier on a phone' : 'The whole mountain, loaded once: six pistes down to the village of Threewaters');
+    b.classList.toggle('on', (k === 1) === light);
+  });
   // Who makes the tricks (`tricksByHand`): kept in this browser; `?tricks=hand` or `auto`.
   const trickButtons = (['Done for you', 'By hand'] as const).map((label, k) => button('tricksSeg', label, () => setTricks(k === 1), k
     ? `Yours to make, and worth half as much again: at the lip, turn to spin (held, it goes on round), tuck to cork or to fly, stand tall to flip (tucked in the air, another); in the air, up and to a side grabs. Ask for nothing and it is a straight air`
@@ -5860,7 +5895,7 @@ async function start() {
   };
   const orcsButtons = (['Off', 'On'] as const).map((label, k) => button('orcsSeg', label, () => { if (k === 1) wakeSound(); setOrcs(k === 1); }, k ? 'The skier, or the horse\'s rider, carries arms in place of its poles, and orcs, goblins, wolves, the frozen dead and yetis come up the run: a sword first, then a pistol, a shotgun, a flamethrower, a tommy gun, a lightning gun and a bazooka as more are brought down; adds the orc hunt to watch (O)' : 'No orcs, and poles in the hands'));
   type SoundMode = 'arms' | 'always' | 'never';
-  let soundMode: SoundMode = 'arms';
+  let soundMode: SoundMode = 'always';
   const soundButtons = ([['arms', 'With arms', 'Heard while the arms are carried, as it always was'], ['always', 'Always', 'The caves, the town and everything else heard, arms or none'], ['never', 'Never', 'Nothing heard']] as [SoundMode, string, string][])
     .map(([m, label, title]) => button('soundSeg', label, () => setSound(m), title));
   const setSound = (m: SoundMode) => {
@@ -6631,6 +6666,8 @@ async function start() {
   const gunRng = new Rng('tommy gun'), gun = tommyGun(), gunfire = new Gunfire(scene, gunRng.fork('fire')), gunSound = new GunSound(gunRng.fork('sound'));
   /** What is heard in the caves, woken with the arms' sound (`slopeEcho.ts`). */
   const echo = new CaveEcho();
+  /** The run's own sound: the skis on the snow, the wind, a jump's end, steps on foot (`slopeSnow.ts`). */
+  const snowSound = new SnowSound();
   // (Struck, an orc spatters its blood over the snow, a great deal of it, and a pool spreads where it falls: `slopeSplatter.ts`.)
   const splatter = new Splatter(scene, gunRng.fork('blood'), ground, (x, z) => normalAt(x, z, 0.5));
   // (Struck and not brought down, a little blood thrown, and no pool.)
@@ -7588,8 +7625,11 @@ async function start() {
    */
   const soundHeard = () => soundMode === 'always' || (soundMode === 'arms' && orcsOn);
   /** Heard no more: the arms' sound (whose context is its own, `slopeGun.ts`) and the caves'. */
-  const hush = () => { try { void (gunSound as unknown as { ctx?: AudioContext | null }).ctx?.suspend(); } catch { /* (none to hush) */ } echo.hush(); };
-  const wakeSound = () => { if (soundHeard()) { gunSound.wake(); echo.wake(); } };
+  const hush = () => { try { void (gunSound as unknown as { ctx?: AudioContext | null }).ctx?.suspend(); } catch { /* (none to hush) */ } echo.hush(); snowSound.hush(); };
+  const wakeSound = () => { if (soundHeard()) { gunSound.wake(); echo.wake(); snowSound.wake(); } };
+  // (Woken by the first click, tap or key anywhere, where it is to be heard: the snow's sound is the run's own, not the arms', and
+  // had else waited for a shot to be fired.)
+  for (const kind of ['pointerdown', 'keydown'] as const) addEventListener(kind, () => wakeSound(), { capture: true, passive: true });
   // The bar toward the next arm (`#armBar`), riding with the arms, drawn as the tricks' meter is: a block for each `ARM_BLOCK` orcs
   // toward it, filled as each is brought down; full and gilt for a moment (`ARM_WON` seconds, the page's own) as an arm is taken up,
   // then empty toward the one after it, or put away when there is none left to take up.
@@ -10347,7 +10387,7 @@ async function start() {
     setOffPiste(query.has('offpiste') ? query.get('offpiste') !== '0' : kept('offpiste') !== '0');
     setTricks((query.get('tricks') ?? kept('tricks')) === 'hand');
     setOrcs(query.has('orcs') ? query.get('orcs') !== '0' : kept('orcs') === '1');
-    setSound((['arms', 'always', 'never'] as SoundMode[]).find((m) => m === kept('sound')) ?? 'arms');
+    setSound((['arms', 'always', 'never'] as SoundMode[]).find((m) => m === kept('sound')) ?? 'always');
     setAiming(query.has('aim') ? query.get('aim') !== 'free' : kept('aiming') !== 'free');
     setInfo(query.has('info') ? query.get('info') !== '0' : kept('info') === '1');
     setGuide(query.has('guide') ? query.get('guide') !== '0' : kept('guide') === '1');
@@ -10663,6 +10703,9 @@ async function start() {
       here = { ...land.at(at.down, at.left), s: at.down, left: at.left };
       showWatchTracks(t);
       stepSpray(playing && !scrubbing ? dt * rate : 0, playing && !scrubbing ? at : null, demo.frames[Math.min(demo.frames.length - 1, Math.round(t / STEP))]?.air ?? false);
+      // (Heard as it is watched: the demo's skier, at the pace it is played.)
+      snowSound.step(playing && !scrubbing && !menuOpen ? dt : 0, { speed: at.speed, air: demo.frames[Math.min(demo.frames.length - 1, Math.round(t / STEP))]?.air ?? false, fallen: false, skid: at.skid, brake: at.brake, powder: at.deep ?? 0, stones: 0 });
+      snowSound.tread(0, null);
       const parts = demo.parts, part = parts.find((p) => t >= p.from && t < p.to) ?? parts[parts.length - 1];
       if (part && part.label !== shownPart) { shownPart = part.label; $('part').textContent = part.label; bands.forEach((b, i) => b.classList.toggle('now', parts[i] === part)); }
       say(clockEl, `${t.toFixed(1)} s of ${demo.length.toFixed(0)}`);
@@ -10702,6 +10745,11 @@ async function start() {
       if (playing && onSnow) layRide(at);
       else if (!onSnow) rideBreak = true;
       stepSpray(playing && !menuOpen ? dt : 0, playing && onSnow ? at : null, !!air);
+      // (Heard: the skis, the wind, a jump's end and a fall; on foot, the steps. Nothing of a skier carried off, or one stood on foot.)
+      const heardDt = playing && !menuOpen ? dt : 0;
+      snowSound.step(heardDt, foot || cat || carting ? null : { speed: crash ? Math.min(ride.speed, 8) : ride.speed, air: !!air, fallen: !!crash, skid: at.skid, brake: at.brake, powder: powderNow(), stones: ride.stones });
+      snowSound.tread(heardDt, foot ? { speed: foot.speed, under: foot.slide ? 'ice' : foot.town && !foot.indoor && !townInside ? 'snow' : 'floor' } : null);
+      if (foot?.town && (foot.indoor === 'inn' || townInside)) snowSound.hearth(heardDt, 0.7);
       const doing = doingNow();
       if (doing !== shownPart) { shownPart = doing; $('part').textContent = doing; }
       say(clockEl, `${ride.time.toFixed(0)} s riding`);
@@ -10935,6 +10983,10 @@ async function start() {
     // (A run chosen as the map chooses one: riding a world's run, ridden off to it, `trip`; and the trip as it is.)
     rideTo: (id: string) => rideOn(id),
     // (The gates of the way ridden, each where it stands and how it stands, how many were taken in a row; and the flow.)
+    // (The snow's sound, `slopeSnow.ts`: whether it is going, each layer's gain and how loud what comes out is.)
+    snowHeard: () => snowSound.levels(),
+    // (The times to beat on the piste begun, gold, silver and bronze: for the checks, `tools/check.mjs`. None on a slope without an end.)
+    medals: () => { const begun = begunWay(), id = begun ? runKind : landKind; return { id, times: begun ? medalTimes(id, begun.length, begunFall()) : Number.isFinite(land.length) ? medalTimes(id, land.length, land.fall) : [] }; },
     gates: () => ({ ...gateCount(), way: ridden(), run: gateRun, flow: +flow.toFixed(2), left: +flowLeft.toFixed(1), best: +flowBest.toFixed(2), at: (gatesOf(ridden())?.gates ?? []).map((g) => ({ s: Math.round(g.s), left: +g.left.toFixed(1), state: g.state })) }),
     trip: () => trip && { kind: trip.kind, way: trip.way, made: !!trip.land, started: trip.started, swapped: trip.swapped },
     // (The speed check, on or off, for trying the kickers without it.)
@@ -10985,7 +11037,7 @@ async function start() {
     kicker: (i: number) => { const all = allKickers(); const k = all[i] ?? all[0]; return { down: k.s, left: k.left, length: k.L, size: k.size, safe: +(safeOff(k) * 3.6).toFixed(0), height: k.H, edges: land.edges(k.s), x: k.x, z: k.z, dx: k.dx, dz: k.dz }; },
     // (On a run that parts, its ways down: each's run, where it parts and how long it is; which is ridden, and the run it counts as. And
     // `onWay`, the skier put `down` and `left` on a way, riding: the ride takes it from there as if it had come.)
-    ways: () => ({ ways: land.ways?.map((w) => ({ id: w.id, from: w.from, length: w.length })) ?? null, way: ridden(), key: areaKey() }),
+    ways: () => ({ ways: land.ways?.map((w) => ({ id: w.id, from: w.from, length: w.length })) ?? null, way: ridden(), key: areaKey(), length: Number.isFinite(land.length) ? land.length : null }),
     // (The way under the mountain between the two caves of a run that parts, `slopeDeeps.ts`, laid and shown for a look before it can be
     // walked: from a seed (the dungeons' own, unless another is given), between the doors each cave gives it for now; its flames turned
     // to the eye as the page goes on. Again with another seed, the last let go of.)

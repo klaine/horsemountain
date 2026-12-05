@@ -15,9 +15,10 @@ ties it together. The stages are in the order they should be taken.
 
 ## 1. A safety net
 
-- **Automated checks:** `CLAUDE.md` asks for manual checks after every ride change (the demo landing every trick for every skier,
-  gates still rideable, gold still reachable). Script these through `__slope` in a headless browser and run them with typecheck and
-  build on every push. There are no tests or CI today.
+- **Automated checks:** done. `npm run check` (`tools/check.mjs`) opens both games in Chrome without a window and asks them through
+  `__slope`: the demo run on every piste for every skier, gold had tucked down each, the gates taken, nothing thrown and nothing
+  refused by the graphics; `.github/workflows/check.yml` runs it with typecheck and build on every push. It found Black Tooth's gold
+  out of reach by fifteen seconds, since put right. Still owed: the workflow has not yet run on GitHub.
 - **`game/slope.ts`:** it is 11,264 lines. Split it along seams as they are touched (menu, input, run's end, scoring) rather than in
   one rewrite.
 
@@ -25,8 +26,9 @@ ties it together. The stages are in the order they should be taken.
 
 - **What a new player sees:** *Orcs & weapons* is off at first, and the dungeon fights, loot and weapon ladder all sit behind it.
   Offer the choice on the title: *Adventure* or *Free ski*.
-- **Sound:** it defaults to "with arms", and there is sound only for weapons, gates and caves. Skis on snow, wind by speed, landings
-  and the village would do more for feel than any further graphics pass.
+- **Sound:** done. The snow is heard (`game/slopeSnow.ts`): skis on it by speed, the edge in a skid, wind, powder, stone, the
+  take-off and the landing, a fall, footsteps on snow, floor and ice, a hearth indoors; and sound is on as the game opens. Made by
+  measuring it, not by ear: its levels want listening to.
 - **Tricks by hand:** done, as a choice (*Tricks*: *Done for you*, as it opens, or *By hand*). The stance at the lip is the trick, a
   spin or a flip goes on while it is held, and it pays half as much again. Still owed: barrel rolls and double corks by hand, a go at
   it on a phone's stick, and whether it should be how the game opens.
@@ -44,8 +46,10 @@ ties it together. The stages are in the order they should be taken.
 
 - **One resort:** done, and further than this asked. The mountain is one land of six pistes, 1.4 to 3.8 km, all down to one village,
   Threewaters, whose lift goes to the top of any of them; the ten runs and Ashbridge are out of the game's list. Threewaters has its tarn, with
-  the bridge, the rink, the ice-fishers and the lodge Ashbridge had. Still owed: a look
-  at it on a phone, where a 7.3 MB land weighs most (and some 1.4 GB of memory once it is laid), and the north-east cirque, which has no piste.
+  the bridge, the rink, the ice-fishers and the lodge Ashbridge had. For a phone
+  there is now a light game beside it (`light.html`: six of the old runs, no village, a fifth of the memory), and the site opens on a
+  page that offers the two. Still owed: the resort itself on a real phone (it holds some 1.4 GB once its land is laid, which wants
+  bringing down), and the north-east cirque, which has no piste.
 - **A second village:** not yet. A piste to another valley would want one.
 - **Weather and time of day per run:** a night run by torchlight, snowfall, a whiteout. This is cheap variety on top of the light work
   already done.
@@ -53,7 +57,8 @@ ties it together. The stages are in the order they should be taken.
 ## 5. Reach
 
 - **Gamepad support and an installable, offline page:** neither exists yet.
-- **Load weight:** `index.html` is 2.7 MB and the resort's land 7.3 MB (4.7 as it comes), which matters on phones.
+- **Load weight:** `play.js` is 2.7 MB (0.8 as it comes) and the resort's land 7.3 MB (4.7 as it comes), which matters on phones; and the
+  resort's memory, 1.4 GB against the light game's 0.2.
 - **Competition without a server:** a ghost of your own best run, and a dungeon of the day seeded from the date.
 
 ## What to leave alone

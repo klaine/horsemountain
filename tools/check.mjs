@@ -1,0 +1,247 @@
+// The checks `CLAUDE.md` asks for after a change to the ride, the kickers, the tricks, the poses or a run, made by a script and not
+// by hand: the game opened in a browser without a window (Chrome, driven over its debugging port: no package is needed for it), and
+// asked, through `__slope`, on every piste of the resort and on the groomed slope, and on every run of the light game:
+//
+//   demo     that the demo run lands every trick, for each skier;
+//   medals   that gold can still be had tucked straight down, from the top;
+//   gates    that the gates can still be taken on the way from one kicker to the next;
+//   errors   that the page threw nothing and its graphics refused nothing, switching pistes and flying the demos, and did not fall
+//            back to drawing more simply.
+//
+//   npm run check                     (node tools/check.mjs: the built pages, resort.html and light.html, served from the repository)
+//   npm run check -- --game light     (one of the two)
+//   npm run check -- --only demo      (one or more of demo, medals, gates, by commas)
+//   npm run check -- --quick          (one skier for the demo, not four)
+//   npm run check -- --url http://localhost:5173/game.html     (a page already served, the dev server's)
+//   npm run check -- --lands g2-3,g2-6     (only those slopes)
+//   npm run check -- --say            (each pilot's ride said, not only the best)
+//   npm run check -- --show           (the browser with its window, to watch it)
+//
+// `CHROME=/path/to/chrome` names the browser where it is not found; `CHECK_SOFTWARE=1` has the page drawn by the processor, as it
+// is on Linux, where the checks run on every push. It ends with 0 when all held, 1 when not, saying which.
+import { spawn } from 'node:child_process';
+import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const args = process.argv.slice(2), flag = (name) => args.includes(`--${name}`), valueOf = (name) => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1]; };
+if (flag('help') || flag('h')) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0); }
+const only = valueOf('only')?.split(',') ?? ['demo', 'medals', 'gates'];
+/** The two games as built, and the slopes of each: the resort's pistes and the groomed slope, and the light game's six runs. */
+const GAMES = { resort: ['g2', 'g2-2', 'g2-3', 'g2-4', 'g2-5', 'g2-6', 'groomed'], light: ['w2', 'w2-3', 'w2-10', 'w2-2', 'w2-17', 'w2-41'] };
+const LANDS = valueOf('lands')?.split(',') ?? null;
+const SKIERS = flag('quick') ? [['mounted', 'pair']] : [['mounted', 'pair'], ['person', 'pair'], ['horse', 'four'], ['mounted', 'four']];
+
+/** The repository served as it lies, for the built page and what it fetches from beside it. */
+const TYPES = { '.html': 'text/html; charset=utf-8', '.json': 'application/json', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.glb': 'model/gltf-binary', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg' };
+const serve = () => new Promise((done) => {
+  const server = createServer((req, res) => {
+    const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname)));
+    if (path !== root && !path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    const file = existsSync(path) && statSync(path).isDirectory() ? join(path, 'index.html') : path;
+    if (!existsSync(file)) { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'content-length': statSync(file).size });
+    createReadStream(file).pipe(res);
+  });
+  server.listen(0, '127.0.0.1', () => done(server));
+});
+
+const chromeAt = () => {
+  const named = [process.env.CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'];
+  const found = named.find((p) => p && existsSync(p));
+  if (!found) throw new Error('no Chrome found: name one with CHROME=/path/to/chrome');
+  return found;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** The browser started, and one page of it to talk to: `evaluate(text)` runs it in the page and waits for what it comes to. */
+const open = async (url) => {
+  const profile = mkdtempSync(join(tmpdir(), 'horsemountain-check-'));
+  // (Without a graphics card, as where the checks run on every push, the page is drawn by the processor: allowed, and the window
+  // small, so that it is not all the time there is. The ride is stepped by the script, not by the frames, and is the same.)
+  const software = process.platform === 'linux' || process.env.CHECK_SOFTWARE ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])] : [];
+  const chrome = spawn(chromeAt(), [...(flag('show') ? [] : ['--headless=new']), '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--window-size=480,360', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', ...software, 'about:blank'], { stdio: 'ignore' });
+  const close = () => { try { chrome.kill(); } catch { /* gone already */ } for (let k = 0; k < 5; k++) { try { rmSync(profile, { recursive: true, force: true }); break; } catch { /* its files still held: once more */ } } };
+  try {
+    let port = 0;
+    for (let k = 0; k < 100 && !port; k++) { await sleep(100); try { port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]); } catch { /* not written yet */ } }
+    if (!port) throw new Error('Chrome did not say where it listens');
+    const page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page');
+    const ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = () => bad(new Error('no word from Chrome')); });
+    let id = 0;
+    const waiting = new Map(), errors = [];
+    const said = (a) => (a.value !== undefined ? String(a.value) : a.description ?? a.type);
+    ws.onmessage = (m) => {
+      const d = JSON.parse(m.data);
+      if (d.id) { const w = waiting.get(d.id); waiting.delete(d.id); if (d.error) w.bad(new Error(d.error.message)); else w.ok(d.result); return; }
+      if (d.method === 'Runtime.exceptionThrown') errors.push(`thrown: ${d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text}`);
+      if (d.method === 'Runtime.consoleAPICalled' && d.params.type === 'error') errors.push(`console: ${d.params.args.map(said).join(' ')}`);
+    };
+    const send = (method, params = {}) => new Promise((ok, bad) => { const i = ++id; waiting.set(i, { ok, bad }); ws.send(JSON.stringify({ id: i, method, params })); });
+    await send('Runtime.enable');
+    await send('Page.enable');
+    await send('Page.navigate', { url });
+    const evaluate = async (expression) => {
+      const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+      return r.result.value;
+    };
+    return { evaluate, errors, close: () => { ws.close(); close(); } };
+  } catch (e) { close(); throw e; }
+};
+
+// What is asked of the page. Each is a function written out into it, with what it is given, and comes to plain values.
+const inPage = (fn, ...given) => `(${fn})(${given.map((g) => JSON.stringify(g)).join(', ')})`;
+
+/** The page ready to be asked: `__slope` there and the first run laid. */
+const ready = async () => {
+  for (let k = 0; k < 2400; k++) {
+    if (typeof __slope !== 'undefined' && __slope.loadTimes().some(([stage]) => stage === 'shaders')) return { times: __slope.loadTimes(), safe: localStorage.getItem('slope.safe'), heap: Math.round((performance.memory?.usedJSHeapSize ?? 0) / 1e6) };
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`the game did not open in ten minutes: ${document.body.innerText.slice(0, 200)}`);
+};
+
+/** The demo run flown on a slope for a skier: what it landed, how many tries each kicker took, and where it fell, if it did. */
+const demoOf = async (land, who, skis) => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await __slope.setLand(land);
+  __slope.setSkier(who, skis);
+  await wait(300);
+  document.getElementById('watchDemo').click();
+  let last = '', same = 0;
+  for (let k = 0; k < 400; k++) {
+    await wait(300);
+    const d = __slope.demo && __slope.demo(), now = d ? JSON.stringify([d.length, d.landed, d.tries, d.fell]) : '';
+    if (now && now === last) { if (++same >= 5) break; } else { same = 0; last = now; }
+  }
+  const d = __slope.demo();
+  return { landed: d.landed.length, tries: d.tries.join(''), fell: d.fell, length: Math.round(d.length) };
+};
+
+/**
+ * A piste ridden from its top by a pilot, the ride stepped thirty times a second: tucked, steered back to the line it began on
+ * (`gates` not asked) or to each gate in turn; braked over `top` metres a second. How long it took, whether it fell, and the gates.
+ */
+const rideOf = async (land, kp, kd, top, gates) => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await __slope.setLand(land);
+  __slope.setSkier('mounted', 'pair');
+  __slope.byHand(false);
+  __slope.setMode('ride');
+  __slope.restart();
+  // (The game's own frames stilled: the ride is moved by the steps asked here and by nothing else, so that it is the same each time.)
+  __slope.pause(true);
+  await wait(300);
+  // (Where two pistes meet the skier is on the one steered onto, and how far down it is, and its gates, are that one's from there.)
+  const W = __slope.ways();
+  // (A land of one run has no ways: its length is the land's own.)
+  const lengthOf = (w) => W.ways?.[w]?.length ?? W.length ?? Infinity;
+  let way = W.way, length = lengthOf(way), G = __slope.gates().at.map((g) => ({ s: g.s, left: g.left }));
+  let prev = __slope.ride(), n = 0, fell = null;
+  const set = G.length;
+  for (; n < 60000; n++) {
+    const r = __slope.ride(), st = __slope.state(), on = n % 15 ? way : __slope.ways().way;
+    if (on !== way) { way = on; length = lengthOf(way); G = __slope.gates().at.map((g) => ({ s: g.s, left: g.left })); prev = r; }
+    if (r.ended || r.down >= length - 3) break;
+    if (st.crash) { fell = `${st.crash.why} ${Math.round(r.down)} m down`; break; }
+    const next = gates ? G.find((g) => g.s > r.down + 1) : null, want = next ? next.left : 0;
+    const dd = Math.max(0.05, r.down - prev.down), x = Math.max(-1, Math.min(1, kp * (r.left - want) + (kd * (r.left - prev.left)) / dd));
+    __slope.steer(st.air ? 0 : x, 1);
+    __slope.brake(r.speed > top);
+    prev = r;
+    __slope.step(1 / 30);
+    if (n % 600 === 599) await wait(0);
+  }
+  __slope.brake(false);
+  const r = __slope.ride(), g = __slope.gates(), m = __slope.medals();
+  return { time: +r.time.toFixed(1), ended: !!r.ended, down: Math.round(r.down), fell, gold: m.times[0], passed: g.passed, missed: g.missed, set, missedAt: gates ? g.at.filter((q) => q.state === 'missed').map((q) => q.s) : [] };
+};
+
+const failed = [];
+const fail = (what) => { failed.push(what); console.log(`  FAILED  ${what}`); };
+// (A pilot is not a rider: what one way of steering cannot do another may. A piste is held to have failed only when none of them could.)
+const PILOTS = (valueOf('tops')?.split(',').map(Number) ?? [26, 24, 30, 34]).flatMap((top) => [[0.1, 3.5, top], [0.12, 3.5, top]]);
+
+/** One of the two games, opened and asked about each of its slopes. */
+const checkGame = async (name, url, lands) => {
+  const t0 = Date.now();
+  let page;
+  try {
+    page = await open(`${url}${url.includes('?') ? '&' : '?'}nointro`);
+    const opened = await page.evaluate(inPage(ready));
+    console.log(`${name}: opened in ${((Date.now() - t0) / 1000).toFixed(0)} s (${opened.times.map(([stage, ms]) => `${stage} ${(ms / 1000).toFixed(1)}`).join(', ')})${opened.heap ? `, holding ${opened.heap} MB` : ''}`);
+    const pistes = lands.filter((l) => l !== 'groomed');
+    if (only.includes('demo')) {
+      console.log('the demo run: every trick landed, for each skier');
+      for (const [who, skis] of SKIERS) for (const land of lands) {
+        const d = await page.evaluate(inPage(demoOf, land, who, skis));
+        const said = `${land} ${who} ${skis}: landed ${d.landed}, tries ${d.tries}${d.fell ? `, fell: ${d.fell}` : ''}`;
+        if (d.fell || !d.landed) fail(`demo ${said}`); else console.log(`  ${said}`);
+      }
+    }
+    if (only.includes('medals')) {
+      console.log('the medals: gold had tucked straight down, from the top');
+      for (const land of pistes) {
+        let best = null;
+        for (const [kp, kd, top] of PILOTS) {
+          const r = await page.evaluate(inPage(rideOf, land, kp, kd, top, false));
+          if (flag('say')) console.log(`    ${land} ${kp} ${kd} ${top}: ${JSON.stringify(r)}`);
+          if (!r.fell && r.ended && (!best || r.time < best.time)) best = r;
+          if (best && best.time <= best.gold && !flag('say')) break;
+        }
+        if (!best) fail(`medals ${land}: no pilot came down it without a fall`);
+        else if (best.time > best.gold) fail(`medals ${land}: ${best.time} s tucked, and gold is ${best.gold} s`);
+        else console.log(`  ${land}: ${best.time} s tucked, gold at ${best.gold} s`);
+      }
+    }
+    if (only.includes('gates')) {
+      console.log('the gates: taken on the way between the kickers');
+      // (Slower than a tucked run, as one riding the gates is: braked over twenty metres a second and less.)
+      for (const land of pistes) {
+        let best = null;
+        for (const [kp, kd, top] of [[0.12, 3.5, 20], [0.16, 3.5, 17], [0.1, 3, 22], [0.2, 4, 15]]) {
+          const r = await page.evaluate(inPage(rideOf, land, kp, kd, top, true));
+          if (flag('say')) console.log(`    ${land} ${kp} ${kd} ${top}: ${JSON.stringify(r)}`);
+          if (!r.fell && r.ended && (!best || r.passed > best.passed)) best = r;
+          if (best && best.set && !best.missed) break;
+        }
+        // (Nine in ten of them: the pilot steers at one gate at a time, and a rider who looks two ahead takes the rest.)
+        const met = best ? best.passed + best.missed : 0;
+        if (!best) fail(`gates ${land}: no pilot came down it without a fall`);
+        else if (!best.set || !met) fail(`gates ${land}: none set`);
+        else if (best.passed < Math.ceil(met * 0.9)) fail(`gates ${land}: ${best.passed} of ${met} taken, the last missed at ${best.missedAt.join(', ')} m`);
+        else console.log(`  ${land}: ${best.passed} of ${met} taken${best.missed ? `, ${best.missed} missed` : ''}`);
+      }
+    }
+    const safe = await page.evaluate(`localStorage.getItem('slope.safe')`);
+    if (safe) fail(`${name}: the page fell back to drawing more simply: ${safe}`);
+    for (const e of [...new Set(page.errors)].slice(0, 12)) fail(`${name}, the page: ${e.slice(0, 400)}`);
+  } catch (e) {
+    // (A page that opened again under the checks has most often given up on its graphics: it says why as it does.)
+    let safe = null;
+    try { await sleep(3000); safe = await page?.evaluate(`localStorage.getItem('slope.safe')`); } catch { /* no page to ask */ }
+    fail(`${name}: the checks could not be made: ${e?.message ?? e}${safe ? `; the page fell back to drawing more simply: ${safe}` : ''}`);
+    for (const x of [...new Set(page?.errors ?? [])].slice(0, 12)) fail(`${name}, the page: ${x.slice(0, 400)}`);
+  } finally {
+    page?.close();
+  }
+};
+
+const began = Date.now(), server = valueOf('url') ? null : await serve();
+try {
+  if (valueOf('url')) await checkGame('the page', valueOf('url'), LANDS ?? GAMES.resort);
+  else for (const game of valueOf('game')?.split(',') ?? ['resort', 'light']) {
+    if (!GAMES[game]) { fail(`no game ${game}: resort or light`); continue; }
+    const lands = LANDS ? GAMES[game].filter((l) => LANDS.includes(l)) : GAMES[game];
+    if (lands.length) await checkGame(game, `http://127.0.0.1:${server.address().port}/${game}.html`, lands);
+  }
+} finally {
+  server?.close();
+}
+console.log(failed.length ? `\n${failed.length} failed, in ${((Date.now() - began) / 1000).toFixed(0)} s` : `\nall held, in ${((Date.now() - began) / 1000).toFixed(0)} s`);
+process.exit(failed.length ? 1 : 0);

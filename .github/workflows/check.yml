@@ -1,0 +1,28 @@
+# The checks CLAUDE.md asks for after a change to the ride or a run, made on every push: the types, the build, and the game itself
+# opened in a browser without a window and asked through `__slope` (tools/check.mjs): the demo run landing every trick, gold had
+# tucked down each piste, the gates taken, nothing thrown and nothing refused by the graphics.
+name: Check
+on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # (Built beside what is committed, and the two compared: play.js is the program GitHub Pages serves, and is to be rebuilt in the
+      # same commit as what it is built from. Said, not failed on: a build made on another machine may differ by a byte. What is
+      # checked below is what was built here.)
+      - run: npm run build -- built
+      - name: play.js is the game as built
+        run: cmp -s built/play.js play.js || echo "::warning file=play.js::play.js differs from the program built from this commit (npm run build)"
+      - run: cp built/play.js built/resort.html built/light.html .
+      # (One skier for the demo run: the four fly the same line. The runners have Chrome, and no graphics card: it draws by the processor.)
+      - run: npm run check -- --quick
