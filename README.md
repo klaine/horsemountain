@@ -12,9 +12,11 @@ hand, orcs up the run, the dungeon in the cave and what is found there; the same
 how far it falls, how steep it is on the whole and at its steepest, its profile from top to foot (the pointer over it says how far
 down, how high and how steep there), how broad its path is, and the best won on it; and *Ride* it, from its top. (Or the groomed
 slope, under the list.) Until then, while it loads, a screen says how far it has got: a bar that fills as its files come in (all
-fetched at once, some 6 MB: the slice of the mountain, the map, the figures' clips, the rider's body), and as the run is made, stage
+fetched at once, some 8 MB for the resort: its land, the map, the figures' clips, the rider's body), and as the run is made, stage
 by stage (painting the snow and rock, laying the snow, teaching the rider to ski, dressing the rider and saddling the horse, flying the
 demo run, inking the map, lighting the mountain), with what is being done and how much has come under it.
+
+## The two games, and the resort
 
 **Two games.** The site opens on a page of a few kilobytes that offers two, and fetches nothing of either until one is chosen: *The
 Resort*, the whole mountain (some 8 MB to fetch, and some 600 MB of memory once its land is laid), and *The Old Runs*, the light
@@ -31,11 +33,11 @@ highest summit, *The Long Blue* along the ridge east of the village and down the
 all the way so that it keeps its speed, *Black Tooth*, which comes onto The Spire a kilometre down,
 *Ridgeway* along a ridge, and *South Face* and *South Wall* down the face south of the village onto Ridgeway's last stretch.
 Choosing another piste, or taking the lift from the village to its top, loads nothing; where two pistes meet they are one from
-there down, and a skier can cross from one onto another. (What is said below of the ten runs there were before, the Silent Warden,
-Ashbridge and the rest, and of Ashbridge's lake, is of the world this one replaced: their slices are still in `slopes/`, opened
-with `?world=w2-8` and the like. Threewaters has what Ashbridge has by its lake, by a tarn of its own in the gully south-west of
-its square, sixty metres long: a bridge over its bay by the street, a jetty, a rink, the ice-fishers' huts, a boathouse, and at its
-far end the lodge, with its hot drink and its fishing holes.)
+there down, and a skier can cross from one onto another. Each has its cave and its dungeon, its gates and its medals; the village
+at their foot is walked (*The village*, below). Six of the ten runs there were before the resort are the light game's; the slices of
+all ten are still in `slopes/`, and `?world=w2-8` and the like opens any of them (Ashbridge's four with the village they had).
+
+## Watching and riding
 
 **Sound.** The game is heard from the first click, tap or key (*Sound* in the menu under *Settings*: *Always*, as it opens, *With
 arms*, only while the arms are carried, or *Never*; kept): the skis' hiss on the snow, higher and louder the faster you go and
@@ -59,7 +61,9 @@ tones as it is wanted; there are no sound files.
 - **The orc hunt**, once *Orcs & weapons* is on in the menu (*Orc hunt* there, or `O`): a second demo run, the horse
   and its rider, the wildest trick each kicker will give them (a cork 720, a double backflip, a 900 and a switch 900, a superman whip
   backflip 360, a double cork 1080...), and the rider shooting down the orcs coming up the run with a tommy gun as they go.
-- **Riding it yourself**, seen from behind: on a phone or a tablet, once *Tilt* is chosen under *Steering* in the menu (the stick at first), tipping it steers, from however it is held as each run begins:
+- **Riding it yourself**, seen from behind. The first time a run is ridden, a card says how in six lines (steering, braking and
+  turning round, kickers, gates and flow, the run's end, the menu), the ride held while it is up; *How to ride* in the menu shows it
+  again (`?tutorial=0`, none). **Steering:** on a phone or a tablet, once *Tilt* is chosen under *Steering* in the menu (the stick at first), tipping it steers, from however it is held as each run begins:
   its right edge lowered (as a wheel is turned, or tipped lying flat) to turn right, further to skid; its top tipped away to tuck,
   toward you to stand straight; held still a few seconds a little off level, it
   takes that as level again by itself. The stick at the lower left steers too, and
@@ -68,7 +72,9 @@ tones as it is wanted; there are no sound files.
   the picture, no button held: to either side of the middle to turn (skidded out at the sides of the guide that can be drawn about the skier, wide and faint, hidden at first: *Mouse steering guide* in the menu under *Settings*, kept in the browser, `?guide=1`; hidden, the pointer is a cross),
   above it to tuck, below to stand straight; it takes the skier once it is brought within the guide, and lets it go, running straight,
   when it leaves the picture. Held down, its button brakes; a right click (a tap with two fingers) turns you round; scrolled or
-  pinched, the view comes nearer or goes further off. The arrow keys too, and Shift to brake. You may ride out past the poles, off the marked piste, as far as you like over the land about the run (all of it
+  pinched, the view comes nearer or goes further off. The arrow keys too, and Shift to brake.
+
+  **Off the piste.** You may ride out past the poles, off the marked piste, as far as you like over the land about the run (all of it
   drawn finely, short of its edge; on the groomed slope, anywhere): back between them within thirty seconds, counted down on the picture from the moment you leave them (large over the last five), or you are brought to a stop and
   the run's end (the way back you chose) throws you onto the nearest snow of the marked piste, the run going on from there
   (*Off piste* in the menu, *Allowed* or *Not allowed*, kept in the browser; `?offpiste=0`). Beyond the poles the snow gives way here and there to the mountain's stones, where it is too
@@ -79,7 +85,9 @@ tones as it is wanted; there are no sound files.
   can go back up the run the way you came. The skis are twin tips, their tails turned up as their tips are, and riding switch the
   ski on the outside of a turn goes a little ahead. Each run begins with a push off the poles, and slowed below 10 km/h on the snow (not braking)
   you skate, a stride with each leg in turn (the horse a side at a time), until you are going 25 km/h again; uphill too, or in deep
-  snow, pushing the harder, climbing at a walk, so that nowhere leaves you stuck. The kickers are of many sizes, from a lip a metre high to one of three and a half at the end
+  snow, pushing the harder, climbing at a walk, so that nowhere leaves you stuck.
+
+  **Kickers and tricks.** The kickers are of many sizes, from a lip a metre high to one of three and a half at the end
   of a ramp of thirteen: each as big as the land after it gives room to come down on softly at some 72 km/h. Lined up on one
   faster than it is safe to take (a big one at the foot of a steep stretch, as the Silent Warden's fifth), a little over you absorb
   its lip and fly a little less far; well over, some 11 km/h and more, your skis are thrown across to check your speed just before it,
@@ -100,7 +108,9 @@ tones as it is wanted; there are no sound files.
   backflips and double corks at the wildest), milder or wilder as the upright slider at the lower right says, *Wild* at its top and *Mild* at its foot. Each trick's turns are paced
   to the time the jump gives it, to come round about a third of a second before the snow. Over the slider, *180* (`X`; lit
   while you ride switch) turns you round on the snow, to switch or back, each time the next of a pop 180, a nose butter, a smooth 180 and a tail butter, at any speed, going up a rise or an arena's wall, or stood (not on a kicker, nor braking hard at speed). And over that, *Skate* (held, or `Z`) skates you on, a stride
-  with each leg in turn, at any speed: a little more speed, the less the faster you go, none past some 86 km/h. A jump come down too hard is a fall; off a drop of the land's own, which no one chose to jump, it takes a good deal harder, and short of that is a heavy landing that costs speed. A run ends after a fall (a body sliding on down steep snow dug in after a second and a half, and soon stopped) or at
+  with each leg in turn, at any speed: a little more speed, the less the faster you go, none past some 86 km/h. A jump come down too hard is a fall; off a drop of the land's own, which no one chose to jump, it takes a good deal harder, and short of that is a heavy landing that costs speed.
+
+  **A run's end, and the ways back to the top.** A run ends after a fall (a body sliding on down steep snow dug in after a second and a half, and soon stopped) or at
   the foot of the run, and you are asked how to get back to the top: one of nine ways, or *Random*. Tick *Remember my choice* and
   you are not asked again; *Back to the top* in the menu changes it (or sets it to be asked again). By chance, each way comes once
   in every round of them, in an order shuffled afresh. A huge robot arm rises out of
@@ -134,9 +144,13 @@ ride on), and then one of the ways that carry you through the air (the one you k
   (remembered, or dealt by chance); asked at the end, it forms beside you then. All of it is filmed as a film is, whatever the view;
   The sheet at the foot of the picture says what the run came to: the points, the time to the foot (the best time on each run kept in
   the browser too) and the medal it won, how far down it got, the top speed, the tricks landed and the best of them, the foes brought down by kind, what was
-  found, the chest, the blows taken. Enter (once the run is over; mid-run, twice within two seconds), a click, or on a phone *Next run* on the sheet at the foot (a tap on the picture is a thumb steering), begins the next run at once. Between its kickers a run is set with gates (`game/slopeGates.ts`; `?gates=0` for none), as a race course is: pairs of poles across the piste in the stretches the kickers leave free, red and blue in turn, a flag on each pole and a line of dye on the snow between them, set to one side of the line and then the other so that taking them all is a string of turns that still comes onto each kicker. One ridden through turns gold and pays 50 points, 10 more for each taken before it without a miss, 150 at the most; one missed turns grey and costs only what it was worth; every gate of a run taken, a clean sweep, 1,000 at its foot. Nothing is run into: a pole is clipped as a racer clips one. (On the way ridden of a run that parts; none where an arena has the snow, on the groomed slope, or on the way back up.) And what is done well in a row builds *flow*, a multiplier on every point won riding, shown at the left while it is up: a trick landed adds half to it, a gate, a foe brought down or a close shave a tenth, up to four times; seven seconds with none of them and it is gone, as it is at a fall. Each run has three times to beat, tucked straight down it from the top, for a gold, a silver and a bronze medal, from its length and how steep it is; the best won on each is kept in the browser, and said on the run's card on the map with its times. Riding wins points, thrown up over the picture where
+  found, the chest, the blows taken. Enter (once the run is over; mid-run, twice within two seconds), a click, or on a phone *Next run* on the sheet at the foot (a tap on the picture is a thumb steering), begins the next run at once.
+
+  **Gates, flow and medals.** Between its kickers a run is set with gates (`game/slopeGates.ts`; `?gates=0` for none), as a race course is: pairs of poles across the piste in the stretches the kickers leave free, red and blue in turn, a flag on each pole and a line of dye on the snow between them, set to one side of the line and then the other so that taking them all is a string of turns that still comes onto each kicker. One ridden through turns gold and pays 50 points, 10 more for each taken before it without a miss, 150 at the most; one missed turns grey and costs only what it was worth; every gate of a run taken, a clean sweep, 1,000 at its foot. Nothing is run into: a pole is clipped as a racer clips one. (On the way ridden of a run that parts; none where an arena has the snow, on the groomed slope, or on the way back up.) And what is done well in a row builds *flow*, a multiplier on every point won riding, shown at the left while it is up: a trick landed adds half to it, a gate, a foe brought down or a close shave a tenth, up to four times; seven seconds with none of them and it is gone, as it is at a fall. Each run has three times to beat, tucked straight down it from the top, for a gold, a silver and a bronze medal, from its length and how steep it is; the best won on each is kept in the browser, and said on the run's card on the map with its times. Riding wins points, thrown up over the picture where
   they are won: a jump landed is worth what was made of it (each half turn of spin, each flip, a cork, a grab, switch), the more the
-  longer in the air, and its length; the most won in one run on each slope is kept in the browser, and shown beside them. With *Orcs & weapons* on in the menu (off at first), the skier alone or the
+  longer in the air, and its length; the most won in one run on each slope is kept in the browser, and shown beside them.
+
+  **Arms.** With *Orcs & weapons* on in the menu (off at first), the skier alone or the
   horse's rider carries a weapon in place of its poles, and takes up a better one as it brings orcs down, counted over every run
   until the page is opened again: first the sword, a long one for both hands drawn from its back (its scabbard left empty there),
   a cut at a click (or a tap), a second and a half to each, drawn up quickly over a shoulder and down past that side at once (the side the orcs within reach will be on as it
@@ -148,7 +162,9 @@ ride on), and then one of the ways that carry you through the air (the one you k
   half second, which leaps from orc to orc, four at the most: white-hot and wrapped in a blue glow, forking and forking again, striking,
   dimming and striking again as lightning does, the picture flashing blue-white with it, arcs crawling over each it struck and sparks
   thrown off it, small arcs crackling about the gun's mouth while it is held, and a bolt out of the sky onto each it brings down; thirty-five more, a bazooka, laid on the shoulder, a rocket a click, which blows up all within seven metres of where it strikes, the run's end's
-  explosion made small. How they are aimed is chosen in the menu, *Aiming* (kept in the browser; `?aim=free`): *Auto*, at first, the
+  explosion made small.
+
+  **Aiming, and the dice.** How they are aimed is chosen in the menu, *Aiming* (kept in the browser; `?aim=free`): *Auto*, at first, the
   arms aim themselves, locked on a foe (the nearest they can reach and see ahead, the sword's at either side; kept until it falls or is
   lost, given up for one come much nearer), brackets about it and a thin bar of its strength under them; *Attack* strikes at it (Space,
   or the mouse button; held, firing on, or the sword held drawn up), and ◀ ▶ beside it lock on the next foe to the left or the right
@@ -178,7 +194,9 @@ ride on), and then one of the ways that carry you through the air (the one you k
   opens, filled by each trick landed (the more it is worth the more of a block, up to a whole one) and each foe brought down (a tenth of
   a block for an orc, half a block for a yeti, a block and a half more for a great one), emptied by a fall (three blocks) and by a blow
   taken in the dungeon (one, more for a harder one); it is kept over the runs until the page is closed, and each block won or lost is
-  said beside it. Only full, at *Wild 8/8*, do the guidebooks' tricks come up off the kickers, and then as often as the wildest. Orcs come up the
+  said beside it. Only full, at *Wild 8/8*, do the guidebooks' tricks come up off the kickers, and then as often as the wildest.
+
+  **Foes.** Orcs come up the
   run in hordes to be brought down, red blood on the snow (none from the burnt or the struck by lightning), how many counted with
   the info; each shot, burnt or struck down a hundred points and a white cross where a round struck, each run down or cut down a
   hundred and fifty, and a double, a triple, for each downed hard on the last. Each foe has so many hit points: an orc 24, a goblin 16,
@@ -190,7 +208,9 @@ ride on), and then one of the ways that carry you through the air (the one you k
   two seconds), worth five times an orc. One
   struck and not brought down reels a moment, and a white cross shows where it was struck. A yeti comes with a name, and met (within
   fifty-five metres, or struck) its strength shows in a long thin bar across the foot of the picture, what a blow takes left pale a
-  moment before it drains; brought down, a *Felled* banner. Where yetis come, riding, an arena is laid for the fight
+  moment before it drains; brought down, a *Felled* banner.
+
+  **The arena.** Where yetis come, riding, an arena is laid for the fight
   (`game/slopeArena.ts`): a quarter-pipe across the run some way below them, its face curving up to near upright at a blue lip with a
   flag at either end. Ridden into, it carries the skier up its face and throws it straight up off the lip, as a halfpipe's wall does
   (spins and flips can be made up there), and it comes down onto the face again going back up the run, to the yeti; up there
@@ -205,6 +225,8 @@ ride on), and then one of the ways that carry you through the air (the one you k
   over the far valleys, tumbling, and is gone with a glint; then the fight is won, *Felled*. (A second beaten while one is being sent
   off is knocked off by the blow itself, in a burst of snow.) Its yetis gone (or the pipe ridden round, and the skier gone on past it),
   the pipe sinks back into the snow. Not in the demo runs, which never meet it.
+
+## Under the mountain
 
 **The caves.** Halfway down every run, a cave opens beside the piste in a face of rock under a mound of snow: in a bank that rises
 beside it where there is one (Silent Warden, Warden's Spur, Balestead), elsewhere in a knoll raised for it near the edge of the run's
@@ -241,6 +263,14 @@ begins from the top); and now and then, alone and no sooner than a minute and a 
 last, a barrow-king, a crowned draugr half as tall again as a man, named, its strength in the bar across the foot of the picture,
 of 160 hit points, striking two and a half times as hard as an orc; shot, cut, burnt and blown up as on the run, your rounds stopped by the walls. Walk out of the camp, and the skis go back on (the rider back in the saddle) and
 you ride on down from there (come in on the cart, too: down, the run carried on as before the cart came).
+
+**A dungeon's plot.** Each dungeon is laid with a small story of its own (`plotDungeon` in `game/slopeDungeon.ts`), told by what is
+found in it, and may have any of: its last room locked, and the key somewhere else in it; a door barred from one side, to be come
+round to; a room hidden behind a cracked wall; darts from traps in a hall; a room flooded; a crack that lets the day in; a chasm
+crossed by a bridge; three braziers to be lit in the right order; a captive to be freed; a hermit at the camp, who says what he knows
+of it; and a ghost, who rises as the last room's great one. Opening the last chest brings the place down, and the way out is an ice
+tunnel, laid toward the piste below the camp as the cave is dug: slid down ahead of the collapse, leaning in its bends, and at its end
+flown out of the bank off a kicker of ice with a trick, slowed and seen from beside, back onto the piste.
 
 **The deeps.** On a run that parts, the two dungeons, one on each way, are joined under the mountain: in a lowest room of each, a
 door, and through it the deeps, a way of some two to five hundred metres from the one to the other, laid afresh with the dungeons
@@ -312,7 +342,37 @@ never climbing nor too steep, the woods keeping off it; its old tracks glow on t
 light stands where they leave the piste's edge. On them the off-piste clock does not run (and they may be ridden with *Off piste* not
 allowed). Its cave, raised in a knoll turned into the rising ground, has its own camp and dungeon; walked out of it, skis on, the
 plane comes and lets you down onto the piste across from where the way ended, the run going on. A map of the run ridden lays its
-slope out when the run begins again. (Lake Wall East, along its spur above the lake, has no way off its piste that will do, and no map is found of it.) Nothing worn alters the demo runs. `?pack=0` rides with nothing found, without forgetting what is kept.
+slope out when the run begins again. Nothing worn alters the demo runs. `?pack=0` rides with nothing found, without forgetting what is kept.
+
+## The village
+
+**Threewaters.** All six pistes end in one village, in the valley where they meet (`game/slopeVillage.ts`, laid out by `npm run
+village`): a street up from the foot to a square, the inn, the shop and the smithy facing it and the church across its head; houses of
+timber and of boards along the street and the pistes' edges; and a tarn in the gully south-west of the square, sixty metres long, with
+a bridge over its bay by the street, a jetty, a rink, the ice-fishers' huts, a boathouse, and at its far end the lodge. Ridden into at
+the foot of a run, it is walked: you are set down on foot in its forecourt, the skis on the rack and the horse waiting by it, and go
+about it as in a dungeon, seen from above, villagers walking its street. Its keepers stand at their doors or behind their counters,
+each walked up to (`game/slopeTown.ts`):
+
+- the **inn**, walked into: a bed and a hot meal (15 gold: health in full, and blows a quarter softer in the next dungeon), the talk
+  of the mountain (2), or a room till dusk (10), slept through to the lamps lit and the village gathered at its brazier;
+- the **smith**, at his anvil: what is worn tempered, each thing three times at the most, for gold;
+- the **trader**, in the shop: three things for sale, and what is in the pack and not worn bought for a third of its price;
+- the **church**: a blessing (10 gold: one blow in five turned aside in the next dungeon); the crown's shards laid on its altar, and
+  with three laid the stair down to the crypt, a dungeon of its own, where the Frost King lies;
+- the **notice board** in the square: how the season stands at its head, and under it what the village pays for, in gold: each
+  piste's dungeon (its chest, its captive, its great one, its escape) and each piste's medals;
+- the **lift**, at the rack: up to the top of any of the six pistes, nothing loaded; or the map of the runs; or skis on, and back up
+  by the way chosen as at the foot of any run;
+- the **lodge**, across the tarn: a mug of hot cider (4 gold: health in full), an hour at a fishing hole through the ice (5, three
+  times a visit: a fish to sell, and now and then something the lake took), and what the ice-fishers say.
+
+The village remembers the dungeons: a captive freed comes to live in it, a great one's trophy hangs in the inn, and more of its
+windows are lit the more dungeons are cleared. A raid may come on it at dusk, fought in its street. And once a great one has fallen
+under the mountain, goblins on tea trays are sent down the run after you as you ride: they snatch gold and make off with it, and drop
+it when they are brought down. (The light game has no village: its runs end at the foot, and the way back up is asked there.)
+
+## Weather, a season, and company
 
 **Weather.** A run has its weather and its hour. *Weather* in the menu chooses one, or leaves it *As it comes*, when each run
 begun has its own: clear half the time, and the first always; or snow falling out of a grey sky, the light flat and the far slopes gone
@@ -329,6 +389,15 @@ chooses between dungeons dug afresh each time the game is opened and the dungeon
 day for everyone (`?daily`). And the site can be installed and played with no network: what a game fetches is kept as it is fetched
 (`sw.js`), so each of the two opens offline once it has been opened online, the light game with the runs that were chosen.
 
+**Riding together.** Others can ride the mountain with you, with no server between: your browsers are linked straight to each
+other (`game/slopePeers.ts`). *Riding together* in the menu, under *Play*: give yourself a name, and *Invite* makes a link to send to
+a rider by whatever you talk through. Opened, it shows them a code to send back; paste that into your menu, *Let them in*, and the
+two of you are linked (up to three others, each invited the same way, all through the one who invited). Each sees the others on the
+mountain where they are, a figure in a colour of its own under its name, and is told as one of them comes down a piste and in what
+time. *Start together*, the inviter's, puts everyone at the top of the piste the inviter is on and counts them in. What is shared is
+only that: each rider's foes, weather and finds are its own. A browser asks a public server how it is reached from outside its own
+network (`?stun=0` asks none: riders on one network only), and two riders both behind very strict routers cannot be linked at all.
+
 **The season.** What is won is kept in the browser as a season: the arm carried (how many foes have been brought down), how
 full the trick meter is, and the great ones laid to rest under each piste, beside the pack, the gold, the medals and what the village
 remembers, which were kept already. The mountain's story has an end. The first great one felled under a piste carries a shard of the
@@ -340,6 +409,8 @@ next in it, and pays for more than it did: each piste's medals (bronze 30 gold, 
 out of a piste's dungeon (50), beside its chest, its great one and its escape, each piste's dungeon now its own on the board. *Season*
 in the menu says where it stands and begins it again: the arms, the meter, the crown and the bounties are taken back, the pack, the
 gold and the medals kept, and after a season won the next one's great ones are a quarter as strong again.
+
+## On the screen
 
 **On a phone or a tablet**, held either way, what is read sits in one slim strip across the top: the arm carried and how many more
 to the next over a thin bar, how wild the tricks are (eight pips, earned with *Orcs & weapons* on; else a *Mild*–*Wild* slider), and
@@ -363,8 +434,7 @@ riding is held while the menu is open), *Slope* (*Map of the runs*, the map the 
 Blue*, the longest, along the ridge east of the village and down the valley under it, never so flat that it is skated; *Black Tooth*, onto
 The Spire a kilometre down; *Ridgeway*, along a ridge's crest and down its end; *South Face* and *South Wall*, down the face south of the
 village and onto Ridgeway's last stretch. They are one land: where two meet a skier is on the one steered onto, a run counts as the
-piste it was begun on, and each has a cave and its dungeon. The ten runs there were before, Silent Warden, Ashbridge and the rest, are
-opened by address, `?world=w2-8`, where two of them part a sign says which goes where and a run counts as the one it is come down; or a groomed slope
+piste it was begun on, and each has a cave and its dungeon. The light game's list is its six runs, each fetched as it is chosen; where a run parts, a sign says which way goes where and a run counts as the one it is come down; or a groomed slope
 going on for ever: one run is held at a time, the one left let go of), *Skier* (the horse with its
 rider, the horse alone, or a person on skis, an adventurer with a sword on its back; the horse's skis, two long or four short),
 *Camera* (*Cinema*, *Behind*, *Beside*, *Iso* (isometric: high, looking down across the slope at forty-five degrees, as on foot in the
@@ -404,7 +474,9 @@ and its foot a dark bar; and the skier on it, an arrow the way it goes, gold whi
 further out than it shows. Light to draw: the run is drawn once for each run, and each frame only the arrow set over it. (None on
 the groomed slope, which has no foot.)
 
-In the address (for this visit only: none of these is kept as a choice made in the menu is): `?nointro` (no title, no map), `?pack=0` (nothing found worn), `?offpiste=0` (kept between the poles), `?skier=person` or `?skier=horse`, `?skis=four`, `#w2-3` (the second run; `#w2-8`, `#w2-10`, `#w2-2`, `#w2-14`, `#w2-17`, `#w2-25`, `#w2-40`, `#w2-41`, the third to the tenth), `?land=groomed`, `?snow=plain`, `?orcs=1` (*Orcs & tommy gun* on), `?coat=plain` (the horse's coat as it is drawn on a phone; `?coat=hair`, as on a computer), `?trees=plain` (the snowy firs, as on a phone; `?trees=game`, the game's own trees, as on a computer),
+## In the address
+
+For this visit only (none of these is kept, as a choice made in the menu is): `?nointro` (no title, no map), `?pack=0` (nothing found worn), `?offpiste=0` (kept between the poles), `?skier=person` or `?skier=horse`, `?skis=four`, `#g2-3` (a piste of the resort: `#g2`, The Spire, and `#g2-2` to `#g2-6`; in the light game `#w2`, `#w2-3`, `#w2-10`, `#w2-2`, `#w2-17` and `#w2-41`), `?world=w2-8` (any of the ten old runs, by its slice), `?land=groomed`, `?weather=night` (or `clear`, `snow`, `white`, `any`), `?daily` (the dungeons of the day), `?tricks=hand`, `?stun=0` (riding together on one network only), `?snow=plain`, `?orcs=1` (*Orcs & tommy gun* on), `?coat=plain` (the horse's coat as it is drawn on a phone; `?coat=hair`, as on a computer), `?trees=plain` (the snowy firs, as on a phone; `?trees=game`, the game's own trees, as on a computer),
 `?dungeon=` (the cave's dungeon from a given seed, rather than a new one), `?tags=` (its tags: `?tags=prison,large,winding`), `?view=behind` (or `beside`, `above`; watching), `?rideView=cinema` (or another; riding), `?menus=1` (the menu open), `?blur=0` to `2`, `?res=1` (or `0.75`, `0.5`; otherwise drawn finer or coarser as
 frames come), `?glare=0`, `?ridge=0` and `?haze=0` (no glare, no mountains' shadows, no haze in the low ground), `?clouds=0`, `?air=0` and `?gates=0` (no clouds' shadows, nothing in the air, no gates), `?rock=coarse`, `fine` or `plain` (the rock without its depth, with it anywhere, or the far land's as it had been), `?bounce=` (how much light the
 snow throws back up, 1.8 otherwise, 1 as it had been), `?tone=agx` or
@@ -485,8 +557,8 @@ run's line, its profile and what it is like, from its slice. The game draws the 
   `game/slopeArm.ts`, the robot arm at the run's end, the parachute, and the throw's flight; `game/slopeStorm.ts`, the tornado,
   `game/slopeBlast.ts`, the blast, `game/slopeSaucer.ts`, the flying saucer, `game/slopeSnowman.ts`, the snowman, `game/slopePlane.ts`, the airplane, `game/slopeIce.ts`, the ice jump, and
   `game/slopeInvert.ts`, the land turned inside out, and `game/slopeCart.ts`, the rocket cart, the run's other ends; `game/slopeGun.ts`, the tommy gun, its
-  tracers, flash and sound; `game/slopeSnow.ts`, the run's own sound, the skis, the wind and the steps; `game/slopeGates.ts`, the gates set down a run; `game/slopeAir.ts`, the ice in the air and the birds over it; `game/slopeArms.ts`, the weapons taken up in turn, the flamethrower's fire and the lightning's bolts; `game/slopeOrcs.ts`, the hordes coming up the run; `game/slopeFoes.ts`, what they are made of (orcs, goblins, wolves, the draugr and yetis, their hit points and guard); `game/slopeDice.ts`, the dice the fight is rolled with; `game/slopeArena.ts`, the arena laid where yetis come (the quarter-pipe and the boosters); `game/slopeLoot.ts`, the loot (what may be found, drawn, kept, worn and shown);
-  `game/slopeSplatter.ts`, their blood on the snow; `game/slopeDungeon.ts`, the cave on Silent Warden, its camp and the dungeon in it (where it is, the snow levelled and cut for it, the rooms grown, the torches' light worked out); `game/slopeFoot.ts`, on foot there, the person by the packs' walk and jog and the horse's walk and trot made here; `game/slopeProps.ts`, the props the dungeon is furnished with; `game/slopeDeeps.ts`, the deeps between two dungeons (laid out from their seed, built, lit, walked, and their foes' dens and chests); `game/slopeSign.ts`, the sign where a run parts; `game/slopeMap.ts`, the map of the runs, the runs over it, their cards and profiles.
+  tracers, flash and sound; `game/slopeSnow.ts`, the run's own sound, the skis, the wind and the steps; `game/slopeGates.ts`, the gates set down a run; `game/slopeGhost.ts`, the ghost of the best run; `game/slopePeers.ts`, riding together (the links between browsers, and the others' figures); `game/slopeAir.ts`, the ice in the air and the birds over it; `game/slopeArms.ts`, the weapons taken up in turn, the flamethrower's fire and the lightning's bolts; `game/slopeOrcs.ts`, the hordes coming up the run; `game/slopeFoes.ts`, what they are made of (orcs, goblins, wolves, the draugr and yetis, their hit points and guard); `game/slopeDice.ts`, the dice the fight is rolled with; `game/slopeArena.ts`, the arena laid where yetis come (the quarter-pipe and the boosters); `game/slopeLoot.ts`, the loot (what may be found, drawn, kept, worn and shown);
+  `game/slopeSplatter.ts`, their blood on the snow; `game/slopeDungeon.ts`, the cave beside each run, its camp and the dungeon in it (where it is, the snow levelled and cut for it, the rooms grown, the torches' light worked out); `game/slopeFoot.ts`, on foot there, the person by the packs' walk and jog and the horse's walk and trot made here; `game/slopeProps.ts`, the props the dungeon is furnished with; `game/slopeDeeps.ts`, the deeps between two dungeons (laid out from their seed, built, lit, walked, and their foes' dens and chests); `game/slopeSign.ts`, the sign where a run parts; `game/slopeMap.ts`, the map of the runs, the runs over it, their cards and profiles.
 - `src/maps/inkWorld.ts`: the world's ink map, as klaine/dungeons draws it (the map of the runs is a stretch of it).
 - `src/figures/`: the figures: the person (`alpine.ts`, posed by a handful of numbers, on the ground and in the air), the horse
   (`horse.ts`, made in code on a skeleton of its own; `horseBody.ts`, `horseSculpt.ts`, how it looks; `horseCoat.ts`, its coat as hair, on a computer), the adventurer's clothes and
