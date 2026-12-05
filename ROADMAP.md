@@ -36,12 +36,16 @@ ties it together. The stages are in the order they should be taken.
 
 ## 3. A reason to come back
 
-- **Progress that lasts:** the weapon ladder and the trick meter reset when the page closes, while the pack, medals and village memory
-  persist. Decide what a "season" is and keep all of it.
-- **An arc with an end:** shards opening the crypt is the seed. Extend it across the mountain, with one great one per run and a finale
-  at the summit.
-- **Goals on the village board:** medals to beat, dungeons to clear, captives to free, with gold as the reward and things worth
-  spending it on.
+- **Progress that lasts:** done. A season is what is kept: the arm carried, the trick meter, the great ones laid to rest under each
+  piste and whether the season is won (`slope.season`), beside the pack, medals and village memory, which were kept already. *Season*
+  in the menu begins it again, and after one won the next one's great ones are stronger.
+- **An arc with an end:** done. One shard of the crown under each piste, the first time its great one falls; three open the crypt;
+  the Frost King laid to rest brings the season's last, a great yeti, out below the summit on The Spire (`horde.due`); beaten, the
+  season is won. Not done: the last one has no arena or fight of its own, only a name and three times the strength, and beating it
+  was tested by script only as far as its coming and the win's paying (`__slope.season('win')`), not by a fight played through.
+- **Goals on the village board:** done in part. The board says how far the season has come, and pays for each piste's medals and a
+  captive freed, beside the dungeon's chest, great one and escape, which are now each piste's own (all six had shared The Spire's).
+  Still owed: more worth spending the gold on.
 
 ## 4. The rest of the mountain
 

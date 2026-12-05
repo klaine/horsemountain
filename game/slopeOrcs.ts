@@ -253,6 +253,12 @@ export class Horde {
    */
   onGreat: ((s: number, left: number) => void) | null = null;
   pen: Pen | null = null;
+  /**
+   * A great one due up the run under a name of its own, so many times as strong as its kind (the season's last, at the summit:
+   * `slope.ts`): brought on alone as the skier comes within reach of where it waits, `s` along the run, whatever else was to come,
+   * its ring laid for it as any great one's is. Forgotten once it has come.
+   */
+  due: { kind: FoeName; s: number; title: string; strong: number } | null = null;
   /** How much harder every blow strikes than it is given (a weapon found, `slopeLoot.ts`; 1, as it is). */
   might = 1;
   /** The name of the last great one brought down, for what it leaves (`slopeLoot.ts`). */
@@ -324,6 +330,19 @@ export class Horde {
     // (Each kind keeps bodies of its own waiting, more of them all told than `most`; but no more than `most` are out on the run at once,
     // coming or fallen, which is what costs the drawing.)
     const coming = this.foes.filter((b) => b.state === 'come').length, room = this.most - this.about;
+    if (this.due && !this.pen && this.due.s - q.down < this.ahead[1] && this.due.s > q.down + 30 && this.due.s < g.length - 40) {
+      const d = this.due, k = FOES.find((f) => f.name === d.kind && f.titles && f.from <= 1), b = k && this.foes.find((x) => x.kind === k && x.state === 'gone');
+      if (k && b) {
+        const [lo, hi] = g.edges(d.s), mid = (lo + hi) / 2;
+        Object.assign(b, { s: d.s, left: mid, way: g.way ?? 0, sunk: 0, state: 'come', since: 0, pace: this.rng.range(...k.pace), hp: k.hp * d.strong, reel: 0, bumped: 0, met: false, comes: b.comes + 1, kneeling: false, wind: 0, kb: new Vector3() });
+        this.roleOf(b, 'brute');
+        b.title = d.title; b.strong = d.strong;
+        b.gait.go(b.pace, this.rng.next());
+        b.gait.model.visible = true;
+        this.due = null;
+        if (this.onGreat) { this.onGreat(d.s, mid); if (this.pen) b.penned = true; }
+      }
+    }
     if (coming < Math.round(this.most * 0.4)) {
       const free = (k: FoeKind) => this.foes.filter((b) => b.kind === k && b.state === 'gone');
       const ready = FOES.filter((k) => (this.only ? k.name === this.only : q.down >= k.from * g.length) && Math.min(free(k).length, room) >= Math.min(k.pack[0], this.cap(k)));

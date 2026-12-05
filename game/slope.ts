@@ -2554,7 +2554,48 @@ async function start() {
    * (`armAfter`, `slopeArms.ts`; asked: "the progression stays within the current session over repeated runs"): not kept in the
    * browser, and not the orc hunt's.
    */
-  let slain = 0;
+  /**
+   * The season (the roadmap's "Progress that lasts: the weapon ladder and the trick meter reset when the page closes, while the pack,
+   * medals and village memory persist. Decide what a 'season' is and keep all of it"; "An arc with an end ... one great one per run
+   * and a finale at the summit"): one telling of the mountain's story, from the first orc brought down to the last great one beaten
+   * below the summit, kept in this browser until a new one is begun. In it: how many foes have been brought down, which is the arm
+   * carried (`slain`); how full the trick meter is; the great one laid to rest under each piste, by the piste's name; whether the Frost
+   * King has been, in the crypt; and whether the season is won. What was kept already goes on being kept as it was (the pack and its
+   * gold, the medals and best times, what the village remembers), and a new season leaves it: it takes back the arms, the meter, the
+   * crown and the bounties, and its great ones are a quarter as strong again for each season won (`seasonHard`).
+   */
+  interface Season { n: number; slain: number; wild: number; felled: Record<string, string>; king: boolean; won: boolean }
+  const seasonKept = (): Season => {
+    const fresh: Season = { n: 1, slain: 0, wild: 0, felled: {}, king: false, won: false };
+    try {
+      const o = JSON.parse(localStorage.getItem('slope.season') ?? '') as Partial<Season>;
+      return { n: Math.max(1, Math.floor(Number(o.n) || 1)), slain: Math.max(0, Math.floor(Number(o.slain) || 0)), wild: Math.max(0, Number(o.wild) || 0), felled: o.felled && typeof o.felled === 'object' ? o.felled : {}, king: !!o.king, won: !!o.won };
+    } catch { return fresh; }
+  };
+  let season = seasonKept();
+  /** The season said in the menu (`showSeason`, set once the menu is made). */
+  let showSeason: () => void = () => {};
+  /** The season kept as it stands (not what a script or the orc hunt watched did to it: `keep`). */
+  const keepSeason = () => { season.slain = slain; season.wild = wildEarned; keep('season', JSON.stringify(season)); showSeason(); };
+  const seasonHard = () => 1 + 0.25 * (season.n - 1);
+  /** The piste whose cave, great one and bounties are those met now: the way ridden's, on a land that carries several; else the land's. */
+  const pisteNow = (): string => land.ways?.[ridden()]?.id ?? landKind;
+  /**
+   * The season's last (`horde.due`): once the Frost King is laid to rest in the crypt (in the light game, which has no village, once
+   * the great one under each of its runs is), a great yeti waits `s` metres down the run from the highest summit, under a name of its
+   * own and several times as strong; beaten, the season is won.
+   */
+  const FINALE = { s: 260, title: 'The Old Man of the Mountain', strong: 3, gold: 500, points: 10000 };
+  const finaleDue = () => !season.won && (light ? runs.every((r) => season.felled[r.id]) : season.king);
+  /** The season won: its last beaten. */
+  const winSeason = () => {
+    season.won = true;
+    pack?.pay(FINALE.gold); addScore(FINALE.points);
+    tell('The mountain is quiet', `${FINALE.title} is beaten: season ${season.n} won · ${FINALE.gold} gold · a new season can be begun from the menu`, false, 8);
+    gunSound.hear('ring');
+    keepSeason();
+  };
+  let slain = season.slain;
   /** How an orc was brought down: shot, run down, cut down with the sword (or cleft, by a cut held and let go full), burnt, struck by lightning, or blown up by a rocket. */
   type Downed = 'shot' | 'run' | 'slain' | 'cleaved' | 'burnt' | 'zapped' | 'blown';
   const orcDowned = (p: Vector3, how: Downed, foe: FoeKind) => {
@@ -2579,8 +2620,25 @@ async function start() {
       if (now !== was && weaponsFree() && wornWeapon()) tell(`${wornWeapon()!.name}!`, 'the weapon you found, carried now that the bazooka is yours', false, 3.5);
       // (A great one leaves something behind it.)
       if (foe.titles) findLoot('boss', p, `left by ${horde.lastGreat || 'a great one'}`);
-      // (A great one felled under the mountain: its gold, and a shard of the Frost Court's crown, for the church in Ashbridge.)
-      if (foe.titles && foe.den && foot && !foot.town) { trophies = [...trophies, horde.lastGreat || 'a great one'].slice(-8); keep('trophies', JSON.stringify(trophies)); pack?.pay(120); const piece = !!pack && pack.shards + pack.laid < 3; if (piece) pack!.shard(); bountyDone('boss'); raidDue = true; sledDue = true; tell(piece ? 'A shard of the crown' : 'Laid to rest', piece ? `${horde.lastGreat || 'the great one'} carried it · 120 gold · lay it on the altar in Ashbridge` : `${horde.lastGreat || 'the great one'} · 120 gold`, false, 4.5); }
+      // (A great one felled under the mountain: its gold, and a shard of the Frost Court's crown, for the church in the village. One
+      // shard to a piste in a season, the first time its great one is laid to rest; and the Frost King's own fall, in the crypt, is
+      // what brings the season's last out below the summit.)
+      if (foe.titles && foe.den && foot && !foot.town) {
+        const who = horde.lastGreat || 'the great one', piste = pisteNow(), first = !foot.crypt && !season.felled[piste];
+        trophies = [...trophies, horde.lastGreat || 'a great one'].slice(-8); keep('trophies', JSON.stringify(trophies));
+        pack?.pay(120);
+        const piece = first && !!pack && !light && pack.shards + pack.laid < 3;
+        if (piece) pack!.shard();
+        if (foot.crypt) season.king = true; else if (first) season.felled[piste] = who;
+        bountyDone('boss'); raidDue = true; sledDue = true;
+        const top = runs[0].label;
+        if (foot.crypt) tell('The Frost King is laid to rest', `120 gold · but the mountain is not quiet: its last waits below the summit, on ${top}`, false, 6);
+        else if (finaleDue() && first) tell('Laid to rest', `${who} · the last of them under the mountain · another waits below the summit, on ${top}`, false, 6);
+        else tell(piece ? 'A shard of the crown' : 'Laid to rest', piece ? `${who} carried it · 120 gold · lay it on the altar in ${townName()}` : `${who} · 120 gold`, false, 4.5);
+      }
+      // (The season's last, beaten on the snow below the summit: the season won.)
+      if (foe.titles && !foot && horde.lastGreat === FINALE.title && !season.won) winSeason();
+      keepSeason();
       runStats.foes.set(foe.name, (runStats.foes.get(foe.name) ?? 0) + 1);
       earnWild(WILD.foe * foe.worth + (foe.titles ? WILD.great : 0));
     }
@@ -5556,10 +5614,10 @@ async function start() {
    * worth the more of a block (`trickPts` points a whole one, and never less than `trick[0]` of one), and by the foes brought down (`foe`
    * of a block for each of an orc's worth, `great` for a great one besides); emptied by a fall (`fall` blocks) and by a blow taken on
    * foot (`struck`, a harder blow the more). The trick off a kicker is chosen by how full it is as it was by the slider, and only full,
-   * at 8/8, are the guidebooks' tricks among them. Kept over the runs since the page was opened, as the arms are, and not in the browser.
+   * at 8/8, are the guidebooks' tricks among them. Kept with the season, as the arms are (`Season`).
    */
   const WILD = { blocks: 8, trick: [0.3, 1] as const, trickPts: 900, foe: 0.1, great: 1.5, fall: 3, struck: 1 };
-  let wildEarned = 0;
+  let wildEarned = season.wild;
   const wildMeter = $('wildMeter'), wildBlocks = [...wildMeter.querySelectorAll<HTMLElement>('i')], wildLvl = $('wildLvl');
   /** How wild the tricks are to be, nothing to one: as earned, with orcs and weapons; else as the slider says. */
   const wildness = () => (orcsOn ? wildEarned / WILD.blocks : Number(wildInput.value));
@@ -5584,6 +5642,7 @@ async function start() {
     wildEarned = clamp(wildEarned + n, 0, WILD.blocks);
     const now = Math.floor(wildEarned + 1e-6);
     showWild(n > 0 ? 'up' : 'down');
+    keepSeason();
     if (now === was) return;
     const r = wildMeter.getBoundingClientRect();
     if (!r.width) return;
@@ -5973,6 +6032,35 @@ async function start() {
     soundButtons.forEach((b, k) => b.classList.toggle('on', (['arms', 'always', 'never'] as SoundMode[])[k] === m));
     if (soundHeard()) wakeSound(); else hush();
   };
+  /**
+   * A new season begun (*Season* in the menu, under *Play*): the arms, the trick meter, the crown and the bounties taken back, the
+   * great ones up again under every piste; the next season's number if the last was won, and its great ones the stronger for it. The
+   * pack, the gold, the medals (and what the board has paid for them) and what the village remembers are kept.
+   */
+  const newSeason = () => {
+    season = { n: season.n + (season.won ? 1 : 0), slain: 0, wild: 0, felled: {}, king: false, won: false };
+    slain = 0; wildEarned = 0;
+    pack?.unlay();
+    keep('bounties', JSON.stringify({ done: [], paid: bounties().paid.filter((k) => k.includes(':medal:')) }));
+    keepSeason(); showWild(); reflect();
+    tell(`Season ${season.n}`, 'begun: the sword in hand again, the meter empty, the crown scattered', false, 5);
+    if (mode === 'ride' && !foot) restart();
+  };
+  const seasonSays = $('seasonSays'), newSeasonButton = $<HTMLButtonElement>('newSeason');
+  let newSeasonAsked = 0;
+  showSeason = () => {
+    const felled = runs.filter((r) => season.felled[r.id]).length, sure = performance.now() < newSeasonAsked;
+    say(seasonSays, `Season ${season.n}: ${slain} brought down · great ones laid to rest, ${felled} of ${runs.length}${season.king ? ', and the Frost King' : ''}${season.won ? ' · won: the mountain is quiet' : finaleDue() ? ` · ${FINALE.title} waits below the summit, on ${runs[0].label}` : ''}`);
+    say(newSeasonButton, sure ? 'Sure? Press again' : season.won ? `Begin season ${season.n + 1}` : 'Begin the season again');
+    newSeasonButton.title = 'The arms won, the trick meter, the crown and the bounties are taken back; the pack, the gold and the medals are kept';
+  };
+  // (Asked twice, unless the season is won: it takes back what was earned.)
+  newSeasonButton.onclick = () => {
+    if (season.won || performance.now() < newSeasonAsked) { newSeasonAsked = 0; newSeason(); return; }
+    newSeasonAsked = performance.now() + 4000; showSeason();
+    setTimeout(showSeason, 4100);
+  };
+  showSeason();
   /**
    * How the game is played, chosen on the map of the runs, the page it opens on (the roadmap's "What a new player sees: *Orcs & weapons*
    * is off at first, and the dungeon fights, loot and weapon ladder all sit behind it. Offer the choice on the title: *Adventure* or
@@ -7693,6 +7781,9 @@ async function start() {
     // (The wards' clocks begun again with the run, as all else of the arms is: they had gone on from where the last run left them.)
     emberClock = stormClock = 0;
     horde.clear(); gunfire.clear(); splatter.clear(); flames.clear(); bolts.clear(); sparks.clear(); zapSparks.clear(); heat.clear(); sweep.clear(); rockets.clear();
+    // (The season's last, due: waiting below the summit each time the highest run is begun from its top, armed, until it is beaten.)
+    horde.due = finaleDue() && orcsOn && mode === 'ride' && runKind === runs[0].id ? { kind: 'yeti', s: FINALE.s, title: FINALE.title, strong: FINALE.strong * seasonHard() } : null;
+    if (horde.due && !quiet) tell(FINALE.title, 'waits below the summit: the last of them', true, 5);
     endArena(true); boostLeft = 0; endLaunches();
     for (const b of booms) b.blast.hide();
     swing = null; pulls = 0;
@@ -8645,7 +8736,7 @@ async function start() {
       case 'unlock': case 'unbar': gunSound.hear('chop'); break;
       case 'secret': reward(1000, 'a hidden room'); gunSound.hear('boom'); bladeJolt = Math.max(bladeJolt, 0.4); break;
       case 'heal': healAll(); break;
-      case 'freed': reward(1000, `${e.name} freed`); pack?.pay(20); if (!freedFolk.some((q) => q.name === e.name)) { freedFolk = [...freedFolk, { name: e.name, line: FREED_SAY[freedFolk.length % FREED_SAY.length] }]; keep('freed', JSON.stringify(freedFolk)); } break;
+      case 'freed': reward(1000, `${e.name} freed`); pack?.pay(20); bountyDone('captive'); if (!freedFolk.some((q) => q.name === e.name)) { freedFolk = [...freedFolk, { name: e.name, line: FREED_SAY[freedFolk.length % FREED_SAY.length] }]; keep('freed', JSON.stringify(freedFolk)); } break;
       case 'stash': case 'puzzle': {
         const at = e.at.clone().add(o);
         reward(2500, e.kind === 'stash' ? 'hidden treasure' : 'the fires lit');
@@ -8676,7 +8767,7 @@ async function start() {
         hurt(r.dmg, 'A dart trap');
         break;
       }
-      case 'boss': bossDue = armed() ? { at: e.at.clone().add(o), title: e.title, strong: cave.crypt ? 2.2 : 1 } : null; break;
+      case 'boss': bossDue = armed() ? { at: e.at.clone().add(o), title: e.title, strong: (cave.crypt ? 2.2 : 1) * seasonHard() } : null; break;
       case 'quake': gunSound.hear('boom'); bladeJolt = Math.max(bladeJolt, 1.1); break;
       case 'rock': case 'crushed': {
         if (dodge.safe > 0 && e.kind === 'rock') { dmgPop(head(), 'dodged', 'miss'); break; }
@@ -9233,8 +9324,11 @@ async function start() {
   };
   /** The bounties posted, each run's: done, and paid; kept in the browser. */
   const bounties = (): { done: string[]; paid: string[] } => { try { const o = JSON.parse(kept('bounties') ?? ''); return { done: o.done ?? [], paid: o.paid ?? [] }; } catch { return { done: [], paid: [] }; } };
-  const bountyDone = (what: 'chest' | 'boss' | 'escape') => { const b = bounties(), key = `${landKind}:${what}`; if (!b.done.includes(key)) { b.done.push(key); keep('bounties', JSON.stringify(b)); tell('A bounty done', 'claim it at the notice board in Ashbridge', false, 3); } };
-  const BOUNTY: Record<'chest' | 'boss' | 'escape', { pay: number; say: (where: string) => string }> = {
+  // (Each piste's own, on a land that carries several: kept under the land's name, every piste of the resort had the one set of
+  // bounties, The Spire's, and the five others' could never be done. In the light game, which has no village to claim them in, none.)
+  const bountyDone = (what: 'chest' | 'boss' | 'escape' | 'captive') => { if (light || foot?.crypt) return; const b = bounties(), key = `${pisteNow()}:${what}`; if (!b.done.includes(key)) { b.done.push(key); keep('bounties', JSON.stringify(b)); tell('A bounty done', `claim it at the notice board in ${townName()}`, false, 3); } };
+  const BOUNTY: Record<'chest' | 'boss' | 'escape' | 'captive', { pay: number; say: (where: string) => string }> = {
+    captive: { pay: 50, say: (w) => `Bring out whoever is held in the dungeon ${w}` },
     chest: { pay: 60, say: (w) => `Open the chest at the bottom of the dungeon ${w}` },
     boss: { pay: 120, say: (w) => `Lay to rest whoever rises in the dungeon ${w}` },
     escape: { pay: 80, say: (w) => `Get out alive when the dungeon ${w} comes down` },
@@ -9285,13 +9379,28 @@ async function start() {
       ];
       case 'board': {
         // (Those done and not yet paid first; then the run ridden's; then one of each other run's not yet done, the first of its three.)
-        const b = bounties(), list = runs.filter((r) => r.cave), all = list.flatMap((r) => (['chest', 'boss', 'escape'] as const).map((what) => ({ r, what, key: `${r.id}:${what}` })));
-        const claim = all.filter((x) => b.done.includes(x.key) && !b.paid.includes(x.key)), here = all.filter((x) => x.r.id === landKind && !b.done.includes(x.key));
-        const others = list.filter((r) => r.id !== landKind).map((r) => all.find((x) => x.r === r && !b.done.includes(x.key))).filter((x): x is (typeof all)[number] => !!x);
-        return [...claim, ...here, ...others].slice(0, 8).map(({ r, what, key }) => {
+        // (And, the roadmap's "Goals on the village board: medals to beat, dungeons to clear, captives to free, with gold as the
+        // reward": the season at its head, how far it has come and what is next in it; each piste's medals, the next not yet paid,
+        // claimed once won; and a captive's bounty beside the dungeon's three. Said by the piste's name, under its own dungeon.)
+        const here_ = pisteNow(), b = bounties(), list = runs.filter((r) => r.cave), all = list.flatMap((r) => (['chest', 'captive', 'boss', 'escape'] as const).map((what) => ({ r, what, key: `${r.id}:${what}` })));
+        const pays = (key: string, gold: number) => () => { const now = bounties(); now.paid.push(key); keep('bounties', JSON.stringify(now)); p.pay(gold); townSays.textContent = '"Paid out of the village chest, with thanks."'; gunSound.hear('ring'); };
+        const felled = runs.filter((r) => season.felled[r.id]).length;
+        const next = season.won ? 'The mountain is quiet. A new season begins it again, its great ones stronger: from the menu, under Play'
+          : finaleDue() ? `${FINALE.title} waits below the summit: ride ${runs[0].label} from the top, armed`
+          : !season.king && p.laid >= 3 ? 'The crown is whole: the Frost King lies in the crypt under the church'
+          : `${3 - Math.min(3, p.shards + p.laid)} more shard${3 - Math.min(3, p.shards + p.laid) === 1 ? '' : 's'} of the crown to find, each under a piste whose great one still walks`;
+        const head = { title: `Season ${season.n} · great ones laid to rest: ${felled} of ${runs.length}${season.king ? ' · and the Frost King' : ''}`, line: next, can: false, take: () => {} };
+        // (A medal: the best won on the piste, 1 gold to 3 bronze; each paid once, the least first.)
+        const MEDAL_PAY = [0, 120, 60, 30], medalOf = (r: (typeof runs)[number]) => { const won = medalKept(r.id); for (let m = 3; m >= 1; m--) { const key = `${r.id}:medal:${m}`; if (!b.paid.includes(key)) return { r, m, key, done: won > 0 && won <= m }; } return null; };
+        const medals = runs.map(medalOf).filter((x): x is NonNullable<ReturnType<typeof medalOf>> => !!x);
+        const medalOffer = (x: (typeof medals)[number]) => ({ title: `${x.done ? 'Claim · ' : ''}${MEDAL_PAY[x.m]} gold`, line: `${MEDAL.names[x.m - 1].replace(/^./, (c) => c.toUpperCase())} on ${x.r.label}${x.done ? ' (won!)' : ''}`, can: x.done, take: pays(x.key, MEDAL_PAY[x.m]) });
+        const claim = all.filter((x) => b.done.includes(x.key) && !b.paid.includes(x.key)), here = all.filter((x) => x.r.id === here_ && !b.done.includes(x.key));
+        const others = list.filter((r) => r.id !== here_).map((r) => all.find((x) => x.r === r && !b.done.includes(x.key))).filter((x): x is (typeof all)[number] => !!x);
+        const offer = ({ r, what, key }: (typeof all)[number]) => {
           const done = b.done.includes(key), w = BOUNTY[what];
-          return { title: `${done ? 'Claim · ' : ''}${w.pay} gold`, line: `${w.say(r.where ?? r.label)}${done ? ' (done!)' : ''}`, can: done, take: () => { const now = bounties(); now.paid.push(key); keep('bounties', JSON.stringify(now)); p.pay(w.pay); townSays.textContent = '"Paid out of the village chest, with thanks."'; gunSound.hear('ring'); } };
-        });
+          return { title: `${done ? 'Claim · ' : ''}${w.pay} gold`, line: `${w.say(`under ${r.label}`)}${done ? ' (done!)' : ''}`, can: done, take: pays(key, w.pay) };
+        };
+        return [head, ...claim.map(offer), ...medals.filter((x) => x.done).map(medalOffer), ...here.map(offer), ...medals.filter((x) => !x.done && x.r.id === here_).map(medalOffer), ...others.map(offer), ...medals.filter((x) => !x.done && x.r.id !== here_).map(medalOffer)].slice(0, 14);
       }
       // (The lodge across the lake: something hot, and a line through the ice.)
       case 'lodge': return [
@@ -11024,6 +11133,8 @@ async function start() {
     // (Tricks by the rider's own hand, or done for it: set, and said; and the trick in the air, as it stands.)
     byHand: (on?: boolean) => { if (on !== undefined) setTricks(on); return tricksByHand; },
     blow: () => ({ ...lastBlow, falls: FALL_BLOW + kit().landing }),
+    // (The season: as it stands, with what is due; given, set so (`{ king: true }`, `{ felled: { g2: 'x' } }`, `{ won: false }`); `'win'`, its last beaten; `'new'` begins another.)
+    season: (o?: Partial<Season> | 'new' | 'win') => { if (o === 'new') newSeason(); else if (o === 'win') winSeason(); else if (o) { Object.assign(season, o); if (o.slain !== undefined) slain = o.slain; if (o.wild !== undefined) { wildEarned = o.wild; showWild(); } keepSeason(); showSeason(); } return { ...season, slain, wild: +wildEarned.toFixed(2), finale: finaleDue(), due: horde.due && { ...horde.due }, piste: pisteNow(), hard: seasonHard() }; },
     airNow: () => (air ? { name: air.name, kind: air.kind, halves: halvesOf(air), flips: flipsOf(air), hand: air.hand, holding: air.holding, flipHold: air.flipHold, t: +air.t.toFixed(2), T: +air.T.toFixed(2) } : null),
     // (How long the `i`th kicker that stands is reckoned to keep a skier going at `speed` in the air.)
     airtime: (i: number, speed: number) => { const all = allKickers(); return airtimeOff(all[i] ?? all[0], speed); },

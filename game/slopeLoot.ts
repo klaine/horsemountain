@@ -295,6 +295,8 @@ export class Pack {
   /** A shard of the crown taken; shards laid on the altar (as many as are carried). */
   shard(): void { this.shards++; this.changed(); }
   lay(): number { const n = this.shards; this.laid += n; this.shards = 0; this.changed(); return n; }
+  /** The crown as it was before any of it was found: no shard carried, none laid (a new season, `slope.ts`). */
+  unlay(): void { this.shards = 0; this.laid = 0; this.changed(); }
   /** Something in the pack made better by the smith (`more`, added to what it does), its name marked with how many times: "+2". */
   improve(id: string, more: Partial<Mods>): void {
     const it = this.items.find((i) => i.id === id);

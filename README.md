@@ -314,6 +314,18 @@ allowed). Its cave, raised in a knoll turned into the rising ground, has its own
 plane comes and lets you down onto the piste across from where the way ended, the run going on. A map of the run ridden lays its
 slope out when the run begins again. (Lake Wall East, along its spur above the lake, has no way off its piste that will do, and no map is found of it.) Nothing worn alters the demo runs. `?pack=0` rides with nothing found, without forgetting what is kept.
 
+**The season.** What is won is kept in the browser as a season: the arm carried (how many foes have been brought down), how
+full the trick meter is, and the great ones laid to rest under each piste, beside the pack, the gold, the medals and what the village
+remembers, which were kept already. The mountain's story has an end. The first great one felled under a piste carries a shard of the
+Frost Court's crown, one to a piste; three laid on the altar in Threewaters open the crypt under the church; the Frost King laid to
+rest there, the last of them, The Old Man of the Mountain, waits below the summit, a great yeti three times as strong, met riding The
+Spire from its top with *Adventure* chosen. Beaten, the season is won (in the light game, which has no village, he comes once the
+great one under each of its six runs is laid to rest). The notice board in the village says how far the season has come and what is
+next in it, and pays for more than it did: each piste's medals (bronze 30 gold, silver 60, gold 120, each once), and a captive brought
+out of a piste's dungeon (50), beside its chest, its great one and its escape, each piste's dungeon now its own on the board. *Season*
+in the menu says where it stands and begins it again: the arms, the meter, the crown and the bounties are taken back, the pack, the
+gold and the medals kept, and after a season won the next one's great ones are a quarter as strong again.
+
 **On a phone or a tablet**, held either way, what is read sits in one slim strip across the top: the arm carried and how many more
 to the next over a thin bar, how wild the tricks are (eight pips, earned with *Orcs & weapons* on; else a *Mild*–*Wild* slider), and
 the menu as a square button of its own. What has just happened is said under the strip (a great one's bar and what is found under
