@@ -12,6 +12,10 @@
  *
  * And birds, ravens wheeling over the run: a few, each round and round over its own place beside the piste, some tens of metres up,
  * banked into its turn, its wings beating slowly. Dark shapes against the sky and the far snow, drawn as one.
+ *
+ * And snow falling, when the weather is that (the roadmap's "Weather and time of day per run: a night run by torchlight, snowfall, a
+ * whiteout"): flakes in a box about the eye as the ice is, falling and carried on the wind, swaying a little as they come down, as
+ * many of them shown as it snows hard; white as the light on them is, so that at night they are grey but where the torch finds them.
  */
 import { AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, PlaneGeometry, Vector3 } from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
@@ -20,6 +24,12 @@ import type { Rng } from '../src/core/rng';
 
 /** The ice in the air: the box of it kept about the eye (metres across and high), how large a crystal is, and how the wind carries them (metres a second; they sink a little). */
 export const ICE = { box: [38, 20, 38], size: 0.035, wind: [1.6, -0.35, 0.7] };
+
+/**
+ * The snow falling: the box of it kept about the eye, how large a flake is, how fast it falls (metres a second), and how the wind
+ * carries it, in a calm fall and in a whiteout's gale.
+ */
+export const FLAKE = { box: [44, 26, 44], size: 0.055, fall: 2.3, wind: [[2.4, 1.1], [12, 5]] };
 
 /** The birds: how broad across the wings, how far up and how wide they wheel, and how fast they fly (metres a second). */
 export const BIRD = { span: 1.9, up: [26, 58], round: [16, 38], speed: [7, 10] };
@@ -34,12 +44,17 @@ export class Air {
   private readonly uUp = uniform(new Vector3(0, 1, 0));
   private readonly uDrift = uniform(new Vector3());
   private readonly uShown = uniform(1);
+  private readonly flakes: InstancedMesh;
+  private readonly uFallen = uniform(new Vector3());
+  private readonly uSnow = uniform(0);
+  private readonly uLit = uniform(1);
+  private snowing = { now: 0, to: 0, gale: 0, galeTo: 0 };
   private readonly birds: InstancedMesh;
   private flights: { at: Vector3; round: number; speed: number; phase: number; way: number; bob: number }[] = [];
   private t = 0;
 
   /** `crystals`, how many hang in the box of air about the eye; `most`, how many birds there may be. */
-  constructor(private readonly rng: Rng, crystals: number, most = 12) {
+  constructor(private readonly rng: Rng, crystals: number, most = 12, flakes = crystals * 5) {
     this.group.name = 'air';
     // The ice: each crystal a small square turned to the eye, set in the box by its three numbers, carried by the wind and wrapped
     // round the eye; brighter than the snow for the moment it flashes.
@@ -60,6 +75,26 @@ export class Air {
     this.ice = new InstancedMesh(shape, paint, crystals);
     this.ice.frustumCulled = false;
     this.ice.name = 'ice in the air';
+
+    // The snow falling: each flake a soft dot turned to the eye, in its box as the ice is in its own, swaying as it falls. As many
+    // shown as it snows hard (`uSnow`: a flake is shown once that passes its own number), none drawn when it does not snow (the
+    // count, not `visible`: its shader is then made with the others as the game opens, and not as the first flake falls).
+    {
+      const dot = new PlaneGeometry(1, 1), fs = new Float32Array(flakes * 4), fr = rng.fork('flakes');
+      for (let i = 0; i < fs.length; i++) fs[i] = fr.next();
+      dot.setAttribute('aSeed', new InstancedBufferAttribute(fs, 4));
+      const white = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+      const fbox: N = vec3(...FLAKE.box), t: N = time, sway: N = vec3(sin(t.mul(seed.w.mul(1.3).add(0.8)).add(seed.x.mul(40))), float(0), sin(t.mul(seed.w.add(0.7)).add(seed.z.mul(40)))).mul(0.012);
+      const frel: N = fract(seed.xyz.add(this.uFallen.sub(this.uEye).div(fbox)).add(sway).add(0.5)).sub(0.5);
+      const fcorner: N = positionLocal.xy.mul(float(FLAKE.size).mul(seed.w.mul(0.8).add(0.6)));
+      white.positionNode = frel.mul(fbox).add(this.uEye).add((this.uRight as N).mul(fcorner.x)).add((this.uUp as N).mul(fcorner.y));
+      white.colorNode = vec3(0.94, 0.96, 1).mul(this.uLit);
+      white.opacityNode = smoothstep(0.5, 0.18, length(uv().sub(0.5))).mul(smoothstep(0.5, 0.38, length(frel))).mul(smoothstep(0.02, 0.07, length(frel))).mul(smoothstep(0, 0.06, (this.uSnow as N).sub(seed.y))).mul(0.85);
+      this.flakes = new InstancedMesh(dot, white, flakes);
+      this.flakes.count = 0;
+      this.flakes.frustumCulled = false;
+      this.flakes.name = 'snow falling';
+    }
 
     // The birds: a body and two wings in one flat shape, the wings' tips beaten up and down as it is drawn.
     const bird = new BufferGeometry(), h = BIRD.span / 2;
@@ -83,7 +118,7 @@ export class Air {
     this.birds.count = 0;
     this.birds.frustumCulled = false;
     this.birds.name = 'birds';
-    this.group.add(this.ice, this.birds);
+    this.group.add(this.ice, this.flakes, this.birds);
   }
 
   /**
@@ -108,6 +143,16 @@ export class Air {
     this.t += dt;
     this.uEye.value.copy(eye); this.uRight.value.copy(right); this.uUp.value.copy(up);
     this.uDrift.value.set(ICE.wind[0] * this.t, ICE.wind[1] * this.t, ICE.wind[2] * this.t);
+    // (The snow: coming on and easing off over some seconds, and carried the further each moment the harder it blows.)
+    const sn = this.snowing, k = 1 - Math.exp(-dt / 2.5);
+    sn.now += (sn.to - sn.now) * k; sn.gale += (sn.galeTo - sn.gale) * k;
+    const w = FLAKE.wind, wx = w[0][0] + (w[1][0] - w[0][0]) * sn.gale, wz = w[0][1] + (w[1][1] - w[0][1]) * sn.gale;
+    // (Kept within the box, which is all one: a flake is where it is by what is left over of its box, and a sum that grew for an hour
+    // would lose the fineness a flake's sway is told in.)
+    const f = this.uFallen.value, wrap = (v: number, by: number) => v - Math.floor(v / by) * by;
+    f.set(wrap(f.x + wx * dt, FLAKE.box[0]), wrap(f.y - FLAKE.fall * (1 + 0.6 * sn.gale) * dt, FLAKE.box[1]), wrap(f.z + wz * dt, FLAKE.box[2]));
+    this.uSnow.value = sn.now;
+    this.flakes.count = sn.now > 0.004 ? this.flakes.instanceMatrix.count : 0;
     const m = new Matrix4(), x = new Vector3(), y = new Vector3(), z = new Vector3(), p = new Vector3();
     this.flights.forEach((f, i) => {
       const a = f.phase + (f.way * f.speed * this.t) / f.round;
@@ -120,6 +165,15 @@ export class Air {
       this.birds.setMatrixAt(i, m.makeBasis(x, y, z).setPosition(p));
     });
     if (this.flights.length) this.birds.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
+   * How it snows: `amount`, none (0) to as hard as it can (1); `gale`, a calm fall (0) to a whiteout's wind (1); `lit`, how bright the
+   * flakes are, by the light there is. Come on and gone over some seconds; `now`, at once.
+   */
+  snow(amount: number, gale: number, lit: number, now = false): void {
+    this.snowing.to = amount; this.snowing.galeTo = gale; this.uLit.value = lit;
+    if (now) { this.snowing.now = amount; this.snowing.gale = gale; }
   }
 
   /** The ice shown so much (none, 0; all of it, 1): for a land or a view that wants less of it. */

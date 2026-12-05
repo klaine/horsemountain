@@ -56,8 +56,9 @@ ties it together. The stages are in the order they should be taken.
   page that offers the two. Still owed: the resort itself on a real phone (it holds some 1.4 GB once its land is laid, which wants
   bringing down), and the north-east cirque, which has no piste.
 - **A second village:** not yet. A piste to another valley would want one.
-- **Weather and time of day per run:** a night run by torchlight, snowfall, a whiteout. This is cheap variety on top of the light work
-  already done.
+- **Weather and time of day per run:** done. Snowfall, a whiteout and a night run by torchlight, chosen in the menu (*Weather*) or as
+  it comes, each run its own (`WEATHER` in `game/slope.ts`, the snow falling in `game/slopeAir.ts`). Seen only: it does not change
+  the ride. Looked at in the preview on the resort; not on the light game's runs nor on a phone, and the wind is not yet heard.
 
 ## 5. Reach
 

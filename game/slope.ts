@@ -44,7 +44,7 @@ import {
   PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, UnsignedByteType, Vector2, Vector3, Vector4,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshStandardNodeMaterial, RenderPipeline, WebGPURenderer } from 'three/webgpu';
-import { abs, attribute, cameraPosition, clamp as clampNode, diffuseColor, dot, exp, float, fog as fogOf, fract, Fn, If, int, length, Loop, max, min, mix, mrt, normalize, normalView, normalWorld, output, pass, PCFShadowFilter, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexStage } from 'three/tsl';
+import { abs, attribute, cameraPosition, clamp as clampNode, diffuseColor, dot, exp, float, floor, fog as fogOf, fract, Fn, If, int, length, Loop, max, min, mix, mrt, normalize, normalView, normalWorld, output, pass, PCFShadowFilter, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexStage } from 'three/tsl';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -694,14 +694,20 @@ async function start() {
   const uSun = uniform(sunFrom), uFogNear = uniform(90), uFogFar = uniform(520);
   /** How dark the sky is under the whirlwind's cloud (`gloom`): 0 clear, 1 under it at its strongest. */
   const uGloom = uniform(0);
+  /** The weather's sky (`WEATHER`, `stepWeather`): how far overcast (0 clear, 1 all of it grey), and how far it is night. */
+  const uOver = uniform(0), uNight = uniform(0);
   /** How far the picture is drawn as from under the snow, seen from above on foot in the cave: the sky behind all of it gone dark. */
   const uUnder = uniform(0);
   type SkyN = any; // eslint-disable-line @typescript-eslint/no-explicit-any
   const skyAt = (dir: SkyN, disc: boolean): SkyN => {
     // (As one sum, with no assignments: the haze reads it outside any function of the shader's.)
     const h = clampNode(dir.y, 0, 1), toSun = max(dot(dir, uSun), 0);
-    const col: SkyN = mix(vec3(0.09, 0.24, 0.6), vec3(0.66, 0.77, 0.9), pow(float(1).sub(h), 5)).add(vec3(1, 0.84, 0.6).mul(pow(toSun, 5).mul(0.2).add(pow(toSun, 40).mul(0.45))));
-    return disc ? col.add(vec3(1, 0.93, 0.8).mul(smoothstep(0.99955, 0.9998, toSun).mul(24))) : col;
+    // (Overcast, grey from the horizon up, the sun's glow and its disc gone behind it; at night nearly black, a little blue, and the
+    // disc the moon's, pale. The haze takes its colour from here, so that it is grey in falling snow and dark at night.)
+    const clear: SkyN = mix(vec3(0.09, 0.24, 0.6), vec3(0.66, 0.77, 0.9), pow(float(1).sub(h), 5)).add(vec3(1, 0.84, 0.6).mul(pow(toSun, 5).mul(0.2).add(pow(toSun, 40).mul(0.45))));
+    const grey: SkyN = mix(vec3(0.47, 0.51, 0.57), vec3(0.72, 0.75, 0.79), pow(float(1).sub(h), 3));
+    const col: SkyN = mix(clear, grey, uOver).mul(mix(float(1), float(0.04), uNight)).add(vec3(0.003, 0.006, 0.016).mul(uNight));
+    return disc ? col.add(vec3(1, 0.93, 0.8).mul(smoothstep(0.99955, 0.9998, toSun).mul(24)).mul(float(1).sub(uOver)).mul(mix(float(1), float(0.3), uNight))) : col;
   };
   const cloudMap = (() => {
     const c = document.createElement('canvas'); c.width = c.height = 256;
@@ -720,7 +726,14 @@ async function start() {
     const over = dir.xz.div(max(dir.y, 0.03).add(0.1));
     const wisp = texture(cloudMap, over.mul(vec2(0.11, 0.3))).r;
     const cloud = smoothstep(0.4, 0.72, wisp).mul(smoothstep(0.02, 0.16, dir.y)).mul(0.45);
-    col.assign(mix(col, vec3(1, 0.97, 0.93).mul(max(dot(dir, uSun), 0).mul(0.25).add(0.95)), cloud));
+    col.assign(mix(col, vec3(1, 0.97, 0.93).mul(max(dot(dir, uSun), 0).mul(0.25).add(0.95)).mul(mix(float(1), float(0.07), uNight)), cloud.mul(float(1).sub(uOver))));
+    // (The stars, at night: one to a few hundred of the small squares the sky is cut into, round in its square, the brighter by its
+    // own number; none through the high cloud, nor low in the haze.)
+    If(uNight.greaterThan(0.01), () => {
+      const cut = dir.mul(190), sq = floor(cut), own = fract(sin(dot(sq, vec3(12.9898, 78.233, 37.719))).mul(43758.5453));
+      const star = smoothstep(0.42, 0.12, length(fract(cut).sub(0.5))).mul(smoothstep(0.994, 1, own)).mul(smoothstep(0.03, 0.22, dir.y)).mul(float(1).sub(cloud.mul(2).min(1)));
+      col.addAssign(vec3(0.85, 0.9, 1).mul(star).mul(uNight).mul(1.6));
+    });
     return vec4(col.mul(float(1).sub(uGloom.mul(0.45))).mul(float(1).sub(uUnder)), 1);
   })();
   // The clouds' shadows (asked: "find and implement ways to improve graphics and visual fidelity"): the sky has its clouds, and the land
@@ -734,7 +747,7 @@ async function start() {
     const lit: RidgeN = float(1).toVar();
     If(uClouds.greaterThan(0), () => {
       const at: RidgeN = positionWorld.xz.add(vec2(time.mul(CLOUDS.wind[0]), time.mul(CLOUDS.wind[1]))).mul(1 / CLOUDS.across);
-      lit.assign(float(1).sub(smoothstep(0.4, 0.74, texture(cloudMap, at, float(0)).r).mul(uClouds)));
+      lit.assign(float(1).sub(smoothstep(0.4, 0.74, texture(cloudMap, at, float(0)).r).mul(uClouds).mul(float(1).sub(uOver))));
     });
     return lit;
   })();
@@ -3143,6 +3156,7 @@ async function start() {
     // (Or not yet halfway there: the way to it begun again from the top. Left begun, with no way carrying the rider, it never went on,
     // and while it stood no run could end: stopped at the foot or fallen, nothing came.)
     else if (trip?.started) trip.started = false;
+    rollWeather();
     // (The land as it lies first: the ride begins again at its top.)
     showEnding = false;
     unflip();
@@ -4660,16 +4674,109 @@ async function start() {
    * is to it. And the blast's flash, lighting everything up for a moment.
    */
   const SUN = sun.intensity;
+  /**
+   * The weather and the time of day (the roadmap's "Weather and time of day per run: a night run by torchlight, snowfall, a whiteout.
+   * This is cheap variety on top of the light work already done"). Four of them, each a setting of what there was already: how
+   * strong the sun and the sky's light are, how far the sky is overcast or dark, how near the haze comes (metres, never further than
+   * the land's own), how hard it snows and blows (`Air.snow`), and how bright a falling flake is.
+   *
+   *   clear     as it was;
+   *   snow      snow falling out of a grey sky, the light flat, the far slopes gone into it;
+   *   white     a whiteout: a gale of snow, and nothing seen past a hundred metres or so;
+   *   night     the moon where the sun was, stars, and a torch carried, which lights the snow some tens of metres about.
+   *
+   * Chosen in the menu (*Weather*; `?weather=`; kept in this browser), or left as it comes: then each run begun riding has its own,
+   * clear half the time, the first always (`rollWeather`). It changes nothing of the ride: what is seen, not what is done.
+   */
+  const WEATHER = {
+    clear: { label: 'Clear', sun: 1, sky: 1, over: 0, night: 0, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 1 },
+    snow: { label: 'Snowfall', sun: 0.3, sky: 1.5, over: 0.9, night: 0, snow: 0.6, gale: 0.12, near: 30, far: 1300, lit: 0.9 },
+    white: { label: 'Whiteout', sun: 0.12, sky: 1.7, over: 1, night: 0, snow: 1, gale: 1, near: 2, far: 85, lit: 0.95 },
+    night: { label: 'Night', sun: 0.075, sky: 0.11, over: 0, night: 1, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 0.2 },
+  } as const;
+  type Weather = keyof typeof WEATHER;
+  const isWeather = (w: string | null): w is Weather => !!w && w in WEATHER;
+  const WEATHER_SAYS: Record<Weather, [string, string]> = {
+    clear: ['A clear day', 'the whole mountain to be seen'],
+    snow: ['Snow is falling', 'the light flat, the far slopes gone into it'],
+    white: ['A whiteout', 'ride by the piste underfoot: little else is to be seen'],
+    night: ['A night run', 'by the torch you carry, under the moon'],
+  };
+  /** What was asked for: one of them, or as it comes (`'any'`); and what it is now. */
+  let weatherAsked: Weather | 'any' = (() => { const q = query.get('weather'); let k: string | null = null; try { k = localStorage.getItem('slope.weather'); } catch { /* (nothing kept) */ } return isWeather(q) ? q : q === 'any' ? 'any' : isWeather(k) ? k : 'any'; })();
+  let weather: Weather = weatherAsked === 'any' ? 'clear' : weatherAsked;
+  /** The weather as it is drawn this frame, come round to `weather` over some seconds (`stepWeather`). */
+  const wx = { sun: 1, sky: 1, over: 0, night: 0, near: 1e6, far: 1e6, lit: 1, laid: null as Land | null };
+  const SUN_COLOR = sun.color.clone(), MOON_COLOR = new Color(0.62, 0.74, 1), SKY_COLOR = sky.color.clone(), CLOUD_COLOR = new Color(0.9, 0.92, 0.96);
+  const LAND_SKY = new Vector3(0.5, 0.65, 0.95), LAND_CLOUD = new Vector3(0.9, 0.93, 1);
+  const stepWeather = (dt: number) => {
+    const w = WEATHER[weather], k = wx.laid === null ? 1 : 1 - Math.exp(-dt / 2.2);
+    wx.sun += (w.sun - wx.sun) * k; wx.sky += (w.sky - wx.sky) * k; wx.over += (w.over - wx.over) * k; wx.night += (w.night - wx.night) * k; wx.lit += (w.lit - wx.lit) * k;
+    // (The haze, by how many times nearer: eased as a ratio, a kilometre to a hundred metres as evenly as ten to one; and set at once
+    // on a land just come to, whose own haze is another.)
+    const near = Math.min(land.fog[0], w.near), far = Math.min(land.fog[1], w.far), at = wx.laid === land ? k : 1;
+    wx.near = wx.near * Math.pow(near / wx.near, at); wx.far = wx.far * Math.pow(far / wx.far, at);
+    wx.laid = land;
+    uOver.value = wx.over; uNight.value = wx.night;
+    uFogNear.value = wx.near; uFogFar.value = wx.far;
+    sun.color.copy(SUN_COLOR).lerp(MOON_COLOR, wx.night);
+    // (The sky's light is the blue of a clear sky, which is what shadows on snow are; under an overcast one it is the cloud's grey.)
+    sky.color.copy(SKY_COLOR).lerp(CLOUD_COLOR, wx.over);
+    // (And the light the land's own snow and rock take from the sky, which they keep for themselves (`uFallback` in
+    // `siteMaterial.ts`): the same blue by day, grey and stronger under cloud, where it is all the light there is, and little at night.)
+    siteUniforms.uFallback.value.copy(LAND_SKY).lerp(LAND_CLOUD, wx.over).multiplyScalar(1 - 0.72 * wx.night);
+    // (The tracks are painted the blue a groove is in the sun's shadow under a clear sky: under cloud, or by a torch, where no such
+    // blue light is, they are made nearer the snow's own white, or a skid's broad band lay across grey snow as blue as ink.)
+    const pale = Math.max(wx.over, wx.night);
+    for (const m of [trackPaint, ...runPaint]) m.color.setRGB(1 + 0.9 * pale, 1 + 0.5 * pale, 1 + 0.15 * pale);
+    return wx;
+  };
+  let showWeather: () => void = () => {};
+  const setWeather = (to: Weather | 'any', said = true) => {
+    weatherAsked = to;
+    keep('weather', to);
+    if (to !== 'any' && to !== weather) { weather = to; if (said && !quiet) tell(...WEATHER_SAYS[to], true, 3); }
+    showWeather();
+  };
+  /**
+   * A run's own weather, as it comes: rolled as a run is begun riding by the player (not by a script, nor for the demo, which are
+   * shown the mountain clear), each from the one before in this browser, so that it is another the next time the game is opened; the
+   * first of all is clear. Half of them are; a fifth snow, a sixth night, an eighth a whiteout.
+   */
+  const rollWeather = () => {
+    if (weatherAsked !== 'any' || quiet || !playing || mode !== 'ride') return;
+    const n = Math.max(0, Math.floor(Number(kept('weatherRuns')) || 0)), r = new Rng('weather').fork(`run ${n}`).next();
+    keep('weatherRuns', String(n + 1));
+    const to: Weather = n === 0 || r < 0.5 ? 'clear' : r < 0.71 ? 'snow' : r < 0.88 ? 'night' : 'white';
+    if (to !== weather) { weather = to; tell(...WEATHER_SAYS[to], true, 3.5); showWeather(); }
+  };
+  /**
+   * The torch of a night run: the cave's lantern, which is in the scene from the first for what is under the mountain, carried over
+   * the snow too, above and a little ahead of whoever rides or walks, reaching further and falling off more gently than it does in a
+   * passage. Not under the mountain or in a house, where it is the cave's and the room's own again.
+   */
+  const TORCH = { power: 11, reach: 75, decay: 1.05, up: 3.2, ahead: 2.5 };
+  const LANTERN = { reach: caveLights.lantern.distance, decay: caveLights.lantern.decay };
+  const torch = (seconds: number) => {
+    const l = caveLights.lantern, on = wx.night > 0.02 && !under && !inside && caveDark < 0.3;
+    l.distance = on ? TORCH.reach : LANTERN.reach; l.decay = on ? TORCH.decay : LANTERN.decay;
+    if (!on) return;
+    const p = foot ? new Vector3(foot.x, foot.y, foot.z) : rider.position, ahead = p.clone().sub(camera.position).setY(0);
+    if (ahead.lengthSq() > 1e-6) ahead.normalize();
+    l.position.copy(p).addScaledVector(UP, TORCH.up).addScaledVector(ahead, TORCH.ahead);
+    l.intensity = TORCH.power * wx.night * (0.93 + 0.05 * Math.sin(seconds * 19) + 0.02 * Math.sin(seconds * 43));
+  };
   const gloom = (dt: number) => {
+    const w = stepWeather(dt);
     const g = whirl.group.visible ? whirl.strength * (1 - smooth((camera.position.distanceTo(whirl.base) - 150) / 350)) : 0;
     thump *= Math.exp(-dt / 0.15);
     const flash = Math.max(blast.group.visible ? blast.flash : 0, thump);
     // (Into the cave, the sun and the sky's light left outside, and the picture drawn brighter, as the eye takes to the dark.)
     // (A raid on the village: dusk falling while it lasts.)
     dusk += ((raid || nightfall ? 1 : 0) - dusk) * (1 - Math.exp(-dt / 2.5));
-    sun.intensity = SUN * (1 - 0.5 * g) * (1 + 2.5 * flash) * (1 - caveDark) * (1 - 0.65 * dusk);
+    sun.intensity = SUN * (1 - 0.5 * g) * (1 + 2.5 * flash) * (1 - caveDark) * (1 - 0.65 * dusk) * w.sun;
     sunLightNow();
-    sky.intensity = land.sky * (1 - 0.3 * g) * (1 + 1.5 * flash) * (1 - 0.94 * caveDark) * (1 - 0.55 * dusk);
+    sky.intensity = land.sky * (1 - 0.3 * g) * (1 + 1.5 * flash) * (1 - 0.94 * caveDark) * (1 - 0.55 * dusk) * w.sky;
     renderer.toneMappingExposure = EXPOSURE * (1 + 0.3 * caveDark);
     uGloom.value = g;
   };
@@ -4695,7 +4802,7 @@ async function start() {
    * hundred metres down the way ridden, to one side and the other in turn, out past the piste's edge. Fewer crystals where the
    * pointer is a finger (a phone or a tablet draws them over more of its picture for what it has to draw with). `?air=0`: none.
    */
-  const aloft = query.get('air') === '0' ? null : new Air(new Rng('air'), matchMedia('(pointer: coarse)').matches ? 260 : 640);
+  const aloft = query.get('air') === '0' ? null : new Air(new Rng('air'), matchMedia('(pointer: coarse)').matches ? 260 : 640, 12, matchMedia('(pointer: coarse)').matches ? 3000 : 9000);
   if (aloft) scene.add(aloft.group);
   let aloftOver: Land | null = null;
   const stepAloft = (dt: number) => {
@@ -4710,6 +4817,8 @@ async function start() {
       aloft.roost(places);
     }
     camera.updateMatrixWorld();
+    aloft.snow(WEATHER[weather].snow, WEATHER[weather].gale, wx.lit);
+    aloft.showIce(1 - Math.max(wx.over, wx.night));
     aloft.step(dt, camera.position, new Vector3().setFromMatrixColumn(camera.matrixWorld, 0), new Vector3().setFromMatrixColumn(camera.matrixWorld, 1), !under);
   };
   /** The spent parachute, a step on: sinking down behind where it came down, flattening out on the snow, and gone. */
@@ -5904,6 +6013,17 @@ async function start() {
     }, k ? 'The light game: six of the runs there were before the resort, each fetched as it is chosen, no village; quicker to open, and easier on a phone' : 'The whole mountain, loaded once: six pistes down to the village of Threewaters');
     b.classList.toggle('on', (k === 1) === light);
   });
+  // The weather (`WEATHER`): as it comes, or one of them always.
+  {
+    const kinds = ['any', 'clear', 'snow', 'white', 'night'] as const;
+    const buttons = kinds.map((k) => button('weatherSeg', k === 'any' ? 'As it comes' : WEATHER[k].label, () => setWeather(k),
+      k === 'any' ? 'Each run its own: clear half the time, or snow falling, a night run by torchlight, a whiteout' : WEATHER_SAYS[k].join(': ')));
+    showWeather = () => {
+      buttons.forEach((b, i) => b.classList.toggle('on', kinds[i] === weatherAsked));
+      say($('weatherSays'), weatherAsked === 'any' ? `Now: ${WEATHER[weather].label.toLowerCase()}` : '');
+    };
+    showWeather();
+  }
   // Who makes the tricks (`tricksByHand`): kept in this browser; `?tricks=hand` or `auto`.
   const trickButtons = (['Done for you', 'By hand'] as const).map((label, k) => button('tricksSeg', label, () => setTricks(k === 1), k
     ? `Yours to make, and worth half as much again: at the lip, turn to spin (held, it goes on round), tuck to cork (kept tucked, a double) or to fly, stand tall to flip (tucked in the air, another); in the air, up and to a side grabs, and a side alone rolls a straight air over. Ask for nothing and it is a straight air`
@@ -9256,7 +9376,7 @@ async function start() {
       // (And those freed from under the mountain, who live here now, say a word as they are walked up to.)
       for (const e of town.tread(nx, nz)) { if (e.kind === 'greet') tell(e.name, e.line, false, 4); else if (e.at === 'church' || (e.at === 'inn' && !town.innInside)) enterRoom(e.at); else openTown(e.at, e.name); }
       // (The villagers about the brazier at dusk; the smith's hammer heard as the forge is come near.)
-      town.dusk = nightfall || !!raid;
+      town.dusk = nightfall || !!raid || weather === 'night';
       if (town.smithAt) { const d = Math.hypot(nx - town.smithAt.x, nz - town.smithAt.z); hammerIn -= dt; if (hammerIn <= 0) { hammerIn = d < 22 ? 1.25 + 0.3 * Math.sin(ride.time * 3) : 1; if (d < 22) echo.clang(Math.max(0, 1 - d / 22) ** 1.5); } }
       // (In a house walked into: all of it over its ground storey cut away, `seeThrough.room`; its lamps lit, `stepCave`.)
       townInside = town.insideOf(nx, nz);
@@ -10974,13 +11094,14 @@ async function start() {
     stepCave(dt, now / 1000);
     rideTrackGroup.visible = (mode === 'ride' || tracksWatched) && !under;
     gloom(dt);
+    torch(now / 1000);
     stepRidge(dt);
     land.lod?.(camera.position.x, camera.position.z);
     land.trees?.(camera.position, now / 1000);
     if (kickersOn) { placeKickers(at.down); flutter(now / 1000); }
     // (The village's smoke drifting, its windows and lamps as the light goes.)
     const look = (land as VillageLand).village;
-    if (look) { villageDusk.value = dusk; look.update(realDt, now / 1000, camera.position.clone().sub(land.group.position)); }
+    if (look) { villageDusk.value = Math.max(dusk, wx.night); look.update(realDt, now / 1000, camera.position.clone().sub(land.group.position)); }
     if (mode === 'ride' && cat) placeCatapultView(dt); else if (mode === 'ride' && foot) (arrival ? placeArrivalView : placeIsoView)(dt); else placeView(at, dt);
     shiftView(dt);
     // (After the view is placed: the ice is turned to the eye where it now is.)
@@ -11133,6 +11254,8 @@ async function start() {
     // (Tricks by the rider's own hand, or done for it: set, and said; and the trick in the air, as it stands.)
     byHand: (on?: boolean) => { if (on !== undefined) setTricks(on); return tricksByHand; },
     blow: () => ({ ...lastBlow, falls: FALL_BLOW + kit().landing }),
+    // (The weather: as it is, what was asked, and how far the sky and the haze have come round to it; given, asked for so (`'any'`, as it comes).)
+    weather: (to?: Weather | 'any') => { if (to === 'any' || isWeather(to ?? null)) unsaved(() => setWeather(to!, false)); return { now: weather, asked: weatherAsked, over: +wx.over.toFixed(2), night: +wx.night.toFixed(2), haze: [Math.round(wx.near), Math.round(wx.far)], torch: +caveLights.lantern.intensity.toFixed(1), sun: +sun.intensity.toFixed(2), sky: +sky.intensity.toFixed(2) }; },
     // (The season: as it stands, with what is due; given, set so (`{ king: true }`, `{ felled: { g2: 'x' } }`, `{ won: false }`); `'win'`, its last beaten; `'new'` begins another.)
     season: (o?: Partial<Season> | 'new' | 'win') => { if (o === 'new') newSeason(); else if (o === 'win') winSeason(); else if (o) { Object.assign(season, o); if (o.slain !== undefined) slain = o.slain; if (o.wild !== undefined) { wildEarned = o.wild; showWild(); } keepSeason(); showSeason(); } return { ...season, slain, wild: +wildEarned.toFixed(2), finale: finaleDue(), due: horde.due && { ...horde.due }, piste: pisteNow(), hard: seasonHard() }; },
     airNow: () => (air ? { name: air.name, kind: air.kind, halves: halvesOf(air), flips: flipsOf(air), hand: air.hand, holding: air.holding, flipHold: air.flipHold, t: +air.t.toFixed(2), T: +air.T.toFixed(2) } : null),

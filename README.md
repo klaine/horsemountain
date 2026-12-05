@@ -314,6 +314,12 @@ allowed). Its cave, raised in a knoll turned into the rising ground, has its own
 plane comes and lets you down onto the piste across from where the way ended, the run going on. A map of the run ridden lays its
 slope out when the run begins again. (Lake Wall East, along its spur above the lake, has no way off its piste that will do, and no map is found of it.) Nothing worn alters the demo runs. `?pack=0` rides with nothing found, without forgetting what is kept.
 
+**Weather.** A run has its weather and its hour. *Weather* in the menu chooses one, or leaves it *As it comes*, when each run
+begun has its own: clear half the time, and the first always; or snow falling out of a grey sky, the light flat and the far slopes gone
+into it; or a whiteout, a gale of snow with nothing seen past a hundred metres; or a night run, the moon where the sun was, stars, the
+village's windows and lamps lit, and a torch carried that lights the snow some tens of metres about. It changes what is seen, not how
+the snow rides (`?weather=clear`, `snow`, `white`, `night` or `any`).
+
 **The season.** What is won is kept in the browser as a season: the arm carried (how many foes have been brought down), how
 full the trick meter is, and the great ones laid to rest under each piste, beside the pack, the gold, the medals and what the village
 remembers, which were kept already. The mountain's story has an end. The first great one felled under a piste carries a shard of the
