@@ -80,6 +80,15 @@ ties it together. The stages are in the order they should be taken.
   shape drawn is kept beside what the graphics card was given of it, some 250 MB. The first is the dungeons project's file too, and
   everything that asks the snow's height reads the lattice by its rows; the second is three's, and some of it is read again (tracks
   settling, what is walked on). The light game holds some 240 MB.
+- **Load time:** the resort's land took nine seconds to lay and takes six. Four of the nine were finding a place for each piste's cave
+  and levelling the village's ground, and three of those four were one question asked the slow way, how far a point is from a piste's
+  line or a lane's, every length of every line for every point: the lines are now asked by stretches with a box about each (`lineOf`
+  and `villageClear` in `game/slopeVillage.ts`), and a place for a cave that cannot be the best yet is given up before the land over
+  its dungeon is measured (`trySite` in `game/slopeDungeon.ts`). What they find is what they found, to the bit, on the resort and on
+  every old run. Considered and not done: working both out ahead and sending them (a kilobyte of sites, and 25 kB of levelled ground
+  as it comes), which would take the last second of the four, at the price of files to be remade whenever the land, the village, the
+  kickers or the cave's rules change. Of what is left, the land itself is three seconds (`sliceLand`), the six caves one, and the
+  shaders, compiled after it, as long again as all of it.
 - **Competition without a server:** done. A ghost of your own best run down each piste (`game/slopeGhost.ts`, *Ghost* in the menu),
   and the dungeons of the day, seeded from the date (*Dungeons* in the menu, `?daily`). No table of anyone else's times: that wants
   somewhere to keep them, or the peer-to-peer play below.

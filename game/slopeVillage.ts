@@ -191,12 +191,33 @@ function lineOf(run: SkiSlice['run']) {
     const [ax, az] = p[Math.max(0, Math.min(n - 2, k))], [bx, bz] = p[Math.max(1, Math.min(n - 1, k + 1))], l = Math.hypot(bx - ax, bz - az) || 1;
     return [(bx - ax) / l, (bz - az) / l] as [number, number];
   });
+  // (The line in stretches of sixteen of its lengths, each with the box about it: a point asks the lengths of the stretches that may
+  // hold the nearest only, which is what asking them all had found. Asked: to take the seconds the caves' sites and the village's
+  // ground took off the resort's opening; nearly all of both was this, every length of every piste asked for every point. The first
+  // length and the last reach on past the line's ends, so their stretches are always asked.)
+  const CH = 16, nc = Math.ceil((n - 1) / CH), boxes = new Float64Array(nc * 4);
+  for (let c = 0; c < nc; c++) {
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let k = c * CH; k < Math.min(n - 1, (c + 1) * CH); k++) for (const t of [0, step]) {
+      const x = p[k][0] + dirs[k][0] * t, z = p[k][1] + dirs[k][1] * t;
+      x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z);
+    }
+    boxes.set([x0, z0, x1, z1], c * 4);
+  }
   const frame = (x: number, z: number) => {
+    // (No nearer than the nearest of the stretches' first points, the nearest of the line is; a stretch whose box is farther than that
+    // holds nothing nearer.)
+    let within = Infinity;
+    for (let c = 0; c < nc; c++) { const q = p[c * CH], d = Math.hypot(x - q[0], z - q[1]); if (d < within) within = d; }
+    within += 1e-6;
     let best = Infinity, s = 0, left = 0;
-    for (let k = 0; k < n - 1; k++) {
-      const [ax, az] = p[k], [dx, dz] = dirs[k], t = Math.max(k > 0 ? 0 : -Infinity, Math.min(k < n - 2 ? 1 : Infinity, ((x - ax) * dx + (z - az) * dz) / step));
-      const px = ax + dx * t * step, pz = az + dz * t * step, d = Math.hypot(x - px, z - pz);
-      if (d < best) { best = d; s = (k + t) * step; left = (x - px) * dz - (z - pz) * dx; }
+    for (let c = 0; c < nc; c++) {
+      if (c > 0 && c < nc - 1 && Math.hypot(Math.max(boxes[c * 4] - x, 0, x - boxes[c * 4 + 2]), Math.max(boxes[c * 4 + 1] - z, 0, z - boxes[c * 4 + 3])) > within) continue;
+      for (let k = c * CH, k1 = Math.min(n - 1, k + CH); k < k1; k++) {
+        const [ax, az] = p[k], [dx, dz] = dirs[k], t = Math.max(k > 0 ? 0 : -Infinity, Math.min(k < n - 2 ? 1 : Infinity, ((x - ax) * dx + (z - az) * dz) / step));
+        const px = ax + dx * t * step, pz = az + dz * t * step, d = Math.hypot(x - px, z - pz);
+        if (d < best) { best = d; s = (k + t) * step; left = (x - px) * dz - (z - pz) * dx; }
+      }
     }
     return { s, left };
   };
@@ -706,12 +727,22 @@ export function levelVillage(slice: SkiSlice, v: Village): void {
   for (const g of [slice.snow, slice.near]) {
     const i0 = Math.max(0, Math.floor((box[0] - g.x0) / g.cell)), i1 = Math.min(g.nx - 1, Math.ceil((box[2] - g.x0) / g.cell));
     const j0 = Math.max(0, Math.floor((box[1] - g.z0) / g.cell)), j1 = Math.min(g.nz - 1, Math.ceil((box[3] - g.z0) / g.cell));
-    const was = new Float32Array(g.data), before: Grid = { ...g, data: was };
-    const natural = (x: number, z: number) => { const h = gridAt(before, x, z); return Number.isNaN(h) ? gridAt(slice.near, x, z) : h; };
+    // (The land as it was, kept of the box alone and not of the whole lattice, which for the resort's snow was ninety-five megabytes
+    // copied to remember under one of them; read as `gridAt` reads the lattice itself, to the same height.)
+    const pw = i1 - i0 + 1, was = new Float32Array(pw * Math.max(0, j1 - j0 + 1));
+    for (let j = j0; j <= j1; j++) was.set(g.data.subarray(j * g.nx + i0, j * g.nx + i1 + 1), (j - j0) * pw);
+    const wasAt = (i: number, j: number) => (i >= i0 && i <= i1 && j >= j0 && j <= j1 ? was[(j - j0) * pw + i - i0] : g.data[j * g.nx + i]);
+    const natural = (x: number, z: number) => {
+      const fx = (x - g.x0) / g.cell, fz = (z - g.z0) / g.cell;
+      if (fx < 0 || fz < 0 || fx > g.nx - 1 || fz > g.nz - 1) return gridAt(slice.near, x, z);
+      const i = Math.min(g.nx - 2, Math.floor(fx)), j = Math.min(g.nz - 2, Math.floor(fz)), tx = fx - i, tz = fz - j;
+      const h = wasAt(i, j) * (1 - tx) * (1 - tz) + wasAt(i + 1, j) * tx * (1 - tz) + wasAt(i, j + 1) * (1 - tx) * tz + wasAt(i + 1, j + 1) * tx * tz;
+      return Number.isNaN(h) ? gridAt(slice.near, x, z) : h;
+    };
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const k = j * g.nx + i, x = g.x0 + i * g.cell, z = g.z0 + j * g.cell;
-      if (Number.isNaN(was[k])) continue;
-      let h = was[k], touched = false;
+      const k = j * g.nx + i, x = g.x0 + i * g.cell, z = g.z0 + j * g.cell, w = (j - j0) * pw + i - i0;
+      if (Number.isNaN(was[w])) continue;
+      let h = was[w], touched = false;
       // A lane's bench: level across at the lane's own height, its banks over three metres.
       for (const l of lanes) {
         if (x < l.box[0] || z < l.box[1] || x > l.box[2] || z > l.box[3]) continue;
@@ -738,7 +769,7 @@ export function levelVillage(slice: SkiSlice, v: Village): void {
       if (!touched) continue;
       // (Off the pistes: nothing within a metre of one is changed, and the change comes in over the next two.)
       const keep = smooth01((offPiste(x, z) - V.bankOff) / 2);
-      if (keep > 0) g.data[k] = was[k] + (h - was[k]) * keep;
+      if (keep > 0) g.data[k] = was[w] + (h - was[w]) * keep;
     }
   }
 }
@@ -749,8 +780,18 @@ export function levelVillage(slice: SkiSlice, v: Village): void {
  */
 export function villageClear(v: Village, ox: number, oz: number): (x: number, z: number) => boolean {
   const houses = v.houses.map((b) => ({ x: b.x - ox, z: b.z - oz, r: Math.hypot(b.w, b.d) / 2 + V.clear }));
-  const lanes = v.lanes.map((l) => l.map(([x, z]): Pt => [x - ox, z - oz]));
-  return (x, z) => houses.every((h) => Math.hypot(x - h.x, z - h.z) > h.r) && lanes.every((l) => offLine(l, x, z) > V.laneClear);
+  // (Each lane with the box about it, and one about the whole village: a cave's site is looked for along the whole middle of every
+  // piste, nearly all of it nowhere near the village, and each place tried had asked every length of every lane, which was half the
+  // time the sites took.)
+  const lanes = v.lanes.map((l) => {
+    const points = l.map(([x, z]): Pt => [x - ox, z - oz]), by = V.laneClear + 0.01;
+    return { points, box: [Math.min(...points.map((q) => q[0])) - by, Math.min(...points.map((q) => q[1])) - by, Math.max(...points.map((q) => q[0])) + by, Math.max(...points.map((q) => q[1])) + by] };
+  });
+  const all = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const h of houses) { all[0] = Math.min(all[0], h.x - h.r - 0.01); all[1] = Math.min(all[1], h.z - h.r - 0.01); all[2] = Math.max(all[2], h.x + h.r + 0.01); all[3] = Math.max(all[3], h.z + h.r + 0.01); }
+  for (const l of lanes) { all[0] = Math.min(all[0], l.box[0]); all[1] = Math.min(all[1], l.box[1]); all[2] = Math.max(all[2], l.box[2]); all[3] = Math.max(all[3], l.box[3]); }
+  return (x, z) => x < all[0] || z < all[1] || x > all[2] || z > all[3]
+    || (houses.every((h) => Math.hypot(x - h.x, z - h.z) > h.r) && lanes.every((l) => x < l.box[0] || z < l.box[1] || x > l.box[2] || z > l.box[3] || offLine(l.points, x, z) > V.laneClear));
 }
 
 /** A village as it is kept (`tools/village.ts` writes it), and read back. */

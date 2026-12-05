@@ -170,11 +170,14 @@ export function clearOfKickers(slice: SkiSlice, kickers: KickerZone[], on: SkiSl
   for (const k of kickers) for (let u = k.s; u <= k.s + k.reach; u += 3) for (const l of [k.left - 6, k.left, k.left + 6]) { const p = F.at(u, l); pts.push([p.x + F.ox - G.ox, p.z + F.oz - G.oz]); }
   return (x, z) => pts.every(([px, pz]) => Math.abs(px - x) > by || Math.abs(pz - z) > by || Math.hypot(px - x, pz - z) > by);
 }
-/** Whether a cave at `site` keeps clear of a kicker and its landing, across its breadth, as `Cave.keepsClear` keeps kickers clear of it. */
-function keptClear(site: CaveSite, k: KickerZone, F: ReturnType<typeof sliceFrame>): boolean {
+/**
+ * Whether a cave at `site` keeps clear of the kickers and their landings, across their breadth (`across`, as points), as
+ * `Cave.keepsClear` keeps kickers clear of it.
+ */
+function keptClear(site: CaveSite, across: { x: number; z: number }[]): boolean {
   const c = site.camp, k_ = site.knoll;
-  for (let u = k.s; u <= k.s + k.reach; u += 3) for (const l of [k.left - 6, k.left, k.left + 6]) {
-    const p = F.at(u, l), [t, lat] = siteLocal(site, p.x, p.z);
+  for (const p of across) {
+    const [t, lat] = siteLocal(site, p.x, p.z);
     if (Math.hypot(p.x - c.x, p.z - c.z) < CAVE.campR + CAVE.campBlend + 3) return false;
     if (t > -1.5 && t < site.holeTo + 5 && Math.abs(lat) < MOUND_HALF + 2) return false;
     if (k_ && knollAt({ ...k_, along: k_.along + 3, across: k_.across + 3 }, p.x, p.z) > 0) return false;
@@ -205,6 +208,9 @@ export function sliceGround(slice: SkiSlice) {
 function searchSites(slice: SkiSlice, raise: boolean, kickers: KickerZone[], awayFrom?: { x: number; z: number }, clear?: (x: number, z: number) => boolean): CaveSite | null {
   const F = sliceFrame(slice), L = F.length, [from, to] = awayFrom ? [0.25, 0.75] : [0.4, 0.6];
   let best: { site: CaveSite; score: number } | null = null;
+  // (The kickers and the snow each lands on, across their breadth, as points: found once, and not again for each place tried.)
+  const kicked: { x: number; z: number }[] = [];
+  for (const k of kickers) for (let u = k.s; u <= k.s + k.reach; u += 3) for (const l of [k.left - 6, k.left, k.left + 6]) { const p = F.at(u, l); kicked.push({ x: p.x, z: p.z }); }
   for (let s = from * L; s <= to * L; s += raise ? 8 : 5) {
     const [lo, hi] = F.edges(s);
     for (const side of [1, -1]) {
@@ -227,11 +233,15 @@ function searchSites(slice: SkiSlice, raise: boolean, kickers: KickerZone[], awa
           } else { const m = F.at(s, edge + side * 2.5); mouth = { x: m.x, z: m.z }; }
           const H = knoll ? (x: number, z: number) => F.height(x, z) + knollAt(knoll!, x, z) : F.height;
           const site: CaveSite = { s, side, mouth, ax, az, y0: 0, deep: 0, camp: { x: 0, z: 0 }, length: 20, holeTo: 0, knoll };
-          const tried = trySite(F, site, H);
+          // (What is known of how well it would do before it is tried, which is where it is; and so how well trying it must go for it
+          // to be the best yet. A place that cannot is given up before the land over its dungeon is measured, which is nearly all the
+          // work of trying one.)
+          const apart = awayFrom ? 0.08 * Math.min(400, Math.hypot(site.mouth.x - awayFrom.x, site.mouth.z - awayFrom.z)) : 0;
+          const placed = -25 * Math.abs(s / L - 0.5) - 0.02 * Math.abs(turn) + apart;
+          const tried = trySite(F, site, H, best ? best.score - placed - 1e-9 : -Infinity);
           if (!tried) continue;
           // (Clear of every kicker and the snow it lands on; and of a village, if the run has one.)
-          if (kickers.some((k) => !keptClear(site, k, F)) || (clear && !siteClear(site, clear))) continue;
-          const apart = awayFrom ? 0.08 * Math.min(400, Math.hypot(site.mouth.x - awayFrom.x, site.mouth.z - awayFrom.z)) : 0;
+          if (!keptClear(site, kicked) || (clear && !siteClear(site, clear))) continue;
           const score = tried - 25 * Math.abs(s / L - 0.5) - 0.02 * Math.abs(turn) + apart;
           if (!best || score > best.score) best = { site: { ...site, mouth: { ...site.mouth }, camp: { ...site.camp } }, score };
         }
@@ -243,9 +253,10 @@ function searchSites(slice: SkiSlice, raise: boolean, kickers: KickerZone[], awa
 /**
  * Whether a cave will go at `site` (its mouth and its way in given) over the land `H`: the camp before the mouth and the land about the
  * mouth on the run's own snow, the tunnel under the land a few metres in and all the way after, and the dungeon not too deep; its camp's
- * height, how deep the dungeon is and how far in the hole reaches, set on it. Gives back how well it goes (more, better), or none.
+ * height, how deep the dungeon is and how far in the hole reaches, set on it. Gives back how well it goes (more, better), or none; and
+ * none as soon as it is known that it cannot go better than `atLeast`, for a search that has a better one already.
  */
-export function trySite(F: ReturnType<typeof sliceFrame>, site: CaveSite, H: (x: number, z: number) => number): number | null {
+export function trySite(F: ReturnType<typeof sliceFrame>, site: CaveSite, H: (x: number, z: number) => number, atLeast = -Infinity): number | null {
   const P = (t: number, lat: number) => sitePoint(site, t, lat), Hs = (t: number, lat: number) => { const p = P(t, lat); return H(p.x, p.z); };
   const c = P(-(CAVE.campR - 0.5), 0);
   site.camp = { x: c.x, z: c.z };
@@ -261,14 +272,21 @@ export function trySite(F: ReturnType<typeof sliceFrame>, site: CaveSite, H: (x:
   site.y0 = heights[heights.length >> 1];
   for (const h of heights) sum += Math.abs(h - site.y0);
   const levelling = sum / heights.length;
+  // (At its best the hole is as short as a hole may be and the dungeon as shallow: no better than that with this levelling.)
+  if (-3 * levelling - 0.8 * (CAVE.holeFrom + 1) - 0.25 * 2.49 < atLeast) return null;
   // (The hole, the mound over it and its border on the run's snow: looked at first, being quickest.)
   for (let t = -2; t <= 10; t += 1) for (let lat = -MOUND_HALF - 2; lat <= MOUND_HALF + 2; lat += 1) { const p = P(t, lat); if (!F.onSnow(p.x, p.z)) return null; }
-  // (How deep the dungeon lies, and so how long the tunnel down to it is: found again as the tunnel's length moves the dungeon.)
+  // (How deep the dungeon lies, and so how long the tunnel down to it is: found again as the tunnel's length moves the dungeon. Each
+  // point's place worked out here as `sitePoint` does, and not by it: three thousand points and more for each place tried.)
+  const { ax, az } = site, mx = site.mouth.x, mz = site.mouth.z;
   for (let k = 0; k < 5; k++) {
     let least = Infinity;
-    for (let t = site.length; t <= site.length + CAVE.rows * CAVE.cell; t += 2) for (let lat = -CAVE.cols * CAVE.cell / 2; lat <= CAVE.cols * CAVE.cell / 2; lat += 2) least = Math.min(least, Hs(t, lat));
+    for (let t = site.length; t <= site.length + CAVE.rows * CAVE.cell; t += 2) for (let lat = -CAVE.cols * CAVE.cell / 2; lat <= CAVE.cols * CAVE.cell / 2; lat += 2) least = Math.min(least, H(mx + ax * t + az * lat, mz + az * t - ax * lat));
+    const was = site.length;
     site.deep = Math.min(site.y0 - 2.5, least - CAVE.room - CAVE.cover);
     site.length = CAVE.levelIn + (site.y0 - site.deep) / CAVE.grade + CAVE.levelOut;
+    // (The tunnel no longer or shorter than it was: the dungeon where it was, and nothing new to be found.)
+    if (site.length === was) break;
   }
   if (site.y0 - site.deep > 20) return null;
   // (How far in the tunnel comes under the snow, with the snow's hanging edge clear of its roof: from there on all the way.)
