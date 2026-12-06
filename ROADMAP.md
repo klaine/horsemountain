@@ -66,6 +66,9 @@ ties it together. The stages are in the order they should be taken.
   let go of in ragged patches into the far land, laid just under it there (`snowEdge` and `farSunk` in `game/slopeLand.ts`,
   `nearEdgeCut` in `src/render/siteMaterial.ts`; `?edge=0` as it had been). Close to the eye only the outer sixth of that is let go
   of, so that the rock it has is not lost to the far land's smooth sixteen-metre triangles where a skier comes near the edge.
+  And the far land's snow is now the near ground's, in colour and sheen (`snow` in `makeFarMaterial`; `?farsnow=own` as it had been):
+  its own was whiter than white and matt, and on the same ground in the same light came out brighter by some twenty to forty of the
+  picture's 255 levels, the most on slopes turned from the sun. Measured on a sheet of snow drawn with each: now within one.
 - **A second village:** not yet. A piste to another valley would want one.
 - **Weather and time of day per run:** done. Snowfall, a whiteout and a night run by torchlight, chosen in the menu (*Weather*) or as
   it comes, each run its own (`WEATHER` in `game/slope.ts`, the snow falling in `game/slopeAir.ts`). Seen only: it does not change

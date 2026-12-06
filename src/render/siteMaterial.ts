@@ -2027,7 +2027,7 @@ const farCrowns: N = Fn(([p]: [N]) => {
  * the height where rock takes over) and how much of a hollow it is, in the fields other
  * materials use for moss and damp.
  */
-export function makeFarMaterial(o: { light?: boolean; crag?: boolean } = {}): MeshStandardNodeMaterial {
+export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boolean } = {}): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 1, metalness: 0, color: new Color(1, 1, 1) });
   const f = fieldOf();
   const uWood = farUniforms.uFarWood as N, uGrass = farUniforms.uFarGrass as N;
@@ -2124,16 +2124,19 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean } = {}): Me
   const deep = farUniforms.uFarDeep as N;
   const lowSnow: N = (farUniforms.uFarSnow as N).mul(smoothstep(0.5, 0.78, faceN.y)).mul(one(wood.mul(mix(0.85, 0.42, deep)))).mul(mix(smoothstep(0.25, 0.55, broad.add(fine.sub(0.5).mul(0.4)).add(max(hollow, 0).mul(0.5)).add(0.15)), 1, deep));
   const snow: N = max(smoothstep(0, 0.08, high.sub(0.6).add(hollow.mul(0.12)).add(ragged.mul(0.35))).mul(smoothstep(lodged.mul(-0.4).add(0.5), lodged.mul(-0.4).add(0.72), faceN.y)), lowSnow).toVar();
-  land = mix(land, vec3(1.3, 1.34, 1.42), snow);
+  // (`snow`: as the winter ground's own snow, `makeSnowMaterial`, in colour and in sheen, for land that the far land meets and runs
+  // on from, as the game's does. Its own is whiter than white, and matt: where the two met, the far land's was the brighter, by some
+  // twenty to forty of the picture's 255 levels on the same ground in the same light, the most on slopes turned from the sun.)
+  land = mix(land, o.snow ? vec3(...SNOW) : vec3(1.3, 1.34, 1.42), snow);
   // Water, where the sheet says there is some (in the field other materials use for moss): a lake in a valley floor far below, dark,
   // taking the sky's colour, and bright where the sun is on it.
   const water: N = smoothstep(0.5, 0.9, f.x).toVar();
   m.colorNode = vec4(mix(land.mul(mix(gullied, 1, snow.mul(0.7))), uFallback.mul(vec3(0.16, 0.24, 0.3)).add(vec3(0.012, 0.02, 0.028)), water), 1);
-  m.roughnessNode = mix(float(1), 0.16, water);
+  m.roughnessNode = mix(o.snow ? mix(1, 0.66, snow) : float(1), 0.16, water);
   m.normalNode = transformNormalToView(normalize(mix(faceN, vec3(0, 1, 0), water)));
   // (The sun is kept off what the land between it and the sun shades: the sheet says how far each point lies in that shadow, in the
   // field other materials use for damp. Sheets that do not reckon it say none.)
-  lit(m, { irradiance: mix(uFallback.mul(float(0.55).add(faceN.y.mul(0.45))), bakedAt(faceN), uBake).mul(mix(1, cavity, 0.8)), sun: one(f.y), gleam: mix(mix(0.08, 0.5, snow), 1.6, water) });
+  lit(m, { irradiance: mix(uFallback.mul(float(0.55).add(faceN.y.mul(0.45))), bakedAt(faceN), uBake).mul(mix(1, cavity, 0.8)), sun: one(f.y), gleam: mix(mix(0.08, o.snow ? 0.55 : 0.5, snow), 1.6, water) });
   fadesAtNearEdge(m, 'far');
   // (About a valley, the near ground lies under the far land's first thirty metres, and the far land is let into it there in
   // patches, more of it the further out: its colours are not the near ground's, and where it began was a circle drawn round the

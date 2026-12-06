@@ -849,7 +849,10 @@ async function start() {
     // to, the line of sight followed down into its broken planes, on a computer, where a point of the picture costs less. `?rock=plain` for the far land
     // as it had been, in level beds without relief; `?rock=fine` or `coarse`, either anywhere.)
     const rockAsked = query.get('rock'), fineRock = rockAsked === 'fine' || (rockAsked !== 'coarse' && matchMedia('(hover: hover) and (pointer: fine)').matches);
-    const far = makeFarMaterial({ light: query.get('relief') !== '1', crag: rockAsked !== 'plain' });
+    // (Its snow as the near ground's, `snow` (asked: "is the far snow somehow brighter? the brightness should match"): its own whiter
+    // than white had been the brighter where the two met, most of all where the near ground is let go of into it at its edge.
+    // `?farsnow=own` as it had been.)
+    const far = makeFarMaterial({ light: query.get('relief') !== '1', crag: rockAsked !== 'plain', snow: query.get('farsnow') !== 'own' });
     // (The far land whole: the game cuts it away in patches where its near ground lies over it and about a valley, neither of which
     // is here, but each point of it still worked the patches out, four readings of noise, to be thrown away or kept, and it was kept.)
     Object.assign(far, { opacityNode: null, alphaTestNode: null });
