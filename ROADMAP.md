@@ -9,7 +9,15 @@ ties it together. The stages are in the order they should be taken.
 
 ## 0. Land what is in flight
 
-- **Rock relief:** done and committed. Still owed: a check on a phone.
+- **Rock relief:** done and committed, and a second round made (asked: "an extra round of material/shader/displacement design for
+  the rock faces and cliffs realism"). On a steep face the snow now keeps to its gullies and leaves its ribs bare, where it had lain
+  in blotches (`faceForm` in `src/render/siteMaterial.ts`, the same rule in `snowLiesAt` for the skis); a face is broken into blocks
+  some ten and thirty metres across, with dark joints between the lesser (`facetsBoth`, `FACETS`), the far land's faces too, and the
+  snow lying smooth over them (`broad`); snow lies along the far faces' ledges; the light the snow throws up lifts the rock's shaded
+  faces (`uBounce`; `?bounce=0` none). And where the rock stands out of the snow off the pistes, the land about them is laid higher,
+  a metre and up to some four more on its ribs (`rockRiseAt`, `risenUp` in `game/slopeLand.ts`; `?rise=0` none): as it is laid, not
+  on the graphics card, where the motion blur took the rise for movement and smeared it, and ridden as it is drawn, so that a skier
+  off the piste is not inside the rock. Still owed: a check on a phone, and what the blocks cost one.
 - **README:** done. Set under headings (the two games and the resort; watching and riding, the riding in its parts; under the
   mountain; the village; weather, a season and company; the screen; the address), with the village walked, a dungeon's plot, the
   tea-tray goblins and the tutorial written in, and what it said of the ten old runs brought to what is so now. It is still long:

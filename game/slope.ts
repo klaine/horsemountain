@@ -94,7 +94,7 @@ import { Deeps, planDeeps } from './slopeDeeps';
 import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
 import { doneGenerating, generateTextureSet } from '../src/render/textures';
-import { farUniforms, makeFarMaterial, makeSnowMaterial, paveUniforms, siteUniforms, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
+import { farUniforms, makeFarMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // (Begun: the page's own watch for a program that never begins, `game.html`, has nothing to say.)
@@ -105,6 +105,13 @@ const saidOn = new WeakMap<HTMLElement, string>();
 const say = (el: HTMLElement, text: string) => { if (saidOn.get(el) !== text) { saidOn.set(el, text); el.textContent = text; } };
 
 const G = 9.81, UP = new Vector3(0, 1, 0);
+/** The sky's light, which no bake brings here: on level ground, from all of the sky (`uFallback` in the materials). */
+const SKY_LIGHT: [number, number, number] = [0.5, 0.65, 0.95];
+/**
+ * How much of what a face looks out on below it is snow in the sun, for the light thrown back onto it (`bounceOf` in the materials);
+ * `?bounce=` another, 0 for none.
+ */
+const BOUNCE_SHARE = query.has('bounce') ? Number(query.get('bounce')) || 0 : 0.35;
 /** Along the run (where it goes at `f`) and to its left, level. */
 const runDir = (f: { dx: number; dz: number }) => new Vector3(f.dx, 0, f.dz), runLeft = (f: { dx: number; dz: number }) => new Vector3(f.dz, 0, -f.dx);
 /** Which way, level, a skier goes whose way is `way` (radians to the left of the run's own way at `f`). */
@@ -841,7 +848,7 @@ async function start() {
     farUniforms.uFarSnow.value = 1;
     // (A deep one: the low country about the runs, woods and pasture, under snow too, not green with snow in patches.)
     farUniforms.uFarDeep.value = 1;
-    const skyLight: [number, number, number] = [0.5, 0.65, 0.95];
+    const skyLight = SKY_LIGHT;
     siteUniforms.uFallback.value.set(...skyLight);
     // (The way to the sun, for the shadows the rock's planes cast into its hollows: the land's own, kept as it changes from run to run.)
     paveUniforms.uSun.value = sunFrom;
@@ -856,10 +863,11 @@ async function start() {
     // (The far land whole: the game cuts it away in patches where its near ground lies over it and about a valley, neither of which
     // is here, but each point of it still worked the patches out, four readings of noise, to be thrown away or kept, and it was kept.)
     Object.assign(far, { opacityNode: null, alphaTestNode: null });
+    // (Its rock standing out of the snow, the land about the runs laid higher there, `riseAt`; `?rise=0` as it had been, flush with it.)
     // (And the same snow let go of in patches toward the edge of the land about the runs, into the far land under it there (asked: "now
     // we need a way to make the edges of the detailed/near land less obvious and sharp"): `edge`, `snowEdge`.)
     const snowAs = { fine: fineRock, lies: true, rock: crag };
-    gameLook = { snow: makeSnowMaterial(turf, scree, snowAs), snowEdge: query.get('edge') === '0' ? undefined : makeSnowMaterial(turf, scree, { ...snowAs, edge: true }), far, sky: skyLight, snowAt: (up, x, z) => snowLiesAt(up, x, z, turf) };
+    gameLook = { snow: makeSnowMaterial(turf, scree, snowAs), snowEdge: query.get('edge') === '0' ? undefined : makeSnowMaterial(turf, scree, { ...snowAs, edge: true }), far, sky: skyLight, snowAt: (up, x, z, face) => snowLiesAt(up, x, z, turf, face), riseAt: query.get('rise') === '0' ? undefined : (up, x, z, face) => rockRiseAt(up, x, z, turf, face) };
     return gameLook;
   };
   /**
@@ -4802,6 +4810,12 @@ async function start() {
     sun.intensity = SUN * (1 - 0.5 * g) * (1 + 2.5 * flash) * (1 - caveDark) * (1 - 0.65 * dusk) * w.sun;
     sunLightNow();
     sky.intensity = land.sky * (1 - 0.3 * g) * (1 + 1.5 * flash) * (1 - 0.94 * caveDark) * (1 - 0.55 * dusk) * w.sky;
+    // (The light the snow throws back onto what faces it, `bounceOf` in the materials: what lands on level snow, the sun's and the
+    // sky's, by how much of it the snow gives back, and by the share of what a face looks out on below it that is such snow, some
+    // third, the rest being rock, snow out of the sun and the far side of the valley.)
+    const skyNow = land.sky ? sky.intensity / land.sky : 1;
+    const sunOnSnow = sun.intensity * Math.max(sunFrom.y, 0), thrown = 0.8 * BOUNCE_SHARE;
+    snowUniforms.uBounce.value.set((SKY_LIGHT[0] * skyNow + sun.color.r * sunOnSnow) * thrown, (SKY_LIGHT[1] * skyNow + sun.color.g * sunOnSnow) * thrown, (SKY_LIGHT[2] * skyNow + sun.color.b * sunOnSnow) * thrown);
     renderer.toneMappingExposure = EXPOSURE * (1 + 0.3 * caveDark);
     uGloom.value = g;
   };

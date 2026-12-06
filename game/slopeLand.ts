@@ -275,8 +275,13 @@ export interface GameLook {
    * (`makeSnowMaterial`'s `edge`); without it, the near ground ends at its edge.
    */
   snowEdge?: Material;
-  /** Off the graphics card, how much snow the game's snow draws at a point that faces up by `up` (`snowLiesAt`): 1, snow; 0, stones. */
-  snowAt?: (up: number, x: number, z: number) => number;
+  /**
+   * Off the graphics card, how much snow the game's snow draws at a point that faces up by `up` (`snowLiesAt`): 1, snow; 0, stones.
+   * (`face`: how high the point stands and which way it looks, for where on a steep face's form it lies.)
+   */
+  snowAt?: (up: number, x: number, z: number, face?: { y: number; nx: number; nz: number }) => number;
+  /** How far the rock at a point stands out of the snow, in metres, the land about the runs laid so much higher there (`rockRiseAt`). */
+  riseAt?: (up: number, x: number, z: number, face: { y: number; nx: number; nz: number }) => number;
 }
 
 /**
@@ -308,10 +313,12 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     const r3 = catmull(d[k - 1], d[k], d[k + 1], d[k + 2], tx);
     return catmull(r0, r1, r2, r3, tz);
   };
+  /** The land about the runs as it is drawn, ridden and stood on: its rock raised where it stands out of the snow (`risenUp`). */
+  let nearGround: Grid = near;
   const height = (x: number, z: number): number => {
     let h = smoothSnow(x, z);
     if (Number.isNaN(h)) h = gridAt(snow, x, z);
-    if (Number.isNaN(h)) h = gridAt(near, x, z);
+    if (Number.isNaN(h)) h = gridAt(nearGround, x, z);
     if (Number.isNaN(h)) h = gridAt(far, x, z);
     return Number.isNaN(h) ? 0 : h;
   };
@@ -417,7 +424,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     // (Over three metres either way on the run's own snow, eight on the land about it, as each is shaded, `nrm`.)
     const e = snowed(x, z) ? 3 : 8, k = away >= 0.5 ? worldSlope(y) : 1;
     const gx = (k * (height(x + e, z) - height(x - e, z))) / (2 * e), gz = (k * (height(x, z + e) - height(x, z - e))) / (2 * e);
-    return game.snowAt(1 / Math.hypot(gx, 1, gz), x, z);
+    const l = Math.hypot(gx, 1, gz);
+    return game.snowAt(1 / l, x, z, { y, nx: -gx / l, nz: -gz / l });
   };
 
   // ---- What is seen.
@@ -642,11 +650,42 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     }
     return out;
   }
+  /**
+   * The land about the runs laid higher where its rock stands out of the snow (`GameLook.riseAt`): by how it faces as it is shaded (as
+   * steeply as the world's own land, over eight metres either way, as `nrm` in `gameMeshes`) and how high it stands. Raised here, as
+   * the land is laid, and not by the graphics card as it is drawn, so that what stands out is shaded as standing, and so that the ride
+   * and all that stands on the land go over it as it is drawn (`height`): a skier off the piste is not drawn inside the rock. Only up:
+   * the country is laid just under the near ground at its edge (`farSunk`), and lower it would show through. Let go of over the
+   * twenty metres about the run's own snow and about a hole in the land, so that the two meet at one height: raised up to them, it
+   * stood over the run's edge, and over a cave's mouth.
+   */
+  function risenUp(riseAt: NonNullable<GameLook['riseAt']>): Grid {
+    const { nx, nz, cell, data } = near, out = data.slice();
+    // (How far each point is from the run's snow or a hole, in thirds of a cell, as `nearIn` is reckoned: 255, far enough.)
+    const clear = new Uint8Array(nx * nz);
+    for (let j = 0, k = 0; j < nz; j++) for (let i = 0; i < nx; i++, k++) clear[k] = data[k] === data[k] && !snowed(near.x0 + i * cell, near.z0 + j * cell) ? 255 : 0;
+    const c = (i: number, j: number) => (i < 0 || j < 0 || i >= nx || j >= nz ? 255 : clear[j * nx + i]);
+    for (let j = 0, k = 0; j < nz; j++) for (let i = 0; i < nx; i++, k++) if (clear[k]) clear[k] = Math.min(255, c(i - 1, j) + 3, c(i, j - 1) + 3, c(i - 1, j - 1) + 4, c(i + 1, j - 1) + 4);
+    for (let j = nz - 1, k = nx * nz - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--, k--) if (clear[k]) clear[k] = Math.min(clear[k], c(i + 1, j) + 3, c(i, j + 1) + 3, c(i + 1, j + 1) + 4, c(i - 1, j + 1) + 4);
+    const at = (i: number, j: number) => data[Math.max(0, Math.min(nz - 1, j)) * nx + Math.max(0, Math.min(nx - 1, i))];
+    const s2 = 2 * cell * 2;
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const k = j * nx + i, y = data[k], free = smooth01(((clear[k] / 3) * cell - 4) / 16);
+      if (y !== y || free <= 0) continue;
+      const l = at(i - 2, j), r = at(i + 2, j), u = at(i, j - 2), d = at(i, j + 2);
+      if (!(l === l && r === r && u === u && d === d)) continue;
+      const w = worldSlope(y), gx = (w * (r - l)) / s2, gz = (w * (d - u)) / s2, n = Math.hypot(gx, 1, gz);
+      if (1 / n > 0.72) continue;
+      out[k] = y + free * riseAt(1 / n, near.x0 + i * cell, near.z0 + j * cell, { y, nx: -gx / n, nz: -gz / n });
+    }
+    return { ...near, data: out };
+  }
   /** Whether a square of a grid is left out, a finer one lying over all of it (`hole`: asked of the square from a corner, so far across). */
   function covered(g: Grid, i: number, j: number, hole?: (x: number, z: number, cell: number) => boolean) {
     return !!hole && hole(g.x0 + i * g.cell, g.z0 + j * g.cell, g.cell);
   }
   let runOf: (g: Grid) => Mesh, pisteMap: Texture | null = null;
+  if (game?.riseAt) nearGround = risenUp(game.riseAt);
   if (game) {
     const made = gameMeshes(game);
     group.add(...made.parts);
@@ -801,7 +840,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       const a = fid[j * far.nx + i], b = fid[j * far.nx + i + 1], c = fid[(j + 1) * far.nx + i], d = fid[(j + 1) * far.nx + i + 1];
       farB.addTriangle(a, c, b); farB.addTriangle(b, c, d);
     }
-    const snowAbout = gridBuilder(near, underSnow, 3, false, look.snowEdge ? (x, z, cell) => inSlice(x, z, cell) || inBand(x, z, cell) : inSlice);
+    const snowAbout = gridBuilder(nearGround, underSnow, 3, false, look.snowEdge ? (x, z, cell) => inSlice(x, z, cell) || inBand(x, z, cell) : inSlice);
     const lit = (builder: MeshBuilder, material: Material) => {
       // (As the walk page lights the world's land, `meshOf`: the sky's light by the share of it each point sees, here all of it.)
       // (Alike at every point: so one value of each, which every point reads, set in place of the builder's, one for each point. Those
@@ -823,7 +862,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     ['about', 'country'].forEach((name, k) => { parts[k].name = name; });
     if (look.snowEdge) {
       // (Its band, drawn to be let go of: each point's share of the near ground with it, `aNear`, from how far inside its edge it is.)
-      const band = lit(gridBuilder(near, underSnow, 3, false, (x, z, cell) => inSlice(x, z, cell) || !inBand(x, z, cell)), look.snowEdge), at = band.geometry.getAttribute('position');
+      const band = lit(gridBuilder(nearGround, underSnow, 3, false, (x, z, cell) => inSlice(x, z, cell) || !inBand(x, z, cell)), look.snowEdge), at = band.geometry.getAttribute('position');
       const share = new Float32Array(at.count);
       for (let k = 0; k < at.count; k++) share[k] = smooth01(intoNear(at.getX(k), at.getZ(k)) / EDGE_BAND);
       band.geometry.setAttribute('aNear', new BufferAttribute(share, 1));
