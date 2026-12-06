@@ -410,7 +410,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     const away = smooth01((out + 1) / 6);
     if (!game?.snowAt) return 1 - smooth01((worldSteep(steepAt(x, z, 4), y) - 38) / 14) * away;
     // (Over three metres either way on the run's own snow, eight on the land about it, as each is shaded, `nrm`.)
-    const e = inSlice(x, z) ? 3 : 8, k = away >= 0.5 ? worldSlope(y) : 1;
+    const e = snowed(x, z) ? 3 : 8, k = away >= 0.5 ? worldSlope(y) : 1;
     const gx = (k * (height(x + e, z) - height(x - e, z))) / (2 * e), gz = (k * (height(x, z + e) - height(x, z - e))) / (2 * e);
     return game.snowAt(1 / Math.hypot(gx, 1, gz), x, z);
   };
@@ -427,7 +427,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
    * triangle pair for each square of four, its normals from the heights about each point, and its colour from how steep it is and
    * what lies there; with a skirt hanging from its outer edges, so that no crack shows where it meets the grid under it.
    */
-  const gridMesh = (g: Grid, lift: (x: number, z: number) => number, uv: (x: number, z: number) => [number, number], skirt: number, coloured: boolean, off?: (x: number, z: number) => number, hole?: (x: number, z: number) => boolean) => {
+  const gridMesh = (g: Grid, lift: (x: number, z: number) => number, uv: (x: number, z: number) => [number, number], skirt: number, coloured: boolean, off?: (x: number, z: number) => number, hole?: (x: number, z: number, cell: number) => boolean) => {
     const idx = new Int32Array(g.nx * g.nz).fill(-1), pos: number[] = [], nor: number[] = [], col: number[] = [], uvs: number[] = [], index: number[] = [], other: number[] = [], kinds: boolean[] = [];
     const H = (i: number, j: number) => (i < 0 || j < 0 || i >= g.nx || j >= g.nz ? NaN : g.data[j * g.nx + i]);
     const c = new Color();
@@ -519,8 +519,46 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   const plainUv = (x: number, z: number): [number, number] => [x / 23, z / 23];
   const underSnow = (x: number, z: number) => (Number.isNaN(gridAt(snow, x, z)) ? 0 : -1.2);
   const nearBox = [near.x0, near.z0, near.x0 + (near.nx - 1) * near.cell, near.z0 + (near.nz - 1) * near.cell];
-  /** How far inside the land about the run a point is, in metres from its nearest edge (less than nothing, outside it). */
-  const intoNear = (x: number, z: number) => Math.min(x - nearBox[0], nearBox[2] - x, z - nearBox[1], nearBox[3] - z);
+  // Where the land about the run lies, which is not all of its box: a land of several pistes has each piste's own box of it and
+  // nothing between them, the resort's some half of the box they lie in, and Lake Wall's seven tenths. (Taken for the whole box, the
+  // country was left out under all of it, and the rest of the box was drawn by nothing: the sky seen through the mountainsides across
+  // the valley, cut along straight lines, and from the air the pistes' snow alone over nothing; asked, "Plenty of transparent land".)
+  // So, for each of its points, how far it is from the nearest that has no land, or from its box's edge: by steps of three to the
+  // next point and four to the next across a corner, as far as it matters (some eighty points); none where it has no land itself.
+  // (A hole cut in it is not its edge: a cave's, behind its mouth, `carve` in `slopeDungeon.ts`, a few points with land all round
+  // them. Those count as land here, so that the country is not drawn across the cave's mouth, nor the skier kept thirty metres from
+  // it, `roam`: taken for an edge, a skier riding down Ridgeway's line past its cave was put sixty metres off it.)
+  const nearIn = new Uint8Array(near.nx * near.nz), HOLE = 100;
+  {
+    const { nx, nz, data } = near, d = nearIn, seen = new Uint8Array(nx * nz), stack: number[] = [], region: number[] = [];
+    for (let k = 0; k < d.length; k++) d[k] = data[k] === data[k] ? 255 : 0;
+    for (let k0 = 0; k0 < d.length; k0++) {
+      if (d[k0] || seen[k0]) continue;
+      // (All the points without land that touch one another, from this one: a hole if they are few and none is on the box's edge.)
+      let open = false;
+      region.length = 0; stack.push(k0); seen[k0] = 1;
+      while (stack.length) {
+        const k = stack.pop()!, i = k % nx, j = (k - i) / nx;
+        if (region.length <= HOLE) region.push(k);
+        if (i === 0 || j === 0 || i === nx - 1 || j === nz - 1) open = true;
+        for (const q of [i > 0 ? k - 1 : k, i < nx - 1 ? k + 1 : k, j > 0 ? k - nx : k, j < nz - 1 ? k + nx : k]) if (!d[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+      }
+      if (!open && region.length <= HOLE) for (const k of region) d[k] = 255;
+    }
+    const at = (i: number, j: number) => (i < 0 || j < 0 || i >= nx || j >= nz ? 0 : d[j * nx + i]);
+    for (let j = 0, k = 0; j < nz; j++) for (let i = 0; i < nx; i++, k++) if (d[k]) d[k] = Math.min(255, at(i - 1, j) + 3, at(i, j - 1) + 3, at(i - 1, j - 1) + 4, at(i + 1, j - 1) + 4);
+    for (let j = nz - 1, k = nx * nz - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--, k--) if (d[k]) d[k] = Math.min(d[k], at(i + 1, j) + 3, at(i, j + 1) + 3, at(i + 1, j + 1) + 4, at(i - 1, j + 1) + 4);
+  }
+  /**
+   * How far inside the land about the run a point is, in metres from its nearest edge (less than nothing, outside it): the edge of
+   * where it lies, its last points that have land, whether that is its box's edge or not.
+   */
+  const intoNear = (x: number, z: number) => {
+    const fx = (x - near.x0) / near.cell, fz = (z - near.z0) / near.cell;
+    if (fx < 0 || fz < 0 || fx > near.nx - 1 || fz > near.nz - 1) return Math.min(x - nearBox[0], nearBox[2] - x, z - nearBox[1], nearBox[3] - z);
+    const i = Math.min(near.nx - 2, Math.floor(fx)), j = Math.min(near.nz - 2, Math.floor(fz)), tx = fx - i, tz = fz - j, k = j * near.nx + i, d = nearIn;
+    return ((d[k] * (1 - tx) * (1 - tz) + d[k + 1] * tx * (1 - tz) + d[k + near.nx] * (1 - tx) * tz + d[k + near.nx + 1] * tx * tz - 3) / 3) * near.cell;
+  };
   // (The country sunk the further in the deeper, a sixth of a metre for each, down to eight: so that a square of it reaching in under
   // the land about the run from beyond its edge is sunk under it, but at the edge itself, where the two meet, by two thirds of a metre
   // at the most, which the land about the run's skirt hides. Under it all, none is drawn, as `inNear` says. Sunk nowhere within twenty-four metres of the edge, as it was, the two lay at
@@ -531,12 +569,20 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   // (Sunk, every point of the picture there was worked out twice or three times over, the land about the run under the run's snow and
   // the country under both; it was a third and more of what a frame cost.) A square of the coarser is left out where all its corners
   // lie under the finer; where it reaches out from under it, it is kept, sunk where it is under, as before.
-  const inSlice = (x: number, z: number) => !Number.isNaN(gridAt(snow, x, z));
-  const inNear = (x: number, z: number) => intoNear(x, z) > 0;
-  function covered(g: Grid, i: number, j: number, hole?: (x: number, z: number) => boolean) {
-    if (!hole) return false;
-    const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell;
-    return hole(x, z) && hole(x + g.cell, z) && hole(x, z + g.cell) && hole(x + g.cell, z + g.cell);
+  // (And a square of the country only where the land about the run lies over all of it: every point of that land the country's
+  // square reaches has land, or is in a hole cut in it.)
+  const snowed = (x: number, z: number) => !Number.isNaN(gridAt(snow, x, z));
+  const inSlice = (x: number, z: number, cell: number) => snowed(x, z) && snowed(x + cell, z) && snowed(x, z + cell) && snowed(x + cell, z + cell);
+  const inNear = (x: number, z: number, cell: number) => {
+    const i0 = Math.floor((x - near.x0) / near.cell + 1e-6), i1 = Math.ceil((x + cell - near.x0) / near.cell - 1e-6);
+    const j0 = Math.floor((z - near.z0) / near.cell + 1e-6), j1 = Math.ceil((z + cell - near.z0) / near.cell - 1e-6);
+    if (i0 < 0 || j0 < 0 || i1 > near.nx - 1 || j1 > near.nz - 1) return false;
+    for (let j = j0; j <= j1; j++) for (let i = i0, k = j * near.nx + i0; i <= i1; i++, k++) if (!nearIn[k]) return false;
+    return true;
+  };
+  /** Whether a square of a grid is left out, a finer one lying over all of it (`hole`: asked of the square from a corner, so far across). */
+  function covered(g: Grid, i: number, j: number, hole?: (x: number, z: number, cell: number) => boolean) {
+    return !!hole && hole(g.x0 + i * g.cell, g.z0 + j * g.cell, g.cell);
   }
   let runOf: (g: Grid) => Mesh, pisteMap: Texture | null = null;
   if (game) {
@@ -627,7 +673,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   function gameMeshes(look: GameLook): { parts: Mesh[]; runOf: (g: Grid) => Mesh } {
     // (Under the snow, where it does not lie, the mountain's stones, grey.)
     const tint = new Color(0.72, 0.71, 0.7);
-    const gridBuilder = (g: Grid, lift: (x: number, z: number) => number, skirt: number, groomedHere: boolean, hole?: (x: number, z: number) => boolean) => {
+    const gridBuilder = (g: Grid, lift: (x: number, z: number) => number, skirt: number, groomedHere: boolean, hole?: (x: number, z: number, cell: number) => boolean) => {
       const B = new MeshBuilder(g.nx * g.nz + 4 * (g.nx + g.nz)), ids = new Int32Array(g.nx * g.nz).fill(-1);
       const H = (i: number, j: number) => (i < 0 || j < 0 || i >= g.nx || j >= g.nz ? NaN : g.data[j * g.nx + i]);
       // (Off the skiable path, each point faces as the world's own land does there: where the slice's land was brought lower, as steep
@@ -739,7 +785,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     const x = near.x0 + i * near.cell + rng.range(-1.6, 1.6), z = near.z0 + j * near.cell + rng.range(-1.6, 1.6);
     if (coverAt(x, z) !== COVER.forest || !rng.chance(0.32)) continue;
     if (ways.some((w) => { const f = w.frame(x, z); return Math.abs(f.left) < slice.half + 2 && f.s > -20 && f.s < w.length + 20; })) continue;
-    fir(x, z, nearFirs, rng.range(6, 13));
+    // (None where the land about the run does not lie, which the country is drawn over; dealt all the same, as below.)
+    fir(x, z, nearIn[j * near.nx + i] ? nearFirs : [], rng.range(6, 13));
   }
   // (Drawn with the game's materials, the country has its woods painted on it, as the game's far land does, and no firs stand there.)
   for (let j = 0; j < far.nz && !game; j++) for (let i = 0; i < far.nx; i++) {
@@ -765,7 +812,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       box: [nearBox[0], nearBox[1], nearBox[2], nearBox[3]], heightAt: height, worldHeight,
       steepAt: (x, z) => (Math.hypot(height(x + 2, z) - height(x - 2, z), height(x, z + 2) - height(x, z - 2)) / 4) * worldSlope(height(x, z)),
       coverAt, cover: { data: slice.cover, nx: far.nx, nz: far.nz, x0: far.x0, z0: far.z0, cell: far.cell },
-      keepOff: (x, z) => onSnow(x, z) || onSnow(x + 3, z) || onSnow(x - 3, z) || onSnow(x, z + 3) || onSnow(x, z - 3),
+      // (Nor where the land about the run does not lie, inside its box or not: the country there has its woods painted on it.)
+      keepOff: (x, z) => intoNear(x, z) <= 0 || onSnow(x, z) || onSnow(x + 3, z) || onSnow(x - 3, z) || onSnow(x, z + 3) || onSnow(x, z - 3),
       seed: [...slice.world].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) % 99991, sky: game.sky,
     }, woods);
     group.add(woodsGrown.group);

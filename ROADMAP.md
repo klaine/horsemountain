@@ -58,7 +58,11 @@ ties it together. The stages are in the order they should be taken.
   the bridge, the rink, the ice-fishers and the lodge Ashbridge had. For a phone
   there is now a light game beside it (`light.html`: six of the old runs, no village, a third of the memory), and the site opens on a
   page that offers the two. Still owed: the resort itself on a real phone (it holds some 600 MB once its land is laid, see *Reach*),
-  and the north-east cirque, which has no piste.
+  and the north-east cirque, which has no piste. The land about the pistes at four metres lies in a box about each piste, not in all of
+  the box the six share, of which it is some half: the far land is now drawn wherever it does not lie (`nearIn` in `game/slopeLand.ts`).
+  It had been left out under the whole box, and the rest of the box drawn by nothing, the sky seen through the mountainsides between
+  the pistes, most of all from the air on the way back to a top (seen on an iPad, and the same in every browser; Lake Wall, whose land
+  is two runs' boxes, had it too).
 - **A second village:** not yet. A piste to another valley would want one.
 - **Weather and time of day per run:** done. Snowfall, a whiteout and a night run by torchlight, chosen in the menu (*Weather*) or as
   it comes, each run its own (`WEATHER` in `game/slope.ts`, the snow falling in `game/slopeAir.ts`). Seen only: it does not change
