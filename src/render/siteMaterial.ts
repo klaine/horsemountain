@@ -1222,7 +1222,7 @@ export function makeGroundMaterial(turf: TextureSet, soil: TextureSet, shingle: 
  * machines went (level, a unit long). Groomed snow is smooth, the drifts gone, in lanes the breadth of a machine each a shade apart,
  * pressed into the fine ridges of corduroy along its way, which fade out where they are finer than a point of the picture.
  */
-export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?: boolean; lies?: boolean; rock?: TextureSet } = {}): MeshStandardNodeMaterial {
+export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?: boolean; lies?: boolean; rock?: TextureSet; edge?: boolean } = {}): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 0.7, metalness: 0, color: new Color(1, 1, 1) });
   const f = fieldOf(), bk = bakeOf();
   const P: N = positionWorld, at0: N = P.xz, far: N = length(positionView);
@@ -1278,7 +1278,38 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
   m.roughnessNode = mix(crag.rough, mix(0.66, 0.58, groomed), snowy);
   // (And the sun flashing off grains of ice in it, more on loose snow than packed: `snowGlints`.)
   lit(m, { irradiance: irradianceOf(normalWorldGeometry, bk).mul(mix(mix(1, crag.cavity, 0.8), 1, snowy)), sun: one(underHill(bk)).mul(mix(crag.sun, 1, snowy)), sky: mix(0.3, smoothstep(0, 0.5, bk.x), uBake), gleam: mix(0.12, 0.55, snowy), glint: snowGlints(mix(0.45, 0.28, groomed).mul(snowy)) });
+  if (o.edge) nearEdgeCut(m);
   return m;
+}
+
+/**
+ * The near ground let go of into the far land laid just under it, across a band inside its edge (`edge` in `makeSnowMaterial`; the
+ * ski run's land, `slopeLand.ts`): each point's share of the near ground, 0 at its edge and 1 where it is whole, comes with the point
+ * (`aNear`), and the near ground is laid over the far land the less the further out, gone at its edge itself. (Its edge had been a
+ * line, straight along a piste's box, between two grounds drawn by different rules: whiter and smoother inside, rockier outside.)
+ * Not by the share alone, which would fade it along lines as straight: by patches some fifty, sixteen and five metres across too,
+ * so that it goes ragged, further out in one place and further in in the next. Read on the ground turned off the noise's lattice
+ * (read square to it, they lay in rows along the box's edges, which are square to it too), the smaller let go of, as their mean,
+ * where they are no more than a few points of the picture across.
+ * (Laid over, not cut away where a patch is past the share and kept where it is not: cut, each patch's edge was a hard line between
+ * the two grounds, and where they differ in tone the band was blotched with them.) So drawn as glass is, after what is solid, which
+ * the far land under it is; but writing how far off it is, as the solid does, for what is drawn after it.
+ */
+function nearEdgeCut(m: MeshStandardNodeMaterial): void {
+  // (All of the band only seen from afar, as the far land is meant to be, from four hundred metres and more; within a hundred of the
+  // eye, its outer sixth, the rest of it whole. Seen close to, all of the band let go of, the far land under it was its triangles
+  // sixteen metres across, smooth, where the near ground had had its rock; and a quarter of it, still those triangles at one's feet,
+  // where off the piste a skier may come within thirty metres of the edge.)
+  const share: N = min(attribute('aNear', 'float').mul(mix(6, 1, smoothstep(100, 400, length(positionView)))), 1), P: N = positionWorld;
+  const p: N = vec2(P.x.mul(0.8).sub(P.z.mul(0.6)), P.x.mul(0.6).add(P.z.mul(0.8))).toVar();
+  const grain: N = max(length(dFdx(p)), length(dFdy(p))).toVar();
+  const size = (across: number, at: number): N => mix(farNoise(p.div(across).add(at)), float(0.5), smoothstep(across * 0.08, across * 0.25, grain));
+  const patch: N = size(53, 0.3).mul(0.55).add(size(16.5, 3.1).mul(0.3)).add(size(5.3, 7.7).mul(0.15));
+  // (Never any at the edge, the patches being between nothing and one: at a share of none, at most a tenth; and all of it at the
+  // whole, at the least nine tenths.)
+  (m as N).opacityNode = smoothstep(0.2, 0.8, share.mul(1.4).sub(0.2).add(float(0.5).sub(patch).mul(0.6)));
+  m.transparent = true;
+  m.depthWrite = true;
 }
 
 /**

@@ -270,6 +270,11 @@ const COVER = { sea: 0, lake: 1, forest: 6 } as const;
  */
 export interface GameLook {
   snow: Material; far: Material; sky: [number, number, number];
+  /**
+   * The snow as `snow`, but let go of in patches toward the near ground's edge, into the far land laid under it there
+   * (`makeSnowMaterial`'s `edge`); without it, the near ground ends at its edge.
+   */
+  snowEdge?: Material;
   /** Off the graphics card, how much snow the game's snow draws at a point that faces up by `up` (`snowLiesAt`): 1, snow; 0, stones. */
   snowAt?: (up: number, x: number, z: number) => number;
 }
@@ -580,6 +585,63 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     for (let j = j0; j <= j1; j++) for (let i = i0, k = j * near.nx + i0; i <= i1; i++, k++) if (!nearIn[k]) return false;
     return true;
   };
+  /**
+   * The band inside the near ground's edge across which it is let go of into the country, with the game's materials (`snowEdge` in
+   * `GameLook`, `nearEdgeCut` in `siteMaterial.ts`): metres. A square of the near ground is of the band where any of its corners is
+   * within it; and a square of the country is left out only where every point of the near ground it reaches is past it, and with
+   * land (a cave's hole counted as land, as above).
+   */
+  const EDGE_BAND = 100;
+  const inBand = (x: number, z: number, cell: number) => Math.min(intoNear(x, z), intoNear(x + cell, z), intoNear(x, z + cell), intoNear(x + cell, z + cell)) < EDGE_BAND;
+  const pastBand = (x: number, z: number, cell: number) => {
+    const i0 = Math.floor((x - near.x0) / near.cell + 1e-6), i1 = Math.ceil((x + cell - near.x0) / near.cell - 1e-6);
+    const j0 = Math.floor((z - near.z0) / near.cell + 1e-6), j1 = Math.ceil((z + cell - near.z0) / near.cell - 1e-6);
+    if (i0 < 0 || j0 < 0 || i1 > near.nx - 1 || j1 > near.nz - 1) return false;
+    // (`nearIn` counts three to a point: past the band and a point more.)
+    const least = 3 + Math.ceil(((EDGE_BAND + near.cell) * 3) / near.cell);
+    for (let j = j0; j <= j1; j++) for (let i = i0, k = j * near.nx + i0; i <= i1; i++, k++) if (nearIn[k] < least) return false;
+    return true;
+  };
+  /**
+   * How far each point of the country is sunk under the near ground's band, so that it lies under it wherever the near ground is drawn
+   * (over the country as each of its triangles is drawn, `farPlane`), and no further: by how far the country stands over the near
+   * ground there, if it does, and a little more, `EDGE_UNDER`, more the further in, where the near ground is let go of the less; all of
+   * it from eight metres in, and less toward the edge, so that at the edge itself, where none of the near ground is drawn, the country
+   * is not sunk at all and meets itself beyond it. (Not by the near ground's share there: near the eye the near ground is drawn whole
+   * almost to its edge, `nearEdgeCut`, and the country stood through it there in triangles sixteen metres across.) Each point by the
+   * most any point of the near ground in the four squares about it asks: so that every triangle, its three corners each sunk by as much
+   * as any point over it asks, lies under all of them.
+   * (Sunk by a sixth of a metre for each metre in, as it is under the rest, there were pits of the country seen where the near ground
+   * is let go of, eight metres deep a hundred in.)
+   */
+  const EDGE_UNDER = [0.3, 1.7];
+  const farPlane = (x: number, z: number) => {
+    const fx = (x - far.x0) / far.cell, fz = (z - far.z0) / far.cell, i = Math.min(far.nx - 2, Math.max(0, Math.floor(fx))), j = Math.min(far.nz - 2, Math.max(0, Math.floor(fz))), u = fx - i, v = fz - j;
+    const F = (a: number, b: number) => far.data[(j + b) * far.nx + i + a];
+    // (As its two triangles are laid: a, c, b and b, c, d, split from b to c.)
+    return u + v <= 1 ? F(0, 0) + u * (F(1, 0) - F(0, 0)) + v * (F(0, 1) - F(0, 0)) : F(1, 1) + (1 - u) * (F(0, 1) - F(1, 1)) + (1 - v) * (F(1, 0) - F(1, 1));
+  };
+  function farSunk(): Float32Array {
+    const out = new Float32Array(far.nx * far.nz), cellAsks = new Float32Array((far.nx - 1) * (far.nz - 1)), per = Math.round(far.cell / near.cell);
+    for (let j = 0; j < far.nz - 1; j++) for (let i = 0; i < far.nx - 1; i++) {
+      const x = far.x0 + i * far.cell, z = far.z0 + j * far.cell, ni = Math.round((x - near.x0) / near.cell), nj = Math.round((z - near.z0) / near.cell);
+      if (ni + per < 0 || nj + per < 0 || ni > near.nx - 1 || nj > near.nz - 1) continue;
+      let most = 0;
+      for (let b = Math.max(0, nj); b <= Math.min(near.nz - 1, nj + per); b++) for (let a = Math.max(0, ni); a <= Math.min(near.nx - 1, ni + per); a++) {
+        const k = b * near.nx + a, y = near.data[k];
+        if (y !== y || nearIn[k] === 0) continue;
+        const px = near.x0 + a * near.cell, pz = near.z0 + b * near.cell, into = intoNear(px, pz), w = smooth01(into / EDGE_BAND), under = smooth01(into / 8);
+        if (under > 0) most = Math.max(most, under * (Math.max(0, farPlane(px, pz) - y) + EDGE_UNDER[0] + EDGE_UNDER[1] * w));
+      }
+      cellAsks[j * (far.nx - 1) + i] = most;
+    }
+    for (let j = 0; j < far.nz; j++) for (let i = 0; i < far.nx; i++) {
+      let most = 0;
+      for (let b = Math.max(0, j - 1); b <= Math.min(far.nz - 2, j); b++) for (let a = Math.max(0, i - 1); a <= Math.min(far.nx - 2, i); a++) most = Math.max(most, cellAsks[b * (far.nx - 1) + a]);
+      out[j * far.nx + i] = most;
+    }
+    return out;
+  }
   /** Whether a square of a grid is left out, a finer one lying over all of it (`hole`: asked of the square from a corner, so far across). */
   function covered(g: Grid, i: number, j: number, hole?: (x: number, z: number, cell: number) => boolean) {
     return !!hole && hole(g.x0 + i * g.cell, g.z0 + j * g.cell, g.cell);
@@ -725,19 +787,21 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     // world's own heights) and how much of a hollow it is; water where the sea is (a lake is frozen, and snow lies on it).
     const farB = new MeshBuilder(far.nx * far.nz), fH = (i: number, j: number) => far.data[Math.max(0, Math.min(far.nz - 1, j)) * far.nx + Math.max(0, Math.min(far.nx - 1, i))];
     const fid = new Int32Array(far.nx * far.nz);
+    // (With the near ground let go of at its edge, `look.snowEdge`: the country under its band, just under it, `farSunk`; else, as below.)
+    const sunk = look.snowEdge ? farSunk() : null;
     for (let j = 0; j < far.nz; j++) for (let i = 0; i < far.nx; i++) {
       const x = far.x0 + i * far.cell, z = far.z0 + j * far.cell, y = fH(i, j);
       const k = worldSlope(y), gx = (k * (fH(i + 1, j) - fH(i - 1, j))) / (2 * far.cell), gz = (k * (fH(i, j + 1) - fH(i, j - 1))) / (2 * far.cell), nl = Math.hypot(gx, 1, gz);
       const hollow = Math.min(1, Math.max(-1, (((fH(i + 1, j) + fH(i - 1, j) + fH(i, j + 1) + fH(i, j - 1)) / 4 - y) / far.cell) * 9));
       const high = Math.min(1.3, Math.max(0, (worldHeight(y) - 60) / 600)), water = coverAt(x, z) === COVER.sea && y < 0.5 ? 1 : 0;
-      fid[j * far.nx + i] = farB.addVertex(x, y + underNear(x, z), z, -gx / nl, 1 / nl, -gz / nl, x * 0.012, z * 0.012, 0.3, 0.3, 0.31, water, 0, hollow, high);
+      fid[j * far.nx + i] = farB.addVertex(x, y + (sunk ? -sunk[j * far.nx + i] : underNear(x, z)), z, -gx / nl, 1 / nl, -gz / nl, x * 0.012, z * 0.012, 0.3, 0.3, 0.31, water, 0, hollow, high);
     }
     for (let j = 0; j < far.nz - 1; j++) for (let i = 0; i < far.nx - 1; i++) {
-      if (covered(far, i, j, inNear)) continue;
+      if (covered(far, i, j, sunk ? pastBand : inNear)) continue;
       const a = fid[j * far.nx + i], b = fid[j * far.nx + i + 1], c = fid[(j + 1) * far.nx + i], d = fid[(j + 1) * far.nx + i + 1];
       farB.addTriangle(a, c, b); farB.addTriangle(b, c, d);
     }
-    const snowAbout = gridBuilder(near, underSnow, 3, false, inSlice);
+    const snowAbout = gridBuilder(near, underSnow, 3, false, look.snowEdge ? (x, z, cell) => inSlice(x, z, cell) || inBand(x, z, cell) : inSlice);
     const lit = (builder: MeshBuilder, material: Material) => {
       // (As the walk page lights the world's land, `meshOf`: the sky's light by the share of it each point sees, here all of it.)
       // (Alike at every point: so one value of each, which every point reads, set in place of the builder's, one for each point. Those
@@ -757,6 +821,15 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     };
     const parts = [lit(snowAbout, look.snow), lit(farB, look.far)];
     ['about', 'country'].forEach((name, k) => { parts[k].name = name; });
+    if (look.snowEdge) {
+      // (Its band, drawn to be let go of: each point's share of the near ground with it, `aNear`, from how far inside its edge it is.)
+      const band = lit(gridBuilder(near, underSnow, 3, false, (x, z, cell) => inSlice(x, z, cell) || !inBand(x, z, cell)), look.snowEdge), at = band.geometry.getAttribute('position');
+      const share = new Float32Array(at.count);
+      for (let k = 0; k < at.count; k++) share[k] = smooth01(intoNear(at.getX(k), at.getZ(k)) / EDGE_BAND);
+      band.geometry.setAttribute('aNear', new BufferAttribute(share, 1));
+      band.name = 'about edge';
+      parts.push(band);
+    }
     return { parts, runOf: (g) => lit(gridBuilder(g, () => 0, 1.5, true), look.snow) };
   }
 
@@ -894,7 +967,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // the woods' cards are: it is made again on the graphics card when next drawn.)
       woodsGrown?.dispose();
       shade.dispose();
-      const shared = new Set<Material>([POLE_PAINT, ...(game ? [game.snow, game.far] : [])]);
+      const shared = new Set<Material>([POLE_PAINT, ...(game ? [game.snow, game.far, ...(game.snowEdge ? [game.snowEdge] : [])] : [])]);
       group.traverse((o) => {
         const m = o as Mesh;
         if (!m.isMesh) return;

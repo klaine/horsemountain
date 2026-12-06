@@ -853,7 +853,10 @@ async function start() {
     // (The far land whole: the game cuts it away in patches where its near ground lies over it and about a valley, neither of which
     // is here, but each point of it still worked the patches out, four readings of noise, to be thrown away or kept, and it was kept.)
     Object.assign(far, { opacityNode: null, alphaTestNode: null });
-    gameLook = { snow: makeSnowMaterial(turf, scree, { fine: fineRock, lies: true, rock: crag }), far, sky: skyLight, snowAt: (up, x, z) => snowLiesAt(up, x, z, turf) };
+    // (And the same snow let go of in patches toward the edge of the land about the runs, into the far land under it there (asked: "now
+    // we need a way to make the edges of the detailed/near land less obvious and sharp"): `edge`, `snowEdge`.)
+    const snowAs = { fine: fineRock, lies: true, rock: crag };
+    gameLook = { snow: makeSnowMaterial(turf, scree, snowAs), snowEdge: query.get('edge') === '0' ? undefined : makeSnowMaterial(turf, scree, { ...snowAs, edge: true }), far, sky: skyLight, snowAt: (up, x, z) => snowLiesAt(up, x, z, turf) };
     return gameLook;
   };
   /**
