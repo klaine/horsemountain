@@ -120,10 +120,11 @@ struct TrackVertex {
 struct SkierUniforms {
     float4x4 viewProj;
     float4x4 shadowVP;
-    float4 posHeading;     // xyz = world pos, w = heading
+    float4 posHeading;     // xyz = world pos, w = ski_yaw
     float4 sunDirSpeed;    // xyz = sunDir, w = speed
     float4 poseParams;     // x = lean, y = tuck, z = spin_rad, w = flip_rad
     float4 tintAlpha;      // rgb = tint, w = alpha (1 = solid, 0.48 = ghost)
+    float4 groundNAbsorb;  // xyz = 3D snow normal, w = landing absorb crouch
 };
 
 /* ---------------- Exact Noise & Analytic Gradient Helpers (`siteMaterial.ts`) ---------------- */
@@ -1300,9 +1301,12 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
 }
 
 static inline float3 skierLocalTransform(float3 lp, SkierUniforms su, thread float3 &rn, float3 ln) {
-    if (lp.y > 0.7f) {
-        lp.y -= su.poseParams.y * 0.24f;
-        lp.z += su.poseParams.y * 0.18f;
+    /* Athletic tuck crouch + landing knee compression */
+    float crouch = saturate(su.poseParams.y + su.groundNAbsorb.w * 0.65f);
+    if (lp.y > 0.35f) {
+        float w = saturate((lp.y - 0.35f) / 0.85f);
+        lp.y -= crouch * 0.22f * w;
+        lp.z += crouch * 0.16f * w;
     }
     /* Aerial Frontflip / Backflip around local X */
     float cf = cos(su.poseParams.w), sf = sin(su.poseParams.w);
@@ -1310,16 +1314,20 @@ static inline float3 skierLocalTransform(float3 lp, SkierUniforms su, thread flo
     lp = float3(piv.x, piv.y * cf - piv.z * sf, piv.y * sf + piv.z * cf) + float3(0.0f, 1.0f, 0.0f);
     ln = float3(ln.x, ln.y * cf - ln.z * sf, ln.y * sf + ln.z * cf);
 
-    /* Carving lean around local Z */
+    /* Centripetal carving lean around local Z (leaning into the inside of turns) */
     float cl = cos(su.poseParams.x), sl = sin(su.poseParams.x);
     float3 leaned = float3(lp.x * cl - lp.y * sl, lp.x * sl + lp.y * cl, lp.z);
     float3 lnorm  = float3(ln.x * cl - ln.y * sl, ln.x * sl + ln.y * cl, ln.z);
 
-    /* World heading + aerial 360/720 spin around Y */
+    /* True 3D snow-surface slope alignment (`standAt` in `game/slope.ts`): skis & horse sit flush on every pitch & bank! */
     float ang = su.posHeading.w + su.poseParams.z;
-    float c = cos(ang), s = sin(ang);
-    rn = normalize(float3(lnorm.x * c + lnorm.z * s, lnorm.y, -lnorm.x * s + lnorm.z * c));
-    return su.posHeading.xyz + float3(leaned.x * c + leaned.z * s, leaned.y, -leaned.x * s + leaned.z * c);
+    float3 fwdXZ = float3(sin(ang), 0.0f, cos(ang));
+    float3 U = normalize(su.groundNAbsorb.xyz);
+    float3 F = normalize(fwdXZ - U * dot(fwdXZ, U));
+    float3 R = normalize(cross(U, F));
+
+    rn = normalize(R * lnorm.x + U * lnorm.y + F * lnorm.z);
+    return su.posHeading.xyz + R * leaned.x + U * leaned.y + F * leaned.z;
 }
 
 vertex float4 skier_shadow_vertex(MeshVertex in [[stage_in]],

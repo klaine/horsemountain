@@ -27,6 +27,7 @@
 
 #include "hm_audio.h"
 #include "hm_game.h"
+#include "hm_models.h"
 #include "hm_platform.h"
 
 /* ---------------- Core Audio Streaming Queue ---------------- */
@@ -438,54 +439,6 @@ static void build_dungeon_mesh(mesh_buf *mb) {
     }
 }
 
-/* Sculpted Alpine Horse (on quad skis) + optional Rider! */
-static void build_horse_mesh(mesh_buf *mb, bool with_rider) {
-    hm_vec3 o = hm_v3(0, 0, 0);
-    /* Quad alpine skis under hooves */
-    mb_box_xform(mb, o, 0, -0.34f, 0.04f,  0.65f, 0.12f, 0.045f, 1.55f, 0.86f, 0.16f, 0.14f, 0);
-    mb_box_xform(mb, o, 0,  0.34f, 0.04f,  0.65f, 0.12f, 0.045f, 1.55f, 0.86f, 0.16f, 0.14f, 0);
-    mb_box_xform(mb, o, 0, -0.34f, 0.04f, -0.75f, 0.12f, 0.045f, 1.55f, 0.86f, 0.16f, 0.14f, 0);
-    mb_box_xform(mb, o, 0,  0.34f, 0.04f, -0.75f, 0.12f, 0.045f, 1.55f, 0.86f, 0.16f, 0.14f, 0);
-    /* 4 chestnut legs */
-    float cr = 0.44f, cg = 0.24f, cb = 0.13f;
-    mb_box_xform(mb, o, 0, -0.30f, 0.56f,  0.62f, 0.17f, 1.00f, 0.19f, cr * 0.85f, cg * 0.85f, cb * 0.85f, 0);
-    mb_box_xform(mb, o, 0,  0.30f, 0.56f,  0.62f, 0.17f, 1.00f, 0.19f, cr * 0.85f, cg * 0.85f, cb * 0.85f, 0);
-    mb_box_xform(mb, o, 0, -0.30f, 0.56f, -0.68f, 0.18f, 1.00f, 0.21f, cr * 0.85f, cg * 0.85f, cb * 0.85f, 0);
-    mb_box_xform(mb, o, 0,  0.30f, 0.56f, -0.68f, 0.18f, 1.00f, 0.21f, cr * 0.85f, cg * 0.85f, cb * 0.85f, 0);
-    /* Horse barrel body */
-    mb_box_xform(mb, o, 0,  0.00f, 1.24f, -0.02f, 0.72f, 0.68f, 1.78f, cr, cg, cb, 0);
-    /* Arching neck, head, muzzle & twin ears */
-    mb_box_xform(mb, o, 0,  0.00f, 1.72f,  0.86f, 0.34f, 0.74f, 0.42f, cr, cg, cb, 0);
-    mb_box_xform(mb, o, 0,  0.00f, 2.08f,  1.18f, 0.30f, 0.32f, 0.62f, cr * 0.95f, cg * 0.95f, cb * 0.95f, 0);
-    mb_box_xform(mb, o, 0, -0.10f, 2.30f,  0.98f, 0.08f, 0.18f, 0.09f, cr, cg, cb, 0);
-    mb_box_xform(mb, o, 0,  0.10f, 2.30f,  0.98f, 0.08f, 0.18f, 0.09f, cr, cg, cb, 0);
-    /* Dark flowing mane & tail */
-    mb_box_xform(mb, o, 0,  0.00f, 1.84f,  0.64f, 0.12f, 0.62f, 0.16f, 0.10f, 0.07f, 0.05f, 0);
-    mb_box_xform(mb, o, 0,  0.00f, 1.06f, -1.06f, 0.16f, 0.74f, 0.22f, 0.10f, 0.07f, 0.05f, 0);
-
-    if (with_rider) {
-        /* Leather saddle & mounted alpine rider in ranger cloak + helmet! */
-        mb_box_xform(mb, o, 0,  0.00f, 1.62f, -0.02f, 0.78f, 0.16f, 0.62f, 0.22f, 0.12f, 0.07f, 0);
-        mb_box_xform(mb, o, 0,  0.00f, 2.02f,  0.02f, 0.52f, 0.68f, 0.34f, 0.14f, 0.42f, 0.68f, 0);
-        mb_box_xform(mb, o, 0,  0.00f, 1.98f, -0.24f, 0.58f, 0.76f, 0.14f, 0.72f, 0.18f, 0.16f, 0); /* flowing red cloak */
-        mb_box_xform(mb, o, 0,  0.00f, 2.52f,  0.06f, 0.28f, 0.28f, 0.28f, 0.94f, 0.95f, 0.97f, 0);
-    }
-}
-
-/* Armored horned alpine foe mesh (scaled & colored per Orc / Goblin / Wolf / Yeti / Frost King). */
-static void build_foe_mesh(mesh_buf *mb) {
-    hm_vec3 o = hm_v3(0, 0, 0);
-    mb_box_xform(mb, o, 0, -0.24f, 0.42f, 0.0f, 0.26f, 0.84f, 0.28f, 0.68f, 0.68f, 0.70f, 0);
-    mb_box_xform(mb, o, 0,  0.24f, 0.42f, 0.0f, 0.26f, 0.84f, 0.28f, 0.68f, 0.68f, 0.70f, 0);
-    mb_box_xform(mb, o, 0,  0.00f, 1.20f, 0.0f, 0.86f, 0.88f, 0.52f, 0.95f, 0.95f, 0.95f, 0);
-    mb_box_xform(mb, o, 0, -0.56f, 1.15f, 0.12f, 0.26f, 0.74f, 0.28f, 0.88f, 0.88f, 0.90f, 0);
-    mb_box_xform(mb, o, 0,  0.56f, 1.15f, 0.12f, 0.26f, 0.74f, 0.28f, 0.88f, 0.88f, 0.90f, 0);
-    mb_box_xform(mb, o, 0,  0.00f, 1.84f, 0.06f, 0.44f, 0.44f, 0.44f, 1.00f, 1.00f, 1.00f, 0);
-    /* Horns / Frost Crown */
-    mb_box_xform(mb, o, 0, -0.24f, 2.16f, 0.06f, 0.10f, 0.30f, 0.10f, 0.95f, 0.88f, 0.65f, 0);
-    mb_box_xform(mb, o, 0,  0.24f, 2.16f, 0.06f, 0.10f, 0.30f, 0.10f, 0.95f, 0.88f, 0.65f, 0);
-}
-
 /* Frost-shattered angular granite boulder (`makeBoulderGeometry` in `game/slopeRocks.ts`). */
 static hm_vec3 boulder_sculpt(hm_vec3 v) {
     v = hm_v3_norm(v);
@@ -537,30 +490,6 @@ static void build_boulder_mesh(mesh_buf *mb) {
         mb_tri(mb, sca, sbc, sc,  1, 1, 1, 0);
         mb_tri(mb, sab, sbc, sca, 1, 1, 1, 0);
     }
-}
-
-/* Expressive 3D skier + twin skis + poles. */
-static void build_skier_mesh(mesh_buf *mb) {
-    hm_vec3 o = hm_v3(0, 0, 0);
-    /* Twin alpine skis */
-    mb_box_xform(mb, o, 0, -0.22f, 0.04f, 0.06f, 0.12f, 0.045f, 1.98f, 0.86f, 0.16f, 0.14f, 0);
-    mb_box_xform(mb, o, 0,  0.22f, 0.04f, 0.06f, 0.12f, 0.045f, 1.98f, 0.86f, 0.16f, 0.14f, 0);
-    /* Boots & ski pants */
-    mb_box_xform(mb, o, 0, -0.20f, 0.45f, -0.05f, 0.18f, 0.78f, 0.22f, 0.12f, 0.16f, 0.24f, 0);
-    mb_box_xform(mb, o, 0,  0.20f, 0.45f, -0.05f, 0.18f, 0.78f, 0.22f, 0.12f, 0.16f, 0.24f, 0);
-    /* Alpine jacket torso */
-    mb_box_xform(mb, o, 0,  0.00f, 1.15f,  0.02f, 0.54f, 0.70f, 0.32f, 0.11f, 0.44f, 0.74f, 0);
-    /* Arms */
-    mb_box_xform(mb, o, 0, -0.34f, 1.12f,  0.08f, 0.15f, 0.56f, 0.16f, 0.10f, 0.38f, 0.66f, 0);
-    mb_box_xform(mb, o, 0,  0.34f, 1.12f,  0.08f, 0.15f, 0.56f, 0.16f, 0.10f, 0.38f, 0.66f, 0);
-    /* Twin ski poles trailing back */
-    mb_box_xform(mb, o, 0, -0.40f, 0.78f, -0.45f, 0.03f, 0.03f, 1.25f, 0.22f, 0.24f, 0.28f, 0);
-    mb_box_xform(mb, o, 0,  0.40f, 0.78f, -0.45f, 0.03f, 0.03f, 1.25f, 0.22f, 0.24f, 0.28f, 0);
-    /* Backpack */
-    mb_box_xform(mb, o, 0,  0.00f, 1.18f, -0.21f, 0.35f, 0.48f, 0.17f, 0.88f, 0.56f, 0.14f, 0);
-    /* Helmet & goggles */
-    mb_box_xform(mb, o, 0,  0.00f, 1.68f,  0.04f, 0.29f, 0.29f, 0.29f, 0.94f, 0.95f, 0.97f, 0);
-    mb_box_xform(mb, o, 0,  0.00f, 1.69f,  0.19f, 0.23f, 0.09f, 0.05f, 0.14f, 0.14f, 0.18f, 0);
 }
 
 /* ---------------- Shared Metal Renderer (macOS Apple Silicon + iOS Ready) ---------------- */
@@ -1061,33 +990,34 @@ static void build_skier_mesh(mesh_buf *mb) {
         }
         free(mb.data);
     }
+    /* Load real `figures/superhero-male.glb` + build smooth sculpted Horse, Mounted Rider & Foe meshes! */
     {
-        mesh_buf mb = { 0 };
-        build_skier_mesh(&mb);
-        self.skierVB = [device newBufferWithBytes:mb.data length:(NSUInteger)mb.count * sizeof(mesh_vert) options:MTLResourceStorageModeShared];
-        self.skierVertCount = (NSUInteger)mb.count;
-        free(mb.data);
-    }
-    {
-        mesh_buf mb = { 0 };
-        build_horse_mesh(&mb, false);
-        self.horseVB = [device newBufferWithBytes:mb.data length:(NSUInteger)mb.count * sizeof(mesh_vert) options:MTLResourceStorageModeShared];
-        self.horseVertCount = (NSUInteger)mb.count;
-        free(mb.data);
-    }
-    {
-        mesh_buf mb = { 0 };
-        build_horse_mesh(&mb, true);
-        self.mountedVB = [device newBufferWithBytes:mb.data length:(NSUInteger)mb.count * sizeof(mesh_vert) options:MTLResourceStorageModeShared];
-        self.mountedVertCount = (NSUInteger)mb.count;
-        free(mb.data);
-    }
-    {
-        mesh_buf mb = { 0 };
-        build_foe_mesh(&mb);
-        self.foeVB = [device newBufferWithBytes:mb.data length:(NSUInteger)mb.count * sizeof(mesh_vert) options:MTLResourceStorageModeShared];
-        self.foeVertCount = (NSUInteger)mb.count;
-        free(mb.data);
+        NSFileManager *fm = [NSFileManager defaultManager];
+        const char *glb = "../figures/superhero-male.glb";
+        if (![fm fileExistsAtPath:[NSString stringWithUTF8String:glb]]) {
+            glb = [fm fileExistsAtPath:@"figures/superhero-male.glb"] ? "figures/superhero-male.glb" : NULL;
+        }
+        hm_mesh m = { 0 };
+        hm_models_build_skier(&m, glb);
+        self.skierVB = [device newBufferWithBytes:m.data length:(NSUInteger)m.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
+        self.skierVertCount = (NSUInteger)m.count;
+        hm_mesh_free(&m);
+
+        hm_models_build_horse(&m, glb, false);
+        self.horseVB = [device newBufferWithBytes:m.data length:(NSUInteger)m.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
+        self.horseVertCount = (NSUInteger)m.count;
+        hm_mesh_free(&m);
+
+        hm_models_build_horse(&m, glb, true);
+        self.mountedVB = [device newBufferWithBytes:m.data length:(NSUInteger)m.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
+        self.mountedVertCount = (NSUInteger)m.count;
+        hm_mesh_free(&m);
+
+        hm_models_build_foe(&m);
+        self.foeVB = [device newBufferWithBytes:m.data length:(NSUInteger)m.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
+        self.foeVertCount = (NSUInteger)m.count;
+        hm_mesh_free(&m);
+
         self.foeInstanceBuf = [device newBufferWithLength:HM_MAX_FOES * sizeof(hm_gpu_foe) options:MTLResourceStorageModeShared];
         self.orbInstanceBuf = [device newBufferWithLength:(HM_MAX_PROJS + HM_MAX_LOOT) * sizeof(hm_gpu_orb) options:MTLResourceStorageModeShared];
     }
@@ -1144,11 +1074,13 @@ static void build_skier_mesh(mesh_buf *mb) {
     su.view_proj     = g->view_proj;
     su.shadow_vp     = g->shadow_vp;
     if (inDungeon) {
-        su.pos_heading = (hm_vec4){ g->dungeon.px, g->dungeon.py, g->dungeon.pz, g->dungeon.pyaw };
-        su.pose_params = (hm_vec4){ 0.0f, 0.0f, 0.0f, 0.0f };
+        su.pos_heading     = (hm_vec4){ g->dungeon.px, g->dungeon.py, g->dungeon.pz, g->dungeon.pyaw };
+        su.pose_params     = (hm_vec4){ 0.0f, 0.0f, 0.0f, 0.0f };
+        su.ground_n_absorb = (hm_vec4){ 0.0f, 1.0f, 0.0f, 0.0f };
     } else {
-        su.pos_heading = (hm_vec4){ g->skier.x, g->skier.y, g->skier.z, g->skier.heading };
-        su.pose_params = (hm_vec4){ g->skier.lean_angle, g->skier.tuck_amt, g->score.spin_rad, g->score.flip_rad };
+        su.pos_heading     = (hm_vec4){ g->skier.x, g->skier.y, g->skier.z, g->skier.ski_yaw };
+        su.pose_params     = (hm_vec4){ g->skier.lean_angle, g->skier.tuck_amt, g->score.spin_rad, g->score.flip_rad };
+        su.ground_n_absorb = (hm_vec4){ g->skier.ground_n.x, g->skier.ground_n.y, g->skier.ground_n.z, g->skier.absorb };
     }
     su.sun_dir_speed = (hm_vec4){ g->sun_dir.x, g->sun_dir.y, g->sun_dir.z, g->skier.speed };
     su.tint_alpha    = (hm_vec4){ 1.0f, 1.0f, 1.0f, 1.0f };
@@ -1400,9 +1332,11 @@ static void build_skier_mesh(mesh_buf *mb) {
     /* 6c. Translucent Best-Run Ghost Rider */
     if (g->score.ghost_active) {
         hm_gpu_skier_uniforms gu = su;
-        gu.pos_heading = (hm_vec4){ g->score.ghost_x, g->score.ghost_y, g->score.ghost_z, g->score.ghost_heading };
-        gu.pose_params = (hm_vec4){ 0.0f, 0.0f, 0.0f, 0.0f };
-        gu.tint_alpha  = (hm_vec4){ 0.35f, 0.90f, 1.0f, 0.42f };
+        hm_vec3 gn = hm_slice_normal(&g->slice, g->score.ghost_x, g->score.ghost_z);
+        gu.pos_heading     = (hm_vec4){ g->score.ghost_x, g->score.ghost_y, g->score.ghost_z, g->score.ghost_heading };
+        gu.pose_params     = (hm_vec4){ 0.0f, 0.0f, 0.0f, 0.0f };
+        gu.tint_alpha      = (hm_vec4){ 0.35f, 0.90f, 1.0f, 0.42f };
+        gu.ground_n_absorb = (hm_vec4){ gn.x, gn.y, gn.z, 0.0f };
         [enc setRenderPipelineState:self.ghostPipe];
         [enc setDepthStencilState:self.depthReadOnlyState];
         [enc setVertexBuffer:activeRiderVB offset:0 atIndex:0];
@@ -1769,6 +1703,9 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
     }
     double bake_ms = (double)((mach_absolute_time() - b0) * tb.numer / tb.denom) * 1e-6;
     printf("GPU Pipeline Compile + 1024x1024 Crag/Turf Compute Bake: %.1f ms\n", bake_ms);
+    printf("  Models loaded: Skier=%lu tris (GLB), Horse=%lu tris, Mounted=%lu tris, Foe=%lu tris\n",
+           (unsigned long)(ren.skierVertCount / 3), (unsigned long)(ren.horseVertCount / 3),
+           (unsigned long)(ren.mountedVertCount / 3), (unsigned long)(ren.foeVertCount / 3));
 
     MTLTextureDescriptor *cd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:1440 height:900 mipmapped:NO];
     cd.usage = MTLTextureUsageRenderTarget;

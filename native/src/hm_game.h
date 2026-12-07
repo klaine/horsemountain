@@ -44,13 +44,18 @@ typedef struct {
 typedef struct {
     float x, y, z;
     float vx, vy, vz;
-    float heading;        /* radians in XZ plane (0 = +Z) */
-    float speed;          /* m/s */
-    float steer_rate;
-    float lean_angle;     /* visual carving lean (radians) */
-    float tuck_amt;       /* 0..1 visual crouch */
-    float skid;           /* 0..1 edge carving / skidding intensity */
-    float brake_amt;
+    float heading;        /* travel direction in XZ plane (0 = +Z) */
+    float ski_yaw;        /* visual ski yaw (includes skid pivot & 78-deg hockey-stop brake!) */
+    float speed;          /* m/s along slope */
+    float ask_x;          /* eased steering input (-1..+1) */
+    float steer_rate;     /* current turn rate (rad/s) */
+    float lean_angle;     /* centripetal carving lean (radians) */
+    float tuck_amt;       /* 0..1 aerodynamic tuck crouch */
+    float absorb;         /* 0..1 landing / kicker knee compression */
+    float skid;           /* 0..1 skidded turn intensity */
+    float brake_amt;      /* 0..1 hockey-stop brake */
+    float brake_side;     /* -1 or +1 side skis swing during hockey stop */
+    hm_vec3 ground_n;     /* smoothed 3D surface normal under skis for slope alignment */
     float down_s;
     float left_off;
     float start_y;
@@ -83,6 +88,8 @@ typedef struct {
     hm_cam_mode cam_mode;
     hm_vec3 cam_pos;
     hm_vec3 cam_target;
+    hm_vec3 cam_ahead;    /* smoothly blended runDir + travelDir (`placeView` in slope.ts) */
+    hm_vec3 cam_follow;   /* laterally eased follow point */
     float cam_yaw;
     float cam_pitch;
     float fovy_deg;

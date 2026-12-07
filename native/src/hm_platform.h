@@ -32,10 +32,11 @@ typedef struct {
 typedef struct {
     hm_mat4 view_proj;
     hm_mat4 shadow_vp;
-    hm_vec4 pos_heading;      /* xyz = world pos, w = heading rad */
+    hm_vec4 pos_heading;      /* xyz = world pos, w = ski_yaw rad */
     hm_vec4 sun_dir_speed;    /* xyz = sun_dir, w = speed */
     hm_vec4 pose_params;      /* x = lean_angle, y = tuck_amt, z = spin_rad, w = flip_rad */
     hm_vec4 tint_alpha;       /* rgb = tint, w = alpha (1 = solid, 0.48 = ghost skier!) */
+    hm_vec4 ground_n_absorb;  /* xyz = 3D snow normal for slope alignment, w = absorb crouch */
 } hm_gpu_skier_uniforms;
 
 #endif /* HM_PLATFORM_H */
