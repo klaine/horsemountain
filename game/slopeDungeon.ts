@@ -4059,6 +4059,13 @@ export class Cave {
   /** The chest shut again, its gold within: a run begun again. */
   shutChest(): void { this.chest.opened = false; this.chest.open = 0; this.lid.rotation.x = 0; this.glow.visible = false; this.resetPlot(); }
 
+  /** Updates only interior/plug visibility from the eye position, for other caves on the same mountain without touching shared lights. */
+  updateView(eye: Vector3): void {
+    const [lat, , t] = this.localOf(eye), far = Math.hypot(lat, t);
+    this.inner.visible = far < 90 || this.inside(eye.x, eye.z) || this.seenFromAbove;
+    this.plug.visible = far > 118 && !this.crypt;
+  }
+
   /**
    * A moment on: the torches and the fire flickering, their flames turned to the eye, the campfire's smoke rising; the light carried
    * in (`carried`, 0 to 1) about `player`; the dungeon drawn only when the eye is near enough to see into it; the snow under it all

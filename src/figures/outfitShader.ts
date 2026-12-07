@@ -1,0 +1,69 @@
+import { Color, DoubleSide } from 'three';
+import { MeshPhysicalNodeMaterial } from 'three/webgpu';
+import * as TSL from 'three/tsl';
+
+/**
+ * Woven wool, leather and frost-dusted garments for the hero skier and rider (analogous to `horseCoat.ts`): replaces the flat
+ * vertex-coloured cloth on desktop with a fine cross-woven fabric relief, soft cloth sheen, subtle leather sheen on dark boots and
+ * straps, light snow dusting near the boot soles, and a gentle wind ripple on the hanging cloak driven by skiing speed.
+ *
+ * Read in rest pose (`positionGeometry`) so the weave stays fixed to the cloth as the skeleton bends.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type N = any;
+const {
+  abs, cross, dFdx, dFdy, dot, float, fwidth, length, mix, mx_noise_float, normalViewGeometry, normalize, positionGeometry, positionLocal, positionView, sign,
+  sin, smoothstep, time, uniform, vec3, vec4, vertexColor,
+} = TSL as N;
+
+/** Shared rider speed (0 standing, ~1 cruising, ~2 fast tuck) for cloak and horse tail wind flutter. */
+export const heroWindUniforms: { uSpeed: { value: number } } = { uSpeed: uniform(0) as N };
+
+export function outfitClothMaterial(o: { cloak?: boolean } = {}): MeshPhysicalNodeMaterial {
+  // (`vertexColors` omitted because `colorNode` reads `vertexColor()` directly so boot frost is not tinted dark.)
+  const m = new MeshPhysicalNodeMaterial({ color: new Color(1, 1, 1), roughness: 0.86, metalness: 0, side: DoubleSide });
+  const p: N = positionGeometry;
+  const coarse: N = length(fwidth(p)).toVar();
+  const fineSeen: N = float(1).sub(smoothstep(0.18, 0.52, coarse.mul(140))).toVar();
+  const midSeen: N = float(1).sub(smoothstep(0.18, 0.52, coarse.mul(36))).toVar();
+
+  // Woven wool crosshatch along x/y/z in rest space, plus broader fabric slub and crease variation.
+  const warp: N = sin(p.x.mul(220).add(p.z.mul(140))).mul(0.5);
+  const weft: N = sin(p.y.mul(240)).mul(0.5);
+  const weave: N = warp.mul(weft).mul(fineSeen).toVar();
+  const slub: N = mx_noise_float(p.mul(28).add(3.7)).mul(midSeen).toVar();
+  const broad: N = mx_noise_float(p.mul(6.2).add(11.4)).toVar();
+
+  // Subtle snow/frost dusting near the soles of boots and trouser cuffs (none on the cloak, which hangs high).
+  const frostNoise: N = mx_noise_float(p.mul(18).add(7.1)).mul(0.5).add(0.5);
+  const frost: N = o.cloak ? float(0) : smoothstep(0.32, 0.04, p.y).mul(smoothstep(0.38, 0.72, frostNoise)).mul(0.38).toVar();
+
+  // Leather parts (dark brown boots, gloves, bracers, belt) have lower luminance and a warmer brown cast: slightly smoother than wool.
+  const vc: N = vertexColor().rgb;
+  const lum: N = dot(vc, vec3(0.3, 0.55, 0.15));
+  const leather: N = o.cloak ? float(0) : smoothstep(0.14, 0.055, lum).toVar();
+
+  const shade: N = vec3(1).add(weave.mul(0.1)).add(slub.mul(0.08)).add(broad.mul(0.07));
+  m.colorNode = vec4(mix(vc.mul(shade), vec3(0.84, 0.87, 0.92), frost), 1);
+  m.roughnessNode = mix(mix(float(0.88), float(0.56), leather).sub(slub.mul(0.06)), float(0.72), frost);
+  m.sheenNode = mix(mix(vc, vec3(0.22, 0.2, 0.18), 0.35), vec3(0.04), leather);
+  m.sheenRoughnessNode = float(0.62);
+
+  // Micro-bump from the weave and fabric slub.
+  const rise: N = weave.mul(0.0009).add(slub.mul(0.0014));
+  const dx: N = dFdx(positionView), dy: N = dFdy(positionView), nv: N = normalViewGeometry;
+  const r1: N = cross(dy, nv), r2: N = cross(nv, dx), det: N = dot(dx, r1);
+  const grad: N = sign(det).mul(dFdx(rise).mul(r1).add(dFdy(rise).mul(r2)));
+  m.normalNode = normalize(abs(det).mul(nv).sub(grad));
+
+  if (o.cloak) {
+    // Gentle wind ripple on the hanging lower edge of the cloak (`z < -0.1` behind the spine), stronger at speed.
+    const hang: N = smoothstep(1.32, 0.82, p.y).mul(smoothstep(-0.08, -0.18, p.z));
+    const spd: N = (heroWindUniforms.uSpeed as N).clamp(0, 2.2);
+    const wave: N = sin(time.mul(spd.mul(7).add(4.5)).sub(p.y.mul(14)).add(p.x.mul(9))).mul(0.65)
+      .add(sin(time.mul(spd.mul(11).add(7.2)).sub(p.y.mul(22)).sub(p.x.mul(13))).mul(0.35));
+    const amp: N = hang.mul(spd.mul(0.022).add(0.004));
+    m.positionNode = positionLocal.add(vec3(wave.mul(amp).mul(0.4), float(0), wave.mul(amp).sub(hang.mul(spd).mul(0.035))));
+  }
+  return m;
+}

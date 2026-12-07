@@ -16,8 +16,9 @@
  * painted cards are made at once for every tree; the trees whole and simply are grown in blocks of thirty-two metres about the eye as
  * it goes, the nearest first, a few a frame, coming in over half a second (`treeGrownMap`), and let go of once far behind.
  */
-import { BufferAttribute, Group, type InstancedMesh, type Material, Mesh, type Object3D, type Texture, type Vector3 } from 'three';
-import { attribute, mix, positionLocal, step } from 'three/tsl';
+import { BufferAttribute, Group, InstancedMesh, type Material, Matrix4, Mesh, type Object3D, PlaneGeometry, Quaternion, type Texture, Vector3 } from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { attribute, length, mix, positionLocal, smoothstep, step, uv, vec3 } from 'three/tsl';
 import { fbm2, Rng } from '../src/core/rng';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import { type Colour, growConifer, Planting } from '../src/render/planting';
@@ -131,11 +132,11 @@ function treesIn(x0: number, z0: number, size: number, g: WoodsGround, depthAt: 
 
 // ---------------------------------------------------------------- how they are grown and drawn
 
-/** Snow on a bough, as the game's valleys have it in winter. */
-const SNOWED: Colour = [0.74, 0.77, 0.82];
-const leafOf = (base: Colour) => (q: Rng): Colour => { const t = q.range(0.7, 1.25); return [base[0] * t, base[1] * t * q.range(0.92, 1.08), base[2] * t]; };
-/** A conifer's needles in winter: two sprays in five under snow. */
-const needleOf = (base: Colour) => (q: Rng): Colour => (q.chance(0.4) ? leafOf(SNOWED)(q) : leafOf(base)(q));
+/** Snow on a bough, matching the mountain's snow albedo. */
+const SNOWED: Colour = [0.8, 0.84, 0.9];
+const leafOf = (base: Colour) => (q: Rng): Colour => { const t = q.range(0.75, 1.22); return [base[0] * t, base[1] * t * q.range(0.93, 1.07), base[2] * t]; };
+/** A conifer's needles in winter: evergreen base; directional snow pillows are laid onto upward-facing boughs after growth. */
+const needleOf = (base: Colour) => leafOf(base);
 
 /**
  * Marks what is grown between `begin` and `end` as one tree's: every card added to the planting's sets and every point added to the
@@ -177,11 +178,36 @@ function treeGrower(heightAt: (x: number, z: number) => number, light: boolean) 
     grow(t: WorldTree) {
       const y = heightAt(t.x, t.z), rng = new Rng(`tree/${t.x.toFixed(1)},${t.z.toFixed(1)}`);
       tag.begin();
-      if (t.kind === 'spruce') growConifer(planting, mesh('barkFir'), t.x, y, t.z, t.tall, 2.1 + 0.6 * t.own, t.girth, { kind: 'spruce', detail, needle: needleOf([0.045, 0.13, 0.04]), bark: [0.62, 0.5, 0.42], shaded: true, soft: mesh('barkFir') }, rng);
-      else growConifer(planting, mesh('barkPine'), t.x, y, t.z, t.tall, 2.6 + 0.4 * t.own, t.girth, { kind: 'pine', detail, needle: needleOf([0.07, 0.15, 0.07]), bark: [0.98, 0.6, 0.42], shaded: true, soft: mesh('barkPine') }, rng);
+      if (t.kind === 'spruce') growConifer(planting, mesh('barkFir'), t.x, y, t.z, t.tall, 2.5 + 0.7 * t.own, t.girth, { kind: 'spruce', detail, needle: needleOf([0.048, 0.135, 0.048]), bark: [0.62, 0.5, 0.42], shaded: true, soft: mesh('barkFir') }, rng);
+      else growConifer(planting, mesh('barkPine'), t.x, y, t.z, t.tall, 3.0 + 0.5 * t.own, t.girth, { kind: 'pine', detail, needle: needleOf([0.068, 0.155, 0.068]), bark: [0.98, 0.6, 0.42], shaded: true, soft: mesh('barkPine') }, rng);
       tag.end(t.x, y, t.z, t.own);
     },
-    done: (): { wood: Map<string, MeshBuilder>; sets: CardSet[]; owners: Map<string, Float32Array> } => ({ wood, sets: planting.sets, owners: tag.owners() }),
+    done: (): { wood: Map<string, MeshBuilder>; sets: CardSet[]; owners: Map<string, Float32Array> } => {
+      // Lay snow directionally onto upper crown surfaces and upward-facing bough cards so winter conifers read as snow-pillowed
+      // alpine evergreens rather than random salt-and-pepper grey sprays.
+      for (const s of planting.sets) {
+        if (s.kind !== 'needle' && s.kind !== 'pine') continue;
+        const n = s.matrices.length / 16;
+        for (let i = 0; i < n; i++) {
+          const m = s.matrices, c = s.centres, col = s.colours;
+          const x = m[i * 16 + 12], y = m[i * 16 + 13], z = m[i * 16 + 14];
+          const dx = x - c[i * 3], dy = y - c[i * 3 + 1], dz = z - c[i * 3 + 2], len = Math.hypot(dx, dy, dz) || 1;
+          const crownUp = dy / len;
+          // Card local +Y / +Z alignment with world up (needle cards lie roughly flat, pine tufts fan upward).
+          const faceUp = Math.min(1, Math.max(Math.abs(m[i * 16 + 9]), Math.abs(m[i * 16 + 5])) / Math.max(0.01, Math.hypot(m[i * 16 + 8], m[i * 16 + 9], m[i * 16 + 10])));
+          const drift = fbm2(x * 0.45 + 3.1, z * 0.45 + y * 0.25, 2);
+          const snow = smooth((crownUp * 0.45 + faceUp * 0.45 + (drift - 0.45) * 0.5 - 0.34) / 0.38);
+          if (snow > 0.01) {
+            // Keep evergreen needle contrast peeking through snow pillows so upper crowns stay readable against white snow backdrops.
+            const k = i * 3, w = snow * 0.56;
+            col[k] += (SNOWED[0] - col[k]) * w;
+            col[k + 1] += (SNOWED[1] - col[k + 1]) * w;
+            col[k + 2] += (SNOWED[2] - col[k + 2]) * w;
+          }
+        }
+      }
+      return { wood, sets: planting.sets, owners: tag.owners() };
+    },
   };
 }
 
@@ -300,6 +326,31 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
   // grown yet), and casting no shadow, as the walk's.
   const all = treesIn(x0, z0, Math.max(x1 - x0, z1 - z0) + 1, g, depthAt);
   for (const m of cardsOf(k, farTrees(all, g.heightAt), 'painted')) { m.castShadow = false; group.add(m); }
+  // Grounded soft contact-shadow discs under every tree trunk so distant evergreens outside the directional shadow box still read as
+  // anchored to the snow instead of floating on white. One instanced draw call, tilted to each tree's local slope.
+  if (all.length) {
+    const disc = new PlaneGeometry(1, 1);
+    disc.rotateX(-Math.PI / 2);
+    const shadeMat = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+    shadeMat.colorNode = vec3(0.2, 0.27, 0.42);
+    shadeMat.opacityNode = smoothstep(0.5, 0.08, length(uv().sub(0.5))).mul(0.36);
+    const blobs = new InstancedMesh(disc, shadeMat, all.length);
+    const m4 = new Matrix4(), q = new Quaternion(), sc = new Vector3(), p = new Vector3(), n = new Vector3(), up = new Vector3(0, 1, 0);
+    all.forEach((t, i) => {
+      const y = g.heightAt(t.x, t.z);
+      const gx = (g.heightAt(t.x + 1.5, t.z) - g.heightAt(t.x - 1.5, t.z)) / 3;
+      const gz = (g.heightAt(t.x, t.z + 1.5) - g.heightAt(t.x, t.z - 1.5)) / 3;
+      n.set(-gx, 1, -gz).normalize();
+      q.setFromUnitVectors(up, n);
+      const r = t.tall * 0.48;
+      m4.compose(p.set(t.x, y + 0.06, t.z), q, sc.set(r, 1, r));
+      blobs.setMatrixAt(i, m4);
+    });
+    blobs.computeBoundingSphere();
+    blobs.renderOrder = 1;
+    blobs.name = 'tree contact shadows';
+    group.add(blobs);
+  }
   // (Where each tree stands and what it is, for a script that drives the page: `__slope.trees()`.)
   group.userData.trees = all;
   // One tree of each kind grown each way, as a block's are, and kept, never shown (asked: "I feel that we might not be precaching all

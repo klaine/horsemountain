@@ -23,7 +23,7 @@ import { sculptHorse } from './horseSculpt';
 export interface Part { geometry: BufferGeometry; weights: [string, number][][]; colours: Color[] }
 export interface HorseLooks { coat: Part[]; hair: Part[]; eyes: Part[]; tack: Part[]; steel: Part[] }
 
-const BAY = new Color(0x6b391c), DARK = new Color(0x191411), MUZZLE = new Color(0x2e221c), HOOF = new Color(0x2a2522), STAR = new Color(0xe9e4dc);
+const BAY = new Color(0x743e1f), DARK = new Color(0x28211d), MUZZLE = new Color(0x362821), HOOF = new Color(0x352f2b), STAR = new Color(0xe9e4dc);
 const smooth = (t: number) => { const u = Math.min(1, Math.max(0, t)); return u * u * (3 - 2 * u); };
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const noise = (p: Vector3) => { const h = Math.sin(p.x * 71.3 + p.y * 113.7 + p.z * 37.9) * 43758.5453; return h - Math.floor(h); };

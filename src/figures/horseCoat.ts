@@ -30,7 +30,8 @@ const {
 } = TSL as N;
 
 export function horseCoatMaterial(): MeshPhysicalNodeMaterial {
-  const m = new MeshPhysicalNodeMaterial({ vertexColors: true, color: new Color(1, 1, 1), roughness: 0.66, metalness: 0 });
+  // (`vertexColors` omitted because `colorNode` reads `vertexColor()` directly so snow frost is not tinted by dark legs.)
+  const m = new MeshPhysicalNodeMaterial({ color: new Color(1, 1, 1), roughness: 0.66, metalness: 0 });
   const p: N = positionGeometry;
   // The way the hair lies, as the horse stands (forward +z, up +y): back and a little down over the body; down and back from the
   // crest on the neck; down the face to the muzzle; down the legs. Each part's own, one way over the whole of it, and the parts'
@@ -58,13 +59,15 @@ export function horseCoatMaterial(): MeshPhysicalNodeMaterial {
   const hairOf = (lie: Vector3): N => streaks(lie, 240, 18, 0).mul(seen.hairs).mul(0.45)
     .add(streaks(lie, 70, 5, 17.3).mul(seen.locks).mul(0.4)).add(streaks(lie, 24, 2.2, 41.9).mul(seen.brushed).mul(0.3));
   const hair: N = parts.reduce((sum: N, [w, lie]) => sum.add(hairOf(lie).mul(w)), float(0)).toVar();
-  // Broad patches over the muscles, a hand or two across.
+  // Broad patches over the muscles, a hand or two across; and light snow dusting near the fetlocks and hooves.
   const patches: N = mx_noise_float(p.mul(3.1).add(5.1)).mul(0.65).add(mx_noise_float(p.mul(7.7).add(11.3)).mul(0.35));
+  const frost: N = smoothstep(0.3, 0.05, p.y).mul(smoothstep(0.35, 0.72, mx_noise_float(p.mul(19).add(4.2)).mul(0.5).add(0.5))).mul(0.34).toVar();
   // (Lighter along the lighter hair and warmer, as a bay's hair is redder and more golden at its tips; times the coat's colour.)
-  m.colorNode = vec4(vec3(1).add(hair.mul(vec3(0.6, 0.5, 0.38))).add(patches.mul(0.1)), 1);
+  const coated: N = vertexColor().rgb.mul(vec3(1).add(hair.mul(vec3(0.6, 0.5, 0.38))).add(patches.mul(0.1)));
+  m.colorNode = vec4(mix(coated, vec3(0.84, 0.87, 0.92), frost), 1);
   // Its shine: broken up along the hair, the lighter hair glossier and the darker rougher, so that the light it catches is streaked
   // as a groomed coat's is, not one smooth spot; and a sheen, as short hair has, of the coat's own colour, browner.
-  m.roughnessNode = float(0.58).sub(hair.mul(0.3));
+  m.roughnessNode = mix(float(0.58).sub(hair.mul(0.3)), float(0.72), frost);
   m.specularIntensityNode = float(0.8);
   m.sheenNode = mix(vertexColor().rgb, vec3(0.1, 0.075, 0.055), 0.45);
   m.sheenRoughnessNode = float(0.38);

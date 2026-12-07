@@ -21,6 +21,7 @@ import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import { Rng } from '../src/core/rng';
 import { type Grid, gridAt, type SkiSlice } from '../src/core/skiSlice';
 import { sliceWoods, type Woods } from './slopeTrees';
+import { boulderMaterial, sliceRocks } from './slopeRocks';
 
 /** Where a point lies against the run: how far along it (`s`), how far to its left (`left`), and which way the run goes there. */
 export interface Frame { s: number; left: number; dx: number; dz: number }
@@ -931,6 +932,20 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     group.add(woodsGrown.group);
   } else group.add(near3);
 
+  // Instanced 3D snow-capped boulders along steep rock/snow borders and off-piste flanks to break up the 2.5D heightfield silhouette.
+  if (game) {
+    const boulders = sliceRocks({
+      box: [nearBox[0], nearBox[1], nearBox[2], nearBox[3]],
+      heightAt: height,
+      snowAt,
+      steepAt: (x, z) => (Math.hypot(height(x + 2, z) - height(x - 2, z), height(x, z + 2) - height(x, z - 2)) / 4) * worldSlope(height(x, z)),
+      keepOff: (x, z) => intoNear(x, z) <= 20 || coverAt(x, z) === COVER.sea || coverAt(x, z) === COVER.lake,
+      nearPiste: (x, z) => nearestNow(x, z).out,
+      seed: slice.world,
+    });
+    group.add(boulders);
+  }
+
   await pause?.(0.92);
   // Where the trees drawn stand, for what goes into them (`Land.treeNear`): the game's own, or the snowy firs; kept in squares of
   // eight metres. How far out each one's trunk and lower boughs reach, from how tall it is.
@@ -1006,7 +1021,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // the woods' cards are: it is made again on the graphics card when next drawn.)
       woodsGrown?.dispose();
       shade.dispose();
-      const shared = new Set<Material>([POLE_PAINT, ...(game ? [game.snow, game.far, ...(game.snowEdge ? [game.snowEdge] : [])] : [])]);
+      const shared = new Set<Material>([POLE_PAINT, boulderMaterial(), ...(game ? [game.snow, game.far, ...(game.snowEdge ? [game.snowEdge] : [])] : [])]);
       group.traverse((o) => {
         const m = o as Mesh;
         if (!m.isMesh) return;

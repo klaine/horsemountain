@@ -1,4 +1,5 @@
-import { BoxGeometry, BufferGeometry, CylinderGeometry, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, SkinnedMesh, Vector3 } from 'three';
+import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, type Material, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, SkinnedMesh, Vector3 } from 'three';
+import { MeshPhysicalNodeMaterial } from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
@@ -40,18 +41,87 @@ const material = (colour: number, metal = 0) => {
   if (!m) { m = new MeshStandardMaterial({ color: colour, roughness: metal ? 0.35 : 0.5, metalness: metal }); materials.set(colour, m); }
   return m;
 };
+let skiPaint: MeshPhysicalNodeMaterial | null = null;
+/** Glossy varnished topsheet + steel-edge material for vertex-coloured skis, catching alpine sky reflections via IBL. */
+export function skiMaterial(): MeshPhysicalNodeMaterial {
+  if (!skiPaint) {
+    skiPaint = new MeshPhysicalNodeMaterial({ vertexColors: true, roughness: 0.28, metalness: 0.14, clearcoat: 0.72, clearcoatRoughness: 0.18 });
+  }
+  return skiPaint;
+}
 
 /**
- * A ski along +z, its sole on y = 0, the ball of the foot at z = 0: flat, with its tip turned up over its last thirteen centimetres;
- * a twin tip, its tail turned up as well over its last twelve.
+ * Builds a cambered, sidecut ski with smoothly rockered tip (and twin-tip tail when `twin` is true), bevelled topsheet, metallic
+ * steel edges along its base, a subtle alpine racing stripe, and dark gunmetal bindings at `bindings` along z.
  */
+export function buildSkiGeometry(s: { length: number; width: number; ahead: number; colour: number; twin?: boolean; thick?: number; bindings?: number[] }): BufferGeometry {
+  const thick = s.thick ?? SKI_THICK, back = s.length - s.ahead, tipLen = Math.min(0.26, s.length * 0.2), tailLen = s.twin ? Math.min(0.22, s.length * 0.17) : 0.04;
+  const N = 24;
+  const baseCol = new Color(s.colour), stripeCol = new Color(0xede6d8), capCol = new Color(0x23262d), edgeCol = new Color(0xcbd2db), soleCol = new Color(0x1b1e24);
+  const pos: number[] = [], col: number[] = [], idx: number[] = [];
+  const profile: [number, number, 'edge' | 'side' | 'top' | 'stripe'][] = [
+    [-0.5, 0, 'edge'], [0.5, 0, 'edge'],
+    [0.5, 0.32, 'side'], [0.43, 1, 'top'],
+    [0.14, 1.06, 'stripe'], [-0.14, 1.06, 'stripe'],
+    [-0.43, 1, 'top'], [-0.5, 0.32, 'side'],
+  ];
+  const P = profile.length;
+  for (let i = 0; i <= N; i++) {
+    const t = i / N, z = -back + t * s.length;
+    const fromTip = s.ahead - z, fromTail = z + back;
+    const waist = 0.86 + 0.22 * Math.pow(Math.abs(t - 0.52) * 2, 1.8);
+    const tipRound = fromTip < tipLen ? Math.sqrt(Math.max(0.03, 1 - Math.pow(1 - fromTip / tipLen, 2.2))) : 1;
+    const tailRound = fromTail < tailLen ? Math.sqrt(Math.max(0.08, 1 - Math.pow(1 - fromTail / tailLen, 2.2))) : 1;
+    const w = s.width * waist * Math.min(tipRound, tailRound);
+    const tipLift = fromTip < tipLen ? 0.11 * Math.pow(1 - fromTip / tipLen, 2.2) : 0;
+    const tailLift = s.twin && fromTail < tailLen ? 0.085 * Math.pow(1 - fromTail / tailLen, 2.2) : 0;
+    const camber = 0.008 * Math.sin(t * Math.PI);
+    const y0 = tipLift + tailLift + camber;
+    const h = thick * (0.45 + 0.55 * Math.min(tipRound, tailRound));
+    const isCap = fromTip < tipLen * 0.52 || (s.twin && fromTail < tailLen * 0.45);
+    for (let j = 0; j < P; j++) {
+      const [px, py, kind] = profile[j];
+      pos.push(px * w, y0 + py * h, z);
+      const c = kind === 'edge' ? edgeCol : kind === 'side' ? soleCol : isCap ? capCol : kind === 'stripe' ? stripeCol : baseCol;
+      col.push(c.r, c.g, c.b);
+    }
+  }
+  for (let i = 0; i < N; i++) for (let j = 0; j < P; j++) {
+    const j1 = (j + 1) % P, a = i * P + j, b = i * P + j1, c = (i + 1) * P + j, d = (i + 1) * P + j1;
+    idx.push(a, c, b, b, c, d);
+  }
+  const ski = new BufferGeometry();
+  ski.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+  ski.setAttribute('color', new BufferAttribute(new Float32Array(col), 3));
+  ski.setIndex(idx);
+  ski.computeVertexNormals();
+  const nonIdx = ski.toNonIndexed();
+  ski.dispose();
+
+  const parts: BufferGeometry[] = [nonIdx];
+  const paintBox = (g: BufferGeometry, hex: number) => {
+    const b = g.index ? g.toNonIndexed() : g;
+    b.deleteAttribute('uv');
+    const c = new Color(hex), n = b.getAttribute('position').count, a = new Float32Array(n * 3);
+    for (let k = 0; k < n; k++) { a[k * 3] = c.r; a[k * 3 + 1] = c.g; a[k * 3 + 2] = c.b; }
+    b.setAttribute('color', new BufferAttribute(a, 3));
+    return b;
+  };
+  for (const bz of s.bindings ?? [0]) {
+    const bw = s.width * 0.92;
+    parts.push(
+      paintBox(new BoxGeometry(bw * 0.82, 0.014, 0.28).translate(0, thick + 0.01, bz), 0x1e2127),
+      paintBox(new BoxGeometry(bw, 0.044, 0.068).translate(0, thick + 0.028, bz + 0.1), 0x2a2e36),
+      paintBox(new BoxGeometry(bw * 0.96, 0.062, 0.056).translate(0, thick + 0.038, bz - 0.095), 0x262a32),
+      paintBox(new BoxGeometry(bw * 1.04, 0.014, 0.024).translate(0, thick + 0.048, bz + 0.09), 0xa8b0ba),
+      paintBox(new BoxGeometry(bw * 1.02, 0.014, 0.024).translate(0, thick + 0.062, bz - 0.09), 0xa8b0ba),
+    );
+  }
+  return mergeGeometries(parts);
+}
+
 function skiGeometry(s: SkiSpec): BufferGeometry {
-  const tip = 0.13, tail = s.twin ? 0.12 : 0, flat = s.length - tip - tail, back = s.length - s.ahead;
-  const body = new BoxGeometry(s.width, SKI_THICK, flat).translate(0, SKI_THICK / 2, (s.ahead - tip - back + tail) / 2);
-  const turned = new BoxGeometry(s.width * 0.9, SKI_THICK, tip).translate(0, SKI_THICK / 2, tip / 2).rotateX(-0.45).translate(0, 0, s.ahead - tip);
-  if (!tail) return mergeGeometries([body, turned]);
-  const up = new BoxGeometry(s.width * 0.9, SKI_THICK, tail).translate(0, SKI_THICK / 2, -tail / 2).rotateX(0.45).translate(0, 0, tail - back);
-  return mergeGeometries([body, turned, up]);
+  return buildSkiGeometry({ ...s, bindings: [0] });
 }
 /** A pole along -z from a grip at the origin: shaft, grip and a small basket near its tip. */
 function poleGeometry(length: number): BufferGeometry {
@@ -74,7 +144,7 @@ export function putOn(model: Object3D, kind: GearKind): Object3D[] {
   const rest = (name: string) => { const b = at(name); return b ? new Vector3().setFromMatrixPosition(b.inverse.clone().invert()) : null; };
   const s = SPECS[kind], out: Object3D[] = [];
   /** Hangs a piece laid out at rest by `placed` (in the skeleton's frame) on the bone `name`. */
-  const hang = (name: string, geometry: BufferGeometry, mat: MeshStandardMaterial, placed: Matrix4) => {
+  const hang = (name: string, geometry: BufferGeometry, mat: Material, placed: Matrix4) => {
     const b = at(name);
     if (!b) return;
     const m = new Mesh(geometry, mat);
@@ -90,7 +160,7 @@ export function putOn(model: Object3D, kind: GearKind): Object3D[] {
     const ball = rest(`ball_${k}`);
     if (!ball) continue;
     // (Its sole on the ground under the ball of the foot as it stands at rest, the ball a little above it.)
-    if (ski) hang(s.on === 'toes' ? `ball_${k}` : `foot_${k}`, ski, material(s.colour), new Matrix4().makeTranslation(ball.x, ball.y - 0.015 - SKI_THICK, ball.z));
+    if (ski) hang(s.on === 'toes' ? `ball_${k}` : `foot_${k}`, ski, skiMaterial(), new Matrix4().makeTranslation(ball.x, ball.y - 0.015 - SKI_THICK, ball.z));
     const hand = rest(`hand_${k}`);
     if (pole && hand) {
       // Through the fist, which is a little beyond the wrist along the hand and under it, the palm being down as the arm rests level.

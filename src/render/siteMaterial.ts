@@ -231,14 +231,15 @@ const irradianceOf = (wn: N, bk: N): N => mix(uFallback.mul(float(0.55).add(wn.y
  */
 const glintFlash = (data: N, g: Glints): void => {
   const facet: N = transformNormalToView(g.facet), half: N = normalize(data.lightDirection.add(positionViewDirection));
-  const flash: N = pow(max(dot(facet, half), 0), 400).mul(max(dot(facet, data.lightDirection), 0)).mul(g.amount).mul(60);
+  // Softly capped so motion-blurred glints still streak crisply for speed without clipping into broad rectangular white bars.
+  const flash: N = min(pow(max(dot(facet, half), 0), 400).mul(max(dot(facet, data.lightDirection), 0)).mul(g.amount).mul(52), float(34));
   data.reflectedLight.directSpecular.addAssign(data.lightColor.mul(flash));
 };
 /** Where grains of ice lie on snow and which way each faces (`snowGlints`). */
 export interface Glints { amount: N; facet: N }
 
 class BakedLighting extends (PhysicalLightingModel as N) {
-  constructor(private readonly o: { irradiance: N; sun?: N; sky?: N; gleam?: N; glint?: Glints }) {
+  constructor(private readonly o: { irradiance: N; sun?: N; sky?: N; gleam?: N; glint?: Glints; snowSss?: N }) {
     super();
   }
 
@@ -246,6 +247,15 @@ class BakedLighting extends (PhysicalLightingModel as N) {
     const sunlit = data.lightNode?.light?.isDirectionalLight;
     if (this.o.sun && sunlit) data = { ...data, lightColor: data.lightColor.mul(this.o.sun) };
     super.direct(data, builder);
+    if (this.o.snowSss && sunlit) {
+      // Subsurface light transport in snow: sunlight wraps softly past the terminator with a cool icy-blue tint, and low sun
+      // forward-scatters warmly along grazing drift crests so snow reads as powdery depth rather than flat matte paint.
+      const ndotl: N = dot(normalView, data.lightDirection);
+      const wrap: N = max(max(ndotl.add(0.24), 0).div(1.24).sub(max(ndotl, 0)), 0);
+      const rim: N = pow(max(dot(positionViewDirection.negate(), data.lightDirection), 0), 3).mul(pow(one(max(dot(normalView, positionViewDirection), 0)), 2));
+      const sss: N = vec3(0.76, 0.87, 1.0).mul(wrap.mul(0.14 / Math.PI)).add(vec3(1.0, 0.96, 0.9).mul(rim.mul(0.22 / Math.PI)));
+      data.reflectedLight.directDiffuse.addAssign(data.lightColor.mul(sss).mul(this.o.snowSss));
+    }
     if (this.o.glint && sunlit) glintFlash(data, this.o.glint);
   }
 
@@ -263,7 +273,7 @@ class BakedLighting extends (PhysicalLightingModel as N) {
     }
   }
 }
-const lit = (m: MeshStandardNodeMaterial, o: { irradiance: N; sun?: N; sky?: N; gleam?: N; glint?: Glints }): void => {
+const lit = (m: MeshStandardNodeMaterial, o: { irradiance: N; sun?: N; sky?: N; gleam?: N; glint?: Glints; snowSss?: N }): void => {
   (m as N).setupLightingModel = () => new BakedLighting(o);
 };
 
@@ -278,7 +288,7 @@ const lit = (m: MeshStandardNodeMaterial, o: { irradiance: N; sun?: N; sky?: N; 
 export const snowGlints = (share: N): Glints => {
   const P: N = positionWorld.mul(26), cell: N = floor(P);
   const hash = (k: [number, number, number], s: number): N => fract(sin(dot(cell, vec3(...k))).mul(s));
-  const spot: N = one(smoothstep(0.14, 0.36, length(fract(P).sub(0.5))));
+  const spot: N = one(smoothstep(0.13, 0.34, length(fract(P).sub(0.5))));
   const amount: N = step(one(share), hash([12.9898, 78.233, 37.719], 43758.5453)).mul(spot).mul(one(smoothstep(12, 26, length(positionView))));
   const lean: N = vec3(hash([39.3468, 11.135, 83.155], 24634.6345).sub(0.5), 0, hash([73.156, 52.235, 9.151], 43758.5453).sub(0.5)).mul(4.2);
   return { amount, facet: normalize(normalWorld.add(lean)) };
@@ -1279,7 +1289,11 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
   const ridgeSeen: N = one(smoothstep(0.08, 0.22, fwidth(ridgePos))).toVar();
   const ridges: N = sin(fract(ridgePos).mul(Math.PI * 2)).mul(ridgeSeen).toVar();
   const snowColour: N = vec3(...SNOW).mul(mix(0.94, 1.04, macro)).mul(mix(1, lane.mul(0.05).add(0.975).add(ridges.mul(0.015)), groomed));
-  m.colorNode = vec4(mix(stones, snowColour, snowy), 1);
+  // Sharpen the snow-to-rock border using the rock's own hollows so snow settles into crevices first and leaves a subtle contact
+  // shadow along the lip where snow overhangs bare stone, instead of a soft grey crossfade.
+  const snowCover: N = select(snowy.greaterThan(0.001).and(snowy.lessThan(0.999)), smoothstep(0.18, 0.82, snowy.add(one(crag.cavity).sub(0.35).mul(0.45))), snowy).toVar();
+  const lipAo: N = one(snowCover.mul(one(snowCover)).mul(0.34)).toVar();
+  m.colorNode = vec4(mix(stones, snowColour, snowCover).mul(lipAo), 1);
   {
     // Snow the wind has worked, as the ground's material draws it: low ripples across the way it blows, broader drifts, and near the
     // eye ripples a hand apart; none on what is groomed, where instead the corduroy's ridges tilt the light across the lane.
@@ -1295,16 +1309,16 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
       return d;
     })().toVar();
     const corduroy: N = across.mul(cos(fract(ridgePos).mul(Math.PI * 2)).mul(0.12).mul(ridgeSeen));
-    const tilt: N = mix(drifted, corduroy, groomed).mul(snowy).add(vec2(mid.sub(0.5).mul(0.15)).mul(one(snowy)));
+    const tilt: N = mix(drifted, corduroy, groomed).mul(snowCover).add(vec2(mid.sub(0.5).mul(0.15)).mul(one(snowCover)));
     // (And the rock's own relief where the snow does not lie.)
-    m.normalNode = normalize(mix(transformNormalToView(crag.normal), normalMap(vec3(tilt, 1).mul(0.5).add(0.5)), snowy));
+    m.normalNode = normalize(mix(transformNormalToView(crag.normal), normalMap(vec3(tilt, 1).mul(0.5).add(0.5)), snowCover));
   }
-  m.roughnessNode = mix(crag.rough, mix(0.66, 0.58, groomed), snowy);
+  m.roughnessNode = mix(crag.rough, mix(0.66, 0.58, groomed), snowCover);
   // (And the sun flashing off grains of ice in it, more on loose snow than packed: `snowGlints`.)
   // (The sky's light, and the snow's thrown back, `bounceOf`, on the rock by the way its own relief faces, `crag.normal`: by the
   // ground's, a face out of the sun was lit all alike, its blocks and gullies lost but for how deep each lies.)
-  const lightN: N = normalize(mix(crag.normal, normalWorldGeometry, snowy)).toVar();
-  lit(m, { irradiance: irradianceOf(lightN, bk).add(bounceOf(lightN)).mul(mix(mix(1, crag.cavity, 0.8), 1, snowy)), sun: one(underHill(bk)).mul(mix(crag.sun, 1, snowy)), sky: mix(0.3, smoothstep(0, 0.5, bk.x), uBake), gleam: mix(0.12, 0.55, snowy), glint: snowGlints(mix(0.45, 0.28, groomed).mul(snowy)) });
+  const lightN: N = normalize(mix(crag.normal, normalWorldGeometry, snowCover)).toVar();
+  lit(m, { irradiance: irradianceOf(lightN, bk).add(bounceOf(lightN)).mul(mix(mix(1, crag.cavity, 0.8), 1, snowCover)).mul(lipAo), sun: one(underHill(bk)).mul(mix(crag.sun, 1, snowCover)), sky: mix(0.3, smoothstep(0, 0.5, bk.x), uBake), gleam: mix(0.12, 0.55, snowCover), glint: snowGlints(mix(0.45, 0.28, groomed).mul(snowCover)), snowSss: snowCover });
   if (o.edge) nearEdgeCut(m);
   return m;
 }
@@ -2275,7 +2289,7 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
   m.normalNode = transformNormalToView(normalize(mix(cragged ? mix(faceN, snowN, snow) : faceN, vec3(0, 1, 0), water)));
   // (The sun is kept off what the land between it and the sun shades: the sheet says how far each point lies in that shadow, in the
   // field other materials use for damp. Sheets that do not reckon it say none.)
-  lit(m, { irradiance: mix(uFallback.mul(float(0.55).add(faceN.y.mul(0.45))), bakedAt(faceN), uBake).add(bounceOf(faceN)).mul(mix(1, cavity, 0.8)), sun: one(f.y), gleam: mix(mix(0.08, o.snow ? 0.55 : 0.5, snow), 1.6, water) });
+  lit(m, { irradiance: mix(uFallback.mul(float(0.55).add(faceN.y.mul(0.45))), bakedAt(faceN), uBake).add(bounceOf(faceN)).mul(mix(1, cavity, 0.8)), sun: one(f.y), ...(o.snow ? { sky: mix(0.3, 1, uBake), snowSss: snow } : {}), gleam: mix(mix(0.08, o.snow ? 0.55 : 0.5, snow), 1.6, water) });
   fadesAtNearEdge(m, 'far');
   // (About a valley, the near ground lies under the far land's first thirty metres, and the far land is let into it there in
   // patches, more of it the further out: its colours are not the near ground's, and where it began was a circle drawn round the

@@ -132,7 +132,7 @@ export class Pipe {
     };
     const bandAngs = angs.filter((a) => Math.abs(a) <= PIPE.round + 1e-6);
     const band = (ang: number, k: number): [number, number] => this.point(ang, this.profile(ang).lip - 0.1 * (1 - k));
-    const sheet = this.sheet(at, faceRows + deckRows + 2, angs, body, 0.012), lipBand = this.sheet(at, 2, bandAngs, band, 0.022);
+    const sheet = this.sheet(at, faceRows + deckRows + 2, angs, body, 0.012), lipBand = this.sheet(at, 2, bandAngs, band, 0.022, true);
     const bodyMesh = new Mesh(sheet, snow), lip = new Mesh(lipBand, dye);
     bodyMesh.castShadow = bodyMesh.receiveShadow = true;
     lip.receiveShadow = true;
@@ -140,10 +140,10 @@ export class Pipe {
     g.userData.relay = () => { this.lay(sheet, at, faceRows + deckRows + 2, angs, body, 0.012); this.lay(lipBand, at, 2, bandAngs, band, 0.022); };
     return g;
   }
-  private sheet(at: (s: number, left: number) => Vector3, rows: number, angs: number[], where: (ang: number, k: number) => [number, number], lift: number): BufferGeometry {
+  private sheet(at: (s: number, left: number) => Vector3, rows: number, angs: number[], where: (ang: number, k: number) => [number, number], lift: number, normUv = false): BufferGeometry {
     const g = new BufferGeometry(), w = angs.length, index: number[] = [], uv = new Float32Array(rows * w * 2);
     g.setAttribute('position', new BufferAttribute(new Float32Array(rows * w * 3), 3));
-    for (let i = 0; i < rows; i++) angs.forEach((ang, j) => { const [u, x] = where(ang, i); uv.set([x / 9, u / 9], (i * w + j) * 2); });
+    for (let i = 0; i < rows; i++) angs.forEach((ang, j) => { const [u, x] = where(ang, i); uv.set(normUv ? [j / Math.max(1, w - 1), i / Math.max(1, rows - 1)] : [x / 9, u / 9], (i * w + j) * 2); });
     g.setAttribute('uv', new BufferAttribute(uv, 2));
     for (let i = 1; i < rows; i++) for (let j = 1; j < w; j++) {
       const a = (i - 1) * w + j - 1, b = a + 1, c = a + w, d = c + 1;

@@ -7,6 +7,7 @@ import { type AirControls, type AlpineArm, type AlpineFoot, type AlpinePose, lif
 import type { BodySpec } from './ragdoll';
 import { bodyTurn } from './posing';
 import { bitRings, horseLooks, type Part } from './horseBody';
+import { buildSkiGeometry, skiMaterial } from './gear';
 
 /**
  * A horse that skis (asked: "a rigged horse model; fantasy/imaginary way for the horse have skis, two bindings per ski - left and right
@@ -88,17 +89,12 @@ const SKIS: Record<HorseSkis, { length: number; ahead: number; width: number }> 
   four: { length: 1.0, ahead: 0.55, width: 0.1 },
 };
 function skiMesh(kind: HorseSkis): Mesh {
-  const s = SKIS[kind], tip = 0.16, tail = 0.14, flat = s.length - tip - tail, back = s.length - s.ahead;
-  const body = new BoxGeometry(s.width, SKI_T, flat).translate(0, SKI_T / 2, (s.ahead - tip - back + tail) / 2);
-  const turned = new BoxGeometry(s.width * 0.9, SKI_T, tip).translate(0, SKI_T / 2, tip / 2).rotateX(-0.45).translate(0, 0, s.ahead - tip);
-  const up = new BoxGeometry(s.width * 0.9, SKI_T, tail).translate(0, SKI_T / 2, -tail / 2).rotateX(0.45).translate(0, 0, tail - back);
-  // The bindings: a toe piece and a heel piece round each hoof.
+  const s = SKIS[kind];
   const at = kind === 'pair' ? [BINDINGS / 2, -BINDINGS / 2] : [0];
-  const parts = [body, turned, up];
-  for (const z of at) parts.push(new BoxGeometry(s.width * 1.05, 0.05, 0.06).translate(0, SKI_T + 0.025, z + 0.1), new BoxGeometry(s.width * 1.05, 0.07, 0.05).translate(0, SKI_T + 0.035, z - 0.09));
-  const g = mergeGeometries(parts.map((p) => { p.deleteAttribute('uv'); return p; }));
-  const m = new Mesh(g, new MeshStandardMaterial({ color: 0xc0322b, roughness: 0.5 }));
+  const g = buildSkiGeometry({ ...s, colour: 0xb82924, twin: true, thick: SKI_T, bindings: at });
+  const m = new Mesh(g, skiMaterial());
   m.castShadow = true;
+  m.receiveShadow = true;
   return m;
 }
 
@@ -220,7 +216,8 @@ export class Horse {
     };
     this.mesh = skinned(looks.coat, new MeshStandardMaterial({ vertexColors: true, roughness: 0.52 }));
     // (Hair gives back no sheen at all: thin strands seen edge on caught the sky, however matt, and showed grey.)
-    skinned(looks.hair, new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }));
+    const hairMesh = skinned(looks.hair, new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }));
+    hairMesh.name = 'Horse_Hair';
     skinned(looks.eyes, new MeshStandardMaterial({ vertexColors: true, roughness: 0.12 }));
     this.tack = [
       skinned(looks.tack, new MeshStandardMaterial({ vertexColors: true, roughness: 0.75, side: DoubleSide })),

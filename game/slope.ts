@@ -40,20 +40,21 @@
  */
 import {
   ACESFilmicToneMapping, AdditiveBlending, AgXToneMapping, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DataTexture, DirectionalLight, DoubleSide,
-  Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NeutralToneMapping, Object3D,
-  PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, UnsignedByteType, Vector2, Vector3, Vector4,
+  EquirectangularReflectionMapping, FloatType, Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, LinearFilter, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NeutralToneMapping, Object3D,
+  PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, RGBAFormat, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, UnsignedByteType, Vector2, Vector3, Vector4,
 } from 'three';
-import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshStandardNodeMaterial, RenderPipeline, WebGPURenderer } from 'three/webgpu';
-import { abs, attribute, cameraPosition, clamp as clampNode, diffuseColor, dot, exp, float, floor, fog as fogOf, fract, Fn, If, int, length, Loop, max, min, mix, mrt, normalize, normalView, normalWorld, output, pass, PCFShadowFilter, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexStage } from 'three/tsl';
+import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshStandardNodeMaterial, PMREMGenerator, RenderPipeline, WebGPURenderer } from 'three/webgpu';
+import { abs, attribute, cameraPosition, clamp as clampNode, cos, cross, dFdx, dFdy, diffuseColor, dot, exp, float, floor, fog as fogOf, fract, Fn, If, int, length, Loop, materialColor, max, min, mix, mrt, normalize, normalMap, normalView, normalViewGeometry, normalWorld, output, pass, PCFShadowFilter, positionGeometry, positionLocal, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, select, sign, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexColor, vertexStage } from 'three/tsl';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BODIES, FigureLibrary, figureBytes } from '../src/figures/library';
-import { putOn } from '../src/figures/gear';
+import { putOn, skiMaterial } from '../src/figures/gear';
 import { type AirControls, type RideControls, Rider, SLASH_MARKS } from '../src/figures/alpine';
 import { type BodySpec, type Ground, HUMAN, humanSpec, JOINTS, Ragdoll } from '../src/figures/ragdoll';
 import { Horse, horseAirPose, horseRidePose, type HorseSkis, saddlePose } from '../src/figures/horse';
 import { horseCoatMaterial } from '../src/figures/horseCoat';
+import { heroWindUniforms, outfitClothMaterial } from '../src/figures/outfitShader';
 import { Rng } from '../src/core/rng';
 import { readSlice, type SkiSlice } from '../src/core/skiSlice';
 import { readRunMap, type RunMap } from '../src/core/runMap';
@@ -94,7 +95,7 @@ import { Deeps, planDeeps } from './slopeDeeps';
 import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
 import { doneGenerating, generateTextureSet } from '../src/render/textures';
-import { farUniforms, makeFarMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
+import { farUniforms, glinting, makeFarMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // (Begun: the page's own watch for a program that never begins, `game.html`, has nothing to say.)
@@ -658,10 +659,52 @@ async function start() {
   scene.add(sky);
   const sun = new DirectionalLight(0xffecd8, 2.7);
   const sunFrom = new Vector3(-0.55, 0.75, -0.35).normalize();
+  // Environment reflections of the alpine sky and the snow below: without one, steel (tack, weapons, ski poles, dungeon iron),
+  // window glass, ice, horse eyes and the horse's coat throw back nothing of the sky or the sunlit snow around them, and dark metals
+  // go nearly black. Synthesized once into a small equirectangular HDR picture and prefiltered for PBR roughness. (`?ibl=0` none.)
+  const IBL_STRENGTH = query.get('ibl') === '0' ? 0 : 0.55;
+  if (IBL_STRENGTH > 0) {
+    const ew = 128, eh = 64, envData = new Float32Array(ew * eh * 4);
+    for (let y = 0; y < eh; y++) {
+      const v = (y + 0.5) / eh, theta = (1 - v) * Math.PI, sinT = Math.sin(theta), cosT = Math.cos(theta);
+      for (let x = 0; x < ew; x++) {
+        const u = (x + 0.5) / ew, phi = u * Math.PI * 2;
+        const dx = -sinT * Math.cos(phi), dy = cosT, dz = -sinT * Math.sin(phi);
+        let r: number, g: number, b: number;
+        if (dy >= 0) {
+          const h = Math.pow(1 - dy, 4.2), toSun = Math.max(0, dx * sunFrom.x + dy * sunFrom.y + dz * sunFrom.z);
+          const halo = Math.pow(toSun, 6) * 0.35 + Math.pow(toSun, 48) * 1.4 + Math.pow(toSun, 320) * 6.0;
+          r = 0.14 + (0.72 - 0.14) * h + halo * 1.0;
+          g = 0.32 + (0.82 - 0.32) * h + halo * 0.9;
+          b = 0.72 + (0.94 - 0.72) * h + halo * 0.72;
+        } else {
+          // Sunlit snow bounce from below: bright cool-white near the horizon, slightly warmer where the snow faces the sun.
+          const down = Math.min(1, -dy * 2.2), sunSide = Math.max(0, dx * sunFrom.x + dz * sunFrom.z) * 0.15;
+          r = 0.68 + 0.16 * down + sunSide;
+          g = 0.74 + 0.14 * down + sunSide * 0.85;
+          b = 0.85 + 0.08 * down + sunSide * 0.6;
+        }
+        const k = (y * ew + x) * 4;
+        envData[k] = r; envData[k + 1] = g; envData[k + 2] = b; envData[k + 3] = 1;
+      }
+    }
+    const envTex = new DataTexture(envData, ew, eh, RGBAFormat, FloatType);
+    envTex.mapping = EquirectangularReflectionMapping;
+    envTex.magFilter = envTex.minFilter = LinearFilter;
+    envTex.needsUpdate = true;
+    const pmrem = new PMREMGenerator(renderer);
+    scene.environment = pmrem.fromEquirectangular(envTex).texture;
+    scene.environmentIntensity = IBL_STRENGTH;
+    envTex.dispose();
+    pmrem.dispose();
+  }
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  Object.assign(sun.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, near: 1, far: 120 });
-  sun.shadow.bias = -0.0004;
+  // Wide enough (~68 m square, biased ahead of the skier) that upcoming kickers, flags, slalom gates, boulders, nearby trees, foes
+  // and village buildings cast real directional shadows well before the skier reaches them while keeping ~3.3 cm/texel on the hero.
+  Object.assign(sun.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, near: 1, far: 190 });
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.04;
   // What lies past the far end of the sun's shadows is lit. (Asked: "an unexplainable shadow some times following player or projected
   // above players shadow": a dark square some twenty-five metres across, on the snow further down the light than the skier, wherever the
   // land fell away below it far enough.) The depth is kept reversed (`reversedDepthBuffer`), so what lies past the far end comes out below
@@ -727,23 +770,33 @@ async function start() {
     return disc ? col.add(vec3(1, 0.93, 0.8).mul(smoothstep(0.99955, 0.9998, toSun).mul(24)).mul(float(1).sub(uOver)).mul(mix(float(1), float(0.3), uNight))) : col;
   };
   const cloudMap = (() => {
-    const c = document.createElement('canvas'); c.width = c.height = 256;
+    // 512px procedural alpine cloud sheet: layered soft cumulus billows and stretched cirrus wisps, tiling cleanly for both the sky
+    // dome and the ground cloud shadows.
+    const S = 512, c = document.createElement('canvas'); c.width = c.height = S;
     const g = c.getContext('2d')!, rng = new Rng('cloud');
-    g.fillStyle = '#000'; g.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 70; i++) blot(g, 256, `rgba(255,255,255,${rng.range(0.05, 0.12)})`, rng.range(0, 256), rng.range(0, 256), rng.range(18, 60));
-    for (let i = 0; i < 160; i++) blot(g, 256, `rgba(255,255,255,${rng.range(0.03, 0.08)})`, rng.range(0, 256), rng.range(0, 256), rng.range(5, 16));
+    g.fillStyle = '#000'; g.fillRect(0, 0, S, S);
+    for (let i = 0; i < 85; i++) blot(g, S, `rgba(255,255,255,${rng.range(0.05, 0.12)})`, rng.range(0, S), rng.range(0, S), rng.range(38, 125));
+    for (let i = 0; i < 220; i++) blot(g, S, `rgba(255,255,255,${rng.range(0.03, 0.08)})`, rng.range(0, S), rng.range(0, S), rng.range(12, 38));
+    for (let i = 0; i < 140; i++) blot(g, S, `rgba(255,255,255,${rng.range(0.02, 0.055)})`, rng.range(0, S), rng.range(0, S), rng.range(5, 16));
     const t = new CanvasTexture(c); t.wrapS = t.wrapT = RepeatWrapping;
     return t;
   })();
   scene.backgroundNode = Fn(() => {
     const dir = positionWorldDirection, col = skyAt(dir, true).toVar();
-    // (Over a plane above, nearer the horizon further off: drawn out along it, as high cloud is seen.)
-    // (Its picture read once, both sizes of cloud painted into it: read twice, at two sizes, the sky cost a tenth of a frame of the
-    // groomed slope, half of it sky, drawn in software.)
+    // (Over a plane above, nearer the horizon further off: drawn out along it, as high cloud is seen, drifting slowly with the same
+    // wind that carries the clouds' shadows over the snow.)
     const over = dir.xz.div(max(dir.y, 0.03).add(0.1));
-    const wisp = texture(cloudMap, over.mul(vec2(0.11, 0.3))).r;
-    const cloud = smoothstep(0.4, 0.72, wisp).mul(smoothstep(0.02, 0.16, dir.y)).mul(0.45);
-    col.assign(mix(col, vec3(1, 0.97, 0.93).mul(max(dot(dir, uSun), 0).mul(0.25).add(0.95)).mul(mix(float(1), float(0.07), uNight)), cloud.mul(float(1).sub(uOver))));
+    const drift = vec2(time.mul(CLOUDS.wind[0]), time.mul(CLOUDS.wind[1])).mul(0.00018);
+    const cUv = over.mul(vec2(0.11, 0.28)).add(drift);
+    const wisp = texture(cloudMap, cUv).r;
+    // Sample slightly toward the sun to give clouds warm sunlit silver linings and cooler blue-grey shadowed undersides.
+    const wispSun = texture(cloudMap, cUv.add(uSun.xz.mul(0.022))).r;
+    const cloud = smoothstep(0.36, 0.72, wisp).mul(smoothstep(0.02, 0.16, dir.y)).mul(0.56);
+    const sunEdge = clampNode(wisp.sub(wispSun).mul(2.4).add(0.55), 0, 1);
+    const toSun = max(dot(dir, uSun), 0);
+    const silver = pow(toSun, 6).mul(0.55).add(toSun.mul(0.2));
+    const litCloud = mix(vec3(0.68, 0.76, 0.88), vec3(1.04, 1.0, 0.94), sunEdge).add(vec3(1.0, 0.9, 0.74).mul(silver.mul(float(1).sub(wisp.mul(0.6))))).mul(mix(float(1), float(0.07), uNight));
+    col.assign(mix(col, litCloud, cloud.mul(float(1).sub(uOver))));
     // (The stars, at night: one to a few hundred of the small squares the sky is cut into, round in its square, the brighter by its
     // own number; none through the high cloud, nor low in the haze.)
     If(uNight.greaterThan(0.01), () => {
@@ -1014,12 +1067,22 @@ async function start() {
       took('site');
       await loading.part(0.36);
       // (And one on each way that parts from it, found and carved as the run's own is, along that way's line in the same land.)
+      // (A branch that starts from a top of its own (`b.run.points[0]`) is searched in its own frame, then shifted into the land's
+      // scene frame (`slice.run.points[0]`) before carving and placing its cave, so the cave's mound and tunnel sit directly over the
+      // hole carved into the mountain rather than kilometres away in the branch's local origin.)
+      const [ox, oz] = slice.run.points[0];
       const branchCaves = caved ? ((slice as SkiSlice & { branches?: Branch[] }).branches ?? []).map((b, k) => {
         // (As far from the run's own as a good site may be: so that the deeps between them join two places apart on the mountain.)
         // (Clear of the run's own kickers too, where the two ways run side by side: `clearOfKickers`.)
         const along = { ...slice, run: b.run }, apart = clearOfKickers(slice, ownZones, along);
-        const at = findSite(along, kickerZones(sliceGround(along), EXTRA_KICKS[b.id]), site?.mouth, (x, z) => apart(x, z) && (!clear || clear(x, z)));
-        return at ? { site: at, base: carve(along, at), way: k + 1 } : null;
+        const dx = b.run.points[0][0] - ox, dz = b.run.points[0][1] - oz;
+        const away = site?.mouth ? { x: site.mouth.x - dx, z: site.mouth.z - dz } : undefined;
+        const at = findSite(along, kickerZones(sliceGround(along), EXTRA_KICKS[b.id]), away, (x, z) => apart(x, z) && (!clear || clear(x + dx, z + dz)));
+        if (!at) return null;
+        const placed: CaveSite = dx || dz
+          ? { ...at, mouth: { x: at.mouth.x + dx, z: at.mouth.z + dz }, camp: { x: at.camp.x + dx, z: at.camp.z + dz }, knoll: at.knoll ? { ...at.knoll, x: at.knoll.x + dx, z: at.knoll.z + dz } : undefined }
+          : at;
+        return { site: placed, base: carve(slice, placed), way: k + 1 };
       }) : [];
       took('other sites');
       await loading.part(0.4);
@@ -1303,6 +1366,15 @@ async function start() {
       const top = cave.skiTop(lx, lz);
       if (top !== null) return top + bumpAt(x, z);
     }
+    const otherCaves = (land as DeepsLand).caves;
+    if (otherCaves) {
+      const o = land.group.position, lx = x - o.x, lz = z - o.z;
+      for (const c of otherCaves) {
+        if (!c || c === cave) continue;
+        const top = c.skiTop(lx, lz);
+        if (top !== null) return top + bumpAt(x, z);
+      }
+    }
     return land.height(x, z) + bumpAt(x, z) + arenaRaise(x, z);
   };
   const slopeAt = (x: number, z: number, e = 0.3): [number, number] => [(ground(x + e, z) - ground(x - e, z)) / (2 * e), (ground(x, z + e) - ground(x, z - e)) / (2 * e)];
@@ -1313,14 +1385,16 @@ async function start() {
     return { above: (p.y - ground(p.x, p.z)) * up.y, up };
   };
   // Each kicker drawn as its shape in snow on the land under it, the lip dyed blue across its top, a flag either side of the lip.
-  const kickerSurface = (k: Kicker, u0: number, u1: number, nu: number, x0: number, x1: number, nx: number, lift: number, xs?: number[]) => {
+  const kickerSurface = (k: Kicker, u0: number, u1: number, nu: number, x0: number, x1: number, nx: number, lift: number, xs?: number[], normUv = false) => {
     const across = xs ?? Array.from({ length: nx + 1 }, (_, j) => x0 + ((x1 - x0) * j) / nx), us: number[] = [];
     for (let i = 0; i <= nu; i++) us.push(u0 + ((u1 - u0) * i) / nu);
     if (u1 > k.L && u0 < k.L && !us.includes(k.L)) { us.push(k.L); us.sort((a, b) => a - b); }
     const pos: number[] = [], uv: number[] = [], index: number[] = [], w = across.length;
+    const uSpan = Math.max(u1 - u0, 1e-4), xMin = across[0], xSpan = Math.max(across[w - 1] - xMin, 1e-4);
     for (const u of us) for (const x of across) {
       const px = k.x + k.dx * u + k.dz * x, pz = k.z + k.dz * u - k.dx * x;
-      pos.push(px, land.height(px, pz) + kickerShape(k, u, x).h + lift, pz); uv.push(x / 9, u / 9);
+      pos.push(px, land.height(px, pz) + kickerShape(k, u, x).h + lift, pz);
+      uv.push(normUv ? (x - xMin) / xSpan : x / 9, normUv ? (u - u0) / uSpan : u / 9);
     }
     for (let i = 1; i < us.length; i++) for (let j = 1; j < w; j++) {
       const a = (i - 1) * w + j - 1, b = a + 1, c = a + w, d = c + 1;
@@ -1338,13 +1412,31 @@ async function start() {
     const flag = new BufferGeometry();
     flag.setAttribute('position', new BufferAttribute(new Float32Array([0, 1.68, 0, 0, 1.28, 0, 0, 1.48, -0.55]), 3));
     flag.computeVertexNormals();
-    const map = snowMap.clone(); map.repeat.set(1, 1); map.needsUpdate = true;
+    // Match the piste's snow material (`SNOW = [0.78, 0.81, 0.86]`, groomed corduroy, ice glints) so kickers read as built from the
+    // slope's own snow rather than a bright flat white mesh pasted on top.
+    const snow = new MeshStandardNodeMaterial({ roughness: 0.6, metalness: 0 });
+    const kCoord = uv().mul(9), kRidgePos = kCoord.x.div(0.06);
+    const kRidgeSeen = float(1).sub(smoothstep(0.08, 0.22, length(vec2(dFdx(kRidgePos), dFdy(kRidgePos)))));
+    const kRidge = sin(fract(kRidgePos).mul(Math.PI * 2)).mul(kRidgeSeen);
+    const kMacro = sin(positionWorld.x.mul(0.09).add(positionWorld.z.mul(0.07))).mul(0.025).add(1);
+    // Match the piste's snow tone under hemisphere + IBL lighting (`makeSnowMaterial` uses `BakedLighting` without hemisphere fill,
+    // so a slightly lower linear albedo keeps kickers seamlessly matched to the groomed slope).
+    snow.colorNode = vec4(vec3(0.66, 0.70, 0.76).mul(kMacro).mul(kRidge.mul(0.015).add(1)), 1);
+    snow.normalNode = normalMap(vec3(cos(fract(kRidgePos).mul(Math.PI * 2)).mul(0.1).mul(kRidgeSeen), float(0), float(1)).mul(0.5).add(0.5));
+    glinting(snow, snowGlints(float(0.3)));
+    // Lip dye as sprayed alpine blue food-colouring soaked into snow: feathered edges, mottled grain, and snow glints through it.
+    const dye = new MeshStandardNodeMaterial({ roughness: 0.64, metalness: 0, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const duv = uv(), sprayN = fract(sin(dot(floor(positionWorld.xz.mul(18)), vec2(12.9898, 78.233))).mul(43758.5453));
+    const spraySoft = sin(positionWorld.x.mul(7.3).add(positionWorld.z.mul(5.1))).mul(0.12).add(sin(positionWorld.x.mul(19.7).sub(positionWorld.z.mul(14.3))).mul(0.08));
+    const edgeV = smoothstep(0.0, 0.28, duv.y.add(spraySoft)).mul(smoothstep(1.0, 0.72, duv.y.sub(spraySoft)));
+    const edgeU = smoothstep(0.0, 0.04, duv.x).mul(smoothstep(1.0, 0.96, duv.x));
+    dye.colorNode = vec4(mix(vec3(0.14, 0.34, 0.72), vec3(0.24, 0.48, 0.84), sprayN), 1);
+    dye.opacityNode = edgeV.mul(edgeU).mul(sprayN.mul(0.22).add(0.66));
+    glinting(dye, snowGlints(float(0.24)));
     return {
-      pole, flag,
-      snow: new MeshStandardMaterial({ color: 0xf7f9fc, map, roughness: 0.9 }),
-      dye: new MeshStandardMaterial({ color: 0x2f6fd0, roughness: 0.8 }),
-      wood: new MeshStandardMaterial({ color: 0x23262b, roughness: 0.6 }),
-      cloth: new MeshStandardMaterial({ color: 0xf07a1a, roughness: 0.7, side: DoubleSide }),
+      pole, flag, snow, dye,
+      wood: new MeshStandardMaterial({ color: 0x23262b, roughness: 0.55 }),
+      cloth: new MeshStandardMaterial({ color: 0xf07a1a, roughness: 0.72, side: DoubleSide }),
     };
   })();
   const buildKicker = (k: Kicker) => {
@@ -1352,7 +1444,7 @@ async function start() {
     for (let j = 0; j <= 3; j++) xs.push(-half - side + (side * j) / 3);
     for (let j = 1; j < 12; j++) xs.push(-half + (2 * half * j) / 12);
     for (let j = 0; j <= 3; j++) xs.push(half + (side * j) / 3);
-    const g = new Group(), body = new Mesh(kickerSurface(k, 0, L + B, 40, 0, 0, 0, 0.012, xs), kickerParts.snow), lip = new Mesh(kickerSurface(k, L - 0.32, L - 0.04, 3, -half, half, 12, 0.022), kickerParts.dye);
+    const g = new Group(), body = new Mesh(kickerSurface(k, 0, L + B, 40, 0, 0, 0, 0.012, xs), kickerParts.snow), lip = new Mesh(kickerSurface(k, L - 0.38, L - 0.02, 3, -half, half, 12, 0.024, undefined, true), kickerParts.dye);
     body.castShadow = body.receiveShadow = true;
     lip.receiveShadow = true;
     g.add(body, lip);
@@ -1556,14 +1648,41 @@ async function start() {
       skis: () => horse.skiMiddles(), bodies: () => [horseBody, jockeyBody],
     },
   };
-  // The horse's coat as hair on a computer (`horseCoat.ts`), with the same edge light; its plain coat on a phone or a tablet, where the
-  // horse is drawn in fewer points and each costs more. (`?coat=hair` or `?coat=plain`, either anywhere.)
+  // The horse's coat as hair on a computer (`horseCoat.ts`), and woven cloth/leather/wind-rippled cloak on the hero rider
+  // (`outfitShader.ts`), with the same edge light; plain materials on a phone or a tablet, where the figure is drawn in fewer points
+  // and each costs more. (`?coat=hair` or `?coat=plain`, either anywhere.)
   const coatAsked = query.get('coat');
-  if (coatAsked ? coatAsked !== 'plain' : matchMedia('(hover: hover) and (pointer: fine)').matches) {
+  const heroDetail = coatAsked ? coatAsked !== 'plain' : matchMedia('(hover: hover) and (pointer: fine)').matches;
+  const skisM = skiMaterial();
+  skisM.emissiveNode = rimLight;
+  rimmed.set(skisM, skisM);
+  if (heroDetail) {
     const coat = horseCoatMaterial();
     coat.emissiveNode = rimLight;
     rimmed.set(coat, coat);
     horse.mesh.material = coat;
+    // Woven cloth, leather and wind-rippled cloak on the skier and mounted rider (not on distant foes).
+    const clothM = outfitClothMaterial(), cloakM = outfitClothMaterial({ cloak: true });
+    clothM.emissiveNode = rimLight; cloakM.emissiveNode = rimLight;
+    rimmed.set(clothM, clothM); rimmed.set(cloakM, cloakM);
+    for (const o of [model, jockey.model]) o.traverse((x) => {
+      const m = x as Mesh;
+      if (!m.isMesh) return;
+      if (m.name === 'Outfit_Cloth') m.material = clothM;
+      else if (m.name === 'Outfit_Cloak') m.material = cloakM;
+    });
+    // Subtle wind wave on the horse's tail strands so the tail flows dynamically with speed rather than freezing stiff.
+    const hair = horse.model.getObjectByName('Horse_Hair') as Mesh | undefined;
+    if (hair) {
+      const hairM = new MeshLambertNodeMaterial({ vertexColors: true, side: DoubleSide });
+      hairM.emissiveNode = rimLight;
+      const tailMask: SkyN = smoothstep(-0.88, -1.06, positionGeometry.z);
+      const spd: SkyN = (heroWindUniforms.uSpeed as unknown as SkyN).clamp(0, 2.2);
+      const wave: SkyN = sin(time.mul(spd.mul(8).add(5)).add(positionGeometry.y.mul(16)).add(positionGeometry.x.mul(11))).mul(tailMask).mul(spd.mul(0.018).add(0.003));
+      hairM.positionNode = positionLocal.add(vec3(wave, wave.mul(0.35), float(0)));
+      rimmed.set(hairM, hairM);
+      hair.material = hairM;
+    }
   }
   for (const o of [model, horse.model, jockey.model]) rimAll(o);
   // (On foot at the cave, the skier, or the horse's rider got down, walks and runs by the packs' clips (`slopeFoot.ts`), played on its
@@ -1586,15 +1705,38 @@ async function start() {
   // The tracks. A carved line is a narrow, sharp groove, shadowed; a skid scrapes a broad band, only a little paler than the snow
   // about it. Laid as strips, each a ski's middle at each step with the ski's track either side of it, across the way it went. Lit as
   // the snow is, and shadowed with it (asked: "the skid marks dont seem to receive lighting or shadows"): unlit, they stayed as bright
-  // in a tree's or the skier's shadow as in the sun.
-  const trackPaint = new MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, transparent: true, opacity: 0.9, depthWrite: false });
+  // in a tree's or the skier's shadow as in the sun. Shaded as a concave U-groove with raised outer snow berms in TSL so one wall
+  // catches sunlight while the opposite wall and trough fall into cool shadow.
+  const makeTrackMaterial = (opacity: number) => {
+    // (`vertexColors` omitted because `colorNode` reads `vertexColor()` directly.)
+    const m = new MeshStandardNodeMaterial({ roughness: 0.72, metalness: 0, transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+    const tu = uv().x, tx = tu.mul(2).sub(1), ax = abs(tx);
+    // Recover the cross-track direction in view space from screen derivatives of `uv.x`, then tilt the normal into a concave groove
+    // with small raised snow rims along both outer edges.
+    const Pv = positionView, dPx = dFdx(Pv), dPy = dFdy(Pv), nv = normalize(normalViewGeometry);
+    const cA = cross(dPy, nv), cB = cross(nv, dPx), d0 = dot(dPx, cA);
+    const det = d0.add(select(d0.greaterThanEqual(0), float(1e-12), float(-1e-12)));
+    const across = normalize(cA.mul(dFdx(tu)).add(cB.mul(dFdy(tu))).div(det).add(vec3(1e-5, 0, 0)));
+    const trough = tx.mul(smoothstep(0.95, 0.45, ax)).mul(1.05);
+    const berm = sign(tx).mul(smoothstep(0.5, 0.74, ax)).mul(smoothstep(0.98, 0.78, ax)).mul(-0.62);
+    m.normalNode = normalize(nv.sub(across.mul(trough.add(berm).mul(0.65))));
+    // Subtle trough darkening and slightly brighter sunlit berm, modulated by materialColor so overcast/night pale adjustment holds.
+    const grooveAo = mix(0.84, 1.07, smoothstep(0.32, 0.78, ax));
+    m.colorNode = vec4(materialColor.rgb.mul(vertexColor().rgb).mul(grooveAo), 1);
+    m.roughnessNode = mix(0.46, 0.82, smoothstep(0.28, 0.82, ax));
+    m.opacityNode = float(opacity).mul(smoothstep(1.0, 0.72, ax));
+    return m;
+  };
+  const trackPaint = makeTrackMaterial(0.9);
   const groove = new Color(0x8ea5c2), scraped = new Color(0xd3dde9);
   const strip = (n: number, parent: Object3D = scene) => {
-    const g = new BufferGeometry(), index: number[] = [];
+    const g = new BufferGeometry(), index: number[] = [], uvs = new Float32Array(n * 4);
+    for (let j = 0; j < n; j++) { uvs[j * 4] = 0; uvs[j * 4 + 1] = j * 0.3; uvs[j * 4 + 2] = 1; uvs[j * 4 + 3] = j * 0.3; }
     for (let j = 1; j < n; j++) index.push(j * 2 - 2, j * 2 - 1, j * 2, j * 2 - 1, j * 2 + 1, j * 2);
     g.setAttribute('position', new BufferAttribute(new Float32Array(n * 6), 3));
     g.setAttribute('color', new BufferAttribute(new Float32Array(n * 6), 3));
     g.setAttribute('normal', new BufferAttribute(new Float32Array(n * 6), 3));
+    g.setAttribute('uv', new BufferAttribute(uvs, 2));
     g.setIndex(index);
     g.setDrawRange(0, 0);
     const mesh = new Mesh(g, trackPaint);
@@ -1640,7 +1782,7 @@ async function start() {
   rideTrackGroup.name = 'ride tracks';
   scene.add(rideTrackGroup);
   const rideChunks: TrackChunk[] = [], chunkPool: Mesh[] = [];
-  const runPaint = TRACKS.fade.map((o) => { const m = trackPaint.clone(); m.opacity = o; return m; });
+  const runPaint = TRACKS.fade.map((o) => makeTrackMaterial(o));
   /** Which run is being ridden (counted on the slope), and whether the next step begins the tracks anew where it is: after the air, a fall, a throw. */
   let rideRun = 0, rideBreak = true;
   const lastLaid = new Vector3(), corner = new Vector3();
@@ -1802,9 +1944,15 @@ async function start() {
   const puffFade = new InstancedBufferAttribute(new Float32Array(PUFFS), 1), grainLight = new InstancedBufferAttribute(new Float32Array(GRAINS * 2), 2);
   puffShape.setAttribute('aFade', puffFade);
   grainShape.setAttribute('aGrain', grainLight);
+  // Light-aware powder puffs: shaded by sun, mountain/cloud shadows, sky ambient, vertical self-shading, and warm backlit rim so
+  // plumes ground naturally in shade, overcast weather and night runs instead of glowing flat white.
   const puffPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
-  puffPaint.colorNode = vec3(1, 1.02, 1.07);
-  puffPaint.opacityNode = texture(puffMap, uv()).a.mul(attribute('aFade', 'float')).mul(0.5);
+  const puffDirect = (uSunLight as SkyN).mul(ridgeLit).mul(cloudLit);
+  const puffBacklit = pow(max(dot(normalize(positionWorld.sub(cameraPosition)), uSun), 0), 4).mul(0.28);
+  const puffTop = smoothstep(0.15, 0.85, uv().y);
+  const puffSky = (siteUniforms.uFallback as SkyN).mul(mix(0.68, 0.92, puffTop));
+  puffPaint.colorNode = puffSky.add(puffDirect.mul(mix(0.18, 0.34, puffTop).add(puffBacklit))).mul(vec3(0.96, 0.98, 1.03));
+  puffPaint.opacityNode = texture(puffMap, uv()).a.mul(attribute('aFade', 'float')).mul(0.55);
   // (Each grain's light: how much of it is left, and when in its tumble it turns its face to the sun, a flash of light far brighter
   // than the snow, added to the picture.)
   const grainPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending });
@@ -4817,6 +4965,7 @@ async function start() {
     // sky's, by how much of it the snow gives back, and by the share of what a face looks out on below it that is such snow, some
     // third, the rest being rock, snow out of the sun and the far side of the valley.)
     const skyNow = land.sky ? sky.intensity / land.sky : 1;
+    if (IBL_STRENGTH > 0) scene.environmentIntensity = IBL_STRENGTH * Math.min(1.15, skyNow) + 0.08 * caveDark;
     const sunOnSnow = sun.intensity * Math.max(sunFrom.y, 0), thrown = 0.8 * BOUNCE_SHARE;
     snowUniforms.uBounce.value.set((SKY_LIGHT[0] * skyNow + sun.color.r * sunOnSnow) * thrown, (SKY_LIGHT[1] * skyNow + sun.color.g * sunOnSnow) * thrown, (SKY_LIGHT[2] * skyNow + sun.color.b * sunOnSnow) * thrown);
     renderer.toneMappingExposure = EXPOSURE * (1 + 0.3 * caveDark);
@@ -8853,7 +9002,7 @@ async function start() {
     camera.lookAt(a.look.clone().setY(a.look.y + 1));
     if (Math.abs(camera.fov - FOV) > 0.01) { camera.fov = fovNow = FOV; camera.updateProjectionMatrix(); }
     placed = true;
-    sun.position.copy(a.to).addScaledVector(sunFrom, 50);
+    sun.position.copy(a.to).addScaledVector(sunFrom, 85);
     sun.target.position.copy(a.to);
   };
   /** The skis on again where it has walked out of the camp, and on down the run the way it was walking, pushing off. */
@@ -9887,7 +10036,7 @@ async function start() {
     if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fovNow = fov; camera.updateProjectionMatrix(); }
     lastRider.copy(target);
     placed = true;
-    sun.position.copy(target).addScaledVector(sunFrom, 50);
+    sun.position.copy(target).addScaledVector(sunFrom, 85);
     sun.target.position.copy(target);
     // (Walking the town: its houses between the eye and the one on foot cut away, `seeThrough`.)
     seeThrough.on.value = f.town && !f.indoor ? 1 : 0;
@@ -10008,6 +10157,10 @@ async function start() {
     if (deeps && at && into) { const door = cave.deepDoor(), near = !!door && Math.hypot(at.x - door.x, at.z - door.z) < 26; deeps.group.visible = near; if (near) { deeps.cutOver.value = 3; deeps.under.value = at.y; } }
     const ahead = foot ? new Vector3(Math.sin(foot.heading), 0, Math.cos(foot.heading)) : undefined;
     cave.update(dt, seconds, eye, at, at ? Math.max(0.15 * smooth(1 - cave.fireSpot.distanceTo(at) / 12), cave.darkness(at)) : 0, ahead);
+    // (Other caves on the same mountain keep their interior/plug LOD in sync as the eye passes them without touching shared lights.)
+    for (const c of (land as DeepsLand).caves ?? []) if (c && c !== cave) c.updateView(eye);
+    const hidCave = (land as TrailLand).forgotten?.cave;
+    if (hidCave && hidCave !== cave) hidCave.updateView(eye);
     placeGlows(cave, into, seconds);
     // (What is heard there: the wind at its mouth, the drips in the dark, the drone as its great one rises.)
     const heard = at ?? eye, fromMouth = Math.hypot(heard.x - cave.site.mouth.x, heard.z - cave.site.mouth.z);
@@ -10323,8 +10476,10 @@ async function start() {
     if (view !== 'free') keepInPicture(at);
     lastRider.copy(at);
     placed = true;
-    sun.position.copy(at).addScaledVector(sunFrom, 50);
-    sun.target.position.copy(at);
+    // Bias the shadow frustum 14 m ahead along the camera view so shadows reach ~48 m downslope ahead of the skier.
+    const sunFocus = at.clone().addScaledVector(camera.getWorldDirection(new Vector3()).setY(0).normalize(), 14);
+    sun.position.copy(sunFocus).addScaledVector(sunFrom, 85);
+    sun.target.position.copy(sunFocus);
   };
   /** How quickly the run's end's view turns to what it looks at, as it begins: slowly at first, so that it turns rather than swings. */
   const turnIn = (c: Catapult) => 0.12 + 0.88 * smooth(c.t / 0.9);
@@ -10507,7 +10662,7 @@ async function start() {
     const fov = c.fly ? FOV : WAYS[c.by].fov;
     e.fov += (fov - e.fov) * ease(dt, 2);
     if (Math.abs(camera.fov - e.fov) > 0.01) { camera.fov = fovNow = e.fov; camera.updateProjectionMatrix(); }
-    sun.position.copy(sunAt).addScaledVector(sunFrom, 50);
+    sun.position.copy(sunAt).addScaledVector(sunFrom, 85);
     sun.target.position.copy(sunAt);
   };
   /**
@@ -10661,7 +10816,12 @@ async function start() {
     }).Else(() => { sum.assign(picture.sample(uv())); });
     return sum;
   })();
-  const soft = gaussianBlur(picture, vec2(1, 1), 3, { resolutionScale: 0.5 });
+  // Premultiplied foreground-excluded background blur: pixels nearer than `1.2 * uFocus` (the horse and rider) contribute zero weight
+  // into the half-resolution blur, eliminating dark foreground halo bleed onto the bright snow behind them.
+  const bgMask: N = smoothstep(uFocus.mul(1.2), uFocus.mul(2.2), depthHere);
+  const bgOnly = rtt(vec4(picture.rgb.mul(bgMask), bgMask), null, null, { resolutionScale: 0.5 });
+  const softPremul = gaussianBlur(bgOnly, vec2(1, 1), 3, { resolutionScale: 0.5 });
+  const soft: N = vec4(softPremul.rgb.div(max(softPremul.a, 0.001)), float(1));
   // Glare (asked: "find ways to improve graphics by all means in this game with as little negative performance impact as possible"):
   // what is brighter than sunlit snow, the sun's disc, glints, fire, flashes, blasts, lightning, a torch in the dark, spilling a little
   // light about itself as it does in an eye or a lens. Taken from the scene as it is drawn, before its tones are set (`renderOutput`),
@@ -10688,7 +10848,7 @@ async function start() {
     const both = rtt(vec4(near.rgb.mul(0.1).add(wide.rgb.mul(0.14)), 1), null, null, { resolutionScale: 0.25 });
     return vec4(both.rgb.mul(uGlare), 0);
   };
-  const away = smoothstep(uFocus.mul(2.2), uFocus.mul(9), depthHere).mul(min(0.95, uBlur.mul(0.85)));
+  const away = smoothstep(uFocus.mul(2.2), uFocus.mul(9), depthHere).mul(min(0.95, uBlur.mul(0.85))).mul(smoothstep(0.05, 0.35, softPremul.a));
   // (The finished picture graded as a photograph of a bright day is: its tones drawn a little apart, a little more colour, and its
   // corners a little darker, which holds the eye on the middle. Worked out in the pass that is drawn anyway, for nothing more.)
   // (The look is a handful of numbers, so that a few can be tried side by side: `__slope.look('golden')`. Tints multiply the shadows and
@@ -10868,8 +11028,9 @@ async function start() {
   /** The picture drawn without blur: with its glare, or, where *Auto* has let the blur go, without (`bare`). */
   const sharpNow = () => (res === 'auto' && autoDrop >= 1 ? bare : sharp);
   const applyDrop = () => {
+    // Disposing `sun.shadow.map` mid-run under WebGPU leaves cached shadow bind groups pointing at a destroyed `ShadowDepthTexture`.
     const size = res === 'auto' && autoDrop >= 2 ? 1024 : 2048;
-    if (sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); sun.shadow.map?.dispose(); (sun.shadow as unknown as { map: unknown }).map = null; }
+    if (!webgpu && sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); sun.shadow.map?.dispose(); (sun.shadow as unknown as { map: unknown }).map = null; }
     paintNearer(res === 'auto' && autoDrop >= 3);
   };
   const dropTo = (d: number) => {
@@ -11386,6 +11547,7 @@ async function start() {
       showStance();
     }
     // (The tommy gun in the hands of whoever carries it, after the pose it was put in, and fired; or put away.)
+    heroWindUniforms.uSpeed.value += (clamp(at.speed / 14, 0, 2.2) - heroWindUniforms.uSpeed.value) * Math.min(1, dt * 8);
     armUp(dt, at);
     stepLoot(mode === 'ride' && playing && !menuOpen ? dt : 0);
     stepMaking();
