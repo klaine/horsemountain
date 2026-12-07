@@ -26,9 +26,10 @@ ties it together. The stages are in the order they should be taken.
 ## 1. A safety net
 
 - **Automated checks:** done. `npm run check` (`tools/check.mjs`) opens both games in Chrome without a window and asks them through
-  `__slope`: the demo run on every piste for every skier, gold had tucked down each, the gates taken, nothing thrown and nothing
-  refused by the graphics; `.github/workflows/check.yml` runs it with typecheck and build on every push. It found Black Tooth's gold
-  out of reach by fifteen seconds, since put right. Still owed: the workflow has not yet run on GitHub.
+  `__slope`: the demo run on every piste for every skier, gold had tucked down each, the gates taken, the season's last fought
+  through, nothing thrown and nothing refused by the graphics; `.github/workflows/check.yml` runs it with typecheck and build on every
+  push. It found Black Tooth's gold out of reach by fifteen seconds, since put right. On GitHub it takes some thirty minutes (its first
+  run was stopped at the forty it was allowed, which is now an hour).
 - **`game/slope.ts`:** it is some 12,000 lines. Split it along seams as they are touched (menu, input, run's end, scoring) rather
   than in one rewrite. So far what has been added since is in files of its own (`slopeGates.ts`, `slopeAir.ts`, `slopeSnow.ts`,
   `slopeGhost.ts`, `slopePeers.ts`), each given what it needs and knowing nothing of the rest; nothing that was in it has been
@@ -53,8 +54,12 @@ ties it together. The stages are in the order they should be taken.
   in the menu begins it again, and after one won the next one's great ones are stronger.
 - **An arc with an end:** done. One shard of the crown under each piste, the first time its great one falls; three open the crypt;
   the Frost King laid to rest brings the season's last, a great yeti, out below the summit on The Spire (`horde.due`); beaten, the
-  season is won. Not done: the last one has no arena or fight of its own, only a name and three times the strength, and beating it
-  was tested by script only as far as its coming and the win's paying (`__slope.season('win')`), not by a fight played through.
+  season is won. It has a fight of its own (`LAST` in `game/slopeOrcs.ts`): larger, it throws ice at where the rider will be, the
+  snow marked where it will land, and a strike slows the rider and gives it some strength back; it calls wolves at three fifths and
+  rages, throwing two at a time, at three tenths; its arena is ringed with spires of ice (`Spires` in `game/slopeArena.ts`), snow falls
+  while it is fought under a clear sky, and stops as it is beaten. Fought through by script to the season won, on the resort and the
+  light game, and in `npm run check` (`finale`). Not yet played by hand, nor on a phone: whether its ice is too often or too seldom
+  dodged by a rider steering is a matter of feel, and its numbers (`LAST`) are first guesses.
 - **Goals on the village board:** done in part. The board says how far the season has come, and pays for each piste's medals and a
   captive freed, beside the dungeon's chest, great one and escape, which are now each piste's own (all six had shared The Spire's).
   Still owed: more worth spending the gold on.

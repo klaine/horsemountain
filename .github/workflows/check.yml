@@ -1,6 +1,6 @@
 # The checks CLAUDE.md asks for after a change to the ride or a run, made on every push: the types, the build, and the game itself
 # opened in a browser without a window and asked through `__slope` (tools/check.mjs): the demo run landing every trick, gold had
-# tucked down each piste, the gates taken, nothing thrown and nothing refused by the graphics.
+# tucked down each piste, the gates taken, the season's last fought through, nothing thrown and nothing refused by the graphics.
 name: Check
 on:
   push:
@@ -8,7 +8,8 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # (Some thirty minutes, drawn by the processor: its first run was stopped at forty, and the fight with the season's last adds more.)
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

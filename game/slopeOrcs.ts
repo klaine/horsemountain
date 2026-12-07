@@ -11,7 +11,10 @@
  * `slopeFoes.ts`), goblins, wolves, the frozen dead or yetis as well as orcs, each its own size, pace and pack, and some taking more
  * than one blow to bring down: struck and not brought down, one reels a moment and comes on.
  */
-import { CylinderGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, type Object3D, Quaternion, type Scene, SphereGeometry, TorusGeometry, Vector3 } from 'three';
+import {
+  CylinderGeometry, Group, IcosahedronGeometry, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, type Object3D, Quaternion, RingGeometry, type Scene,
+  SphereGeometry, TorusGeometry, Vector3,
+} from 'three';
 import { Rng } from '../src/core/rng';
 import type { FigureLibrary } from '../src/figures/library';
 import { FOES, type FoeKind, type FoeName, type Gait, type Maker } from './slopeFoes';
@@ -75,6 +78,26 @@ const SINKS = 260;
 const NEAR = 60, ACROSS = 0.5;
 /** How hard the skier strikes what it runs down: enough to bring down any but the great ones and the dead. */
 const RUN_DOWN = 3;
+/**
+ * The season's last, on the snow below the summit (`Horde.due` with `last`; asked: "The season's last fight", the roadmap's "the last
+ * one has no arena or fight of its own, only a name and three times the strength"). Larger than any yeti met before it (`grown`). It
+ * throws ice at the skier: it lifts a boulder of it over its head, which grows there as it is held (`lift`, seconds, in each of its three
+ * parts), and heaves it at where the skier will be when it comes down, the snow there marked from the throw until it lands; the skier
+ * within `reach` of where it lands, and no higher over the snow than `over`, is struck, slowed hard, its flow lost, and the great one
+ * has some of its strength back (`back`, of all of it; never more than it had as its part began). It throws every so often (`every`),
+ * from between `range` metres off, the ice in the air for as long as the throw is far (`flight`). (Tried by script: a rider going
+ * on down its line was struck by none of five throws, and one stood still by nearly every one, which is what it is to teach.) At three fifths of its strength it
+ * calls a pack of wolves down into its pen (`wolves`), which come between it and the skier; at three tenths it rages, quicker, and
+ * throws two at a time, one where the skier will be and one where it is.
+ */
+export const LAST = {
+  grown: 1.3, every: [4.6, 3.4, 2.4], lift: [1.0, 0.85, 0.7], range: [9, 55] as [number, number], reach: 2.6, over: 1.8,
+  flight: [0.95, 1.7] as [number, number], back: 0.05, wolves: 4, first: 3,
+};
+/** How much ice may be in the air at once, and held over a head. */
+const ICE = 8;
+/** A boulder of ice in the air: from where, to where, how long it has flown and will fly, how high it goes over the line between. */
+interface Ice { from: Vector3; to: Vector3; t: number; of: number; high: number; spin: Vector3 }
 
 interface Foe {
   kind: FoeKind; gait: Gait; size: number;
@@ -115,6 +138,12 @@ interface Foe {
   stole: number;
   /** How many times as strong as its kind it is (a crypt's lord, `summon`). */
   strong: number;
+  /**
+   * The season's last (`LAST`): whether this is it; how much larger than its own size it has been made, to be made its own size again
+   * when it is let go of; how long until it throws again; how long is left of its lifting the ice over its head (none while it is not);
+   * and how strong it was as its part began, as strong as a strike lets it come back to.
+   */
+  last: boolean; grown: number; throwIn: number; lifting: number; partTop: number;
 }
 /** How long each kind winds up to a blow in a den, in seconds: a goblin quick, the dead slow, the barrow-king slowest; seen, to be stepped out of. */
 const WIND: Partial<Record<string, number>> = { goblin: 0.42, orc: 0.58, draugr: 0.72, 'barrow-king': 0.9 };
@@ -124,7 +153,7 @@ const WIND: Partial<Record<string, number>> = { goblin: 0.42, orc: 0.58, draugr:
  */
 export interface Pen { lo: number; hi: number; mid: number; half: number }
 /** A great one the skier has come to: which (the same while it comes), its name, how strong it is still, and whether it has fallen. */
-export interface Boss { id: string; title: string; kind: FoeName; hp: number; most: number; down: boolean; kneeling: boolean }
+export interface Boss { id: string; title: string; kind: FoeName; hp: number; most: number; down: boolean; kneeling: boolean; last: boolean }
 /** How near a great one comes before the skier is reckoned to have come to it; how long its bar stays once it has fallen. */
 const MEET = 55, FELLED = 2.6;
 
@@ -251,14 +280,14 @@ export class Horde {
    * Told of each horde of great ones as it comes, where (along the run, across it): may lay a pen for them (`pen`), which they are kept
    * in. And the pen, while there is one.
    */
-  onGreat: ((s: number, left: number) => void) | null = null;
+  onGreat: ((s: number, left: number, last: boolean) => void) | null = null;
   pen: Pen | null = null;
   /**
    * A great one due up the run under a name of its own, so many times as strong as its kind (the season's last, at the summit:
    * `slope.ts`): brought on alone as the skier comes within reach of where it waits, `s` along the run, whatever else was to come,
    * its ring laid for it as any great one's is. Forgotten once it has come.
    */
-  due: { kind: FoeName; s: number; title: string; strong: number } | null = null;
+  due: { kind: FoeName; s: number; title: string; strong: number; last?: boolean } | null = null;
   /** How much harder every blow strikes than it is given (a weapon found, `slopeLoot.ts`; 1, as it is). */
   might = 1;
   /** The name of the last great one brought down, for what it leaves (`slopeLoot.ts`). */
@@ -268,6 +297,14 @@ export class Horde {
    * back (`release`) once it is gone.
    */
   onTaken: ((model: Object3D, at: Vector3, size: number, kind: FoeKind) => void) | null = null;
+  /** Told of ice thrown by the season's last (where from), and of where it came down: whether it struck the skier, and how much strength that gave back. */
+  onHurl: ((from: Vector3) => void) | null = null;
+  onIce: ((at: Vector3, struck: boolean, back: number) => void) | null = null;
+  /** How many throws of ice the season's last has made, and how many struck, this run. */
+  private hurled = { thrown: 0, struck: 0 };
+  private readonly ice: Ice[] = [];
+  private readonly iceMesh: InstancedMesh;
+  private readonly markMesh: InstancedMesh;
   /** How far ahead of the skier a horde comes from (nearer, for a script that would see them soon). */
   ahead: [number, number] = AHEAD;
   /** How many there may be out at once, coming and fallen (each kind's share of it waiting besides); a horde comes while fewer than two fifths of as many are coming. */
@@ -276,7 +313,14 @@ export class Horde {
    * `onStruck`, told where each struck is (its middle), how it was thrown, how large it is, whether it fell, and whether it bleeds (a
    * blade or a round brings it down; not fire or lightning, and not the frozen dead), for its blood to be spilt.
    */
-  constructor(private readonly library: FigureLibrary, private readonly scene: Scene, private readonly dress: (o: Object3D) => void, private readonly onStruck?: (at: Vector3, push: Vector3, size: number, fell: boolean, bloody: boolean) => void) {}
+  constructor(private readonly library: FigureLibrary, private readonly scene: Scene, private readonly dress: (o: Object3D) => void, private readonly onStruck?: (at: Vector3, push: Vector3, size: number, fell: boolean, bloody: boolean) => void) {
+    // (The season's last's ice, and the marks on the snow where it will come down: made now and kept in the scene unseen, so that what
+    // they are drawn with is made ready as the page opens, and not as the first is thrown.)
+    this.iceMesh = new InstancedMesh(new IcosahedronGeometry(0.75, 1), new MeshStandardMaterial({ color: 0xd8ebff, roughness: 0.22, emissive: 0x27496e, emissiveIntensity: 0.6, flatShading: true }), ICE);
+    this.markMesh = new InstancedMesh(new RingGeometry(0.82, 1, 40).rotateX(-Math.PI / 2), new MeshBasicMaterial({ color: 0xc0281e, transparent: true, opacity: 0.8, depthWrite: false }), ICE);
+    for (const m of [this.iceMesh, this.markMesh]) { m.frustumCulled = false; m.visible = false; m.count = 1; m.setMatrixAt(0, new Matrix4().makeScale(0, 0, 0)); scene.add(m); }
+    this.markMesh.renderOrder = 1;
+  }
 
   private bodyOf(k: FoeKind): Promise<Maker> {
     let made = this.bodies.get(k.name);
@@ -304,7 +348,7 @@ export class Horde {
     this.dress(gait.model);
     gait.model.visible = false;
     this.scene.add(gait.model);
-    this.foes.push({ kind, gait, size, s: 0, left: 0, way: 0, sunk: 0, p: new Vector3(), pace: 1, yaw: 0, hp: kind.hp, state: 'gone', since: 0, v: new Vector3(), reel: 0, bumped: 0, casts: true, title: '', met: false, comes: 0, penned: false, next: 0, kneeling: false, wind: 0, windOf: 0, kb: new Vector3(), role: 'brute', gear: null, rise: 0, risen: false, phase: 0, strong: 1, stole: 0 });
+    this.foes.push({ kind, gait, size, s: 0, left: 0, way: 0, sunk: 0, p: new Vector3(), pace: 1, yaw: 0, hp: kind.hp, state: 'gone', since: 0, v: new Vector3(), reel: 0, bumped: 0, casts: true, title: '', met: false, comes: 0, penned: false, next: 0, kneeling: false, wind: 0, windOf: 0, kb: new Vector3(), last: false, grown: 1, throwIn: 0, lifting: 0, partTop: 0, role: 'brute', gear: null, rise: 0, risen: false, phase: 0, strong: 1, stole: 0 });
   }
   /** The kind fewest of which have been made, against how many there may be; none, when there are enough of each. */
   private wanting(): FoeKind | null {
@@ -337,10 +381,14 @@ export class Horde {
         Object.assign(b, { s: d.s, left: mid, way: g.way ?? 0, sunk: 0, state: 'come', since: 0, pace: this.rng.range(...k.pace), hp: k.hp * d.strong, reel: 0, bumped: 0, met: false, comes: b.comes + 1, kneeling: false, wind: 0, kb: new Vector3() });
         this.roleOf(b, 'brute');
         b.title = d.title; b.strong = d.strong;
+        if (d.last) {
+          b.last = true; b.grown = LAST.grown; b.size *= LAST.grown; b.gait.model.scale.multiplyScalar(LAST.grown);
+          b.throwIn = LAST.first; b.lifting = 0; b.partTop = b.hp;
+        }
         b.gait.go(b.pace, this.rng.next());
         b.gait.model.visible = true;
         this.due = null;
-        if (this.onGreat) { this.onGreat(d.s, mid); if (this.pen) b.penned = true; }
+        if (this.onGreat) { this.onGreat(d.s, mid, !!d.last); if (this.pen) b.penned = true; }
       }
     }
     if (coming < Math.round(this.most * 0.4)) {
@@ -378,7 +426,7 @@ export class Horde {
           b.gait.model.visible = true;
         }
         if (kind.titles && this.onGreat && !this.pen) {
-          this.onGreat(s0, mid);
+          this.onGreat(s0, mid, false);
           if (this.pen) for (let k = 0; k < n; k++) waiting[k].penned = true;
         }
       }
@@ -432,13 +480,14 @@ export class Horde {
         if (pen) {
           // Penned: after the skier, up or down the run and across it, as far as the pen goes; standing its ground once it is there.
           const ts = Math.max(pen.lo, Math.min(pen.hi, down)), tl = Math.max(pen.mid - pen.half, Math.min(pen.mid + pen.half, left));
-          const ds = ts - b.s, dl = tl - b.left, far = Math.hypot(ds, dl), step = Math.min(far, b.pace * slow * dt);
+          const ds = ts - b.s, dl = tl - b.left, far = Math.hypot(ds, dl), step = Math.min(far, b.pace * slow * (b.lifting > 0 ? 0.25 : 1) * dt);
           if (far > 0.05) { b.s += (ds / far) * step; b.left += (dl / far) * step; }
         } else { b.s -= b.pace * slow * dt; b.left += across * slow * dt; }
         const at = at_(b.s, b.left), mx = at.x - was.x, mz = at.z - was.z;
         if (Math.hypot(mx, mz) > 1e-5) b.yaw = Math.atan2(mx, mz);
         // (Climbing up out of the snow over its first moments, as it sinks into it when it is done with: none stands there all at once.)
         b.p.set(at.x, g.ground(at.x, at.z) - Math.max(0, 1 - b.since / 0.9) * 1.9 * b.size, at.z);
+        if (b.last && pen) this.lastFights(b, dt, g, q, pen);
         // (Gone by: let go of. Run down: thrown on along the skier's way and up.)
         if (b.s < down - 30 && !(b.penned && this.pen)) { this.letGo(b); continue; }
         if (b.kind.titles && Math.hypot(b.p.x - q.at.x, b.p.z - q.at.z) < MEET) b.met = true;
@@ -465,6 +514,7 @@ export class Horde {
       model.rotation.set(0, b.yaw, 0);
       b.gait.update(dt, b.p.distanceToSquared(q.at) > 70 * 70);
     }
+    if (this.ice.length || this.iceMesh.visible || this.foes.some((b) => b.lifting > 0)) this.flyIce(dt, g, q);
     return ran;
   }
 
@@ -698,6 +748,9 @@ export class Horde {
     if (b.kneeling && this.onTaken) {
       b.state = 'taken'; b.since = 0; b.kneeling = false;
       this.downed++;
+      // (The season's last sent off: the wolves it called scatter, no longer kept to its pen, and its arena goes down with it, rather
+      // than standing until the last of them had been run down.)
+      if (b.last) for (const w of this.foes) if (w !== b && w.penned) w.penned = false;
       if (b.kind.titles) this.lastGreat = b.title;
       this.onStruck?.(this.middleOf(b), push, b.size, false, bleeds);
       this.onTaken(b.gait.model, b.p.clone(), b.size, b.kind);
@@ -711,7 +764,7 @@ export class Horde {
     b.hp -= blow * this.might;
     // (Beaten, one that kneels goes down on its knees rather than falling, waiting for the last blow.)
     if (b.hp <= 0 && b.kind.kneels && this.onTaken && b.gait.kneel) {
-      b.hp = 0; b.kneeling = true; b.reel = 0;
+      b.hp = 0; b.kneeling = true; b.reel = 0; b.lifting = 0;
       b.gait.kneel();
       this.onStruck?.(this.middleOf(b), push, b.size, false, bleeds);
       return { kind: b.kind, down: false };
@@ -738,7 +791,12 @@ export class Horde {
     return { kind: b.kind, down: true };
   }
 
-  private letGo(b: Foe): void { b.state = 'gone'; b.penned = false; b.gait.model.visible = false; b.gait.stop(); }
+  private letGo(b: Foe): void {
+    b.state = 'gone'; b.penned = false; b.gait.model.visible = false; b.gait.stop();
+    // (The season's last made its own size again: its body is one of the yetis', which come again as any yeti.)
+    if (b.grown !== 1) { b.gait.model.scale.multiplyScalar(1 / b.grown); b.size /= b.grown; b.grown = 1; }
+    b.last = false; b.lifting = 0;
+  }
   /** How many penned are still coming (none, and the fight is done). */
   get penned(): number { return this.foes.filter((b) => b.penned && (b.state === 'come' || b.state === 'taken')).length; }
   /** One sent off far away handed back, gone: fallen, as far as the count and its bar are concerned, and not drawn. */
@@ -756,7 +814,11 @@ export class Horde {
    * Every one let go of, and the count begun again (a new run, or no gun); or, `keepCount`, the count kept: going into the cave on foot
    * and out of it again lets the run's foes go, but the run goes on, and its count had dropped to nothing mid-run.
    */
-  clear(keepCount = false): void { for (const b of this.foes) if (b.state !== 'gone') this.letGo(b); if (!keepCount) this.downed = 0; this.pen = null; }
+  clear(keepCount = false): void {
+    for (const b of this.foes) if (b.state !== 'gone') this.letGo(b);
+    if (!keepCount) { this.downed = 0; this.hurled = { thrown: 0, struck: 0 }; }
+    this.pen = null; this.ice.length = 0; this.showIce();
+  }
   /** How many are about. */
   get about(): number { return this.foes.filter((b) => b.state !== 'gone').length; }
   /** Where each still coming stands, for a script that drives the page; and what it is. */
@@ -764,6 +826,113 @@ export class Horde {
   kinds(): FoeName[] { return this.foes.filter((b) => b.state === 'come').map((b) => b.kind.name); }
   /** Which way of a run that parts each coming keeps to, as `where` lists them. */
   ways(): number[] { return this.foes.filter((b) => b.state === 'come').map((b) => b.way); }
+  /**
+   * The season's last a moment on, penned (`LAST`): its parts as its strength goes, its wolves called down, and its ice lifted and thrown.
+   * (On its knees, beaten, it does nothing more.)
+   */
+  private lastFights(b: Foe, dt: number, g: HordeGround, q: Quarry, pen: Pen): void {
+    if (b.kneeling || b.since < 1) return;
+    const most = b.kind.hp * b.strong;
+    if (b.phase < 2 && ((b.phase === 0 && b.hp < 0.6 * most) || (b.phase === 1 && b.hp < 0.3 * most))) {
+      b.phase++;
+      b.partTop = b.hp;
+      b.pace *= b.phase === 1 ? 1.15 : 1.25;
+      if (b.phase === 1) this.wolvesDown(g, pen, LAST.wolves);
+      // (Its new part shown at once: the next throw soon.)
+      b.throwIn = Math.min(b.throwIn, 1.2);
+      this.onPhase?.(this.middleOf(b), b.kind, b.phase, b.title);
+    }
+    const far = Math.hypot(q.at.x - b.p.x, q.at.z - b.p.z);
+    if (b.lifting > 0) {
+      // (Turned to the skier as it holds the ice up; and thrown at the end.)
+      b.yaw = Math.atan2(q.at.x - b.p.x, q.at.z - b.p.z);
+      b.lifting -= dt;
+      if (b.lifting <= 0) { b.lifting = 0; this.hurl(b, g, q, far); }
+      return;
+    }
+    b.throwIn -= dt;
+    if (b.throwIn <= 0 && b.reel <= 0 && far > LAST.range[0] && far < LAST.range[1] && this.ice.length + 2 <= ICE) b.lifting = LAST.lift[b.phase];
+  }
+  /** Ice thrown by `b` at the skier, `far` metres off: where it will be as the ice comes down, and, raging, where it is too. */
+  private hurl(b: Foe, g: HordeGround, q: Quarry, far: number): void {
+    const from = new Vector3(b.p.x, b.p.y + 2.05 * b.size, b.p.z), of = Math.max(LAST.flight[0], Math.min(LAST.flight[1], far / 24));
+    // (Where the skier will be, going on as it goes, a little short of all of it: it may turn.)
+    const lead = q.at.clone().addScaledVector(new Vector3(q.v.x, 0, q.v.z), of * 0.85), to = b.phase === 2 ? [lead, q.at.clone()] : [lead];
+    for (const p of to) {
+      p.y = g.ground(p.x, p.z);
+      this.ice.push({ from: from.clone(), to: p, t: 0, of, high: 2.5 + far * 0.12, spin: new Vector3(this.rng.range(-1, 1), this.rng.range(-1, 1), this.rng.range(-1, 1)).normalize() });
+    }
+    b.throwIn = LAST.every[b.phase];
+    this.hurled.thrown++;
+    b.gait.flinch();
+    this.onHurl?.(from);
+  }
+  /** A pack of wolves called down into the pen by the season's last, from its top, after the skier as any penned are. */
+  private wolvesDown(g: HordeGround, pen: Pen, n: number): void {
+    const k = FOES.find((f) => f.name === 'wolf');
+    if (!k) return;
+    for (const b of this.foes.filter((x) => x.kind === k && x.state === 'gone').slice(0, n)) {
+      const s = pen.lo + this.rng.range(0, 10), left = pen.mid + this.rng.range(-0.7, 0.7) * pen.half;
+      Object.assign(b, { s, left, way: g.way ?? 0, sunk: 0, state: 'come', since: 0, pace: this.rng.range(...k.pace), hp: k.hp, reel: 0, bumped: 0, met: false, comes: b.comes + 1, kneeling: false, wind: 0, kb: new Vector3(), penned: true });
+      this.roleOf(b, 'brute');
+      b.gait.go(b.pace, this.rng.next());
+      b.gait.model.visible = true;
+    }
+  }
+  /**
+   * The ice a moment on: flown, and come down where it was thrown, where it strikes the skier if it is there and not well up off the
+   * snow, and gives back some of the thrower's strength; and drawn, with the mark under each where it will come down, and the ice held
+   * over the head of the one lifting it.
+   */
+  private flyIce(dt: number, g: HordeGround, q: Quarry): void {
+    for (let i = this.ice.length - 1; i >= 0; i--) {
+      const c = this.ice[i];
+      c.t += dt;
+      if (c.t < c.of) continue;
+      this.ice.splice(i, 1);
+      const struck = Math.hypot(q.at.x - c.to.x, q.at.z - c.to.z) < LAST.reach && q.at.y - g.ground(q.at.x, q.at.z) < LAST.over;
+      let back = 0;
+      if (struck) {
+        this.hurled.struck++;
+        const b = this.foes.find((x) => x.last && x.state === 'come' && !x.kneeling);
+        if (b) { const was = b.hp; b.hp = Math.min(b.partTop, b.hp + LAST.back * b.kind.hp * b.strong); back = b.hp - was; }
+      }
+      this.onIce?.(c.to.clone(), struck, back);
+    }
+    this.showIce(g);
+  }
+  private showIce(g?: HordeGround): void {
+    const m = new Matrix4(), turn = new Quaternion(), up = new Vector3(0, 1, 0), n = new Vector3(), p = new Vector3(), s = new Vector3();
+    let k = 0, j = 0;
+    for (const c of g ? this.ice : []) {
+      const u = c.t / c.of;
+      p.lerpVectors(c.from, c.to, u).y += c.high * 4 * u * (1 - u);
+      this.iceMesh.setMatrixAt(k++, m.compose(p, turn.setFromAxisAngle(c.spin, c.t * 7), s.setScalar(1)));
+      // (The mark lying on the snow as it lies, drawn in as the ice comes down to it.)
+      const h = (x: number, z: number) => g!.ground(x, z);
+      n.set(h(c.to.x - 1, c.to.z) - h(c.to.x + 1, c.to.z), 2, h(c.to.x, c.to.z - 1) - h(c.to.x, c.to.z + 1)).normalize();
+      this.markMesh.setMatrixAt(j++, m.compose(c.to.clone().addScaledVector(n, 0.12), turn.setFromUnitVectors(up, n), s.setScalar(LAST.reach * (1.45 - 0.45 * u))));
+    }
+    for (const b of g ? this.foes : []) {
+      if (!b.last || b.lifting <= 0 || b.state !== 'come' || k >= ICE) continue;
+      const held = 1 - b.lifting / LAST.lift[b.phase];
+      p.set(b.p.x, b.p.y + (1.75 + 0.35 * held) * b.size, b.p.z);
+      this.iceMesh.setMatrixAt(k++, m.compose(p, turn.setFromAxisAngle(up, held * 3), s.setScalar(0.3 + 0.7 * held)));
+    }
+    this.iceMesh.count = k; this.markMesh.count = j;
+    this.iceMesh.visible = k > 0; this.markMesh.visible = j > 0;
+    this.iceMesh.instanceMatrix.needsUpdate = this.markMesh.instanceMatrix.needsUpdate = true;
+  }
+  /** Where each piece of ice in the air will come down, and how long until it does. */
+  iceDue(): { at: Vector3; in: number }[] { return this.ice.map((c) => ({ at: c.to.clone(), in: c.of - c.t })); }
+  /** The season's last as it is fought, for a script: how strong it is still and was, its part, whether it is lifting ice; and the ice thrown, in the air, and struck. */
+  lastFight(): { hp: number; most: number; part: number; lifting: boolean; kneeling: boolean; state: string; at: number[]; thrown: number; struck: number; flying: number; wolves: number } | null {
+    const b = this.foes.find((x) => x.last);
+    if (!b) return null;
+    const wolves = this.foes.filter((x) => x.kind.name === 'wolf' && x.penned && x.state === 'come').length;
+    return { hp: +Math.max(0, b.hp).toFixed(2), most: b.kind.hp * b.strong, part: b.phase, lifting: b.lifting > 0, kneeling: b.kneeling, state: b.state, at: [b.s, b.left].map((v) => +v.toFixed(1)), ...this.hurled, flying: this.ice.length, wolves };
+  }
+
   /**
    * The great ones the skier has come to (within `MEET` metres, or struck), still coming, or fallen a moment ago; nearest first, two at
    * the most.
@@ -773,14 +942,14 @@ export class Horde {
       .map((b, i) => ({ b, i, far: Math.hypot(b.p.x - at.x, b.p.z - at.z) }))
       .filter(({ b }) => b.kind.titles && b.met && (b.state === 'come' || b.state === 'taken' || (b.state === 'down' && b.since < FELLED)))
       .sort((x, y) => x.far - y.far).slice(0, 2)
-      .map(({ b, i }) => ({ id: `${i}.${b.comes}`, title: b.title, kind: b.kind.name, hp: Math.max(0, b.hp), most: b.kind.hp * b.strong, down: b.state === 'down', kneeling: b.kneeling || b.state === 'taken' }));
+      .map(({ b, i }) => ({ id: `${i}.${b.comes}`, title: b.title, kind: b.kind.name, hp: Math.max(0, b.hp), most: b.kind.hp * b.strong, down: b.state === 'down', kneeling: b.kneeling || b.state === 'taken', last: b.last }));
   }
   /** Whether one is still coming (to be struck, or locked on). */
   coming(i: number): boolean { return this.foes[i]?.state === 'come'; }
   /** How strong one is still, and was, in blows; whether it is on its knees, beaten. */
   health(i: number): { hp: number; most: number; kneeling: boolean } | null {
     const b = this.foes[i];
-    return b ? { hp: Math.max(0, b.hp), most: b.kind.hp, kneeling: b.kneeling } : null;
+    return b ? { hp: Math.max(0, b.hp), most: b.kind.hp * b.strong, kneeling: b.kneeling } : null;
   }
   /** One's name: a great one's own, else its kind's. */
   titleOf(i: number): string { const b = this.foes[i]; return !b ? '' : b.kind.titles && b.title ? b.title : b.kind.name; }

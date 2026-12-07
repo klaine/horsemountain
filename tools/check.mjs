@@ -5,12 +5,14 @@
 //   demo     that the demo run lands every trick, for each skier;
 //   medals   that gold can still be had tucked straight down, from the top;
 //   gates    that the gates can still be taken on the way from one kicker to the next;
+//   finale   that the season's last can be fought through to the season won, on the first piste: throwing its ice, calling its
+//            wolves and raging on the way, and the sky it brought snow from given back after;
 //   errors   that the page threw nothing and its graphics refused nothing, switching pistes and flying the demos, and did not fall
 //            back to drawing more simply.
 //
 //   npm run check                     (node tools/check.mjs: the built pages, resort.html and light.html, served from the repository)
 //   npm run check -- --game light     (one of the two)
-//   npm run check -- --only demo      (one or more of demo, medals, gates, by commas)
+//   npm run check -- --only demo      (one or more of demo, medals, gates, finale, by commas)
 //   npm run check -- --heap           (says what holds the memory once a game is open: the largest things held, and by what
 //                                      they are held, from the browser's own picture of its heap; with `--url
 //                                      http://localhost:5173/game.html`, the page being worked on, by its own names)
@@ -32,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2), flag = (name) => args.includes(`--${name}`), valueOf = (name) => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1]; };
 if (flag('help') || flag('h')) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0); }
-const only = valueOf('only')?.split(',') ?? ['demo', 'medals', 'gates'];
+const only = valueOf('only')?.split(',') ?? ['demo', 'medals', 'gates', 'finale'];
 /** The two games as built, and the slopes of each: the resort's pistes and the groomed slope, and the light game's six runs. */
 const GAMES = { resort: ['g2', 'g2-2', 'g2-3', 'g2-4', 'g2-5', 'g2-6', 'groomed'], light: ['w2', 'w2-3', 'w2-10', 'w2-2', 'w2-17', 'w2-41'] };
 const LANDS = valueOf('lands')?.split(',') ?? null;
@@ -234,6 +236,56 @@ const rideOf = async (land, kp, kd, top, gates) => {
   return { time: +r.time.toFixed(1), ended: !!r.ended, down: Math.round(r.down), fell, gold: m.times[0], passed: g.passed, missed: g.missed, set, missedAt: gates ? g.at.filter((q) => q.state === 'missed').map((q) => q.s) : [] };
 };
 
+/**
+ * The season's last fought through on a slope (`__slope.finale`): brought up ahead of the rider, who is kept to its arena, and struck with the lightning gun, fired at whatever is locked on, until it is sent off and the season won. What it did on the way, and
+ * the sky after. (By the page's own frames, not stepped: the foes and the arms go on with the frames.)
+ */
+const finaleOf = async (land) => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  __slope.pause(false);
+  await __slope.setLand(land);
+  __slope.setSkier('mounted', 'pair');
+  __slope.setMode('ride');
+  __slope.weather('clear');
+  // (Chosen on the map, as a player chooses it: the map the game opens on holds the ride until a run is chosen, and the rider had
+  // stood at the top, out of the season's last's reach, for as long as the check waited.)
+  __slope.rideTo(land);
+  await wait(1500);
+  __slope.season({ won: false });
+  __slope.slain(100);
+  __slope.finale(80);
+  __slope.trigger(true);
+  // (Steered, gently, toward the middle of its arena going down, and let be coming back up: left alone, a rider on a broad piste had
+  // gone round the end of the arena's pipe and on to the foot of the run.)
+  let prev = __slope.ride();
+  const pilot = setInterval(() => {
+    const r = __slope.ride(), a = __slope.arena(), dd = r.down - prev.down;
+    __slope.steer(a && dd > 0.05 ? Math.max(-1, Math.min(1, 0.15 * (r.left - a.mid) + (3 * (r.left - prev.left)) / dd)) : 0, 1);
+    prev = r;
+  }, 100);
+  const t0 = performance.now();
+  let f = __slope.finale(), seen = null, part = 0, wolves = 0, storm = false, moved = t0, was = __slope.ride().down;
+  // (Given up on as soon as the rider has not moved for half a minute: nothing more would come of waiting.)
+  while (performance.now() - t0 < 300000 && !f.won && performance.now() - moved < 30000) {
+    await wait(500);
+    f = __slope.finale();
+    if (f.fight) { seen = f.fight; part = Math.max(part, f.fight.part); wolves = Math.max(wolves, f.fight.wolves); }
+    storm ||= f.storm;
+    const down = __slope.ride().down;
+    if (Math.abs(down - was) > 0.5) { moved = performance.now(); was = down; }
+  }
+  __slope.trigger(false);
+  clearInterval(pilot);
+  __slope.steer(0, 0);
+  const secs = Math.round((performance.now() - t0) / 1000), r = __slope.ride();
+  // (Said where it did not end in the season won: where the rider was, and the one it fought.)
+  const rider = { down: Math.round(r.down), left: Math.round(r.left), speed: +r.speed.toFixed(1), body: document.body.className, focus: document.hasFocus(), hidden: document.hidden, fight: seen && { hp: seen.hp, at: seen.at, state: seen.state } };
+  // (Sent off, it is some seconds gone, and its arena some more going down into the snow.)
+  for (let k = 0; k < 40 && (__slope.finale().spires.n || __slope.finale().arena); k++) await wait(500);
+  const after = __slope.finale();
+  return { won: f.won, secs, thrown: seen?.thrown ?? 0, struck: seen?.struck ?? 0, part, wolves, storm, rider, after: { storm: after.storm, weather: after.weather, spires: after.spires.n } };
+};
+
 const failed = [];
 const fail = (what) => { failed.push(what); console.log(`  FAILED  ${what}`); };
 // (A pilot is not a rider: what one way of steering cannot do another may. A piste is held to have failed only when none of them could.)
@@ -244,7 +296,8 @@ const checkGame = async (name, url, lands) => {
   const t0 = Date.now();
   let page;
   try {
-    page = await open(`${url}${url.includes('?') ? '&' : '?'}nointro`);
+    // (No tutorial: shown on a first ride in a browser that has seen none, as this one has not, it holds the ride while it is up.)
+    page = await open(`${url}${url.includes('?') ? '&' : '?'}nointro&tutorial=0`);
     const opened = await page.evaluate(inPage(ready));
     // (What it holds, once what it has done with is let go of: asked as it opens, half of the figure was what laying the land had
     // thrown away and the browser had not yet swept up.)
@@ -298,6 +351,18 @@ const checkGame = async (name, url, lands) => {
         else if (best.passed < Math.ceil(met * 0.9)) fail(`gates ${land}: ${best.passed} of ${met} taken, the last missed at ${best.missedAt.join(', ')} m`);
         else console.log(`  ${land}: ${best.passed} of ${met} taken${best.missed ? `, ${best.missed} missed` : ''}`);
       }
+    }
+    if (only.includes('finale')) {
+      console.log("the season's last: fought through to the season won");
+      // (A second try where the first was not won, as the demo's pilots have theirs: a fight rolls its dice and throws its ice as it will,
+      // and once in some half a dozen it went down on its knees just behind the rider, where the gun does not turn, and was lost.)
+      const land = pistes[0];
+      let f = await page.evaluate(inPage(finaleOf, land));
+      if (!f.won) { console.log(`  ${land}: not won in ${f.secs} s; once more`); f = await page.evaluate(inPage(finaleOf, land)); }
+      const said = `${land}: ${f.won ? `won in ${f.secs} s` : `not won in ${f.secs} s`}, ${f.thrown} throws of ice, ${f.struck} struck, ${f.wolves} wolves called, its parts to ${f.part}${f.storm ? ', under snow' : ''}`;
+      if (!f.won || !f.thrown || f.part < 2 || !f.wolves || !f.storm) fail(`finale ${said}; the rider ${JSON.stringify(f.rider)}`);
+      else if (f.after.storm || f.after.weather !== 'clear' || f.after.spires) fail(`finale ${land}: the sky or the spires not given back after: ${JSON.stringify(f.after)}`);
+      else console.log(`  ${said}`);
     }
     const safe = await page.evaluate(`localStorage.getItem('slope.safe')`);
     if (safe) fail(`${name}: the page fell back to drawing more simply: ${safe}`);

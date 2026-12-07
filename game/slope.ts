@@ -73,7 +73,7 @@ import { codeIn, PeerFigures, Peers } from './slopePeers';
 import { type Boss, type Den, type FoeKind, Horde, type HordeWay } from './slopeOrcs';
 import { FOES } from './slopeFoes';
 import { ARM_DICE, attack as rollAttack, blow as rollBlow, BURN_EVERY, CHARGED, falloff, GUARD, HP, LEAP, type Roll, rollAt, rollSaid, SETTLE } from './slopeDice';
-import { Boosters, PIPE, Pipe } from './slopeArena';
+import { Boosters, PIPE, Pipe, Spires } from './slopeArena';
 import { Splatter } from './slopeSplatter';
 import { ARM, type ArmPose, Parachute, reachFor, RobotArm, Throw } from './slopeArm';
 import { Tornado } from './slopeStorm';
@@ -1273,7 +1273,7 @@ async function start() {
    * frame, found again at every point, along it jumped by a few tenths of a metre every few metres, and with it the pipe's face: the
    * skier was thrown off it in a hop before the lip.)
    */
-  let arena: { pipe: Pipe; group: Group; box: [number, number, number, number]; sinking: boolean; held?: boolean; o: { x: number; z: number; dx: number; dz: number }; way: number } | null = null;
+  let arena: { pipe: Pipe; group: Group; box: [number, number, number, number]; sinking: boolean; held?: boolean; o: { x: number; z: number; dx: number; dz: number }; way: number; last: boolean } | null = null;
   /** A point of the scene in the arena's own frame: along the run from its pipe's foot, and across from its middle. */
   const arenaLocal = (a: NonNullable<typeof arena>, x: number, z: number): [number, number] => { const ex = x - a.o.x, ez = z - a.o.z; return [ex * a.o.dx + ez * a.o.dz, ex * a.o.dz - ez * a.o.dx]; };
   /** How high the arena's pipe raises the snow at a point: only riding, and never while the demo run is flown, which it is not in. */
@@ -2626,15 +2626,18 @@ async function start() {
   /**
    * The season's last (`horde.due`): once the Frost King is laid to rest in the crypt (in the light game, which has no village, once
    * the great one under each of its runs is), a great yeti waits `s` metres down the run from the highest summit, under a name of its
-   * own and several times as strong; beaten, the season is won.
+   * own and several times as strong; beaten, the season is won. It fights as no other great one does (asked: "The season's last
+   * fight"): larger, throwing ice, calling wolves down, raging, in an arena ringed with ice and under falling snow, which stops as it is
+   * beaten (`LAST` in `slopeOrcs.ts`, `layArena`, `stormFor`).
    */
   const FINALE = { s: 260, title: 'The Old Man of the Mountain', strong: 3, gold: 500, points: 10000 };
   const finaleDue = () => !season.won && (light ? runs.every((r) => season.felled[r.id]) : season.king);
   /** The season won: its last beaten. */
   const winSeason = () => {
     season.won = true;
+    stormOver();
     pack?.pay(FINALE.gold); addScore(FINALE.points);
-    tell('The mountain is quiet', `${FINALE.title} is beaten: season ${season.n} won · ${FINALE.gold} gold · a new season can be begun from the menu`, false, 8);
+    tell('The mountain is quiet', `${FINALE.title} is beaten, and the snow stops: season ${season.n} won · ${FINALE.gold} gold · a new season can be begun from the menu`, false, 8);
     gunSound.hear('ring');
     keepSeason();
   };
@@ -7630,6 +7633,12 @@ async function start() {
    * across the picture (*Felled*, and its name), and the bar gone; gone by, or no longer carried, the bar fades away.
    */
   const bossesEl = $('bosses'), felledEl = $('felled');
+  /** A name across the middle of the picture a few seconds, under a word in large letters: a great one felled, or the season's last come. */
+  const banner = (big: string, small: string) => {
+    (felledEl.querySelector('b') as HTMLElement).textContent = big;
+    (felledEl.querySelector('small') as HTMLElement).textContent = small;
+    felledEl.classList.remove('on'); void felledEl.offsetWidth; felledEl.classList.add('on');
+  };
   const bossShown = new Map<string, { el: HTMLElement; bar: HTMLElement; hp: number; felled: boolean; knelt: boolean }>();
   const showBosses = (list: Boss[]) => {
     const now = new Set(list.map((b) => b.id));
@@ -7637,7 +7646,8 @@ async function start() {
       let e = bossShown.get(b.id);
       if (!e) {
         const el = document.createElement('div'), name = document.createElement('div'), bar = document.createElement('div');
-        el.className = 'boss'; name.className = 'name'; name.textContent = b.title; bar.className = 'bar';
+        // (The season's last's bar its own: marked where its parts begin.)
+        el.className = b.last ? 'boss last' : 'boss'; name.className = 'name'; name.textContent = b.title; bar.className = 'bar';
         bar.innerHTML = '<i class="lag"></i><i class="fill"></i>';
         bar.setAttribute('role', 'meter'); bar.setAttribute('aria-label', b.title); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', String(b.most));
         el.append(name, bar);
@@ -7661,8 +7671,8 @@ async function start() {
       if (b.down && !e.felled) {
         e.felled = true;
         e.el.classList.add('felled');
-        (felledEl.querySelector('small') as HTMLElement).textContent = b.title;
-        felledEl.classList.remove('on'); void felledEl.offsetWidth; felledEl.classList.add('on');
+        if (b.last) banner('The mountain is quiet', `${b.title} is beaten: season ${season.n} won`);
+        else banner('Felled', b.title);
       }
     }
     for (const [id, e] of bossShown) {
@@ -7677,9 +7687,9 @@ async function start() {
    * boosters up the run from the pipe's foot, the way the skier climbs back. Not where the run ends too soon after it. Said as it is laid,
    * well ahead. Kickers about it taken away while it stands (`placeKickers`).
    */
-  const boosters = new Boosters();
-  scene.add(boosters.group);
-  const layArena = (s0: number, mid0: number) => {
+  const boosters = new Boosters(), spires = new Spires();
+  scene.add(boosters.group, spires.group);
+  const layArena = (s0: number, mid0: number, last = false) => {
     if (mode !== 'ride' || flyingDemo || arena || carting || inside) return;
     const foot = s0 + 34, [lo, hi] = land.edges(foot), mid = (lo + hi) / 2, half = (hi - lo) / 2 + PIPE.wider;
     const onLand = (s: number, left: number) => { const p = land.at(s, left); return new Vector3(p.x, land.height(p.x, p.z), p.z); };
@@ -7704,18 +7714,56 @@ async function start() {
       const p = onPipe(u, x);
       box[0] = Math.min(box[0], p.x - 2); box[1] = Math.max(box[1], p.x + 2); box[2] = Math.min(box[2], p.z - 2); box[3] = Math.max(box[3], p.z + 2);
     }
-    arena = { pipe, group, box, sinking: false, o: { x: o.x, z: o.z, dx: o.dx, dz: o.dz }, way: ridden() };
+    arena = { pipe, group, box, sinking: false, o: { x: o.x, z: o.z, dx: o.dx, dz: o.dz }, way: ridden(), last };
     horde.pen = { lo: s0 - 45, hi: foot - 5, mid: (mid + mid0) / 2, half: Math.max(4, half - PIPE.wider - 3) };
     boosters.lay([12, 26, 40, 54].map((back, i) => onLand(foot - back, mid + (i % 2 ? -2.5 : 2.5))));
     placeKickers(ride.down);
-    tell('A great one ahead', 'a pipe below it turns you back up to it; take the boosters', false, 3.5);
+    if (last) lastComes(s0, mid0);
+    else tell('A great one ahead', 'a pipe below it turns you back up to it; take the boosters', false, 3.5);
+  };
+  /**
+   * The season's last come (`LAST` in `slopeOrcs.ts`): up out of the snow where it waited, with a roar, the ground shaking; its name
+   * across the picture; spires of ice up along either side of its pen; and snow beginning to fall (`stormFor`).
+   */
+  const spireRng = new Rng('spires');
+  const lastComes = (s0: number, mid0: number) => {
+    const pen = horde.pen, p = land.at(s0, mid0), at = new Vector3(p.x, ground(p.x, p.z), p.z);
+    if (pen) {
+      const rng = spireRng.fork(`${landKind} ${s0.toFixed(0)}`), laid: { p: Vector3; tall: number; lean: [number, number]; turn: number }[] = [];
+      for (let s = pen.lo; s <= pen.hi + 14; s += 9) for (const side of [-1, 1]) {
+        const q = land.at(s + rng.range(-3, 3), pen.mid + side * (pen.half + rng.range(7, 11)));
+        laid.push({ p: new Vector3(q.x, land.height(q.x, q.z) - 0.4, q.z), tall: rng.range(3.5, 8.5), lean: [rng.range(-0.18, 0.18), rng.range(-0.18, 0.18)], turn: rng.range(0, TURN) });
+      }
+      spires.lay(laid);
+    }
+    snowBurst(at, 3.5, 90, 8);
+    bladeJolt = Math.max(bladeJolt, 1.2);
+    gunSound.hear('boom');
+    banner(FINALE.title, 'the last of them, below the summit');
+    tell(FINALE.title, 'rises: keep clear of the ice it throws, where the snow is marked red · strike it until it kneels', true, 5);
+    stormFor();
+  };
+  /**
+   * Snow falling while the season's last is fought, under a sky that had been clear (a night, a snowfall or a whiteout left as they
+   * are): what it was kept, and given back as it is beaten (`stormOver`), or as the fight is left behind or the run begun again.
+   */
+  let stormWas: Weather | null = null;
+  const stormFor = () => {
+    if (stormWas !== null || weather !== 'clear') return;
+    stormWas = weather; weather = 'snow'; showWeather();
+  };
+  const stormOver = () => {
+    if (stormWas === null) return;
+    // (Only if it is still the storm's snow: a run begun again since has rolled its own weather, or one was chosen in the menu.)
+    if (weather === 'snow') weather = stormWas;
+    stormWas = null; showWeather();
   };
   horde.onGreat = layArena;
   /** The arena taken away: at once (a new run, or no longer riding with arms), or sunk back into the snow over a few seconds once the fight is done. */
   const endArena = (now = false) => {
     if (!arena) return;
-    if (!arena.sinking) { arena.sinking = true; horde.unpen(); boosters.clear(); }
-    if (now) arena.pipe.sunk = 1;
+    if (!arena.sinking) { arena.sinking = true; horde.unpen(); boosters.clear(); spires.sink(); if (arena.last) stormOver(); }
+    if (now) { arena.pipe.sunk = 1; spires.clear(); }
     if (arena.pipe.sunk >= 1) {
       arena.group.removeFromParent();
       arena.group.traverse((o) => { const m = o as Mesh; if (m.isMesh && m.geometry !== kickerParts.pole && m.geometry !== kickerParts.flag) m.geometry.dispose(); });
@@ -7728,6 +7776,7 @@ async function start() {
   };
   /** The arena a moment on, riding: boosters taken; done once its great ones are, or once the skier has gone on well past it (round its pipe's end), sinking. */
   const arenaOn = (dt: number) => {
+    spires.step(dt);
     if (!arena) return;
     if (mode !== 'ride') { endArena(true); return; }
     const a = arena;
@@ -7943,7 +7992,7 @@ async function start() {
     emberClock = stormClock = 0;
     horde.clear(); gunfire.clear(); splatter.clear(); flames.clear(); bolts.clear(); sparks.clear(); zapSparks.clear(); heat.clear(); sweep.clear(); rockets.clear();
     // (The season's last, due: waiting below the summit each time the highest run is begun from its top, armed, until it is beaten.)
-    horde.due = finaleDue() && orcsOn && mode === 'ride' && runKind === runs[0].id ? { kind: 'yeti', s: FINALE.s, title: FINALE.title, strong: FINALE.strong * seasonHard() } : null;
+    horde.due = finaleDue() && orcsOn && mode === 'ride' && runKind === runs[0].id ? { kind: 'yeti', s: FINALE.s, title: FINALE.title, strong: FINALE.strong * seasonHard(), last: true } : null;
     if (horde.due && !quiet) tell(FINALE.title, 'waits below the summit: the last of them', true, 5);
     endArena(true); boostLeft = 0; endLaunches();
     for (const b of booms) b.blast.hide();
@@ -9145,7 +9194,32 @@ async function start() {
   $('dodge').addEventListener('pointerdown', (e) => { dodgeNow(); e.preventDefault(); });
   horde.onBlock = (at) => { dmgPop(at.clone().addScaledVector(UP, 0.8), 'blocked', 'miss'); gunSound.hear('ring'); bladeJolt = Math.max(bladeJolt, 0.25); };
   horde.onRise = (at) => { const s = overPictureAt(at.clone().addScaledVector(UP, 1.5)); if (s) popUp(s, 'Rises again!', 'run', 'the dead do not stay down'); gunSound.grunt(); };
-  horde.onPhase = (at, _kind, phase, title) => { tell(title || 'The great one', phase === 1 ? 'calls up the dead about it!' : 'rages, quicker and harder!', true, 3); bladeJolt = Math.max(bladeJolt, 0.9); gunSound.hear('boom'); };
+  horde.onPhase = (at, kind, phase, title) => {
+    // (The season's last on the snow calls wolves, not the dead, and raging throws its ice two at a time.)
+    const yeti = kind.name === 'yeti';
+    tell(title || 'The great one', phase === 1 ? (yeti ? 'calls the wolves of the mountain down on you!' : 'calls up the dead about it!') : yeti ? 'rages: its ice comes quicker, two at a time!' : 'rages, quicker and harder!', true, 3);
+    if (yeti) snowBurst(at.clone().setY(ground(at.x, at.z)), 4, 60, 6);
+    bladeJolt = Math.max(bladeJolt, 0.9); gunSound.hear('boom');
+  };
+  /**
+   * The season's last's ice (`LAST` in `slopeOrcs.ts`): heard as it is thrown; come down in a burst of snow and ice; and, striking the
+   * skier riding, slowing it hard, shaking it, losing it its flow and some of the trick meter, and said, with the strength given back.
+   */
+  horde.onHurl = () => gunSound.hear('swish');
+  horde.onIce = (at, struck, back) => {
+    snowBurst(at, 2.2, 36, 5);
+    burst(at, 4, 18);
+    gunSound.hear('chop');
+    if (!struck || mode !== 'ride' || foot || crash) return;
+    ride.speed *= 0.45;
+    bladeJolt = Math.max(bladeJolt, 1);
+    gunSound.hear('boom');
+    dropFlow();
+    earnWild(-WILD.struck);
+    dmgPop(rider.position.clone().addScaledVector(UP, 1.8), 'Struck', 'hurt', 'by the ice');
+    hurtFlash();
+    tell(`Struck by the ice`, back > 0 ? `${FINALE.title} laughs: some of its strength comes back` : 'slowed, and the flow lost', true, 2.6);
+  };
   horde.onLoose = () => gunSound.hear('swish');
   // (A goblin on a tray snatching gold, and dropping it as it is brought down.)
   horde.onSteal = (at) => {
@@ -11850,6 +11924,16 @@ async function start() {
     // (The arena laid for a great one, if there is one: where its pipe's foot, lip and end are along the run, its middle and half its
     // breadth across it, how far it has sunk; its pen; how many boosters are still to be taken.)
     // (An arena laid with no great one, its pipe's foot `ahead` metres down the run, and kept until a new run: to try the pipe.)
+    // (The season's last as it is fought (`LAST` in `slopeOrcs.ts`): how strong it is, its part, the ice thrown and struck, the wolves
+    // called, the spires, and the sky held for it; `finale(ahead)` brings it up now, riding (with arms, taken up for it if they were
+    // not, and not kept so), its waiting place `ahead` metres down the run (thirty-one at the least), to try it anywhere.)
+    finale: (ahead?: number) => {
+      if (ahead !== undefined && mode === 'ride' && !orcsOn) unsaved(() => setOrcs(true));
+      if (ahead !== undefined && mode === 'ride' && orcsOn) horde.due = { kind: 'yeti', s: ride.down + Math.max(31, ahead), title: FINALE.title, strong: FINALE.strong * seasonHard(), last: true };
+      // (And where its ice in the air will come down, along the run and across it as the skier is, and how soon.)
+      const ice = horde.iceDue().map((c) => { const f = land.frame(c.at.x, c.at.z, ride.down); return { s: +f.s.toFixed(1), left: +f.left.toFixed(1), in: +c.in.toFixed(2) }; });
+      return { due: horde.due && { s: Math.round(horde.due.s) }, fight: horde.lastFight(), ice, spires: spires.standing, storm: stormWas !== null, weather, arena: !!arena?.last, won: season.won };
+    },
     arenaAt: (ahead = 40) => { if (arena) endArena(true); layArena(ride.down + ahead - 34, ride.left); if (arena) arena.held = true; return !!arena; },
     arena: () => arena && { foot: arena.pipe.foot, lip: arena.pipe.foot + arena.pipe.lip, top: arena.pipe.top, end: arena.pipe.foot + arena.pipe.end, mid: arena.pipe.mid, half: arena.pipe.half, sunk: arena.pipe.sunk, sinking: arena.sinking, pen: horde.pen, penned: horde.penned, boosters: boosters.where().length },
     // (The great one being sent off, if one is: by what, how far through; and `by`, what the next is sent off by.)

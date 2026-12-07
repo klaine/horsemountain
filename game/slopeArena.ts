@@ -10,13 +10,16 @@
  * slope at its foot; a deck behind the lip, level, and its back falling away to the land. The C's ends taper into the snow, so that it
  * can be ridden round, and it sinks back into the snow once the fight is done.
  *
+ * Where the season's last is fought (`Spires`), its pen is ringed besides with spires of ice, standing up out of the snow as it comes
+ * and going down into it again once the fight is done.
+ *
  * Boosters (`Boosters`): crystals of amber light hung over the snow in a ring of gold, turning and rising and falling a little, each
  * taken by riding through it, which throws the skier on faster (the page says how), and comes again a while after; laid up the run
  * from the pipe's foot, where the skier climbs back.
  */
 import {
-  AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, Group, type Material, Mesh, MeshBasicMaterial, OctahedronGeometry, type Object3D, Sprite,
-  SpriteMaterial, TorusGeometry, Vector3,
+  AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, ConeGeometry, Group, type Material, Mesh, MeshBasicMaterial, MeshStandardMaterial, OctahedronGeometry,
+  type Object3D, Sprite, SpriteMaterial, TorusGeometry, Vector3,
 } from 'three';
 
 /**
@@ -245,4 +248,60 @@ export class Boosters {
   where(): Vector3[] { return this.items.filter((b) => b.g.visible).map((b) => b.at.clone()); }
   /** Its parts, to be made ready to draw before any is laid. */
   get parts(): Object3D { return this.group; }
+}
+
+/**
+ * The season's last's arena (asked: "The season's last fight"): spires of ice up out of the snow along either side of its pen, pale and
+ * faintly lit from within, some leaning; risen over a second and a half as it comes, and down into the snow again once it is beaten or
+ * left behind. Seen only: nothing is stopped by them. Their pieces are made once; one is kept in the scene unseen, so that what they are
+ * drawn with is made ready as the page opens.
+ */
+export class Spires {
+  readonly group = new Group();
+  private readonly shape = new ConeGeometry(0.85, 1, 5, 1).translate(0, 0.5, 0);
+  private readonly ice = new MeshStandardMaterial({ color: 0xc4e2ff, roughness: 0.16, emissive: 0x2f5f94, emissiveIntensity: 0.45, flatShading: true });
+  private readonly items: { m: Mesh; y: number; tall: number }[] = [];
+  /** How far they have risen (0, under the snow; 1, standing), and how far they are to. */
+  private k = 0;
+  private to = 0;
+
+  constructor() {
+    this.group.name = 'spires';
+    const kept = new Mesh(this.shape, this.ice);
+    kept.visible = false;
+    this.group.add(kept);
+  }
+
+  /** Spires at each of `at` (on the snow), as tall as each says and leaning as each says (radians, about the run and across it), the ones before taken away. */
+  lay(at: { p: Vector3; tall: number; lean: [number, number]; turn: number }[]): void {
+    this.clear();
+    for (const a of at) {
+      const m = new Mesh(this.shape, this.ice);
+      m.scale.set(0.55 + a.tall * 0.09, a.tall, 0.55 + a.tall * 0.09);
+      m.rotation.set(a.lean[0], a.turn, a.lean[1]);
+      m.castShadow = true;
+      this.group.add(m);
+      this.items.push({ m, y: a.p.y, tall: a.tall });
+      m.position.copy(a.p);
+    }
+    this.k = 0; this.to = 1;
+    this.place();
+  }
+  /** Going down into the snow again. */
+  sink(): void { this.to = 0; }
+  /** Taken away at once. */
+  clear(): void { for (const i of this.items) i.m.removeFromParent(); this.items.length = 0; this.k = this.to = 0; }
+  /** A moment on: rising, or sinking, and taken away once under the snow. */
+  step(dt: number): void {
+    if (!this.items.length || this.k === this.to) return;
+    this.k = this.to > this.k ? Math.min(this.to, this.k + dt / 1.5) : Math.max(this.to, this.k - dt / 2);
+    this.place();
+    if (this.k === 0 && this.to === 0) this.clear();
+  }
+  /** How many stand, and how far up. */
+  get standing(): { n: number; up: number } { return { n: this.items.length, up: +this.k.toFixed(2) }; }
+  private place(): void {
+    const e = this.k * this.k * (3 - 2 * this.k);
+    for (const i of this.items) i.m.position.y = i.y - (1 - e) * (i.tall + 0.5);
+  }
 }

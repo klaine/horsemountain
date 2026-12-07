@@ -314,6 +314,12 @@
     #bosses .bar .lag { width: calc(var(--was, 1) * 100%); background: #e8d9a8; transition: width .7s ease-in .5s; }
     #bosses .bar .fill { background: linear-gradient(#b02a22, #6e130f); transition: width .08s linear; }
     #bosses .boss.felled .name { color: #ffe07a; }
+    /* The season's last's bar: its name larger and frosted, the bar edged in ice, and marked where its parts begin (three fifths, three tenths). */
+    #bosses .boss.last .name { font-size: 22px; color: #e6f2ff; text-shadow: 0 0 14px rgba(140, 190, 255, .55), 0 1px 0 rgba(0, 0, 0, .6); }
+    #bosses .boss.last .bar { height: 9px; border-color: rgba(170, 210, 255, .7); box-shadow: 0 0 12px rgba(120, 170, 240, .35); }
+    #bosses .boss.last .bar::before, #bosses .boss.last .bar::after { content: ''; position: absolute; top: -3px; bottom: -3px; width: 2px; background: rgba(230, 242, 255, .85); z-index: 1; }
+    #bosses .boss.last .bar::before { left: 60%; }
+    #bosses .boss.last .bar::after { left: 30%; }
     #bosses .boss.kneeling .name { color: #ffe07a; animation: bossKneel 0.9s ease-in-out infinite alternate; }
     @keyframes bossKneel { from { opacity: 0.55; } to { opacity: 1; } }
     @keyframes bossIn { from { opacity: 0; translate: 0 8px; } to { opacity: 1; translate: 0 0; } }

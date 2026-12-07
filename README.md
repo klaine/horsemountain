@@ -403,8 +403,13 @@ full the trick meter is, and the great ones laid to rest under each piste, besid
 remembers, which were kept already. The mountain's story has an end. The first great one felled under a piste carries a shard of the
 Frost Court's crown, one to a piste; three laid on the altar in Threewaters open the crypt under the church; the Frost King laid to
 rest there, the last of them, The Old Man of the Mountain, waits below the summit, a great yeti three times as strong, met riding The
-Spire from its top with *Adventure* chosen. Beaten, the season is won (in the light game, which has no village, he comes once the
-great one under each of its six runs is laid to rest). The notice board in the village says how far the season has come and what is
+Spire from its top with *Adventure* chosen (in the light game, which has no village, he comes once the great one under each of its
+six runs is laid to rest). He fights as no other: he rises out of the snow with his name across the picture, larger than any yeti
+before him, in an arena ringed with spires of ice, and under a clear sky snow begins to fall. He lifts boulders of ice over his head
+and throws them at where you will be, the snow there marked red until each comes down: struck, you are slowed hard, your flow is lost,
+and he has some of his strength back, so keep moving. At three fifths of his strength he calls a pack of wolves down into the arena,
+between you and him; at three tenths he rages, quicker, throwing two at a time. His bar is marked where each part begins. Brought to
+his knees and struck once more, he is sent off into the far lands, the snow stops, and the season is won. The notice board in the village says how far the season has come and what is
 next in it, and pays for more than it did: each piste's medals (bronze 30 gold, silver 60, gold 120, each once), and a captive brought
 out of a piste's dungeon (50), beside its chest, its great one and its escape, each piste's dungeon now its own on the board. *Season*
 in the menu says where it stands and begins it again: the arms, the meter, the crown and the bounties are taken back, the pack, the
