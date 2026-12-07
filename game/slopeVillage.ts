@@ -29,7 +29,7 @@ import { dealChapel, footprintOf, planTimber, TIMBER, timberFloor, timberStair }
 import { clearOfWays, type GivenWay, type GrowLand, type GrowOptions, growWays, lineWays, type Pt } from '../src/core/grown';
 import { Rng } from '../src/core/rng';
 import type { Building } from '../src/core/site';
-import { gridAt, type Grid, type SkiSlice } from '../src/core/skiSlice';
+import { gridAt, gridGet, gridSet, type Grid, type SkiSlice } from '../src/core/skiSlice';
 import { COVER } from '../src/core/world';
 import { makeBuiltMaterials, makeWindowFor } from '../src/render/builtMaterials';
 import { buildBuilding } from '../src/render/buildings';
@@ -730,8 +730,12 @@ export function levelVillage(slice: SkiSlice, v: Village): void {
     // (The land as it was, kept of the box alone and not of the whole lattice, which for the resort's snow was ninety-five megabytes
     // copied to remember under one of them; read as `gridAt` reads the lattice itself, to the same height.)
     const pw = i1 - i0 + 1, was = new Float32Array(pw * Math.max(0, j1 - j0 + 1));
-    for (let j = j0; j <= j1; j++) was.set(g.data.subarray(j * g.nx + i0, j * g.nx + i1 + 1), (j - j0) * pw);
-    const wasAt = (i: number, j: number) => (i >= i0 && i <= i1 && j >= j0 && j <= j1 ? was[(j - j0) * pw + i - i0] : g.data[j * g.nx + i]);
+    if (!g.sparse) {
+      for (let j = j0; j <= j1; j++) was.set(g.data.subarray(j * g.nx + i0, j * g.nx + i1 + 1), (j - j0) * pw);
+    } else {
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) was[(j - j0) * pw + i - i0] = gridGet(g, i, j);
+    }
+    const wasAt = (i: number, j: number) => (i >= i0 && i <= i1 && j >= j0 && j <= j1 ? was[(j - j0) * pw + i - i0] : gridGet(g, i, j));
     const natural = (x: number, z: number) => {
       const fx = (x - g.x0) / g.cell, fz = (z - g.z0) / g.cell;
       if (fx < 0 || fz < 0 || fx > g.nx - 1 || fz > g.nz - 1) return gridAt(slice.near, x, z);
@@ -740,7 +744,7 @@ export function levelVillage(slice: SkiSlice, v: Village): void {
       return Number.isNaN(h) ? gridAt(slice.near, x, z) : h;
     };
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const k = j * g.nx + i, x = g.x0 + i * g.cell, z = g.z0 + j * g.cell, w = (j - j0) * pw + i - i0;
+      const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell, w = (j - j0) * pw + i - i0;
       if (Number.isNaN(was[w])) continue;
       let h = was[w], touched = false;
       // A lane's bench: level across at the lane's own height, its banks over three metres.
@@ -769,7 +773,7 @@ export function levelVillage(slice: SkiSlice, v: Village): void {
       if (!touched) continue;
       // (Off the pistes: nothing within a metre of one is changed, and the change comes in over the next two.)
       const keep = smooth01((offPiste(x, z) - V.bankOff) / 2);
-      if (keep > 0) g.data[k] = was[w] + (h - was[w]) * keep;
+      if (keep > 0) gridSet(g, i, j, was[w] + (h - was[w]) * keep);
     }
   }
 }
@@ -819,6 +823,7 @@ function kitOf(size: number) {
   snowUniforms.uSnow.value = 1;
   // (And the same without the snow, for what is indoors in the houses walked into: snowed, every floor and table in them lay under snow.)
   const indoors = makeBuiltMaterials({ ...textures, redBrick: textures.plaster, buffBrick: textures.plaster }, { weathered: true, snowed: false });
+  for (const m of [...Object.values(materials), ...Object.values(indoors)]) m.userData.shared = true;
   kit = { textures, materials, indoors };
   return kit;
 }
@@ -858,7 +863,7 @@ export class VillageLook {
   private readonly lanes: Pt[][];
   private readonly geometries: BufferGeometry[] = [];
   /** The smoke from its chimneys and huts: where each column rises from (and its own moment, `w`), the puffs, and how faded each is. */
-  private smoke: { spots: { x: number; y: number; z: number; w: number }[]; mesh: InstancedMesh; fade: InstancedBufferAttribute } | null = null;
+  private smoke: { spots: { x: number; y: number; z: number; w: number }[]; mesh: InstancedMesh; fade: InstancedBufferAttribute; tex: CanvasTexture } | null = null;
   /** The lakeside's bridge, as walked: its two ends and its deck's height along it (`deckAt`). */
   private bridge: { a: Pt; b: Pt; y: (t: number) => number } | null = null;
   /** The houses walked into: their rooms and what is in the way in them (`walkedHouse`). */
@@ -1045,10 +1050,15 @@ export class VillageLook {
    * A moment on: the smoke from its chimneys and its ice-fishers' stovepipes drifting up, each puff turned to the eye (`eye`, in the
    * land's frame, as the village is laid).
    */
+  private readonly smokeM = new Matrix4();
+  private readonly smokeQ = new Quaternion();
+  private readonly smokeSc = new Vector3();
+  private readonly smokeP = new Vector3();
+
   update(dt: number, seconds: number, eye: Vector3): void {
     const s = this.smoke;
     if (!s) return;
-    const m = new Matrix4(), q = new Quaternion(), sc = new Vector3(), p = new Vector3();
+    const m = this.smokeM, q = this.smokeQ, sc = this.smokeSc, p = this.smokeP;
     s.spots.forEach((at, i) => {
       for (let k = 0; k < SMOKE.puffs; k++) {
         const n = i * SMOKE.puffs + k, life = fract1(seconds / SMOKE.rise + k / SMOKE.puffs + at.w), size = SMOKE.size[0] + (SMOKE.size[1] - SMOKE.size[0]) * life;
@@ -1065,6 +1075,7 @@ export class VillageLook {
 
   dispose(): void {
     for (const g of this.geometries) g.dispose();
+    this.smoke?.tex.dispose();
     this.group.removeFromParent();
   }
 }
@@ -1392,7 +1403,7 @@ function smokeOf(spots: { x: number; y: number; z: number; w: number }[], into: 
   mesh.instanceMatrix.setUsage(DynamicDrawUsage);
   into.add(mesh);
   void Color;
-  return { spots, mesh, fade };
+  return { spots, mesh, fade, tex };
 }
 
 /** A box laid into `m`: its middle, half its breadth (across), height and length (along `yaw`), tipped `pitch` up along its length. */

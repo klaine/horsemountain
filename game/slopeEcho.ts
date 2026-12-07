@@ -7,6 +7,7 @@
  * the game is otherwise silent, and keeps to that.
  */
 import { Rng } from '../src/core/rng';
+import { sharedAudioContext } from './slopeSnow';
 
 export class CaveEcho {
   private ctx: AudioContext | null = null;
@@ -24,7 +25,7 @@ export class CaveEcho {
   wake(): void {
     try {
       if (!this.ctx) {
-        const c = (this.ctx = new AudioContext());
+        const c = (this.ctx = sharedAudioContext());
         this.out = c.createGain();
         this.out.gain.value = 0.3;
         this.out.connect(c.destination);

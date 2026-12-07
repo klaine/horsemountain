@@ -18,8 +18,8 @@
  * from the pipe's foot, where the skier climbs back.
  */
 import {
-  AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, ConeGeometry, Group, type Material, Mesh, MeshBasicMaterial, MeshStandardMaterial, OctahedronGeometry,
-  type Object3D, Sprite, SpriteMaterial, TorusGeometry, Vector3,
+  AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, ConeGeometry, Euler, Group, InstancedMesh, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, OctahedronGeometry,
+  type Object3D, Quaternion, Sprite, SpriteMaterial, TorusGeometry, Vector3,
 } from 'three';
 
 /**
@@ -260,37 +260,59 @@ export class Spires {
   readonly group = new Group();
   private readonly shape = new ConeGeometry(0.85, 1, 5, 1).translate(0, 0.5, 0);
   private readonly ice = new MeshStandardMaterial({ color: 0xc4e2ff, roughness: 0.16, emissive: 0x2f5f94, emissiveIntensity: 0.45, flatShading: true });
-  private readonly items: { m: Mesh; y: number; tall: number }[] = [];
+  private mesh: InstancedMesh;
+  private cap = 64;
+  private readonly items: { x: number; y: number; z: number; tall: number; q: Quaternion; sx: number }[] = [];
+  private readonly m4 = new Matrix4();
+  private readonly pos = new Vector3();
+  private readonly sc = new Vector3();
   /** How far they have risen (0, under the snow; 1, standing), and how far they are to. */
   private k = 0;
   private to = 0;
 
   constructor() {
     this.group.name = 'spires';
-    const kept = new Mesh(this.shape, this.ice);
-    kept.visible = false;
-    this.group.add(kept);
+    this.mesh = this.makeMesh(this.cap);
+    this.group.add(this.mesh);
+  }
+
+  private makeMesh(cap: number): InstancedMesh {
+    const m = new InstancedMesh(this.shape, this.ice, cap);
+    m.count = 0;
+    m.castShadow = true;
+    m.frustumCulled = false;
+    m.visible = false;
+    return m;
   }
 
   /** Spires at each of `at` (on the snow), as tall as each says and leaning as each says (radians, about the run and across it), the ones before taken away. */
   lay(at: { p: Vector3; tall: number; lean: [number, number]; turn: number }[]): void {
     this.clear();
+    if (at.length > this.cap) {
+      this.mesh.removeFromParent();
+      this.mesh.dispose();
+      this.cap = Math.max(at.length, this.cap * 2);
+      this.mesh = this.makeMesh(this.cap);
+      this.group.add(this.mesh);
+    }
+    const euler = new Euler();
     for (const a of at) {
-      const m = new Mesh(this.shape, this.ice);
-      m.scale.set(0.55 + a.tall * 0.09, a.tall, 0.55 + a.tall * 0.09);
-      m.rotation.set(a.lean[0], a.turn, a.lean[1]);
-      m.castShadow = true;
-      this.group.add(m);
-      this.items.push({ m, y: a.p.y, tall: a.tall });
-      m.position.copy(a.p);
+      euler.set(a.lean[0], a.turn, a.lean[1]);
+      this.items.push({ x: a.p.x, y: a.p.y, z: a.p.z, tall: a.tall, q: new Quaternion().setFromEuler(euler), sx: 0.55 + a.tall * 0.09 });
     }
     this.k = 0; this.to = 1;
+    this.mesh.visible = this.items.length > 0;
     this.place();
   }
   /** Going down into the snow again. */
   sink(): void { this.to = 0; }
   /** Taken away at once. */
-  clear(): void { for (const i of this.items) i.m.removeFromParent(); this.items.length = 0; this.k = this.to = 0; }
+  clear(): void {
+    this.items.length = 0;
+    this.k = this.to = 0;
+    this.mesh.count = 0;
+    this.mesh.visible = false;
+  }
   /** A moment on: rising, or sinking, and taken away once under the snow. */
   step(dt: number): void {
     if (!this.items.length || this.k === this.to) return;
@@ -302,6 +324,13 @@ export class Spires {
   get standing(): { n: number; up: number } { return { n: this.items.length, up: +this.k.toFixed(2) }; }
   private place(): void {
     const e = this.k * this.k * (3 - 2 * this.k);
-    for (const i of this.items) i.m.position.y = i.y - (1 - e) * (i.tall + 0.5);
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      this.pos.set(it.x, it.y - (1 - e) * (it.tall + 0.5), it.z);
+      this.sc.set(it.sx, it.tall, it.sx);
+      this.mesh.setMatrixAt(i, this.m4.compose(this.pos, it.q, this.sc));
+    }
+    this.mesh.count = this.items.length;
+    this.mesh.instanceMatrix.needsUpdate = true;
   }
 }

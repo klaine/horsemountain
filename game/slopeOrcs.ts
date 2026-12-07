@@ -199,23 +199,38 @@ export class Horde {
   onBlock: ((at: Vector3, kind: FoeKind) => void) | null = null;
   onRise: ((at: Vector3, kind: FoeKind) => void) | null = null;
   onPhase: ((at: Vector3, kind: FoeKind, phase: number, title: string) => void) | null = null;
+  private static gearAssets: {
+    wood: MeshStandardMaterial; iron: MeshStandardMaterial; tray: MeshStandardMaterial;
+    sledBase: CylinderGeometry; sledRim: TorusGeometry; shieldDisc: CylinderGeometry; shieldRim: TorusGeometry; shieldBoss: SphereGeometry; bow: TorusGeometry;
+  } | null = null;
+  private static gearKit() {
+    return (Horde.gearAssets ??= {
+      wood: new MeshStandardMaterial({ color: 0x6a4a2c, roughness: 0.85 }),
+      iron: new MeshStandardMaterial({ color: 0x55555c, roughness: 0.5, metalness: 0.7 }),
+      tray: new MeshStandardMaterial({ color: 0xc0c4c8, roughness: 0.25, metalness: 0.85 }),
+      sledBase: new CylinderGeometry(0.55, 0.5, 0.05, 20),
+      sledRim: new TorusGeometry(0.53, 0.025, 4, 24).rotateX(Math.PI / 2).translate(0, 0.04, 0),
+      shieldDisc: new CylinderGeometry(0.4, 0.4, 0.06, 16).rotateX(Math.PI / 2),
+      shieldRim: new TorusGeometry(0.4, 0.03, 4, 20),
+      shieldBoss: new SphereGeometry(0.08, 8, 6),
+      bow: new TorusGeometry(0.42, 0.018, 4, 16, Math.PI * 1.1).rotateZ(-Math.PI * 0.55),
+    });
+  }
   /** One given its role in a den, and what it carries for it: a shield on its arm, a bow in its hand; nothing else. */
   private roleOf(b: Foe, role: Foe['role']): void {
     b.role = role; b.risen = false; b.rise = 0; b.phase = 0; b.strong = 1; b.stole = 0;
     if (b.gear) { b.gear.removeFromParent(); b.gear = null; }
     if (role !== 'shield' && role !== 'archer' && role !== 'sled') return;
-    const g = new Group(), wood = new MeshStandardMaterial({ color: 0x6a4a2c, roughness: 0.85 }), iron = new MeshStandardMaterial({ color: 0x55555c, roughness: 0.5, metalness: 0.7 });
+    const g = new Group(), k = Horde.gearKit();
     if (role === 'sled') {
       // (A tea tray, its rim turned up, under its feet.)
-      const tray = new MeshStandardMaterial({ color: 0xc0c4c8, roughness: 0.25, metalness: 0.85 });
-      g.add(new Mesh(new CylinderGeometry(0.55, 0.5, 0.05, 20), tray), new Mesh(new TorusGeometry(0.53, 0.025, 4, 24).rotateX(Math.PI / 2).translate(0, 0.04, 0), tray));
+      g.add(new Mesh(k.sledBase, k.tray), new Mesh(k.sledRim, k.tray));
       g.position.set(0, 0.02, 0);
     } else if (role === 'shield') {
-      g.add(new Mesh(new CylinderGeometry(0.4, 0.4, 0.06, 16).rotateX(Math.PI / 2), wood), new Mesh(new TorusGeometry(0.4, 0.03, 4, 20), iron), new Mesh(new SphereGeometry(0.08, 8, 6), iron));
+      g.add(new Mesh(k.shieldDisc, k.wood), new Mesh(k.shieldRim, k.iron), new Mesh(k.shieldBoss, k.iron));
       g.position.set(0.28, 0.95, 0.38);
     } else {
-      const bow = new Mesh(new TorusGeometry(0.42, 0.018, 4, 16, Math.PI * 1.1).rotateZ(-Math.PI * 0.55), wood);
-      g.add(bow);
+      g.add(new Mesh(k.bow, k.wood));
       g.position.set(-0.3, 0.8, 0.3);
     }
     g.scale.setScalar(1 / Math.max(0.5, b.gait.model.scale.x || 1));
@@ -233,27 +248,45 @@ export class Horde {
   }
   /** Told of an arrow loosed (for its sound). */
   onLoose: ((at: Vector3, kind: FoeKind) => void) | null = null;
+  private readonly arrowM = new Matrix4();
+  private readonly arrowQ = new Quaternion();
+  private readonly arrowZ = new Vector3(0, 0, 1);
+  private readonly arrowOne = new Vector3(1, 1, 1);
+  private readonly arrowTmp = new Vector3();
+  private readonly arrowStep = new Vector3();
+  private readonly arrowWas = new Vector3();
+  private readonly arrowAt = new Vector3();
+  private readonly arrowNear = new Vector3();
   /** The arrows a moment on: flown, and striking the one aimed at as it passes, unless it is out of the way (`dodging`); into a wall, gone. */
   private flyArrows(dt: number, den: Den, q: Quarry, strike: (from: Vector3, kind: FoeKind, who: number) => void): void {
+    if (!this.arrows.length) {
+      if (this.arrowMesh && this.arrowMesh.count !== 0) { this.arrowMesh.count = 0; this.arrowMesh.instanceMatrix.needsUpdate = true; }
+      return;
+    }
     if (!this.arrowMesh) {
       const shaft = new CylinderGeometry(0.012, 0.012, 0.7, 4).rotateX(Math.PI / 2);
       this.arrowMesh = new InstancedMesh(shaft, new MeshStandardMaterial({ color: 0x8a6a40, roughness: 0.8 }), 16);
       this.arrowMesh.frustumCulled = false;
       this.scene.add(this.arrowMesh);
     }
-    const m = new Matrix4(), turn = new Quaternion(), Z = new Vector3(0, 0, 1);
+    const m = this.arrowM, turn = this.arrowQ, Z = this.arrowZ, one = this.arrowOne, step = this.arrowStep, was = this.arrowWas, at = this.arrowAt, near = this.arrowNear, tmp = this.arrowTmp;
     for (let i = this.arrows.length - 1; i >= 0; i--) {
       const a = this.arrows[i];
       a.t += dt;
-      const step = a.v.clone().multiplyScalar(dt), was = a.p.clone();
+      step.copy(a.v).multiplyScalar(dt); was.copy(a.p);
       a.p.add(step);
       // (Past the one aimed at: within half a metre of the line it flew this moment.)
-      const at = q.at.clone().setY(q.at.y + 1.1), u = Math.max(0, Math.min(1, at.clone().sub(was).dot(step) / (step.lengthSq() || 1))), near = was.clone().addScaledVector(step, u).distanceTo(at);
+      at.set(q.at.x, q.at.y + 1.1, q.at.z);
+      const u = Math.max(0, Math.min(1, tmp.subVectors(at, was).dot(step) / (step.lengthSq() || 1)));
+      const d = near.copy(was).addScaledVector(step, u).distanceTo(at);
       const [wx, wz] = den.walk(was.x, was.z, a.p.x, a.p.z, 0.05, a.p.y), walled = Math.hypot(wx - a.p.x, wz - a.p.z) > 0.05;
-      if (near < 0.55 && !this.dodging) { const b = this.foes[a.who]; if (b) strike(a.p.clone(), b.kind, a.who); this.arrows.splice(i, 1); continue; }
+      if (d < 0.55 && !this.dodging) { const b = this.foes[a.who]; if (b) strike(a.p.clone(), b.kind, a.who); this.arrows.splice(i, 1); continue; }
       if (walled || a.t > 1.2) { this.arrows.splice(i, 1); continue; }
     }
-    this.arrows.forEach((a, i) => { if (i < 16) this.arrowMesh!.setMatrixAt(i, m.compose(a.p, turn.setFromUnitVectors(Z, a.v.clone().normalize()), new Vector3(1, 1, 1))); });
+    for (let i = 0, n = Math.min(16, this.arrows.length); i < n; i++) {
+      const a = this.arrows[i];
+      this.arrowMesh.setMatrixAt(i, m.compose(a.p, turn.setFromUnitVectors(Z, tmp.copy(a.v).normalize()), one));
+    }
     this.arrowMesh.count = Math.min(16, this.arrows.length);
     this.arrowMesh.instanceMatrix.needsUpdate = true;
   }
@@ -818,6 +851,8 @@ export class Horde {
     for (const b of this.foes) if (b.state !== 'gone') this.letGo(b);
     if (!keepCount) { this.downed = 0; this.hurled = { thrown: 0, struck: 0 }; }
     this.pen = null; this.ice.length = 0; this.showIce();
+    this.arrows.length = 0;
+    if (this.arrowMesh && this.arrowMesh.count !== 0) { this.arrowMesh.count = 0; this.arrowMesh.instanceMatrix.needsUpdate = true; }
   }
   /** How many are about. */
   get about(): number { return this.foes.filter((b) => b.state !== 'gone').length; }

@@ -266,7 +266,7 @@ export class MeshBuilder {
     return this.idx.length / 3;
   }
 
-  build(): BufferGeometry {
+  build(options?: { light?: boolean }): BufferGeometry {
     const g = new BufferGeometry();
     g.setAttribute('position', new BufferAttribute(this.pos.trimmed(), 3));
     g.setAttribute('normal', new BufferAttribute(this.nrm.trimmed(), 3));
@@ -277,11 +277,13 @@ export class MeshBuilder {
     // Baked light: per colour channel, a constant term and a direction term; plus sky and sun visibility.
     // (All fourteen numbers lie side by side in one run of memory: a graphics card will take only eight
     // separate runs for one mesh, and with these four apart there would be nine.)
-    const light = new InterleavedBuffer(new Float32Array(n * 14), 14);
-    g.setAttribute('aSHr', new InterleavedBufferAttribute(light, 4, 0));
-    g.setAttribute('aSHg', new InterleavedBufferAttribute(light, 4, 4));
-    g.setAttribute('aSHb', new InterleavedBufferAttribute(light, 4, 8));
-    g.setAttribute('aBake', new InterleavedBufferAttribute(light, 2, 12));
+    if (options?.light !== false) {
+      const light = new InterleavedBuffer(new Float32Array(n * 14), 14);
+      g.setAttribute('aSHr', new InterleavedBufferAttribute(light, 4, 0));
+      g.setAttribute('aSHg', new InterleavedBufferAttribute(light, 4, 4));
+      g.setAttribute('aSHb', new InterleavedBufferAttribute(light, 4, 8));
+      g.setAttribute('aBake', new InterleavedBufferAttribute(light, 2, 12));
+    }
     // (Every mesh has it, read or not, so that a material that reads it finds it on whatever it is given: nothing for what was not marked.)
     const edge = new Uint8Array(n * 4);
     edge.set(this.edges.data.subarray(0, Math.min(this.edges.data.length, n * 4)));

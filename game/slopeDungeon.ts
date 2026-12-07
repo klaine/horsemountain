@@ -30,7 +30,7 @@ import { attribute, float, lights, max, mix, normalWorld, positionWorld, select,
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Rng, valueNoise2 } from '../src/core/rng';
 import { type PropKind, Props, type Stuff } from './slopeProps';
-import { type Grid, gridAt, type SkiSlice } from '../src/core/skiSlice';
+import { type Grid, gridAt, gridGet, gridSet, type SkiSlice } from '../src/core/skiSlice';
 import { kickerReachable } from './slopeLand';
 import { Folk } from './slopeFolk';
 import type { PlanMark } from './slopeMini';
@@ -320,31 +320,35 @@ export function carve(slice: SkiSlice, site: CaveSite): BaseHeight {
   // eased over eighty metres either way.)
   const k = site.knoll;
   if (k) {
-    for (const g of [snow, near]) for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
-      const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell;
-      if (Math.abs(x - k.x) > k.along + 2 || Math.abs(z - k.z) > k.along + 2) continue;
-      const n = j * g.nx + i;
-      if (!Number.isNaN(g.data[n])) g.data[n] += knollAt(k, x, z);
+    const r = k.along + 2;
+    for (const g of [snow, near]) {
+      const i0 = Math.max(0, Math.floor((k.x - r - g.x0) / g.cell)), i1 = Math.min(g.nx - 1, Math.ceil((k.x + r - g.x0) / g.cell));
+      const j0 = Math.max(0, Math.floor((k.z - r - g.z0) / g.cell)), j1 = Math.min(g.nz - 1, Math.ceil((k.z + r - g.z0) / g.cell));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const v = gridGet(g, i, j);
+        if (!Number.isNaN(v)) gridSet(g, i, j, v + knollAt(k, g.x0 + i * g.cell, g.z0 + j * g.cell));
+      }
     }
   }
-  const level = (g: Grid, k: number, x: number, z: number) => {
+  const level = (g: Grid, i: number, j: number, x: number, z: number) => {
     const [t, lat] = siteLocal(site, x, z), dc = Math.hypot(x - site.camp.x, z - site.camp.z);
     const camp = 1 - smooth((dc - CAVE.campR) / CAVE.campBlend);
     const out = Math.max(t - (CAVE.holeFrom + 0.6), -t - CAVE.campR, Math.abs(lat) - (HOLE_HALF - 0.2));
     const w = Math.max(camp, 1 - smooth(out / 2.5));
-    if (w > 0 && !Number.isNaN(g.data[k])) g.data[k] += (site.y0 - g.data[k]) * w;
+    const v = w > 0 ? gridGet(g, i, j) : NaN;
+    if (w > 0 && !Number.isNaN(v)) gridSet(g, i, j, v + (site.y0 - v) * w);
   };
-  const each = (g: Grid, reach: number, f: (k: number, x: number, z: number) => void) => {
+  const each = (g: Grid, reach: number, f: (i: number, j: number, x: number, z: number) => void) => {
     const c = sitePoint(site, (site.holeTo - CAVE.campR * 2) / 2, 0), r = reach;
     const i0 = Math.max(0, Math.floor((c.x - r - g.x0) / g.cell)), i1 = Math.min(g.nx - 1, Math.ceil((c.x + r - g.x0) / g.cell));
     const j0 = Math.max(0, Math.floor((c.z - r - g.z0) / g.cell)), j1 = Math.min(g.nz - 1, Math.ceil((c.z + r - g.z0) / g.cell));
-    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) f(j * g.nx + i, g.x0 + i * g.cell, g.z0 + j * g.cell);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) f(i, j, g.x0 + i * g.cell, g.z0 + j * g.cell);
   };
   const reach = CAVE.campR * 2 + site.holeTo + 12;
-  each(snow, reach, (k, x, z) => level(snow, k, x, z));
+  each(snow, reach, (i, j, x, z) => level(snow, i, j, x, z));
   // (The land at four metres under the snow levelled as well, so that the land as it was, read from it where the snow is cut, is the
   // camp's.)
-  each(near, reach, (k, x, z) => level(near, k, x, z));
+  each(near, reach, (i, j, x, z) => level(near, i, j, x, z));
   // (The land as it was before the hole: kept of each lattice only what the hole and the camp reach, a patch of it. The whole of
   // each had been kept, which on a run of a kilometre was a megabyte or two; on the resort's land, six caves in one mountain, it was
   // six mountains, a hundred megabytes each, more than half of all the page held.)
@@ -353,23 +357,26 @@ export function carve(slice: SkiSlice, site: CaveSite): BaseHeight {
     const i0 = clamp(Math.floor((c.x - r - g.x0) / g.cell), 0, g.nx - 1), i1 = clamp(Math.ceil((c.x + r - g.x0) / g.cell), 0, g.nx - 1);
     const j0 = clamp(Math.floor((c.z - r - g.z0) / g.cell), 0, g.nz - 1), j1 = clamp(Math.ceil((c.z + r - g.z0) / g.cell), 0, g.nz - 1);
     const nx = i1 - i0 + 1, nz = j1 - j0 + 1, data = new Float32Array(nx * nz);
-    for (let j = 0; j < nz; j++) data.set(g.data.subarray((j0 + j) * g.nx + i0, (j0 + j) * g.nx + i0 + nx), j * nx);
+    if (!g.sparse) {
+      for (let j = 0; j < nz; j++) data.set(g.data.subarray((j0 + j) * g.nx + i0, (j0 + j) * g.nx + i0 + nx), j * nx);
+    } else {
+      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) data[j * nx + i] = gridGet(g, i0 + i, j0 + j);
+    }
     return { x0: g.x0 + i0 * g.cell, z0: g.z0 + j0 * g.cell, cell: g.cell, nx, nz, data };
   };
   const within = (g: Grid, x: number, z: number) => x >= g.x0 && z >= g.z0 && x <= g.x0 + (g.nx - 1) * g.cell && z <= g.z0 + (g.nz - 1) * g.cell;
   const was = { snow: patch(snow), near: patch(near) };
   const inHole = (x: number, z: number) => { const [t, lat] = siteLocal(site, x, z); return t >= CAVE.holeFrom && t <= site.holeTo && Math.abs(lat) <= HOLE_HALF; };
-  each(snow, reach, (k, x, z) => { if (inHole(x, z)) snow.data[k] = NaN; });
+  each(snow, reach, (i, j, x, z) => { if (inHole(x, z)) gridSet(snow, i, j, NaN); });
   // (The run's snow drawn from far off takes every fourth point: where one is inside the hole with the hole all about it, it is kept,
   // sunk well under the mound, so that the snow from far off is cut only at the hole's edge and not, a square of four metres about each
   // point left out, wider than the mound. The snow at a metre draws nothing about it, every point next to it being none.)
-  each(snow, reach, (k, x, z) => {
-    const i = k % snow.nx, j = (k / snow.nx) | 0;
+  each(snow, reach, (i, j, x, z) => {
     if (i % 4 || j % 4 || !inHole(x, z)) return;
     for (const [a, b] of [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]]) if (!inHole(x + a * snow.cell, z + b * snow.cell)) return;
-    snow.data[k] = was.snow.data[Math.round((z - was.snow.z0) / snow.cell) * was.snow.nx + Math.round((x - was.snow.x0) / snow.cell)] - 4;
+    gridSet(snow, i, j, was.snow.data[Math.round((z - was.snow.z0) / snow.cell) * was.snow.nx + Math.round((x - was.snow.x0) / snow.cell)] - 4);
   });
-  each(near, reach, (k, x, z) => { if (inHole(x, z)) near.data[k] = NaN; });
+  each(near, reach, (i, j, x, z) => { if (inHole(x, z)) gridSet(near, i, j, NaN); });
   // (Past the patch, where this cave cut nothing, the land as it is.)
   return (x, z) => {
     let h = gridAt(within(was.snow, x, z) ? was.snow : snow, x, z);
@@ -1308,6 +1315,8 @@ export class Cave {
    */
   private readonly seen: Uint8Array;
   private readonly fogMap: DataTexture;
+  private readonly textures: Texture[] = [];
+  private keepTex<T extends Texture>(t: T): T { this.textures.push(t); return t; }
   private readonly fogOn = uniform(0);
   private readonly toFrame = uniform(new Matrix4());
   /** When the squares in sight were last looked over, and from which. */
@@ -2996,7 +3005,7 @@ export class Cave {
       if (cracked) {
         const crackPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
         crackPaint.colorNode = vec3(0.02, 0.02, 0.025);
-        crackPaint.opacityNode = (texture(crackPicture(), uv()) as N).a.mul(this.fog());
+        crackPaint.opacityNode = (texture(this.keepTex(crackPicture()), uv()) as N).a.mul(this.fog());
         const crack = new Mesh(new PlaneGeometry(CAVE.cell * 0.9, hgt * 0.9), crackPaint);
         crack.position.set(x + go.x * 0.012, deep + f + hgt * 0.47, t + go.z * 0.012);
         crack.rotation.y = Math.atan2(go.x, go.z);
@@ -3014,7 +3023,7 @@ export class Cave {
     if (plot.escape) wallUp(plot.escape.door, 'sealed', false);
     // Runes over the locked way, glowing with the cold fire; and, in a temple or a tomb, bands of them high on its halls' and shrines' walls.
     const runes = (color: Color, at: Vector3, facing: Vector3, w: number, seed: string, k: number) => {
-      const paint = new MeshBasicNodeMaterial({ map: runePicture(seed), transparent: true, depthWrite: false, blending: AdditiveBlending });
+      const paint = new MeshBasicNodeMaterial({ map: this.keepTex(runePicture(seed)), transparent: true, depthWrite: false, blending: AdditiveBlending });
       paint.colorNode = vec3(color.r, color.g, color.b).mul((texture(paint.map!, uv()) as N).a).mul(sin(time.mul(1.3).add(k)).mul(0.2).add(0.8)).mul(0.6);
       paint.opacityNode = this.fog();
       const m = new Mesh(new PlaneGeometry(w, w * 0.19), paint);
@@ -3096,7 +3105,7 @@ export class Cave {
     }
     // The circles drawn on the floors, smouldering red.
     for (const at of this.circles) {
-      const paint = new MeshBasicNodeMaterial({ map: circlePicture(), transparent: true, depthWrite: false, blending: AdditiveBlending });
+      const paint = new MeshBasicNodeMaterial({ map: this.keepTex(circlePicture()), transparent: true, depthWrite: false, blending: AdditiveBlending });
       paint.colorNode = vec3(0.9, 0.18, 0.08).mul((texture(paint.map!, uv()) as N).a).mul(sin(time.mul(0.8)).mul(0.25).add(0.75));
       paint.opacityNode = this.fog();
       const m = new Mesh(new PlaneGeometry(2.9, 2.9).rotateX(-Math.PI / 2), paint);
@@ -3168,7 +3177,7 @@ export class Cave {
     }
     // The crack of day: its light coming down in beams, and the snow it has let in, heaped, and still falling.
     if (!Number.isNaN(this.shaftLocal.x)) {
-      const s = this.shaftLocal, beam = new MeshBasicNodeMaterial({ map: beamPicture(), transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide });
+      const s = this.shaftLocal, beam = new MeshBasicNodeMaterial({ map: this.keepTex(beamPicture()), transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide });
       beam.colorNode = vec3(DAYLIGHT.r, DAYLIGHT.g, DAYLIGHT.b).mul((texture(beam.map!, uv()) as N).a).mul(0.32);
       beam.opacityNode = this.fog();
       for (let k = 0; k < 3; k++) {
@@ -3203,7 +3212,7 @@ export class Cave {
       this.inner.add(this.brazierFlames);
       const room = this.layout.rooms[plot.puzzle], cx = this.latOf(room.c0) - half + (room.w * CAVE.cell) / 2, ct = this.tOf(room.r0) - half + (room.h * CAVE.cell) / 2;
       for (const b of this.braziers) {
-        const mark = new MeshBasicNodeMaterial({ map: numeralPicture(b.order), transparent: true, depthWrite: false, blending: AdditiveBlending });
+        const mark = new MeshBasicNodeMaterial({ map: this.keepTex(numeralPicture(b.order)), transparent: true, depthWrite: false, blending: AdditiveBlending });
         mark.colorNode = vec3(1, 0.6, 0.25).mul((texture(mark.map!, uv()) as N).a).mul(sin(time.mul(1.7).add(b.order)).mul(0.15).add(0.55));
         mark.opacityNode = this.fog();
         const m = new Mesh(new PlaneGeometry(0.62, 0.62).rotateX(-Math.PI / 2), mark), dx = cx - b.at.x, dz = ct - b.at.z, l = Math.hypot(dx, dz) || 1;
@@ -4026,7 +4035,11 @@ export class Cave {
   /** Drawn whole however far off the eye is, for a picture of all of it (`__slope.cutaway`): the dungeon, no plug in the mouth, nothing cut away. */
   drawWhole(): void { this.overhead(false, false, 0); this.inner.visible = true; this.plug.visible = false; }
   /** Let go of with its land: what is its own and not in the land's group, the map of what has been seen (a picture the land's letting go never reaches, as it is in no mesh's paint but only read by one). */
-  dispose(): void { this.fogMap.dispose(); }
+  dispose(): void {
+    this.fogMap.dispose();
+    for (const t of this.textures) t.dispose();
+    this.textures.length = 0;
+  }
   /** The skis (and poles) left on the rack while their owner is on foot: of a person, a horse's long pair or its four short; or none. */
   rackSkis(kind: 'person' | 'pair' | 'four' | null, poles: number): void {
     // (Their paints are made with them each time, so let go of with their shapes.)
@@ -4071,6 +4084,13 @@ export class Cave {
    * in (`carried`, 0 to 1) about `player`; the dungeon drawn only when the eye is near enough to see into it; the snow under it all
    * from far off. `eye` and `player` in the land.
    */
+  private readonly updLocal = new Vector3();
+  private readonly updQ = new Quaternion();
+  private readonly updS = new Vector3();
+  private readonly updP = new Vector3();
+  private readonly updAhead = new Vector3();
+  private readonly updPlayer = new Vector3();
+
   update(dt: number, seconds: number, eye: Vector3, player: Vector3 | null, carried: number, ahead?: Vector3): void {
     const flick = (k: number) => 0.9 + 0.06 * Math.sin(seconds * 7.3 + k * 1.7) + 0.04 * Math.sin(seconds * 17.9 + k * 3.1);
     this.flicker.value = flick(0);
@@ -4083,7 +4103,7 @@ export class Cave {
     if (player && this.inside(player.x, player.z)) this.lookAbout(player, seconds);
     this.plug.visible = far > 118 && !this.crypt;
     // (Each flame turned about the upright to face the eye, tall and narrow, flickering.)
-    const local = new Vector3(lat, eye.y, t), q = new Quaternion(), s = new Vector3(), p = new Vector3();
+    const local = this.updLocal.set(lat, eye.y, t), q = this.updQ, s = this.updS, p = this.updP;
     const face = (at: Vector3) => q.setFromAxisAngle(UP, Math.atan2(local.x - at.x, local.z - at.z));
     if (this.inner.visible || far < 140) {
       this.torches.forEach((torch, i) => {
@@ -4116,7 +4136,7 @@ export class Cave {
     this.fireLight.intensity = this.crypt ? 0 : 9 * flick(50) * (0.85 + 0.15 * Math.sin(seconds * 11.3));
     this.fire.visible = this.smoke.visible = !this.crypt;
     // (Held up a little ahead of whoever carries it, the way it looks: what comes at it out of the dark is lit as it comes.)
-    if (player) { const at = ahead ? player.clone().addScaledVector(ahead, 1.4) : player; this.lanternLocal.set(...this.localOf(at)).setY(player.y + 2.5); }
+    if (player) { const at = ahead ? this.updAhead.copy(player).addScaledVector(ahead, 1.4) : player; this.lanternLocal.set(...this.localOf(at)).setY(player.y + 2.5); }
     this.lantern.intensity = 5 * carried * flick(60);
     // (Shared, in the scene itself: set where they stand in the land, as this cave lies in it now.)
     if (this.sharedLights) {
@@ -4128,6 +4148,6 @@ export class Cave {
     if (this.chest.opened && this.chest.open < 1) { this.chest.open = Math.min(1, this.chest.open + dt * 0.9); this.lid.rotation.x = -1.85 * smooth(this.chest.open); }
     this.glow.rotation.y = Math.atan2(local.x - this.glow.position.x, local.z - this.glow.position.z);
     if (this.stash) this.stash.glow.rotation.y = Math.atan2(local.x - this.stash.glow.position.x, local.z - this.stash.glow.position.z);
-    this.stepPlot(dt, seconds, local, player ? new Vector3(...this.localOf(player)).setY(player.y) : null);
+    this.stepPlot(dt, seconds, local, player ? this.updPlayer.set(...this.localOf(player)).setY(player.y) : null);
   }
 }

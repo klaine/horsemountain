@@ -232,7 +232,7 @@ function farTrees(trees: WorldTree[], heightAt: (x: number, z: number) => number
  * kind for each level and layer, which every block draws with. (`makeCards` makes its own for each block; each material made is put
  * together again before it is first drawn, at some milliseconds each, and a block came in with a jolt.)
  */
-const LOW = 32, HALF = 3072;
+const LOW = 32, HALF = 5120;
 let kit: { grown: ReturnType<typeof treeGrownMap>; barks: Record<string, Material>; painted: Map<string, Texture>; cards: Map<string, Material>; active: unknown } | null = null;
 function kitOf(texSize: number) {
   if (kit) return kit;
@@ -247,6 +247,7 @@ function kitOf(texSize: number) {
   for (const [name, make] of Object.entries(makers)) for (const level of ['whole', 'simple'] as const) {
     const m = make() as Material & { positionNode: unknown }, tree = attribute('aTree', 'vec4');
     m.positionNode = mix(tree.xyz, positionLocal, step(0.5, treeShare(level, tree)));
+    m.userData.shared = true;
     barks[`${name}:${level}`] = m;
   }
   return (kit = { grown, barks, painted: new Map(), cards: new Map(), active: null });
@@ -258,15 +259,8 @@ function cardsOf(k: NonNullable<typeof kit>, sets: CardSet[], level: TreeLevel):
   for (const set of sets) {
     let t = k.painted.get(set.kind);
     if (!t) k.painted.set(set.kind, (t = paintCards(set.kind)));
-    for (const m of makeCards(set, t, level)) {
-      // (Sprigs, the leaves made one by one near the eye, only for trees grown whole: a tree grown simply or painted is never so near
-      // as to show its own, but its sprigs were gathered and drawn all the same, larger, over the whole tree's, wherever a block grown
-      // both ways lay by the eye; and each kept a copy of all its sprigs to gather from.)
-      if (m.userData.layer === 'sprigs' && level !== 'whole') { m.geometry.dispose(); (m.material as Material).dispose(); continue; }
-      const key = `${m.name}:${level}:${m.userData.layer}`, had = k.cards.get(key);
-      if (had) { (m.material as Material).dispose(); m.material = had; } else k.cards.set(key, m.material as Material);
-      out.push(m);
-    }
+    // (Sprigs only for trees grown whole, and cached materials reused directly without constructing throwaway TSL graphs per block.)
+    for (const m of makeCards(set, t, level, { sprigs: level === 'whole', materials: k.cards })) out.push(m);
   }
   return out;
 }

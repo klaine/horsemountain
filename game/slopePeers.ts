@@ -98,11 +98,16 @@ export class Peers {
   private asked = new Map<string, Link>();
   private nextId = 1;
   private sent = 0;
+  private gen = 0;
+  private pendingInvites = 0;
 
   constructor(public name: string, private readonly stun: string[] = PEERS.stun) {}
 
   /** Whether anyone is linked. */
-  get linked(): boolean { return [...this.links.values()].some((l) => l.open); }
+  get linked(): boolean {
+    for (const l of this.links.values()) if (l.open) return true;
+    return false;
+  }
   /** How many invitations wait for their answer. */
   get waiting(): number { return this.asked.size; }
 
@@ -114,18 +119,34 @@ export class Peers {
    */
   async invite(): Promise<string> {
     if (this.role === 'guest') throw new Error('You joined someone else: leave them to invite riders of your own');
-    if (this.links.size >= PEERS.most) throw new Error(`No more than ${PEERS.most} others`);
+    if (this.links.size + this.pendingInvites >= PEERS.most) throw new Error(`No more than ${PEERS.most} others`);
     // (An invitation never answered does not stand in a new one's way: the oldest of them is let go of.)
-    while (this.links.size + this.asked.size >= PEERS.most) { const [slot, old] = [...this.asked][0]; this.asked.delete(slot); try { old.pc.close(); } catch { /* (closed already) */ } }
-    this.role = 'host'; this.me = 0;
+    while (this.links.size + this.asked.size + this.pendingInvites >= PEERS.most && this.asked.size > 0) {
+      const [slot, old] = [...this.asked][0];
+      this.asked.delete(slot);
+      try { old.pc.close(); } catch { /* (closed already) */ }
+    }
+    const gen = this.gen, wasRole = this.role;
+    this.role = 'host'; this.me = 0; this.pendingInvites++;
     const pc = this.pc(), link: Link = { id: this.nextId++, pc, ch: null, name: '', open: false };
-    this.wire(link, pc.createDataChannel('ride'));
-    await pc.setLocalDescription(await pc.createOffer());
-    await gathered(pc);
-    const slot = Math.random().toString(36).slice(2, 6).padEnd(4, '0');
-    this.asked.set(slot, link);
-    this.onChange();
-    return `i${slot}${await pack(pc.localDescription!.sdp)}`;
+    try {
+      this.wire(link, pc.createDataChannel('ride'));
+      await pc.setLocalDescription(await pc.createOffer());
+      await gathered(pc);
+      if (gen !== this.gen) { try { pc.close(); } catch { /* (closed already) */ } throw new Error('Left before the invitation was ready'); }
+      const sdp = await pack(pc.localDescription!.sdp);
+      if (gen !== this.gen) { try { pc.close(); } catch { /* (closed already) */ } throw new Error('Left before the invitation was ready'); }
+      const slot = Math.random().toString(36).slice(2, 6).padEnd(4, '0');
+      this.asked.set(slot, link);
+      this.onChange();
+      return `i${slot}${sdp}`;
+    } catch (e) {
+      try { pc.close(); } catch { /* (closed already) */ }
+      if (gen === this.gen && !this.links.size && !this.asked.size && this.pendingInvites <= 1) { this.role = wasRole === 'host' ? 'host' : 'none'; this.onChange(); }
+      throw e;
+    } finally {
+      this.pendingInvites = Math.max(0, this.pendingInvites - 1);
+    }
   }
 
   /** The answer to an invitation, sent back by the rider who opened it: the link made. */
@@ -144,16 +165,27 @@ export class Peers {
     if (code[0] !== 'i') throw new Error(code[0] === 'a' ? 'That is an answer, not an invitation' : 'That is not an invitation');
     if (this.role === 'host' && (this.links.size || this.asked.size)) throw new Error('You have invited riders of your own: leave them to join someone else');
     this.leave();
+    const gen = this.gen;
     this.role = 'guest';
     const pc = this.pc(), link: Link = { id: 0, pc, ch: null, name: '', open: false };
-    pc.addEventListener('datachannel', (e) => this.wire(link, e.channel));
-    this.watch(link);
-    await pc.setRemoteDescription({ type: 'offer', sdp: await unpack(code.slice(5)) });
-    await pc.setLocalDescription(await pc.createAnswer());
-    await gathered(pc);
-    this.links.set(0, link);
-    this.onChange();
-    return `a${code.slice(1, 5)}${await pack(pc.localDescription!.sdp)}`;
+    try {
+      pc.addEventListener('datachannel', (e) => this.wire(link, e.channel));
+      this.watch(link);
+      await pc.setRemoteDescription({ type: 'offer', sdp: await unpack(code.slice(5)) });
+      if (gen !== this.gen) { try { pc.close(); } catch { /* (closed already) */ } throw new Error('Left before joining'); }
+      await pc.setLocalDescription(await pc.createAnswer());
+      await gathered(pc);
+      if (gen !== this.gen) { try { pc.close(); } catch { /* (closed already) */ } throw new Error('Left before joining'); }
+      const sdp = await pack(pc.localDescription!.sdp);
+      if (gen !== this.gen) { try { pc.close(); } catch { /* (closed already) */ } throw new Error('Left before joining'); }
+      this.links.set(0, link);
+      this.onChange();
+      return `a${code.slice(1, 5)}${sdp}`;
+    } catch (e) {
+      try { pc.close(); } catch { /* (closed already) */ }
+      if (gen === this.gen && !this.links.size) { this.role = 'none'; this.onChange(); }
+      throw e;
+    }
   }
 
   /** A link's channel: what comes down it heard, and its opening and closing. */
@@ -255,6 +287,7 @@ export class Peers {
 
   /** Every link let go of. */
   leave(): void {
+    this.gen++;
     for (const l of [...this.links.values(), ...this.asked.values()]) { try { l.ch?.close(); l.pc.close(); } catch { /* (closed already) */ } }
     this.links.clear(); this.asked.clear(); this.riders.clear();
     this.role = 'none'; this.me = 0;

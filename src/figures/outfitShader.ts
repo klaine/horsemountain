@@ -12,7 +12,7 @@ import * as TSL from 'three/tsl';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
 const {
-  abs, cross, dFdx, dFdy, dot, float, fwidth, length, mix, mx_noise_float, normalViewGeometry, normalize, positionGeometry, positionLocal, positionView, sign,
+  abs, cross, dFdx, dFdy, dot, float, fwidth, length, mix, mx_noise_float, normalViewGeometry, normalize, positionGeometry, positionLocal, positionView, select, sign,
   sin, smoothstep, time, uniform, vec3, vec4, vertexColor,
 } = TSL as N;
 
@@ -54,7 +54,7 @@ export function outfitClothMaterial(o: { cloak?: boolean } = {}): MeshPhysicalNo
   const dx: N = dFdx(positionView), dy: N = dFdy(positionView), nv: N = normalViewGeometry;
   const r1: N = cross(dy, nv), r2: N = cross(nv, dx), det: N = dot(dx, r1);
   const grad: N = sign(det).mul(dFdx(rise).mul(r1).add(dFdy(rise).mul(r2)));
-  m.normalNode = normalize(abs(det).mul(nv).sub(grad));
+  m.normalNode = select(abs(det).greaterThan(1e-10), normalize(abs(det).max(1e-12).mul(nv).sub(grad)), nv);
 
   if (o.cloak) {
     // Gentle wind ripple on the hanging lower edge of the cloak (`z < -0.1` behind the spine), stronger at speed.

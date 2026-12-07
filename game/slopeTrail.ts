@@ -22,7 +22,7 @@ import { AdditiveBlending, BufferAttribute, BufferGeometry, CylinderGeometry, Do
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { abs, attribute, float, pow, sin, time, uv, vec3 } from 'three/tsl';
 import { Rng } from '../src/core/rng';
-import { type Grid, gridAt, type SkiSlice } from '../src/core/skiSlice';
+import { type Grid, gridAt, gridGet, gridSet, type SkiSlice } from '../src/core/skiSlice';
 import { COVER } from '../src/core/world';
 import { CAVE, type CaveSite, KNOLL, knollAt, sliceFrame, trySite } from './slopeDungeon';
 import type { Branch } from './slopeLand';
@@ -58,12 +58,33 @@ export function pisteGap(slice: SkiSlice): (x: number, z: number) => number {
       cuts.push(a.x + sx, a.z + sz, b.x + sx, b.z + sz);
     }
   }
+  // Group cross-segments into chunks with AABBs so distant piste stretches are rejected in O(1).
+  const CHUNK = 32 * 4;
+  const boxes: { i0: number; i1: number; minX: number; minZ: number; maxX: number; maxZ: number }[] = [];
+  for (let i0 = 0; i0 < cuts.length; i0 += CHUNK) {
+    const i1 = Math.min(cuts.length, i0 + CHUNK);
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    for (let i = i0; i < i1; i += 4) {
+      const ax = cuts[i], az = cuts[i + 1], bx = cuts[i + 2], bz = cuts[i + 3];
+      if (ax < minX) minX = ax; if (bx < minX) minX = bx;
+      if (ax > maxX) maxX = ax; if (bx > maxX) maxX = bx;
+      if (az < minZ) minZ = az; if (bz < minZ) minZ = bz;
+      if (az > maxZ) maxZ = az; if (bz > maxZ) maxZ = bz;
+    }
+    boxes.push({ i0, i1, minX, minZ, maxX, maxZ });
+  }
   return (x, z) => {
     let best = Infinity;
-    for (let i = 0; i < cuts.length; i += 4) {
-      const ax = cuts[i], az = cuts[i + 1], dx = cuts[i + 2] - ax, dz = cuts[i + 3] - az, l2 = dx * dx + dz * dz || 1;
-      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)), d = (ax + dx * t - x) ** 2 + (az + dz * t - z) ** 2;
-      if (d < best) best = d;
+    for (let b = 0; b < boxes.length; b++) {
+      const box = boxes[b];
+      const cx = x < box.minX ? box.minX - x : x > box.maxX ? x - box.maxX : 0;
+      const cz = z < box.minZ ? box.minZ - z : z > box.maxZ ? z - box.maxZ : 0;
+      if (cx * cx + cz * cz >= best) continue;
+      for (let i = box.i0; i < box.i1; i += 4) {
+        const ax = cuts[i], az = cuts[i + 1], dx = cuts[i + 2] - ax, dz = cuts[i + 3] - az, l2 = dx * dx + dz * dz || 1;
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)), d = (ax + dx * t - x) ** 2 + (az + dz * t - z) ** 2;
+        if (d < best) best = d;
+      }
     }
     return Math.sqrt(best);
   };
@@ -74,7 +95,7 @@ const catmull = (p0: number, p1: number, p2: number, p3: number, t: number) => 0
 function smoothAt(g: Grid, x: number, z: number): number {
   const fx = (x - g.x0) / g.cell, fz = (z - g.z0) / g.cell, i = Math.floor(fx), j = Math.floor(fz);
   if (i < 1 || j < 1 || i > g.nx - 3 || j > g.nz - 3) return gridAt(g, x, z);
-  const H = (a: number, b: number) => g.data[b * g.nx + a], tx = fx - i, tz = fz - j;
+  const H = (a: number, b: number) => gridGet(g, a, b), tx = fx - i, tz = fz - j;
   const row = (b: number) => catmull(H(i - 1, b), H(i, b), H(i + 1, b), H(i + 2, b), tx);
   const v = catmull(row(j - 1), row(j), row(j + 1), row(j + 2), tz);
   return Number.isNaN(v) ? gridAt(g, x, z) : v;
@@ -85,17 +106,17 @@ function smoothAt(g: Grid, x: number, z: number): number {
  * metres smoothed; the cells laid given back, for them to be taken up again.
  */
 function fillSnow(slice: SkiSlice, ox: number, oz: number, points: [number, number][], r: number, into: number[]): void {
-  const g = slice.snow, near = slice.near, d = g.data, rr = r * r;
+  const g = slice.snow, near = slice.near, rr = r * r;
   for (const [px, pz] of points) {
     const wx = px + ox, wz = pz + oz, i0 = Math.floor((wx - r - g.x0) / g.cell), i1 = Math.ceil((wx + r - g.x0) / g.cell);
     const j0 = Math.floor((wz - r - g.z0) / g.cell), j1 = Math.ceil((wz + r - g.z0) / g.cell);
     for (let j = Math.max(0, j0); j <= Math.min(g.nz - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(g.nx - 1, i1); i++) {
-      const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell, k = j * g.nx + i;
-      if ((x - wx) ** 2 + (z - wz) ** 2 > rr || !Number.isNaN(d[k])) continue;
+      const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell;
+      if ((x - wx) ** 2 + (z - wz) ** 2 > rr || !Number.isNaN(gridGet(g, i, j))) continue;
       const h = smoothAt(near, x, z);
       if (Number.isNaN(h)) continue;
-      d[k] = h;
-      into.push(k);
+      gridSet(g, i, j, h);
+      into.push(i, j);
     }
   }
 }
@@ -193,7 +214,7 @@ export function planTrail(slice: SkiSlice, seed: string, keepFrom: { x: number; 
     }
     tell('cave tried');
     if (best) return { site: best.site, path: f.path, from: f.from, to: f.to, side: f.side };
-    for (const c of laid) slice.snow.data[c] = NaN;
+    for (let c = 0; c < laid.length; c += 2) gridSet(slice.snow, laid[c], laid[c + 1], NaN);
   }
   return null;
 }

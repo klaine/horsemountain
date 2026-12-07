@@ -14,6 +14,12 @@ export interface SnowHeard { speed: number; air: boolean; fallen: boolean; skid:
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
+let sharedCtx: AudioContext | null = null;
+/** Single shared AudioContext across SnowSound, CaveEcho, and GunSound to avoid concurrent context limits and extra audio threads. */
+export function sharedAudioContext(): AudioContext {
+  return (sharedCtx ??= new AudioContext());
+}
+
 export class SnowSound {
   private ctx: AudioContext | null = null;
   private out: GainNode | null = null;
@@ -36,7 +42,7 @@ export class SnowSound {
   wake(): void {
     try {
       if (!this.ctx) {
-        const c = (this.ctx = new AudioContext());
+        const c = (this.ctx = sharedAudioContext());
         this.out = c.createGain();
         this.out.gain.value = 0.55;
         this.out.connect(c.destination);
@@ -109,7 +115,7 @@ export class SnowSound {
   /** A burst of the noise through a filter, risen in `rise` seconds and gone in `gone`. */
   private burst(kind: BiquadFilterType, from: number, to: number, loud: number, rise: number, gone: number, rate = 1): void {
     const c = this.ctx!, at = c.currentTime + 0.005, src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
-    src.buffer = this.noise; src.playbackRate.value = rate;
+    src.buffer = this.noise; src.loop = true; src.playbackRate.value = rate;
     f.type = kind; f.frequency.setValueAtTime(from, at); f.frequency.exponentialRampToValueAtTime(to, at + gone);
     g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(Math.max(0.0002, loud), at + rise); g.gain.exponentialRampToValueAtTime(0.0001, at + gone);
     src.connect(f).connect(g).connect(this.out!);

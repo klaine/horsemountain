@@ -67,6 +67,8 @@ export class Ghost {
    * The best run's figure where it was `t` seconds in, the land set at `o` in the scene; not shown (`shown` false; or no best run;
    * or it had reached the foot by then). Where it is, on the land, if it is shown.
    */
+  private readonly shownAt = new Vector3();
+
   show(t: number, o: Vector3, shown: boolean): Vector3 | null {
     const b = this.best, n = b ? b.length / 3 : 0, at = t / GHOST.every, i = Math.floor(at);
     if (!b || !shown || t <= 0 || i >= n - 1) { this.group.visible = false; return null; }
@@ -76,6 +78,6 @@ export class Ghost {
     const dx = b[i * 3 + 3] - b[i * 3], dz = b[i * 3 + 5] - b[i * 3 + 2];
     if (dx * dx + dz * dz > 0.01) this.group.rotation.y = Math.atan2(dx, dz);
     this.group.visible = true;
-    return new Vector3(x, y, z);
+    return this.shownAt.set(x, y, z);
   }
 }

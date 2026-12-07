@@ -2607,13 +2607,17 @@ export class Deeps {
 
   // --------------------------------------------------------------------------------------------------------------------- each frame
 
+  private readonly updQ = new Quaternion();
+  private readonly updS = new Vector3();
+  private readonly updP = new Vector3();
+
   /** A frame on: the flames turned to the eye (`eye`, in the land's frame) and flickering. */
   update(seconds: number, eye: Vector3, at?: Vector3) {
     this.stepAir(seconds, eye, at);
     // (A chest's lid thrown back over most of a second from the frame it is opened in.)
     for (const c of this.chests) if (c.opened && c.open < 1) { if (c.since < 0) c.since = seconds; c.open = Math.min(1, (seconds - c.since) / 0.9); c.lid.rotation.x = -1.85 * smoothstep(c.open); }
     this.flicker.value = 0.92 + 0.08 * Math.sin(seconds * 9.1) * Math.sin(seconds * 3.7 + 1);
-    const q = new Quaternion(), s = new Vector3();
+    const q = this.updQ, s = this.updS;
     this.flameAt.forEach((f, i) => {
       q.setFromAxisAngle(UP, Math.atan2(eye.x - f.x, eye.z - f.z));
       const h = 0.55 + 0.12 * Math.sin(seconds * 13 + i * 2.3);
@@ -2626,7 +2630,7 @@ export class Deeps {
 
   /** The embers and the dust a moment on, each turned to the eye. */
   private stepAir(seconds: number, eye: Vector3, at?: Vector3) {
-    const q = new Quaternion(), s = new Vector3(), p = new Vector3(), look = (x: number, z: number) => q.setFromAxisAngle(UP, Math.atan2(eye.x - x, eye.z - z));
+    const q = this.updQ, s = this.updS, p = this.updP, look = (x: number, z: number) => q.setFromAxisAngle(UP, Math.atan2(eye.x - x, eye.z - z));
     if (this.embers) {
       const { mesh, from } = this.embers;
       from.forEach((f, b) => {

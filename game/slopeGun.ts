@@ -11,6 +11,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { texture, uv, vec3 } from 'three/tsl';
 import type { Rng } from '../src/core/rng';
+import { sharedAudioContext } from './slopeSnow';
 
 /** The bore's height over the pistol grip, where the fist holds it; the fore grip's place along the gun; the muzzle's. */
 const BORE = 0.075, FORE = 0.3;
@@ -152,7 +153,7 @@ export class GunSound {
   wake(): void {
     try {
       if (!this.ctx) {
-        this.ctx = new AudioContext();
+        this.ctx = sharedAudioContext();
         this.out = this.ctx.createGain();
         this.out.gain.value = 0.35;
         this.out.connect(this.ctx.destination);
@@ -161,6 +162,8 @@ export class GunSound {
       if (this.ctx.state === 'suspended') void this.ctx.resume();
     } catch { /* (no sound where there is none to be had) */ }
   }
+  /** Silences audio until woken again. */
+  hush(): void { try { void this.ctx?.suspend(); } catch { /* (none to hush) */ } }
   shot(): void { this.now('shot'); }
   grunt(): void { this.now('grunt'); }
   /** Any of the sounds by its name. */
@@ -192,6 +195,7 @@ export class GunSound {
   private hiss(c: BaseAudioContext, out: AudioNode, noise: AudioBuffer, t: number, type: BiquadFilterType, f0: number, f1: number, len: number, gain: number, rate = 1): void {
     const src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
     src.buffer = noise;
+    src.loop = true;
     src.playbackRate.value = rate * this.rng.range(0.9, 1.1);
     f.type = type; f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + len * 0.8);
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + Math.min(0.01, len * 0.2)); g.gain.exponentialRampToValueAtTime(0.0001, t + len);

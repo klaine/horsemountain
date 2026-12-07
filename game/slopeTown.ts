@@ -95,6 +95,8 @@ export class Town {
   private readonly trophyGroup = new Group();
   private innBack: { x: number; z: number; yaw: number }[] = [];
   private innFloor = 0;
+  private readonly textures: CanvasTexture[] = [];
+  private readonly freedMat = new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.92 });
 
   constructor(
     private readonly houses: TownHouse[],
@@ -374,6 +376,7 @@ export class Town {
     x.fillStyle = '#f0e6cc'; x.font = 'bold 54px Georgia, serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('LIFT', 128, 52);
     const t = new CanvasTexture(c);
     t.colorSpace = SRGBColorSpace;
+    this.textures.push(t);
     const board = new Mesh(new PlaneGeometry(1.8, 0.66), new MeshStandardNodeMaterial({ map: t, roughness: 0.8 }));
     board.position.set(0, 2.85, 1.62);
     g.add(board);
@@ -421,6 +424,7 @@ export class Town {
     if (kind === 'shop') { x.beginPath(); x.ellipse(128, 110, 52, 46, 0, 0, Math.PI * 2); x.fill(); x.fillRect(108, 46, 40, 26); x.strokeStyle = '#7a5a30'; x.lineWidth = 7; x.beginPath(); x.moveTo(98, 76); x.lineTo(158, 76); x.stroke(); }
     const t = new CanvasTexture(c);
     t.colorSpace = SRGBColorSpace;
+    this.textures.push(t);
     // (Thin across the way along the wall, out from it as far as the arm reaches: its two broad faces painted, seen from along the street
     // either way.)
     const paint = new MeshStandardNodeMaterial({ map: t, roughness: 0.8 }), board = new Mesh(new BoxGeometry(0.06, 0.62, 0.84), [paint, paint, iron, iron, iron, iron]);
@@ -452,6 +456,7 @@ export class Town {
     }
     const t = new CanvasTexture(c);
     t.colorSpace = SRGBColorSpace;
+    this.textures.push(t);
     const notes = new Mesh(new PlaneGeometry(1.8, 0.95).translate(0, 1.45, 0.035), new MeshStandardMaterial({ map: t, roughness: 0.95, transparent: true }));
     g.add(notes);
     g.position.copy(p).setY(this.ground(p.x, p.z));
@@ -582,10 +587,13 @@ export class Town {
    * the brazier, facing it, to be walked up to and say a word (`tread`). Six at the most.
    */
   setFreed(list: { name: string; line: string }[]): void {
-    for (const f of this.freed) f.folk.group.removeFromParent();
+    for (const f of this.freed) {
+      f.folk.group.traverse((o) => { const m = o as Mesh; if (m.isMesh) m.geometry.dispose(); });
+      f.folk.group.removeFromParent();
+    }
     this.freed = list.slice(-6).map((q, i) => {
       const a = 0.6 + i * 1.05, at = this.gather.clone().add(new Vector3(Math.sin(a) * 3.6, 0, Math.cos(a) * 3.6));
-      const folk = new Folk({ robe: [0x6a4a8a, 0x8a5a2a, 0x2a6a6a, 0x7a2a3a, 0x4a5a2a, 0x5a5a6a][i % 6], hood: 0xd0c0a0, skin: 0xd4a888 }, 'stand', new MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.92 }));
+      const folk = new Folk({ robe: [0x6a4a8a, 0x8a5a2a, 0x2a6a6a, 0x7a2a3a, 0x4a5a2a, 0x5a5a6a][i % 6], hood: 0xd0c0a0, skin: 0xd4a888 }, 'stand', this.freedMat);
       folk.group.position.copy(at).setY(this.ground(at.x, at.z));
       folk.group.rotation.y = Math.atan2(this.gather.x - at.x, this.gather.z - at.z);
       this.freedGroup.add(folk.group);
@@ -597,13 +605,26 @@ export class Town {
    * war idol, a heap of gems, one for each great one felled under the mountain; four at the most.
    */
   setTrophies(titles: string[]): void {
+    this.trophyGroup.traverse((o) => {
+      const m = o as Mesh;
+      if (!m.isMesh) return;
+      m.geometry.dispose();
+      for (const mat of Array.isArray(m.material) ? m.material : [m.material]) mat.dispose();
+      (m as unknown as { dispose?: () => void }).dispose?.();
+    });
     this.trophyGroup.clear();
     if (!this.innBack.length || !titles.length) return;
     const props = new Props(), kinds: PropKind[] = ['skull', 'shield', 'idol', 'gemPile'];
     titles.slice(0, 4).forEach((_, i) => { const b = this.innBack[i % this.innBack.length]; props.put(kinds[i], new Vector3(b.x + (i >= 2 ? 0.3 : -0.3) * Math.cos(b.yaw), this.innFloor + 1.84, b.z - (i >= 2 ? 0.3 : -0.3) * Math.sin(b.yaw)), b.yaw, kinds[i] === 'shield' ? 0.7 : 0.9); });
     this.drawProps(props, this.trophyGroup);
   }
-  dispose(): void { this.group.removeFromParent(); }
+  dispose(): void {
+    for (const t of this.textures) t.dispose();
+    this.textures.length = 0;
+    this.freedMat.dispose();
+    this.group.removeFromParent();
+    this.roomsGroup.removeFromParent();
+  }
 }
 
 /** The rooms walked into out of the town: the inn's and the church's. */

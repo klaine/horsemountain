@@ -137,6 +137,12 @@ export class Air {
    * A step on by `dt` seconds: the ice carried on by the wind and kept about the eye at `eye`, turned to it (`right` and `up`, the
    * eye's own); the birds flown on round. `shown`, whether any of it is to be seen (not under the mountain).
    */
+  private readonly birdM = new Matrix4();
+  private readonly birdX = new Vector3();
+  private readonly birdY = new Vector3();
+  private readonly birdZ = new Vector3();
+  private readonly birdP = new Vector3();
+
   step(dt: number, eye: Vector3, right: Vector3, up: Vector3, shown: boolean): void {
     this.group.visible = shown;
     if (!shown) return;
@@ -153,7 +159,7 @@ export class Air {
     f.set(wrap(f.x + wx * dt, FLAKE.box[0]), wrap(f.y - FLAKE.fall * (1 + 0.6 * sn.gale) * dt, FLAKE.box[1]), wrap(f.z + wz * dt, FLAKE.box[2]));
     this.uSnow.value = sn.now;
     this.flakes.count = sn.now > 0.004 ? this.flakes.instanceMatrix.count : 0;
-    const m = new Matrix4(), x = new Vector3(), y = new Vector3(), z = new Vector3(), p = new Vector3();
+    const m = this.birdM, x = this.birdX, y = this.birdY, z = this.birdZ, p = this.birdP;
     this.flights.forEach((f, i) => {
       const a = f.phase + (f.way * f.speed * this.t) / f.round;
       p.set(f.at.x + Math.cos(a) * f.round, f.at.y + 2.5 * Math.sin(this.t * 0.31 * f.bob + f.phase), f.at.z + Math.sin(a) * f.round);

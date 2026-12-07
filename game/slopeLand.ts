@@ -19,7 +19,7 @@ import { abs, float, mix, positionWorld, smoothstep, texture } from 'three/tsl';
 import { glinting, snowGlints } from '../src/render/siteMaterial';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import { Rng } from '../src/core/rng';
-import { type Grid, gridAt, type SkiSlice } from '../src/core/skiSlice';
+import { type Grid, gridAt, gridGet, gridHasBox, type SkiSlice } from '../src/core/skiSlice';
 import { sliceWoods, type Woods } from './slopeTrees';
 import { boulderMaterial, sliceRocks } from './slopeRocks';
 
@@ -64,7 +64,9 @@ export interface Land {
   group: Group;
   keepAbout(x: number, z: number): void;
   /** Draws what is near the eye at (`x`, `z`) finely and the rest coarsely, where the land is made so. */
-  lod?(x: number, z: number): void;
+  lod?(x: number, z: number, detail?: TerrainLod | TerrainLodSpec): void;
+  /** How many of the run's tiles are currently drawn finely, kept in memory, and in total. */
+  lodStats?(): { fine: number; loaded: number; total: number; within: number; kept: number };
   /**
    * Lets go of what it has made, on the graphics card and off it, once another land is shown in its place: a run's land, drawn with
    * the game's materials, is some hundred megabytes of shapes, and kept, each run visited added to what the page held. (Made again
@@ -95,6 +97,16 @@ export interface Land {
  * for the way ridden.
  */
 export interface LandWay extends Pick<Land, 'length' | 'frame' | 'at' | 'edges' | 'kickable'> { id?: string; from: number }
+
+/** How far out the run's snow is drawn at a metre, and how far back fine tiles are kept before letting them go. */
+export type TerrainLod = 'low' | 'normal' | 'high' | 'ultra';
+export interface TerrainLodSpec { within: number; kept: number; perTurn: number }
+export const TERRAIN_LOD: Record<TerrainLod, TerrainLodSpec> = {
+  low: { within: 60, kept: 220, perTurn: 1 },
+  normal: { within: 120, kept: 500, perTurn: 2 },
+  high: { within: 260, kept: 750, perTurn: 3 },
+  ultra: { within: 480, kept: 1100, perTurn: 4 },
+};
 
 /** A way down a run that parts from its own, as its slice carries it (`branches`, written by `tools/skiRun.ts`). */
 export interface Branch { id: string; from: number; run: SkiSlice['run'] }
@@ -294,7 +306,7 @@ export interface GameLook {
  * between its parts, a loading screen's bar moved on, rather than held for the whole of it: asked, "can we have loading that doesn't
  * fully freeze the app and that shows more granular progress indication to the user?")
  */
-export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Texture, game?: GameLook, woods?: number, pause?: (k: number) => Promise<void>): Promise<Land> {
+export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Texture, game?: GameLook, woods?: number, pause?: (k: number) => Promise<void>, keepOff?: (x: number, z: number) => boolean): Promise<Land> {
   const [ox, oz] = slice.run.points[0], step = slice.run.step;
   const shift = (g: Grid): Grid => ({ ...g, x0: g.x0 - ox, z0: g.z0 - oz });
   const snow = shift(slice.snow), near = shift(slice.near), far = shift(slice.far);
@@ -306,12 +318,31 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     if (i < 1 || j < 1 || i > snow.nx - 3 || j > snow.nz - 3) return NaN;
     // (Its four rows each in a number of its own, not a list made for every height asked: this is asked more than anything else in the
     // game, by the ride, by every grain of snow in the air, by the views.)
-    const tx = fx - i, tz = fz - j, d = snow.data, w = snow.nx;
-    let k = (j - 1) * w + i;
-    const r0 = catmull(d[k - 1], d[k], d[k + 1], d[k + 2], tx); k += w;
-    const r1 = catmull(d[k - 1], d[k], d[k + 1], d[k + 2], tx); k += w;
-    const r2 = catmull(d[k - 1], d[k], d[k + 1], d[k + 2], tx); k += w;
-    const r3 = catmull(d[k - 1], d[k], d[k + 1], d[k + 2], tx);
+    const tx = fx - i, tz = fz - j, s = snow.sparse;
+    if (!s) {
+      const d = snow.data, w = snow.nx;
+      let k = (j - 1) * w + i;
+      const r0 = catmull(d[k - 1], d[k], d[k + 1], d[k + 2], tx); k += w;
+      const r1 = catmull(d[k - 1], d[k], d[k + 1], d[k + 2], tx); k += w;
+      const r2 = catmull(d[k - 1], d[k], d[k + 1], d[k + 2], tx); k += w;
+      const r3 = catmull(d[k - 1], d[k], d[k + 1], d[k + 2], tx);
+      return catmull(r0, r1, r2, r3, tz);
+    }
+    const li = i & 63, lj = j & 63;
+    if (li >= 1 && li <= 61 && lj >= 1 && lj <= 61) {
+      const tile = s.tiles[(j >> 6) * s.tx + (i >> 6)];
+      if (!tile) return NaN;
+      let k = ((lj - 1) << 6) | li;
+      const r0 = catmull(tile[k - 1], tile[k], tile[k + 1], tile[k + 2], tx); k += 64;
+      const r1 = catmull(tile[k - 1], tile[k], tile[k + 1], tile[k + 2], tx); k += 64;
+      const r2 = catmull(tile[k - 1], tile[k], tile[k + 1], tile[k + 2], tx); k += 64;
+      const r3 = catmull(tile[k - 1], tile[k], tile[k + 1], tile[k + 2], tx);
+      return catmull(r0, r1, r2, r3, tz);
+    }
+    const r0 = catmull(gridGet(snow, i - 1, j - 1), gridGet(snow, i, j - 1), gridGet(snow, i + 1, j - 1), gridGet(snow, i + 2, j - 1), tx);
+    const r1 = catmull(gridGet(snow, i - 1, j), gridGet(snow, i, j), gridGet(snow, i + 1, j), gridGet(snow, i + 2, j), tx);
+    const r2 = catmull(gridGet(snow, i - 1, j + 1), gridGet(snow, i, j + 1), gridGet(snow, i + 1, j + 1), gridGet(snow, i + 2, j + 1), tx);
+    const r3 = catmull(gridGet(snow, i - 1, j + 2), gridGet(snow, i, j + 2), gridGet(snow, i + 1, j + 2), gridGet(snow, i + 2, j + 2), tx);
     return catmull(r0, r1, r2, r3, tz);
   };
   /** The land about the runs as it is drawn, ridden and stood on: its rock raised where it stands out of the snow (`risenUp`). */
@@ -419,7 +450,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   const snowAt = (x: number, z: number) => {
     const y = height(x, z);
     let out: number;
-    if (ways.length === 1) { const f = frame(x, z, snowHint); snowHint = f.s; out = ways[0].outside(f); } else out = nearestNow(x, z).out;
+    if (ways.length === 1) { const f = ways[0].near(x, z, snowHint); snowHint = f.s; out = ways[0].outside(f); } else out = nearestNow(x, z).out;
     const away = smooth01((out + 1) / 6);
     if (!game?.snowAt) return 1 - smooth01((worldSteep(steepAt(x, z, 4), y) - 38) / 14) * away;
     // (Over three metres either way on the run's own snow, eight on the land about it, as each is shaded, `nrm`.)
@@ -443,7 +474,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
    */
   const gridMesh = (g: Grid, lift: (x: number, z: number) => number, uv: (x: number, z: number) => [number, number], skirt: number, coloured: boolean, off?: (x: number, z: number) => number, hole?: (x: number, z: number, cell: number) => boolean) => {
     const idx = new Int32Array(g.nx * g.nz).fill(-1), pos: number[] = [], nor: number[] = [], col: number[] = [], uvs: number[] = [], index: number[] = [], other: number[] = [], kinds: boolean[] = [];
-    const H = (i: number, j: number) => (i < 0 || j < 0 || i >= g.nx || j >= g.nz ? NaN : g.data[j * g.nx + i]);
+    const H = (i: number, j: number) => (i < 0 || j < 0 || i >= g.nx || j >= g.nz ? NaN : gridGet(g, i, j));
     const c = new Color();
     for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
       const y = H(i, j);
@@ -718,18 +749,15 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   // minute and a gigabyte, of which a ride ever comes near a few dozen. The nearest wanting one first, `FINE_A_TURN` a turn; until
   // its own is made, a tile is drawn at four metres. And let go of again once the eye is `FINE_KEPT` from it: kept, every tile a
   // long piste had been ridden past stayed made, and after three or four pistes the page ran out of memory and was opened again.)
-  const TILE = 64, FINE_WITHIN = 120, FINE_KEPT = 500, FINE_A_TURN = 2, runTiles: { x0: number; z0: number; x1: number; z1: number; i0: number; j0: number; fine: Mesh | null; coarse: Mesh }[] = [];
+  const TILE = 64, runTiles: { x0: number; z0: number; x1: number; z1: number; i0: number; j0: number; fine: Mesh | null; coarse: Mesh }[] = [];
+  let lastLod: TerrainLodSpec = TERRAIN_LOD.normal;
   const subGrid = (i0: number, j0: number, every: number): Grid => {
     const nx = Math.floor(Math.min(TILE, snow.nx - 1 - i0) / every) + 1, nz = Math.floor(Math.min(TILE, snow.nz - 1 - j0) / every) + 1, data = new Float32Array(nx * nz);
-    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) data[j * nx + i] = snow.data[(j0 + j * every) * snow.nx + i0 + i * every];
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) data[j * nx + i] = gridGet(snow, i0 + i * every, j0 + j * every);
     return { x0: snow.x0 + i0 * snow.cell, z0: snow.z0 + j0 * snow.cell, cell: snow.cell * every, nx, nz, data };
   };
   /** Whether any snow lies in a tile: looked for along its rows, without the tile being cut out. */
-  const snowIn = (i0: number, j0: number) => {
-    const i1 = Math.min(i0 + TILE, snow.nx - 1), j1 = Math.min(j0 + TILE, snow.nz - 1);
-    for (let j = j0; j <= j1; j++) for (let i = i0, k = j * snow.nx + i0; i <= i1; i++, k++) if (snow.data[k] === snow.data[k]) return true;
-    return false;
-  };
+  const snowIn = (i0: number, j0: number) => gridHasBox(snow, i0, j0, Math.min(i0 + TILE, snow.nx - 1), Math.min(j0 + TILE, snow.nz - 1));
   const runGroup = new Group();
   runGroup.name = 'run';
   const tiles = Math.ceil((snow.nz - 1) / TILE) * Math.ceil((snow.nx - 1) / TILE);
@@ -743,12 +771,14 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     runTiles.push({ x0: snow.x0 + i0 * snow.cell, z0: snow.z0 + j0 * snow.cell, x1: snow.x0 + Math.min(i0 + TILE, snow.nx - 1) * snow.cell, z1: snow.z0 + Math.min(j0 + TILE, snow.nz - 1) * snow.cell, i0, j0, fine: null, coarse });
   }
   group.add(runGroup);
-  const lod = (x: number, z: number) => {
+  const lod = (x: number, z: number, detail?: TerrainLod | TerrainLodSpec) => {
+    const spec = typeof detail === 'string' ? TERRAIN_LOD[detail] : detail ?? TERRAIN_LOD.normal;
+    lastLod = spec;
     let wanting: { t: (typeof runTiles)[number]; d: number }[] | null = null;
     for (const t of runTiles) {
-      const d = Math.hypot(Math.max(t.x0 - x, 0, x - t.x1), Math.max(t.z0 - z, 0, z - t.z1)), near = d < FINE_WITHIN;
+      const d = Math.hypot(Math.max(t.x0 - x, 0, x - t.x1), Math.max(t.z0 - z, 0, z - t.z1)), near = d < spec.within;
       if (near && !t.fine) (wanting ??= []).push({ t, d });
-      if (t.fine && d > FINE_KEPT) { t.fine.removeFromParent(); t.fine.geometry.dispose(); t.fine = null; }
+      if (t.fine && d > spec.kept) { t.fine.removeFromParent(); t.fine.geometry.dispose(); t.fine = null; }
       if (t.fine) t.fine.visible = near;
       t.coarse.visible = !near || !t.fine;
     }
@@ -757,12 +787,19 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     // (The tile under the eye, and any hard by it, at once: a skier put at a top stands on it. The rest as the turns allow.)
     let made = 0;
     for (const { t, d } of wanting) {
-      if (made >= FINE_A_TURN && d > 8) break;
+      if (made >= spec.perTurn && d > 8) break;
       t.fine = runOf(subGrid(t.i0, t.j0, 1));
       runGroup.add(t.fine);
       t.coarse.visible = false;
       made++;
     }
+  };
+  const lodStats = () => {
+    let fine = 0, loaded = 0;
+    for (const t of runTiles) {
+      if (t.fine) { loaded++; if (t.fine.visible) fine++; }
+    }
+    return { fine, loaded, total: runTiles.length, within: lastLod.within, kept: lastLod.kept };
   };
 
   /**
@@ -776,8 +813,9 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     // (Under the snow, where it does not lie, the mountain's stones, grey.)
     const tint = new Color(0.72, 0.71, 0.7);
     const gridBuilder = (g: Grid, lift: (x: number, z: number) => number, skirt: number, groomedHere: boolean, hole?: (x: number, z: number, cell: number) => boolean) => {
-      const B = new MeshBuilder(g.nx * g.nz + 4 * (g.nx + g.nz)), ids = new Int32Array(g.nx * g.nz).fill(-1);
-      const H = (i: number, j: number) => (i < 0 || j < 0 || i >= g.nx || j >= g.nz ? NaN : g.data[j * g.nx + i]);
+      const cap = hole ? Math.min(g.nx * g.nz + 4 * (g.nx + g.nz), 65536) : g.nx * g.nz + 4 * (g.nx + g.nz);
+      const B = new MeshBuilder(cap), ids = new Int32Array(g.nx * g.nz).fill(-1);
+      const H = (i: number, j: number) => (i < 0 || j < 0 || i >= g.nx || j >= g.nz ? NaN : gridGet(g, i, j));
       // (Off the skiable path, each point faces as the world's own land does there: where the slice's land was brought lower, as steep
       // as it was. The snow lies by how a point faces, and the light shades it so: lowered, the walls were gentle slopes, snow lay over
       // every one, and the mountain's rock was gone.)
@@ -795,30 +833,38 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         const nl = Math.hypot(gx, 1, gz);
         return [-gx / nl, 1 / nl, -gz / nl, lies];
       };
-      // (Each point's place against the line, once: how groomed it is and which way the machines went.)
-      const groom = new Float32Array(g.nx * g.nz * 3);
-      for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
-        if (Number.isNaN(H(i, j)) || !groomedHere) continue;
+      // (Each point's place against the line, once: how groomed it is and which way the machines went — only allocated when groomed.)
+      const groom = groomedHere ? new Float32Array(g.nx * g.nz * 3) : null;
+      if (groom) for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
+        if (Number.isNaN(H(i, j))) continue;
         pisteUv(g.x0 + i * g.cell, g.z0 + j * g.cell);
-        groom.set([1 - offPiste(), last.dx, last.dz], (j * g.nx + i) * 3);
+        const o = (j * g.nx + i) * 3;
+        groom[o] = 1 - offPiste(); groom[o + 1] = last.dx; groom[o + 2] = last.dz;
       }
       const vertex = (i: number, j: number, drop = 0): number => {
         const k = j * g.nx + i;
         if (!drop && ids[k] >= 0) return ids[k];
-        const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell, y = H(i, j) + lift(x, z) - drop, [nx, ny, nz, lies] = nrm(i, j, groom[k * 3] > 0.5);
-        const id = B.addVertex(x, y, z, nx, ny, nz, x * 2.3, z * 2.3, tint.r, tint.g, tint.b, groom[k * 3], groom[k * 3 + 1], groom[k * 3 + 2], lies);
+        const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell, y = H(i, j) + lift(x, z) - drop;
+        const g0 = groom ? groom[k * 3] : 0, g1 = groom ? groom[k * 3 + 1] : 0, g2 = groom ? groom[k * 3 + 2] : 0;
+        const [nx, ny, nz, lies] = nrm(i, j, g0 > 0.5);
+        const id = B.addVertex(x, y, z, nx, ny, nz, x * 2.3, z * 2.3, tint.r, tint.g, tint.b, g0, g1, g2, lies);
         if (!drop) ids[k] = id;
         return id;
       };
-      const whole = (i: number, j: number) => [H(i, j), H(i + 1, j), H(i, j + 1), H(i + 1, j + 1)].every((v) => !Number.isNaN(v));
+      const whole = (i: number, j: number) => !Number.isNaN(H(i, j)) && !Number.isNaN(H(i + 1, j)) && !Number.isNaN(H(i, j + 1)) && !Number.isNaN(H(i + 1, j + 1));
+      const addSkirt = (i0: number, j0: number, i1: number, j1: number) => {
+        const P = vertex(i0, j0), Q = vertex(i1, j1), P1 = vertex(i0, j0, skirt), Q1 = vertex(i1, j1, skirt);
+        B.addTriangle(P, P1, Q); B.addTriangle(Q, P1, Q1); B.addTriangle(P, Q, P1); B.addTriangle(Q, Q1, P1);
+      };
       for (let j = 0; j < g.nz - 1; j++) for (let i = 0; i < g.nx - 1; i++) {
         if (!whole(i, j) || covered(g, i, j, hole)) continue;
         const a = vertex(i, j), b = vertex(i + 1, j), c = vertex(i, j + 1), d = vertex(i + 1, j + 1);
         B.addTriangle(a, c, b); B.addTriangle(b, c, d);
-        if (skirt > 0) for (const [p, q, open] of [[[i, j], [i + 1, j], !whole(i, j - 1)], [[i, j + 1], [i + 1, j + 1], !whole(i, j + 1)], [[i, j], [i, j + 1], !whole(i - 1, j)], [[i + 1, j], [i + 1, j + 1], !whole(i + 1, j)]] as const) {
-          if (!open) continue;
-          const P = vertex(p[0], p[1]), Q = vertex(q[0], q[1]), P1 = vertex(p[0], p[1], skirt), Q1 = vertex(q[0], q[1], skirt);
-          B.addTriangle(P, P1, Q); B.addTriangle(Q, P1, Q1); B.addTriangle(P, Q, P1); B.addTriangle(Q, Q1, P1);
+        if (skirt > 0) {
+          if (!whole(i, j - 1)) addSkirt(i, j, i + 1, j);
+          if (!whole(i, j + 1)) addSkirt(i, j + 1, i + 1, j + 1);
+          if (!whole(i - 1, j)) addSkirt(i, j, i, j + 1);
+          if (!whole(i + 1, j)) addSkirt(i + 1, j, i + 1, j + 1);
         }
       }
       return B;
@@ -849,7 +895,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // each on the Silent Warden, more on the broader runs. All four in one buffer, as the builder lays them: in four, the snow's
       // material asked for nine buffers of its points, and WebGPU gives eight; it could not be drawn, and the game fell back to drawing
       // more simply.)
-      const geometry = builder.build(), L = look.sky, h = Math.PI / 2;
+      const geometry = builder.build({ light: false }), L = look.sky, h = Math.PI / 2;
       const light = new InstancedInterleavedBuffer(new Float32Array([h * L[0], 0, h * L[0] * 0.8, 0, h * L[1], 0, h * L[1] * 0.8, 0, h * L[2], 0, h * L[2] * 0.8, 0, 1, 0.6]), 14, 1);
       geometry.setAttribute('aSHr', new InterleavedBufferAttribute(light, 4, 0));
       geometry.setAttribute('aSHg', new InterleavedBufferAttribute(light, 4, 4));
@@ -886,38 +932,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   poles.name = 'poles';
   group.add(poles);
 
-  // Snowy firs where the world has woods: near the run, every four metres a chance of one, none on the run; further out, one to a
-  // square of sixteen metres here and there.
+  // Snowy firs where the world has woods: only needed when the game's own 3D woods (`woods && game`) are not used.
   const nearFirs: Matrix4[] = [], farFirs: Matrix4[] = [];
-  const fir = (x: number, z: number, list: Matrix4[], tall: number) => {
-    const y = height(x, z);
-    if (y < 0.5) return;
-    list.push(new Matrix4().compose(new Vector3(x, y - 0.2, z), new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rng.range(0, 6.3)), new Vector3(tall * rng.range(0.85, 1.15), tall, tall * rng.range(0.85, 1.15))));
-  };
-  for (let j = 0; j < near.nz; j++) for (let i = 0; i < near.nx; i++) {
-    const x = near.x0 + i * near.cell + rng.range(-1.6, 1.6), z = near.z0 + j * near.cell + rng.range(-1.6, 1.6);
-    if (coverAt(x, z) !== COVER.forest || !rng.chance(0.32)) continue;
-    if (ways.some((w) => { const f = w.frame(x, z); return Math.abs(f.left) < slice.half + 2 && f.s > -20 && f.s < w.length + 20; })) continue;
-    // (None where the land about the run does not lie, which the country is drawn over; dealt all the same, as below.)
-    fir(x, z, nearIn[j * near.nx + i] ? nearFirs : [], rng.range(6, 13));
-  }
-  // (Drawn with the game's materials, the country has its woods painted on it, as the game's far land does, and no firs stand there.)
-  for (let j = 0; j < far.nz && !game; j++) for (let i = 0; i < far.nx; i++) {
-    const x = far.x0 + i * far.cell + rng.range(-6, 6), z = far.z0 + j * far.cell + rng.range(-6, 6);
-    if (underNear(x, z) < 0 || coverAt(x, z) !== COVER.forest || !rng.chance(0.75)) continue;
-    fir(x, z, farFirs, rng.range(7, 14));
-  }
-  const firPaint = new MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
-  const near3 = new InstancedMesh(snowyFir(3, 6, true), firPaint, nearFirs.length), far1 = new InstancedMesh(snowyFir(1, 5, false), firPaint, farFirs.length);
-  nearFirs.forEach((m, k) => near3.setMatrixAt(k, m));
-  farFirs.forEach((m, k) => far1.setMatrixAt(k, m));
-  near3.castShadow = true;
-  near3.name = 'firs'; far1.name = 'far firs';
-  near3.computeBoundingSphere(); far1.computeBoundingSphere();
-  group.add(far1);
-  // The game's own trees in place of the near firs, where they are asked for (`slopeTrees.ts`): on the land about the run, wherever the
-  // world has woods, but not on the run's snow nor within a few metres of it. (The firs are still dealt, so that what is dealt from the
-  // same random numbers after them comes out as it did.)
   let woodsGrown: Woods | null = null;
   if (woods && game) {
     const onSnow = (x: number, z: number) => !Number.isNaN(gridAt(snow, x, z));
@@ -930,7 +946,39 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       seed: [...slice.world].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) % 99991, sky: game.sky,
     }, woods);
     group.add(woodsGrown.group);
-  } else group.add(near3);
+  } else {
+    const fir = (x: number, z: number, list: Matrix4[], tall: number) => {
+      const y = height(x, z);
+      if (y < 0.5) return;
+      list.push(new Matrix4().compose(new Vector3(x, y - 0.2, z), new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rng.range(0, 6.3)), new Vector3(tall * rng.range(0.85, 1.15), tall, tall * rng.range(0.85, 1.15))));
+    };
+    for (let j = 0; j < near.nz; j++) for (let i = 0; i < near.nx; i++) {
+      const x = near.x0 + i * near.cell + rng.range(-1.6, 1.6), z = near.z0 + j * near.cell + rng.range(-1.6, 1.6);
+      if (coverAt(x, z) !== COVER.forest || !rng.chance(0.32)) continue;
+      if (ways.some((w) => { const f = w.frame(x, z); return Math.abs(f.left) < slice.half + 2 && f.s > -20 && f.s < w.length + 20; })) continue;
+      fir(x, z, nearIn[j * near.nx + i] ? nearFirs : [], rng.range(6, 13));
+    }
+    // (Drawn with the game's materials, the country has its woods painted on it, as the game's far land does, and no firs stand there.)
+    for (let j = 0; j < far.nz && !game; j++) for (let i = 0; i < far.nx; i++) {
+      const x = far.x0 + i * far.cell + rng.range(-6, 6), z = far.z0 + j * far.cell + rng.range(-6, 6);
+      if (underNear(x, z) < 0 || coverAt(x, z) !== COVER.forest || !rng.chance(0.75)) continue;
+      fir(x, z, farFirs, rng.range(7, 14));
+    }
+    const firPaint = new MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+    const near3 = new InstancedMesh(snowyFir(3, 6, true), firPaint, nearFirs.length);
+    nearFirs.forEach((m, k) => near3.setMatrixAt(k, m));
+    near3.castShadow = true;
+    near3.name = 'firs';
+    near3.computeBoundingSphere();
+    group.add(near3);
+    if (farFirs.length) {
+      const far1 = new InstancedMesh(snowyFir(1, 5, false), firPaint, farFirs.length);
+      farFirs.forEach((m, k) => far1.setMatrixAt(k, m));
+      far1.name = 'far firs';
+      far1.computeBoundingSphere();
+      group.add(far1);
+    }
+  }
 
   // Instanced 3D snow-capped boulders along steep rock/snow borders and off-piste flanks to break up the 2.5D heightfield silhouette.
   if (game) {
@@ -939,7 +987,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       heightAt: height,
       snowAt,
       steepAt: (x, z) => (Math.hypot(height(x + 2, z) - height(x - 2, z), height(x, z + 2) - height(x, z - 2)) / 4) * worldSlope(height(x, z)),
-      keepOff: (x, z) => intoNear(x, z) <= 20 || coverAt(x, z) === COVER.sea || coverAt(x, z) === COVER.lake,
+      keepOff: (x, z) => intoNear(x, z) <= 20 || coverAt(x, z) === COVER.sea || coverAt(x, z) === COVER.lake || !!keepOff?.(x, z),
       nearPiste: (x, z) => nearestNow(x, z).out,
       seed: slice.world,
     });
@@ -1013,7 +1061,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       },
     } : {}),
     // (Off the piste, as far out over the land about the run as it is drawn, short of its edge by thirty metres.)
-    roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, fog: [380, 5200], sun: SUN, sky: 0.8, shade,
+    roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, lodStats, fog: [380, 5200], sun: SUN, sky: 0.8, shade,
     trees: woodsGrown ? (eye, seconds) => woodsGrown!.update(eye, seconds) : undefined,
     dispose: () => {
       // (Every shape it made, and the materials of its own; not those every land shares, the game's snow and far land and the poles'
@@ -1026,7 +1074,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         const m = o as Mesh;
         if (!m.isMesh) return;
         m.geometry.dispose();
-        for (const material of Array.isArray(m.material) ? m.material : [m.material]) if (!shared.has(material)) material.dispose();
+        for (const material of Array.isArray(m.material) ? m.material : [m.material]) if (!shared.has(material) && !material.userData?.shared) material.dispose();
         (m as unknown as { dispose?: () => void }).dispose?.();
       });
       pisteMap?.dispose();

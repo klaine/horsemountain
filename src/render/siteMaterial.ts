@@ -2175,11 +2175,18 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
   const broad: N = farFbm(fp.mul(0.03)).toVar(), fine: N = farNoise(fp.mul(0.21)).toVar();
   // Ribs and gullies, as light and shade. Water runs straight down a slope, so what it has cut
   // runs that way too: unevenness drawn out along the line of fall and left as it is across it.
-  const down: N = n0.xz.div(max(length(n0.xz), 0.04)).toVar();
-  let run: N = float(0);
-  for (let k = -2; k <= 2; k++) run = run.add(farNoise(fp.add(down.mul(k * 10)).mul(0.075))).add(farNoise(fp.add(down.mul(k * 4)).mul(0.19).add(9)).mul(0.5));
-  run = run.div(7.5).sub(0.5).toVar();
+  // Skip the 10-tap noise sum where `sloping` is zero (flat ground or beyond the detail grain threshold).
   const sloping: N = smoothstep(0.015, 0.16, one(n0.y)).mul(one(smoothstep(3, 9, grain))).toVar();
+  const run: N = Fn(() => {
+    const out: N = float(0).toVar();
+    If(sloping.greaterThan(0.001), () => {
+      const down: N = n0.xz.div(max(length(n0.xz), 0.04)).toVar();
+      let sum: N = float(0);
+      for (let k = -2; k <= 2; k++) sum = sum.add(farNoise(fp.add(down.mul(k * 10)).mul(0.075))).add(farNoise(fp.add(down.mul(k * 4)).mul(0.19).add(9)).mul(0.5));
+      out.assign(sum.div(7.5).sub(0.5));
+    });
+    return out;
+  })().toVar();
   const steep: N = one(smoothstep(0.52, 0.74, n0.y)).toVar();
   const ragged: N = broad.sub(0.5).add(fine.sub(0.5).mul(0.2)).add(run.mul(0.9).mul(sloping)).toVar();
   // Rock, in beds some metres thick, each its own shade; darker where it is steep and in hollows.
@@ -2219,11 +2226,18 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
   // Two kinds of tree, in stands: the smaller and darker are firs.
   const firs: N = smoothstep(0.42, 0.58, farNoise(fp.mul(0.011).add(5)).add(high.sub(0.2).mul(0.5))).toVar();
   const size = mix(3.7, 2.6, firs);
-  const crown: N = farCrowns(fp.div(size)).toVar();
   // (Crowns are painted as seen from above. On ground that is steep they would be drawn out down the slope into pillars with round
   // tops, row on row, which is what the turned-down edge of the sheet used to show. There the wood is its colour only, and trees
   // of cards stand in front of it.)
   const seen: N = one(smoothstep(0.25, 0.7, grain.div(size))).mul(smoothstep(0.55, 0.8, n0.y)).toVar();
+  // Skip the 9-tap Voronoi crown lookup where crowns are too small/steep or outside wooded ground.
+  const crown: N = Fn(() => {
+    const out: N = vec4(0, 0, 0, 0).toVar();
+    If(seen.greaterThan(0.001).and(max(wood, scattered).greaterThan(0.0001)), () => {
+      out.assign(farCrowns(fp.div(size)));
+    });
+    return out;
+  })().toVar();
   const green: N = uWood.mul(mix(vec3(1), vec3(0.62, 0.74, 0.82), firs)).mul(fine.mul(0.2).add(0.9));
   // Under the trees it is dark, whatever the ground is.
   land = mix(land, green.mul(0.45), wood.mul(0.9));
@@ -2259,13 +2273,17 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
   // much of them as can be seen, their mean where they are finer than a point of the picture. Lodged on whole beds seven metres thick,
   // level and unbroken, as it had been, a far face was ruled across with white bands, as a map with its contours.)
   const ledgeSnow: N = cragged ? Fn(() => {
-    const along: N = P.x.mul(0.8).add(P.z.mul(0.6)).toVar();
-    const bedY: N = P.y.add(along.mul(0.09)).add(farNoise(vec2(along.div(70), P.y.div(90)).add(2.1)).mul(16)).add(farNoise(vec2(along.div(8.3), P.y.div(12.7)).add(6.6)).mul(2.6)).toVar();
-    const b: N = fract(bedY.div(11)), seenB: N = one(smoothstep(0.8, 2.5, grain));
-    const on: N = mix(float(0.05), smoothstep(0.84, 0.9, b).mul(one(smoothstep(0.95, 0.99, b))), seenB);
-    // (On one ledge in three or so, and along it in stretches: on all of them, a face was a ladder of white rungs.)
-    const kept: N = smoothstep(0.6, 0.75, farNoise(vec2(along.div(23), floor(bedY.div(11)).mul(1.7)).add(4.4)).mul(0.7).add(farNoise(vec2(along.div(7.1), bedY.div(6.3)).add(9.9)).mul(0.3)));
-    return on.mul(kept);
+    const out: N = float(0).toVar();
+    If(steep.greaterThan(0.001), () => {
+      const along: N = P.x.mul(0.8).add(P.z.mul(0.6)).toVar();
+      const bedY: N = P.y.add(along.mul(0.09)).add(farNoise(vec2(along.div(70), P.y.div(90)).add(2.1)).mul(16)).add(farNoise(vec2(along.div(8.3), P.y.div(12.7)).add(6.6)).mul(2.6)).toVar();
+      const b: N = fract(bedY.div(11)), seenB: N = one(smoothstep(0.8, 2.5, grain));
+      const on: N = mix(float(0.05), smoothstep(0.84, 0.9, b).mul(one(smoothstep(0.95, 0.99, b))), seenB);
+      // (On one ledge in three or so, and along it in stretches: on all of them, a face was a ladder of white rungs.)
+      const kept: N = smoothstep(0.6, 0.75, farNoise(vec2(along.div(23), floor(bedY.div(11)).mul(1.7)).add(4.4)).mul(0.7).add(farNoise(vec2(along.div(7.1), bedY.div(6.3)).add(9.9)).mul(0.3)));
+      out.assign(on.mul(kept));
+    });
+    return out;
   })() : step(0.7, bed).mul(smoothstep(0.42, 0.56, fine.add(broad.sub(0.5).mul(0.8))));
   const lodged: N = max(hollow, 0).mul(0.5).add(max(run.negate(), 0).mul(3).mul(sloping).mul(smoothstep(0.32, 0.62, broad.add(fine.sub(0.5).mul(0.3))))).add(ledgeSnow.mul(cragged ? 0.7 : 0.42).mul(steep)).toVar();
   // (And in winter, everywhere that is not too steep to hold it, in the open: the woods stand dark out of it, and the snow is thinner

@@ -25,7 +25,7 @@ import * as TSL from 'three/tsl';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
 const {
-  abs, cross, dFdx, dFdy, dot, float, fwidth, length, mix, mx_noise_float, normalViewGeometry, normalize, positionGeometry, positionView, sign,
+  abs, cross, dFdx, dFdy, dot, float, Fn, fwidth, If, length, mix, mx_noise_float, normalViewGeometry, normalize, positionGeometry, positionView, select, sign,
   smoothstep, vec3, vec4, vertexColor,
 } = TSL as N;
 
@@ -56,9 +56,21 @@ export function horseCoatMaterial(): MeshPhysicalNodeMaterial {
   };
   // The hairs, some four millimetres across and five centimetres long; the locks they lie in, some fifteen millimetres and twenty;
   // and the way the coat is brushed, some four centimetres and forty (the most of it seen from where it is ridden).
-  const hairOf = (lie: Vector3): N => streaks(lie, 240, 18, 0).mul(seen.hairs).mul(0.45)
-    .add(streaks(lie, 70, 5, 17.3).mul(seen.locks).mul(0.4)).add(streaks(lie, 24, 2.2, 41.9).mul(seen.brushed).mul(0.3));
-  const hair: N = parts.reduce((sum: N, [w, lie]) => sum.add(hairOf(lie).mul(w)), float(0)).toVar();
+  // Evaluate only regions with non-zero weight and only octaves still visible at the current pixel footprint.
+  const hair: N = Fn(() => {
+    const sum: N = float(0).toVar();
+    If(seen.brushed.greaterThan(0.001), () => {
+      for (const [w, lie] of parts) {
+        If(w.greaterThan(0.001), () => {
+          const part: N = streaks(lie, 24, 2.2, 41.9).mul(seen.brushed).mul(0.3).toVar();
+          If(seen.locks.greaterThan(0.001), () => { part.addAssign(streaks(lie, 70, 5, 17.3).mul(seen.locks).mul(0.4)); });
+          If(seen.hairs.greaterThan(0.001), () => { part.addAssign(streaks(lie, 240, 18, 0).mul(seen.hairs).mul(0.45)); });
+          sum.addAssign(part.mul(w));
+        });
+      }
+    });
+    return sum;
+  })().toVar();
   // Broad patches over the muscles, a hand or two across; and light snow dusting near the fetlocks and hooves.
   const patches: N = mx_noise_float(p.mul(3.1).add(5.1)).mul(0.65).add(mx_noise_float(p.mul(7.7).add(11.3)).mul(0.35));
   const frost: N = smoothstep(0.3, 0.05, p.y).mul(smoothstep(0.35, 0.72, mx_noise_float(p.mul(19).add(4.2)).mul(0.5).add(0.5))).mul(0.34).toVar();
@@ -77,6 +89,6 @@ export function horseCoatMaterial(): MeshPhysicalNodeMaterial {
   const dx: N = dFdx(positionView), dy: N = dFdy(positionView), nv: N = normalViewGeometry;
   const r1: N = cross(dy, nv), r2: N = cross(nv, dx), det: N = dot(dx, r1);
   const grad: N = sign(det).mul(dFdx(rise).mul(r1).add(dFdy(rise).mul(r2)));
-  m.normalNode = normalize(abs(det).mul(nv).sub(grad));
+  m.normalNode = select(abs(det).greaterThan(1e-10), normalize(abs(det).max(1e-12).mul(nv).sub(grad)), nv);
   return m;
 }

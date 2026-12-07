@@ -470,13 +470,14 @@ export class WardRing {
     scene.add(this.mesh);
   }
   pulse(): void { this.flare = 1; }
+  private static readonly UP = new Vector3(0, 1, 0);
   /** Shown about `at` (on the snow, its slope's `up`), `r` metres out, in `colour`; or not, `r` nothing. */
   step(dt: number, at: Vector3, up: Vector3, r: number, colour: string): void {
     this.mesh.visible = r > 0;
     if (!r) return;
     this.flare = Math.max(0, this.flare - dt * 2.2);
     this.mesh.position.copy(at).addScaledVector(up, 0.06);
-    this.mesh.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), up);
+    this.mesh.quaternion.setFromUnitVectors(WardRing.UP, up);
     this.mesh.scale.setScalar(r * (1 + 0.08 * this.flare));
     this.paint.color.set(colour);
     this.paint.opacity = 0.22 + 0.6 * this.flare;

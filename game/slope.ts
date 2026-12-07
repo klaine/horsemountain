@@ -64,7 +64,7 @@ import { Drops, type Item, kindOf, linesOf, LootCard, type Maps, type Mods, NO_M
 import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
 import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageCheer, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
-import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand } from './slopeLand';
+import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
@@ -1049,7 +1049,9 @@ async function start() {
       let lap = performance.now();
       const took = (what: string) => { const now = performance.now(); landTimes[what] = Math.round(now - lap); lap = now; };
       for (const k of Object.keys(landTimes)) delete landTimes[k];
-      const slice = readSlice(sliceText), where = runs.find((r) => r.id === kind)?.where;
+      const slice = readSlice(sliceText, { sparse: true }), where = runs.find((r) => r.id === kind)?.where;
+      // Release the raw JSON string once parsed so the 7+ MB text does not remain pinned in JS heap for the whole session.
+      sliceTexts.delete(kind); fetching.delete(`${slices}${kind}.json`);
       // (The cave's camp levelled and the hole behind its mouth cut in the slice, before its land is made from it.)
       // (`?cave=0`: none, the runs as they were before them.)
       const caved = !!runs.find((r) => r.id === kind)?.cave && query.get('cave') !== '0';
@@ -1102,7 +1104,13 @@ async function start() {
       if (village) levelVillage(slice, village);
       took('village levelled');
       await loading.part(0.42, `Laying the snow ${whereOf(kind)}`);
-      made = await sliceLand(slice, snowMap, powderMap, snowLook === 'game' ? gameLookOf() : undefined, snowLook === 'game' && gameTrees ? Number(query.get('tex')) || 512 : undefined, (k) => loading.part(0.42 + 0.36 * k));
+      const keepSpots = [site, ...branchCaves.map((b) => b?.site), trail?.site].filter((s): s is CaveSite => !!s).flatMap((s) => [s.camp, s.mouth]);
+      const rockKeepOff = clear || keepSpots.length || trail
+        ? (x: number, z: number) => (!!clear && !clear(x, z))
+          || keepSpots.some((p) => (x - p.x) ** 2 + (z - p.z) ** 2 < 24 * 24)
+          || (!!trail && nearTrail(trail.path, x, z).off < 14)
+        : undefined;
+      made = await sliceLand(slice, snowMap, powderMap, snowLook === 'game' ? gameLookOf() : undefined, snowLook === 'game' && gameTrees ? Number(query.get('tex')) || 512 : undefined, (k) => loading.part(0.42 + 0.36 * k), rockKeepOff);
       // (Called as the menu calls it: the slice names it for the nearest of the world's great peaks, which two runs far from any share.)
       took('land');
       if (where) Object.assign(made, { name: `${slice.worldName}, ${where}`, short: where });
@@ -1157,6 +1165,7 @@ async function start() {
         (made as VillageLand).village = look;
         (made as VillageLand).villageName = village.name;
         // (And walked, at the foot where its runs end: `slopeTown.ts`.)
+        let townMade: Town | null = null;
         try {
           const street = Object.values(VILLAGES).find((e) => e.name === village.name)?.valley ?? [];
           // (Laid about its square, where it has one; walked over its bridge.)
@@ -1168,9 +1177,10 @@ async function start() {
           const town = new Town(look.list(), { x: village.foot[0] - vx, z: village.foot[1] - vz }, street.map(([x, z]) => ({ x: x - vx, z: z - vz })), (x, z) => made!.height(x, z), (x, z, y, r) => look.walkWall(x, z, y, r), village.name, [caveLights.lantern, caveLights.fire, ...caveLights.glows], plan);
           made.group.add(town.group, town.roomsGroup);
           (made as VillageLand).town = town;
+          townMade = town;
         } catch (e) { console.error('the town', e); }
         const letGo = made.dispose;
-        made.dispose = () => { letGo?.(); look.dispose(); };
+        made.dispose = () => { letGo?.(); look.dispose(); townMade?.dispose(); };
         took('village built');
       }
       if (trail && trailBase) {
@@ -1697,7 +1707,16 @@ async function start() {
   /** The rider back in its saddle, if there is one. */
   const seat = () => { if (who === 'mounted') horse.saddle.add(jockey.model); else jockey.model.removeFromParent(); horse.setTack(who === 'mounted'); };
   /** The reins from the bit to the rider's hands, as they are now; none once the rider is thrown. */
-  const reinsNow = () => { if (who === 'mounted' && !foot) { rider.updateMatrixWorld(true); horse.setReins(crash || (cat && cat.t < cat.gather[1]) ? null : ['hand_l', 'hand_r'].map((n) => jockey.model.getObjectByName(n)!.getWorldPosition(new Vector3()))); } };
+  const jockeyHands = [jockey.model.getObjectByName('hand_l')!, jockey.model.getObjectByName('hand_r')!] as const;
+  const reinHands: [Vector3, Vector3] = [new Vector3(), new Vector3()];
+  const reinsNow = () => {
+    if (who !== 'mounted' || foot) return;
+    rider.updateMatrixWorld(true);
+    if (crash || (cat && cat.t < cat.gather[1])) { horse.setReins(null); return; }
+    jockeyHands[0].getWorldPosition(reinHands[0]);
+    jockeyHands[1].getWorldPosition(reinHands[1]);
+    horse.setReins(reinHands);
+  };
   rider.add(skier.object);
   seat();
 
@@ -3392,7 +3411,8 @@ async function start() {
       frame: (x, z, hint) => base.frame(x - ox, z - oz, hint),
       at: (s_, left) => { const a = base.at(s_, left); return { ...a, x: a.x + ox, z: a.z + oz }; },
       keepAbout: (x, z) => base.keepAbout(x - ox, z - oz),
-      lod: base.lod && ((x, z) => base.lod!(x - ox, z - oz)),
+      lod: base.lod && ((x, z, detail) => base.lod!(x - ox, z - oz, detail)),
+      lodStats: base.lodStats && (() => base.lodStats!()),
       trees: base.trees && ((eye, seconds) => base.trees!(out(eye), seconds)),
     };
     // (What changes with the way ridden asked of the land itself each time, not read once as it was moved: its length, and the cave of
@@ -4941,13 +4961,15 @@ async function start() {
    */
   const TORCH = { power: 11, reach: 75, decay: 1.05, up: 3.2, ahead: 2.5 };
   const LANTERN = { reach: caveLights.lantern.distance, decay: caveLights.lantern.decay };
+  const torchPos = new Vector3(), torchAhead = new Vector3();
   const torch = (seconds: number) => {
     const l = caveLights.lantern, on = wx.night > 0.02 && !under && !inside && caveDark < 0.3;
     l.distance = on ? TORCH.reach : LANTERN.reach; l.decay = on ? TORCH.decay : LANTERN.decay;
     if (!on) return;
-    const p = foot ? new Vector3(foot.x, foot.y, foot.z) : rider.position, ahead = p.clone().sub(camera.position).setY(0);
-    if (ahead.lengthSq() > 1e-6) ahead.normalize();
-    l.position.copy(p).addScaledVector(UP, TORCH.up).addScaledVector(ahead, TORCH.ahead);
+    const p = foot ? torchPos.set(foot.x, foot.y, foot.z) : rider.position;
+    torchAhead.subVectors(p, camera.position).setY(0);
+    if (torchAhead.lengthSq() > 1e-6) torchAhead.normalize();
+    l.position.copy(p).addScaledVector(UP, TORCH.up).addScaledVector(torchAhead, TORCH.ahead);
     l.intensity = TORCH.power * wx.night * (0.93 + 0.05 * Math.sin(seconds * 19) + 0.02 * Math.sin(seconds * 43));
   };
   const gloom = (dt: number) => {
@@ -4996,6 +5018,7 @@ async function start() {
   const aloft = query.get('air') === '0' ? null : new Air(new Rng('air'), matchMedia('(pointer: coarse)').matches ? 260 : 640, 12, matchMedia('(pointer: coarse)').matches ? 3000 : 9000);
   if (aloft) scene.add(aloft.group);
   let aloftOver: Land | null = null;
+  const aloftRight = new Vector3(), aloftUp = new Vector3();
   const stepAloft = (dt: number) => {
     if (!aloft) return;
     if (land !== aloftOver && !carting && !inside) {
@@ -5010,7 +5033,7 @@ async function start() {
     camera.updateMatrixWorld();
     aloft.snow(WEATHER[weather].snow, WEATHER[weather].gale, wx.lit);
     aloft.showIce(1 - Math.max(wx.over, wx.night));
-    aloft.step(dt, camera.position, new Vector3().setFromMatrixColumn(camera.matrixWorld, 0), new Vector3().setFromMatrixColumn(camera.matrixWorld, 1), !under);
+    aloft.step(dt, camera.position, aloftRight.setFromMatrixColumn(camera.matrixWorld, 0), aloftUp.setFromMatrixColumn(camera.matrixWorld, 1), !under);
   };
   /** The spent parachute, a step on: sinking down behind where it came down, flattening out on the snow, and gone. */
   const stepSpent = (dt: number) => {
@@ -6519,12 +6542,14 @@ async function start() {
   const landButtons = landKinds.map(([label, k, title, detail]) => button('lands', label, () => { if (mode === 'ride' && k !== 'groomed' && landKind !== 'groomed' && hostOf(k) !== landKind) { setMenu(false); rideOn(k); } else void setLand(k); }, title, detail));
   const snowLooks: [string, SnowLook, string][] = [['Detailed', 'game', 'Snow, rock and far country in full detail'], ['Plain', 'plain', 'Plain snow and rock: lighter to draw']];
   const snowButtons = snowLooks.map(([label, k, title]) => button('snows', label, () => { if (k !== snowLook) { snowLook = k; if (landKind !== 'groomed') void setLand(landKind, true); else reflect(); } }, title));
+  let landSeq = 0;
   const setLand = async (kind: LandKind, again = false) => {
+    const seq = ++landSeq;
     // (A piste of a land that carries several: the land is the first's, the piste the way begun down it. Of the land ridden already,
     // it is only begun: the skier at its top, nothing fetched or laid.)
     const piste = kind;
     kind = hostOf(kind);
-    if (kind === landKind && !again && piste !== runKind) { abortTrip(); leaveFoot(); runKind = piste; resetScore(); if (mode === 'ride') restart(); else { land.setWay?.(startWay()); await useDemo(); t = 0; placed = false; clearSpray(); } reflect(); try { history.replaceState(null, '', piste === opensOn ? location.pathname + location.search : `#${piste}`); } catch { /* (not where the page may not change its address) */ } return; }
+    if (kind === landKind && !again && piste !== runKind) { abortTrip(); leaveFoot(); runKind = piste; resetScore(); if (mode === 'ride') restart(); else { land.setWay?.(startWay()); await useDemo(); if (seq !== landSeq) return; t = 0; placed = false; clearSpray(); } reflect(); try { history.replaceState(null, '', piste === opensOn ? location.pathname + location.search : `#${piste}`); } catch { /* (not where the page may not change its address) */ } return; }
     // (The slope ridden chosen again: nothing to do, and not out of the cave, nor the way back given up, for it.)
     if (kind === landKind && !again) return;
     abortTrip();
@@ -6532,12 +6557,21 @@ async function start() {
     mapLaysOut = null;
     leaveFoot();
     await loading.busy(kind !== 'groomed' ? `Laying the snow ${whereOf(kind)}` : 'Laying the groomed slope');
+    if (seq !== landSeq) return;
     // (Its land not made, the slope ridden kept, and said so: thrown, the loading screen had stood over everything for good.)
     let next: Land;
     try { next = await landOf(kind); } catch (e) {
+      if (seq !== landSeq) return;
       console.error(e);
       loading.idle();
       tell(`Couldn't lay ${runs.find((r) => r.id === kind)?.label ?? 'the groomed slope'}`, `${String((e as Error)?.message ?? e).slice(0, 120)} · still on the run you were on`, true, 8);
+      return;
+    }
+    if (seq !== landSeq) {
+      if (next !== land && next !== lands.get('groomed')) {
+        for (const [k, l] of lands) if (l === next) lands.delete(k);
+        if (next.dispose) toLetGo.push(next.dispose);
+      }
       return;
     }
     // (The screen kept over the picture until the run is ready to ride: below, once its shaders are made and it is drawn.)
@@ -6562,12 +6596,14 @@ async function start() {
     for (const [key, l] of lands) if (l !== land && key !== 'groomed') { if (l.dispose) toLetGo.push(l.dispose); demos.delete(l); lands.delete(key); }
     for (const k of [...sliceTexts.keys()]) if (k !== kind) { sliceTexts.delete(k); fetching.delete(`${slices}${k}.json`); }
     await loading.part(0.9, 'Turning the land over, for the ways back up');
+    if (seq !== landSeq) return;
     buildFold();
     warmSoon();
     if (mode === 'ride') restart();
-    else { await useDemo(); t = 0; placed = false; clearSpray(); }
+    else { await useDemo(); if (seq !== landSeq) return; t = 0; placed = false; clearSpray(); }
     loading.creep(`Lighting ${kind !== 'groomed' ? `the snow ${whereOf(kind)}` : 'the groomed slope'}`);
     await warmedSoon();
+    if (seq !== landSeq) return;
     loading.idle();
     if (missed) tell(`Couldn't fetch ${runs.find((r) => r.id === missed)?.label ?? missed}`, 'the groomed slope in its place: choose the run again to try once more', true, 8);
     try { history.replaceState(null, '', runKind === opensOn ? location.pathname + location.search : `#${runKind}`); } catch { /* (not where the page may not change its address) */ }
@@ -6661,6 +6697,7 @@ async function start() {
     landButtons.forEach((b, i) => b.classList.toggle('on', landKinds[i][1] === runKind));
     snowButtons.forEach((b, i) => b.classList.toggle('on', snowLooks[i][1] === snowLook));
     $('snows').hidden = landKind === 'groomed';
+    $('terrainLodField').hidden = landKind === 'groomed';
     $('of').textContent = land.fall === Infinity ? '' : ` of ${begunFall().toFixed(0)}`;
     document.body.classList.toggle('riding', mode === 'ride');
   };
@@ -8030,16 +8067,16 @@ async function start() {
     }
   };
   /** The great one let go of, gone: a glint where it went, and the fight won. */
-  const endLaunch = (l: Launch) => {
+  const endLaunch = (l: Launch, silent = false) => {
     const i = launches.indexOf(l);
     if (i < 0) return;
     launches.splice(i, 1);
-    if (!l.gone && l.thrown >= 0) { const on = overPictureAt(l.model.position); if (on) popUp(on, '✦', 'trick', 'gone'); gunSound.hear('ring'); }
+    if (!silent && !l.gone && l.thrown >= 0) { const on = overPictureAt(l.model.position); if (on) popUp(on, '✦', 'trick', 'gone'); gunSound.hear('ring'); }
     horde.release(l.model);
     // (Its piece put away, unless the run's own end has it now.)
     if (!cat) ({ arm: robot, whirl, blast, saucer, snowman, plane, plain: null })[l.by]?.hide();
   };
-  const endLaunches = () => { for (const l of [...launches]) endLaunch(l); };
+  const endLaunches = (silent = false) => { for (const l of [...launches]) endLaunch(l, silent); };
   /** The arm a moment on, as `armPose`, for the launch. */
   const launchArm = (l: Launch): ArmPose => {
     const T = ARM_T, t = l.t, k = (from: number, to: number) => smooth((t - from) / (to - from));
@@ -8143,7 +8180,7 @@ async function start() {
     // (The season's last, due: waiting below the summit each time the highest run is begun from its top, armed, until it is beaten.)
     horde.due = finaleDue() && orcsOn && mode === 'ride' && runKind === runs[0].id ? { kind: 'yeti', s: FINALE.s, title: FINALE.title, strong: FINALE.strong * seasonHard(), last: true } : null;
     if (horde.due && !quiet) tell(FINALE.title, 'waits below the summit: the last of them', true, 5);
-    endArena(true); boostLeft = 0; endLaunches();
+    endArena(true); boostLeft = 0; endLaunches(true);
     for (const b of booms) b.blast.hide();
     swing = null; pulls = 0;
   };
@@ -8153,8 +8190,8 @@ async function start() {
    * arms (as it always was, `arms`), always, or never; kept in the browser. Woken only from a click, as browsers require.
    */
   const soundHeard = () => soundMode === 'always' || (soundMode === 'arms' && orcsOn);
-  /** Heard no more: the arms' sound (whose context is its own, `slopeGun.ts`) and the caves'. */
-  const hush = () => { try { void (gunSound as unknown as { ctx?: AudioContext | null }).ctx?.suspend(); } catch { /* (none to hush) */ } echo.hush(); snowSound.hush(); };
+  /** Heard no more: the arms' sound, the caves', and the snow's (sharing one AudioContext). */
+  const hush = () => { gunSound.hush(); echo.hush(); snowSound.hush(); };
   const wakeSound = () => { if (soundHeard()) { gunSound.wake(); echo.wake(); snowSound.wake(); } };
   // (Woken by the first click, tap or key anywhere, where it is to be heard: the snow's sound is the run's own, not the arms', and
   // had else waited for a shot to be fired.)
@@ -8194,8 +8231,6 @@ async function start() {
       armBar.setAttribute('aria-label', told);
     }
   };
-  addEventListener('pointerdown', wakeSound, true);
-  addEventListener('keydown', wakeSound, true);
   /** Where the orc hunt's demo run had got to last frame: gone back, or on by more than a moment (the timeline dragged), begun anew. */
   let huntAt = 0;
   /**
@@ -9496,39 +9531,44 @@ async function start() {
    * first time it is gone down into, deep under the village from the church's door, a great tomb whose last room is the Frost King's;
    * gone down into by the stair, and come back up out of to the church's door.
    */
+  let enteringCrypt = false;
   const enterCrypt = async () => {
     const v = land as VillageLand, town = v.town, o = land.group.position, made = land;
-    if (!town || !foot) return;
-    if (!v.crypt) {
-      await loading.busy('Down the stair under the church');
-      // (From before the church's door, in under it: its keeper stood there once and the stair was laid from her, and has not been
-      // gone down since she went in to her altar, there being nobody at the door to lay it from.)
-      const church = town.churchDoor;
-      if (!church || land !== made) { loading.idle(); return; }
-      const door = church.at, into = church.into, base = (x: number, z: number) => land.height(x + o.x, z + o.z);
-      const mouth = { x: door.x + into.x * 1.2, z: door.z + into.z * 1.2 }, ax = into.x, az = into.z, y0 = base(mouth.x, mouth.z) - 3.5;
-      // (Deep enough under all the land over it, its levels below with it, wherever it lies.)
-      let low = Infinity;
-      for (let t = 0; t <= 150; t += 5) for (let lat = -36; lat <= 36; lat += 6) low = Math.min(low, base(mouth.x + ax * t + az * lat, mouth.z + az * t - ax * lat));
-      const deep = Math.min(y0 - 6, low - CAVE.room - 2 * DROP - CAVE.cover - 1), length = CAVE.levelIn + CAVE.levelOut + (y0 - deep) / CAVE.grade;
-      const site: CaveSite = { s: 0, side: 1, mouth, ax, az, y0, deep, camp: { x: mouth.x - ax * 6, z: mouth.z - az * 6 }, length, holeTo: 0 };
-      const crypt = new Cave(site, base, `${dungeonSeed}-crypt`, ['tomb', 'large', 'multi-level'], caveLights, undefined, { crypt: true, who: 'the Frost King', name: 'The Crypt of the Frost Court' });
-      land.group.add(crypt.group);
-      v.crypt = crypt;
-      const letGo = land.dispose;
-      land.dispose = () => { letGo?.(); crypt.dispose(); };
-      warmSoon(crypt.group);
-      loading.idle();
-    }
-    const f = foot, c = v.crypt!;
-    if (!f) return;
-    closeTown();
-    seeThrough.on.value = 0;
-    if (f.indoor) { roomView(false); f.indoor = undefined; }
-    const sp = c.spot('gate');
-    Object.assign(f, { town: false, crypt: true, x: sp.x + o.x, z: sp.z + o.z, y: c.floorUnder(sp.x, sp.z) ?? f.y, heading: sp.heading, speed: 0, room: -1, told: false, slide: undefined });
-    tell('Down the stair', 'under the church, where the Frost Court lies', false, 3.5);
-    placed = false;
+    if (!town || !foot || enteringCrypt) return;
+    enteringCrypt = true;
+    try {
+      closeTown();
+      if (!v.crypt) {
+        await loading.busy('Down the stair under the church');
+        // (From before the church's door, in under it: its keeper stood there once and the stair was laid from her, and has not been
+        // gone down since she went in to her altar, there being nobody at the door to lay it from.)
+        const church = town.churchDoor;
+        if (!church || land !== made) { loading.idle(); return; }
+        const door = church.at, into = church.into, base = (x: number, z: number) => land.height(x + o.x, z + o.z);
+        const mouth = { x: door.x + into.x * 1.2, z: door.z + into.z * 1.2 }, ax = into.x, az = into.z, y0 = base(mouth.x, mouth.z) - 3.5;
+        // (Deep enough under all the land over it, its levels below with it, wherever it lies.)
+        let low = Infinity;
+        for (let t = 0; t <= 150; t += 5) for (let lat = -36; lat <= 36; lat += 6) low = Math.min(low, base(mouth.x + ax * t + az * lat, mouth.z + az * t - ax * lat));
+        const deep = Math.min(y0 - 6, low - CAVE.room - 2 * DROP - CAVE.cover - 1), length = CAVE.levelIn + CAVE.levelOut + (y0 - deep) / CAVE.grade;
+        const site: CaveSite = { s: 0, side: 1, mouth, ax, az, y0, deep, camp: { x: mouth.x - ax * 6, z: mouth.z - az * 6 }, length, holeTo: 0 };
+        const crypt = new Cave(site, base, `${dungeonSeed}-crypt`, ['tomb', 'large', 'multi-level'], caveLights, undefined, { crypt: true, who: 'the Frost King', name: 'The Crypt of the Frost Court' });
+        land.group.add(crypt.group);
+        v.crypt = crypt;
+        const letGo = land.dispose;
+        land.dispose = () => { letGo?.(); crypt.dispose(); };
+        warmSoon(crypt.group);
+        loading.idle();
+      }
+      const f = foot, c = v.crypt!;
+      if (!f || land !== made) return;
+      closeTown();
+      seeThrough.on.value = 0;
+      if (f.indoor) { roomView(false); f.indoor = undefined; }
+      const sp = c.spot('gate');
+      Object.assign(f, { town: false, crypt: true, x: sp.x + o.x, z: sp.z + o.z, y: c.floorUnder(sp.x, sp.z) ?? f.y, heading: sp.heading, speed: 0, room: -1, told: false, slide: undefined });
+      tell('Down the stair', 'under the church, where the Frost Court lies', false, 3.5);
+      placed = false;
+    } finally { enteringCrypt = false; }
   };
   /** Back up out of the crypt, at the church's door. */
   const leaveCrypt = () => {
@@ -11054,6 +11094,21 @@ async function start() {
     });
   };
   const setRes = (r: Res) => { const blurWas = blurNow() > 0; res = r; keep('res', String(r)); Object.assign(auto, { slow: 0, slowFrames: 0, fast: 0, hold: 1500 }); if (blurWas !== blurNow() > 0) warmSoon(); applyDrop(); applyRatio(); };
+  // How far out the run's snow is drawn at a metre (`TERRAIN_LOD` in `slopeLand.ts`): switched live, tiles beyond `kept` freed at once.
+  const lodChoices: [string, TerrainLod][] = [['Low', 'low'], ['Normal', 'normal'], ['High', 'high'], ['Ultra', 'ultra']];
+  const asLod = (v: string | null): TerrainLod | undefined => lodChoices.find(([, l]) => l === v)?.[1];
+  let terrainLod: TerrainLod = asLod(query.get('lod')) ?? asLod(kept('terrainLod')) ?? 'normal';
+  const lodButtons = lodChoices.map(([label, l]) => button('terrainLods', label, () => setTerrainLod(l), `Draw 1 m snow tiles within ${TERRAIN_LOD[l].within} m of the camera`));
+  const applyTerrainLod = () => {
+    lodButtons.forEach((b, i) => b.classList.toggle('on', lodChoices[i][1] === terrainLod));
+  };
+  const setTerrainLod = (l: TerrainLod) => {
+    terrainLod = l;
+    keep('terrainLod', l);
+    applyTerrainLod();
+    land.lod?.(camera.position.x, camera.position.z, terrainLod);
+  };
+  applyTerrainLod();
   /** Watches a frame's length, in milliseconds, and draws at fewer points or more as frames keep coming slowly or with room to spare. */
   const adapt = (interval: number) => {
     // (A gap of more than a second is the page put aside, not a slow frame. And a single long frame, as when shaders are made, is not
@@ -11284,9 +11339,10 @@ async function start() {
     if (run && mode === 'ride' && fromTop && Number.isFinite(land.length) && (!was || ride.time < was.time)) keep(`ghost.${areaKey()}`, `${ride.time.toFixed(1)}|${ghostText(run)}`);
   };
   beginGhost = () => ghost.begin(ghostOn && mode === 'ride' && Number.isFinite(land.length) ? ghostKept(runKind)?.at ?? null : null);
+  const ghostPos = new Vector3();
   const stepGhost = () => {
     const o = land.group.position, going = mode === 'ride' && fromTop && !ride.ended && Number.isFinite(land.length);
-    if (going && playing && !quiet) ghost.keep(ride.time, (foot ? new Vector3(foot.x, foot.y, foot.z) : rider.position.clone()).sub(o));
+    if (going && playing && !quiet) ghost.keep(ride.time, (foot ? ghostPos.set(foot.x, foot.y, foot.z) : ghostPos.copy(rider.position)).sub(o));
     ghost.show(ride.time, o, ghostOn && going && !foot && !cat && !under);
   };
   {
@@ -11340,6 +11396,7 @@ async function start() {
   };
   // (As the piste it was begun on, which is what a run counts as, whichever it came onto lower down.)
   runDown = () => { if (peers.linked && mode === 'ride') peers.done(runKind, ride.time); };
+  const peerPos = new Vector3(), villageEye = new Vector3();
   const stepPeers = (now: number) => {
     if (countIn) {
       const left = Math.ceil((countIn.until - now) / 1000);
@@ -11350,7 +11407,7 @@ async function start() {
     const o = land.group.position;
     // (Said only while riding: watching a demo, this rider is nowhere on the mountain, and its figure goes from the others'.)
     if (mode === 'ride') peers.say(() => {
-      const p = (foot ? new Vector3(foot.x, foot.y, foot.z) : rider.position.clone()).sub(o);
+      const p = (foot ? peerPos.set(foot.x, foot.y, foot.z) : peerPos.copy(rider.position)).sub(o);
       return { k: landKind, p: pisteNow(), x: p.x, y: p.y, z: p.z, s: ride.time, m: foot ? 1 : ride.ended || crash ? 2 : 0 };
     }, now);
     peerFigures.group.visible = !under;
@@ -11562,12 +11619,12 @@ async function start() {
     stepGhost();
     stepPeers(now);
     stepRidge(dt);
-    land.lod?.(camera.position.x, camera.position.z);
+    land.lod?.(camera.position.x, camera.position.z, terrainLod);
     land.trees?.(camera.position, now / 1000);
     if (kickersOn) { placeKickers(at.down); flutter(now / 1000); }
     // (The village's smoke drifting, its windows and lamps as the light goes.)
     const look = (land as VillageLand).village;
-    if (look) { villageDusk.value = Math.max(dusk, wx.night); look.update(realDt, now / 1000, camera.position.clone().sub(land.group.position)); }
+    if (look) { villageDusk.value = Math.max(dusk, wx.night); look.update(realDt, now / 1000, villageEye.subVectors(camera.position, land.group.position)); }
     if (mode === 'ride' && cat) placeCatapultView(dt); else if (mode === 'ride' && foot) (arrival ? placeArrivalView : placeIsoView)(dt); else placeView(at, dt);
     shiftView(dt);
     // (After the view is placed: the ice is turned to the eye where it now is.)
@@ -12280,6 +12337,11 @@ async function start() {
     spoilView: () => { eyeOff.set(NaN, NaN, NaN); },
     // (What it draws by, WebGPU or WebGL 2, and how simply.)
     graphics: () => ({ webgpu, safe: safe.level }),
+    // (Terrain LOD: how far out 1 m snow tiles are drawn and kept; set live or inspected.)
+    terrainLod: (level?: TerrainLod) => {
+      if (level && level in TERRAIN_LOD) setTerrainLod(level);
+      return { level: terrainLod, ...TERRAIN_LOD[terrainLod], tiles: land.lodStats?.() ?? null };
+    },
     pack: () => pack && { items: pack.items.map((i) => ({ name: i.name, slot: i.slot, rarity: i.rarity, mods: i.mods, worn: pack!.worn[i.slot] === i.id })), read: [...pack.read], kit: { ...worn }, carried: carried().name, drops: drops.count },
     wear: (slot: Slot, n: number) => { if (!pack) return; const of = pack.items.filter((i) => i.slot === slot); pack.wear(slot, n < 0 ? null : of[n]?.id ?? null); },
     emptyPack: () => pack?.empty(),
