@@ -134,6 +134,14 @@ struct SkinVertex {
     float2 weights  [[attribute(5)]];
 };
 
+struct FoliageVertex {
+    float3 pos   [[attribute(0)]];
+    float3 norm  [[attribute(1)]];
+    float3 color [[attribute(2)]];
+    float2 uv    [[attribute(3)]];
+    float  snow  [[attribute(4)]];
+};
+
 struct TrackVertex {
     float3 pos  [[attribute(0)]];
     float  age  [[attribute(1)]];
@@ -1160,6 +1168,124 @@ vertex PropOut tree_vertex(MeshVertex in [[stage_in]],
     out.emissive = 0.0f;
     out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, wp.xz);
     return out;
+}
+
+/* ---------------- 3b. Alpha-Tested Conifer Needle-Spray Cards (`planting.ts` + `vegetation.ts` + `slopeTrees.ts`) ---------------- */
+
+struct FoliageShadowOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+struct FoliageOut {
+    float4 position [[position]];
+    float3 worldPos;
+    float3 worldNormal;
+    float3 color;
+    float2 uv;
+    float  snow;
+    float  ridgeLit;
+};
+
+vertex FoliageShadowOut tree_foliage_shadow_vertex(FoliageVertex in [[stage_in]],
+                                                   uint iid [[instance_id]],
+                                                   constant FrameUniforms &u [[buffer(1)]],
+                                                   const device TreeInstance *trees [[buffer(2)]]) {
+    float3 dummyN;
+    float3 wp = treeWorldPos(in.pos, trees[iid], u.camPosTime.w, dummyN, in.norm);
+    FoliageShadowOut out;
+    out.position = u.shadowVP * float4(wp, 1.0f);
+    out.uv = in.uv;
+    return out;
+}
+
+fragment void tree_foliage_shadow_fragment(FoliageShadowOut in [[stage_in]],
+                                           texture2d<float, access::sample> coniferAtlas [[texture(8)]]) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear, mip_filter::linear,
+                        address::clamp_to_edge);
+    float a = coniferAtlas.sample(s, in.uv).a;
+    if (a < 0.38f) discard_fragment();
+}
+
+vertex FoliageOut tree_foliage_vertex(FoliageVertex in [[stage_in]],
+                                      uint iid [[instance_id]],
+                                      constant FrameUniforms &u [[buffer(1)]],
+                                      const device TreeInstance *trees [[buffer(2)]],
+                                      texture2d<float, access::read> ridgeNear [[texture(4)]],
+                                      texture2d<float, access::read> ridgeFar  [[texture(5)]]) {
+    TreeInstance inst = trees[iid];
+    float3 wn;
+    float3 wp = treeWorldPos(in.pos, inst, u.camPosTime.w, wn, in.norm);
+
+    /* Per-tree hue variation on evergreen needles while keeping snow pillows crisp alpine white */
+    float3 treeVar = mix(float3(0.84f, 0.92f, 0.88f), float3(1.12f, 1.06f, 0.94f), inst.tint);
+    float3 col = mix(in.color * treeVar, in.color, in.snow * 0.85f);
+
+    FoliageOut out;
+    out.worldPos = wp;
+    out.position = u.viewProj * float4(wp, 1.0f);
+    out.worldNormal = wn;
+    out.color = col;
+    out.uv = in.uv;
+    out.snow = in.snow;
+    out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, wp.xz);
+    return out;
+}
+
+fragment float4 tree_foliage_fragment(FoliageOut in [[stage_in]],
+                                      bool frontFacing [[front_facing]],
+                                      constant FrameUniforms &u [[buffer(1)]],
+                                      depth2d<float, access::sample> shadowMap [[texture(7)]],
+                                      texture2d<float, access::sample> coniferAtlas [[texture(8)]]) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear, mip_filter::linear,
+                        address::clamp_to_edge);
+    float4 card = coniferAtlas.sample(s, in.uv);
+    if (card.a < 0.36f) discard_fragment();
+
+    float3 P = in.worldPos;
+    float3 N = normalize(in.worldNormal);
+    float3 L = normalize(u.sunDirMicro.xyz);
+    float3 viewVec = u.camPosTime.xyz - P;
+    float dist = length(viewVec);
+    float3 V = viewVec / max(dist, 1e-4f);
+    bool ultra = (u.matParams.z > 0.5f);
+
+    /* Slight darkening on back-facing underside of boughs while keeping rounded crown shading */
+    float sideShade = frontFacing ? 1.0f : 0.86f;
+    float3 albedo = in.color * mix(card.rgb, float3(0.88f + 0.12f * card.r), in.snow * 0.65f) * sideShade;
+
+    float sh = sampleSunShadow(shadowMap, u.shadowVP, P, N, L, u.fxFlags.x, ultra);
+    float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
+    float directLit = min(sh, mix(0.28f, 1.0f, in.ridgeLit)) * cloudLit;
+    float nightAmt = u.wxParams.x;
+    float whiteoutAmt = u.wxParams.y;
+
+    float ndl = max(dot(N, L), 0.0f);
+    /* Exact `LeafLighting` in `src/render/vegetation.ts`: subsurface warm sunlit glow through needles */
+    float against = pow(max(dot(-V, L), 0.0f), 3.0f);
+    float behind  = max(-dot(N, L), 0.0f);
+    float3 trans  = albedo * float3(1.20f, 1.25f, 0.55f) * (against * 0.85f + behind * 0.22f) * (1.0f - in.snow * 0.7f);
+
+    float3 sunCol = mix(float3(1.18f, 1.08f, 0.95f), float3(0.20f, 0.28f, 0.45f), nightAmt)
+                  * mix(1.0f, 0.35f, whiteoutAmt);
+    float3 skyAmb = mix(float3(0.32f, 0.44f, 0.62f), float3(0.05f, 0.08f, 0.16f), nightAmt)
+                  * (0.55f + 0.45f * max(N.y, 0.0f));
+    float3 snowBounce = mix(float3(0.24f, 0.28f, 0.34f), float3(0.03f, 0.04f, 0.07f), nightAmt)
+                      * max(-N.y, 0.0f) * 0.45f;
+
+    float3 lit = albedo * (skyAmb + snowBounce + sunCol * (ndl * directLit * 1.15f))
+               + sunCol * trans * (directLit * 0.48f);
+
+    /* Subtle snow crystal sparkle on sunlit snow-pillowed upper boughs */
+    if (in.snow > 0.25f && directLit > 0.15f && nightAmt < 0.5f) {
+        float glint = computeSnowGlint(P, N, L, V, dist, 0.18f * in.snow, ultra);
+        lit += sunCol * glint * directLit * 0.65f;
+    }
+
+    lit += albedo * evalTorchLight(P, N, u);
+    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z,
+                         u.fxFlags.w, nightAmt, whiteoutAmt);
+    return float4(maybeToneMap(lit, u), 1.0f);
 }
 
 /* ---------------- 4. Frost-Shattered Snow-Capped Alpine Boulders (`slopeRocks.ts`) ---------------- */

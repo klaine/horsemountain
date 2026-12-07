@@ -195,27 +195,114 @@ static void add_skin_ellipsoid(hm_skin_mesh *sm, hm_vec3 center, hm_vec3 rad, in
     add_ellipsoid_ex(NULL, sm, center, rad, stacks, slices, r, g, b, emissive, bone);
 }
 
-static void add_curved_ski_skin(hm_skin_mesh *sm, float x_off, float z_center, float length, float width,
-                                float r, float g, float b, float bone) {
-    const int steps = 16;
-    loft_ring rings[17];
-    for (int i = 0; i <= steps; i++) {
-        float u = (float)i / (float)steps;
-        float z = z_center + (u - 0.5f) * length;
-        float tip_up = (u > 0.80f) ? powf((u - 0.80f) / 0.20f, 2.0f) * 0.16f : 0.0f;
-        float tail_up = (u < 0.08f) ? powf((0.08f - u) / 0.08f, 2.0f) * 0.04f : 0.0f;
-        float y = 0.016f + tip_up + tail_up;
-        float w_scale = (u > 0.90f) ? (1.0f - (u - 0.90f) / 0.11f) : (0.86f + 0.14f * cosf((u - 0.5f) * 6.0f));
-        float cr = (u > 0.78f || u < 0.12f) ? r : r * 0.82f;
-        float cg = (u > 0.78f || u < 0.12f) ? g : g * 0.82f;
-        float cb = (u > 0.78f || u < 0.12f) ? b : b * 0.82f;
-        rings[i] = (loft_ring){ hm_v3(x_off, y, z), width * 0.5f * fmaxf(w_scale, 0.12f), 0.014f, cr, cg, cb };
-    }
-    add_skin_loft(sm, rings, steps + 1, 8, true, bone, bone);
-    add_skin_ellipsoid(sm, hm_v3(x_off, 0.055f, z_center - 0.05f), hm_v3(width * 0.48f, 0.038f, 0.18f), 6, 8, 0.14f, 0.15f, 0.18f, 0.0f, bone);
+/* ---------------- Exact Browser Colors & Geometry Helpers (`outfit.ts` / `horseBody.ts` / `gear.ts`) ---------------- */
+
+static inline hm_vec3 hex_rgb(uint32_t hex) {
+    float r = (float)((hex >> 16) & 0xFF) / 255.0f;
+    float g = (float)((hex >>  8) & 0xFF) / 255.0f;
+    float b = (float)((hex >>  0) & 0xFF) / 255.0f;
+    return hm_v3(powf(r, 2.2f), powf(g, 2.2f), powf(b, 2.2f));
 }
 
-/* ---------------- Binary GLB Loader WITH Real `JOINTS_0` & `WEIGHTS_0` Skinning ---------------- */
+static inline float m_smooth(float t) {
+    float u = hm_clampf(t, 0.0f, 1.0f);
+    return u * u * (3.0f - 2.0f * u);
+}
+
+static inline hm_vec3 m_mottle(hm_vec3 c, hm_vec3 p, float by) {
+    float h = sinf(p.x * 91.7f + p.y * 37.3f + p.z * 53.1f) * 43758.5453f;
+    float f = h - floorf(h);
+    float k = 1.0f + by * (f * 2.0f - 1.0f);
+    return hm_v3(c.x * k, c.y * k, c.z * k);
+}
+
+static inline hm_vec3 v3_lerp(hm_vec3 a, hm_vec3 b, float t) {
+    return hm_v3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
+}
+
+static void add_skin_tri(hm_skin_mesh *sm, hm_vec3 a, hm_vec3 b, hm_vec3 c,
+                         hm_vec3 col, float emissive, float b0, float b1, float w0, float w1) {
+    hm_vec3 n = hm_v3_norm(hm_v3_cross(hm_v3_sub(b, a), hm_v3_sub(c, a)));
+    sm_push(sm, (hm_skin_vert){ a.x, a.y, a.z, n.x, n.y, n.z, col.x, col.y, col.z, emissive, b0, b1, w0, w1 });
+    sm_push(sm, (hm_skin_vert){ b.x, b.y, b.z, n.x, n.y, n.z, col.x, col.y, col.z, emissive, b0, b1, w0, w1 });
+    sm_push(sm, (hm_skin_vert){ c.x, c.y, c.z, n.x, n.y, n.z, col.x, col.y, col.z, emissive, b0, b1, w0, w1 });
+}
+
+static void add_skin_quad(hm_skin_mesh *sm, hm_vec3 a, hm_vec3 b, hm_vec3 c, hm_vec3 d,
+                          hm_vec3 col, float emissive, float b0, float b1, float w0, float w1) {
+    add_skin_tri(sm, a, b, c, col, emissive, b0, b1, w0, w1);
+    add_skin_tri(sm, a, c, d, col, emissive, b0, b1, w0, w1);
+}
+
+static void add_skin_box_rot(hm_skin_mesh *sm, hm_vec3 center, hm_vec3 size, float rx, float ry, float rz,
+                             hm_vec3 col, float emissive, float b0, float b1, float w0, float w1) {
+    float hx = size.x * 0.5f, hy = size.y * 0.5f, hz = size.z * 0.5f;
+    float cx = cosf(rx), sx = sinf(rx), cy = cosf(ry), sy = sinf(ry), cz = cosf(rz), sz = sinf(rz);
+    static const float faces[6][4][3] = {
+        { { -1,-1, 1 }, {  1,-1, 1 }, {  1, 1, 1 }, { -1, 1, 1 } },
+        { {  1,-1,-1 }, { -1,-1,-1 }, { -1, 1,-1 }, {  1, 1,-1 } },
+        { {  1,-1, 1 }, {  1,-1,-1 }, {  1, 1,-1 }, {  1, 1, 1 } },
+        { { -1,-1,-1 }, { -1,-1, 1 }, { -1, 1, 1 }, { -1, 1,-1 } },
+        { { -1, 1, 1 }, {  1, 1, 1 }, {  1, 1,-1 }, { -1, 1,-1 } },
+        { { -1,-1,-1 }, {  1,-1,-1 }, {  1,-1, 1 }, { -1,-1, 1 } }
+    };
+    for (int f = 0; f < 6; f++) {
+        hm_vec3 pts[4];
+        for (int k = 0; k < 4; k++) {
+            float x = faces[f][k][0] * hx, y = faces[f][k][1] * hy, z = faces[f][k][2] * hz;
+            float y1 = y * cx - z * sx, z1 = y * sx + z * cx;
+            float x2 = x * cy + z1 * sy, z2 = -x * sy + z1 * cy;
+            float x3 = x2 * cz - y1 * sz, y3 = x2 * sz + y1 * cz;
+            pts[k] = hm_v3(center.x + x3, center.y + y3, center.z + z2);
+        }
+        add_skin_quad(sm, pts[0], pts[1], pts[2], pts[3], col, emissive, b0, b1, w0, w1);
+    }
+}
+
+/* Exact `buildSkiGeometry` from `src/figures/gear.ts`: 24-section cambered twin-tip skis + steel edges + racing stripe! */
+static void add_twintip_ski_skin(hm_skin_mesh *sm, float x_off, float length, float width, float ahead,
+                                 float thick, uint32_t hex_col, const float *bind_z, int bind_count, float bone) {
+    const int N = 24, P = 8;
+    float back = length - ahead;
+    float tip_len = fminf(0.26f, length * 0.2f);
+    float tail_len = fminf(0.22f, length * 0.17f);
+    hm_vec3 base_col = hex_rgb(hex_col), stripe_col = hex_rgb(0xede6d8), cap_col = hex_rgb(0x23262d), edge_col = hex_rgb(0xcbd2db), sole_col = hex_rgb(0x1b1e24);
+    static const float prof_x[8] = { -0.5f, 0.5f, 0.5f, 0.43f, 0.14f, -0.14f, -0.43f, -0.5f };
+    static const float prof_y[8] = {  0.0f, 0.0f, 0.32f, 1.0f, 1.06f,  1.06f,  1.0f,  0.32f };
+    static const int   prof_k[8] = {  0,    0,    1,     2,    3,      3,      2,     1     };
+
+    hm_vec3 pts[25][8], cols[25][8];
+    for (int i = 0; i <= N; i++) {
+        float t = (float)i / (float)N, z = -back + t * length;
+        float from_tip = ahead - z, from_tail = z + back;
+        float waist = 0.86f + 0.22f * powf(fabsf(t - 0.52f) * 2.0f, 1.8f);
+        float tip_r = (from_tip < tip_len) ? sqrtf(fmaxf(0.03f, 1.0f - powf(1.0f - from_tip / tip_len, 2.2f))) : 1.0f;
+        float tail_r = (from_tail < tail_len) ? sqrtf(fmaxf(0.08f, 1.0f - powf(1.0f - from_tail / tail_len, 2.2f))) : 1.0f;
+        float w = width * waist * fminf(tip_r, tail_r);
+        float tip_lift = (from_tip < tip_len) ? 0.11f * powf(1.0f - from_tip / tip_len, 2.2f) : 0.0f;
+        float tail_lift = (from_tail < tail_len) ? 0.085f * powf(1.0f - from_tail / tail_len, 2.2f) : 0.0f;
+        float y0 = tip_lift + tail_lift + 0.008f * sinf(t * (float)M_PI);
+        float h = thick * (0.45f + 0.55f * fminf(tip_r, tail_r));
+        bool is_cap = (from_tip < tip_len * 0.52f) || (from_tail < tail_len * 0.45f);
+        for (int j = 0; j < P; j++) {
+            pts[i][j] = hm_v3(x_off + prof_x[j] * w, y0 + prof_y[j] * h, z);
+            int pk = prof_k[j];
+            cols[i][j] = (pk == 0) ? edge_col : (pk == 1) ? sole_col : is_cap ? cap_col : (pk == 3) ? stripe_col : base_col;
+        }
+    }
+    for (int i = 0; i < N; i++) {
+        for (int j = 0; j < P; j++) {
+            int j1 = (j + 1) % P;
+            add_skin_quad(sm, pts[i][j], pts[i + 1][j], pts[i + 1][j1], pts[i][j1], cols[i][j], 0.0f, bone, bone, 1.0f, 0.0f);
+        }
+    }
+    for (int bi = 0; bi < bind_count; bi++) {
+        add_skin_box_rot(sm, hm_v3(x_off, thick + 0.018f, bind_z[bi]), hm_v3(width * 0.85f, 0.032f, 0.28f),
+                         0, 0, 0, cap_col, 0.0f, bone, bone, 1.0f, 0.0f);
+    }
+}
+
+/* ---------------- Binary GLB Loader + Exact `dressAdventurer` Ranger Outfit (`outfit.ts`) ---------------- */
 
 static const char *find_json_key(const char *s, const char *end, const char *key) {
     char pat[64];
@@ -244,7 +331,6 @@ static bool parse_int_val(const char *p, const char *end, int *out) {
     return true;
 }
 
-/* Map the 65 UE/Mixamo skeleton joints of `superhero-male.glb` onto our 12 canonical human bones! */
 static int map_glb_joint(int j) {
     if (j <= 1) return HM_BONE_PELVIS;
     if (j <= 4 || j == 7 || j == 31) return HM_BONE_TORSO;
@@ -268,42 +354,84 @@ typedef enum {
     GLB_POSE_WALKER  = 2
 } glb_pose_mode;
 
+typedef enum {
+    GARM_BARE = 0, GARM_GLOVE = 1, GARM_BOOT = 2, GARM_TROUSERS = 3,
+    GARM_TUNIC = 4, GARM_HOOD = 5, GARM_BRACER = 6, GARM_MANTLE = 7
+} ranger_garment;
+
+static hm_vec3 pose_human_rest_pt(hm_vec3 p, glb_pose_mode mode) {
+    float x = p.x, y = p.y, z = p.z;
+    if (fabsf(x) > 0.19f && y > 1.15f && y < 1.62f) {
+        float sgn = x >= 0.0f ? 1.0f : -1.0f;
+        float sh_x = sgn * 0.20f, sh_y = 1.44f, sh_z = -0.02f;
+        float ax = fabsf(x) - 0.20f, ay = y - sh_y, az = z - sh_z;
+        float w = hm_clampf(ax / 0.10f, 0.0f, 1.0f);
+        float ang_dn = (mode == GLB_POSE_WALKER ? 1.32f : (mode == GLB_POSE_MOUNTED ? 0.96f : 1.04f)) * w;
+        float ang_fw = (mode == GLB_POSE_WALKER ? 0.22f : (mode == GLB_POSE_MOUNTED ? 0.78f : 0.62f)) * w;
+        float rx = ax * cosf(ang_dn) + ay * sinf(ang_dn);
+        float ry = -ax * sinf(ang_dn) + ay * cosf(ang_dn);
+        float fx = rx * cosf(ang_fw) - az * sinf(ang_fw);
+        float fz = rx * sinf(ang_fw) + az * sinf(ang_fw);
+        if (ax > 0.30f && mode != GLB_POSE_WALKER) {
+            float ef = hm_clampf((ax - 0.30f) / 0.25f, 0.0f, 1.0f);
+            fz += ef * 0.20f;
+            ry += ef * 0.13f;
+        }
+        x = sh_x + sgn * fx; y = sh_y + ry; z = sh_z + fz;
+    }
+    if (mode == GLB_POSE_MOUNTED) {
+        if (y < 0.96f) {
+            float leg_t = hm_clampf((0.96f - y) / 0.96f, 0.0f, 1.0f);
+            float sgn = x >= 0.0f ? 1.0f : -1.0f;
+            x += sgn * (0.21f * sinf(leg_t * 2.1f) + 0.08f * leg_t);
+            z += sinf(leg_t * (float)M_PI) * 0.28f - leg_t * 0.06f;
+            y = 0.96f - leg_t * 0.74f;
+        } else {
+            float dy = y - 0.96f;
+            z += dy * 0.20f; y = 0.96f + dy * 0.96f;
+        }
+        y += 0.56f; z -= 0.05f;
+    } else if (mode == GLB_POSE_SKIER) {
+        if (y < 0.94f) {
+            float t = hm_clampf(y / 0.94f, 0.0f, 1.0f);
+            z += sinf(t * (float)M_PI) * 0.15f;
+            y = y * 0.88f + 0.045f;
+            x += (x >= 0.0f ? 0.055f : -0.055f) * (1.0f - t * 0.5f);
+        } else {
+            float dy = y - 0.94f, la = 0.18f;
+            y = 0.87f + dy * cosf(la) - z * sinf(la);
+            z = dy * sinf(la) + z * cosf(la);
+        }
+    } else {
+        y += 0.01f;
+    }
+    return hm_v3(x, y, z);
+}
+
+/* Exact `dressAdventurer` Ranger Outfit (`src/figures/outfit.ts`): lifted & smoothed cloth shells,
+   pointed russet hood + mantle + draped back cloak, green quilted gambeson, belt+buckle+pouch & back longsword! */
 static bool load_glb_human_skinned(hm_skin_mesh *out, const char *glb_path, glb_pose_mode mode) {
     if (!glb_path || !glb_path[0]) return false;
     FILE *f = fopen(glb_path, "rb");
     if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
     if (sz < 32) { fclose(f); return false; }
-
     uint8_t *buf = (uint8_t *)malloc((size_t)sz);
     if (!buf) { fclose(f); return false; }
     if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return false; }
     fclose(f);
 
     uint32_t magic, version, total_len, json_len, json_type;
-    memcpy(&magic, buf + 0, 4);
-    memcpy(&version, buf + 4, 4);
-    memcpy(&total_len, buf + 8, 4);
-    memcpy(&json_len, buf + 12, 4);
-    memcpy(&json_type, buf + 16, 4);
-    if (magic != 0x46546C67u || version != 2 || json_type != 0x4E4F534Au || 20 + json_len + 8 > (uint32_t)sz) {
-        free(buf);
-        return false;
-    }
-
-    const char *json = (const char *)(buf + 20);
-    const char *jend = json + json_len;
-
+    memcpy(&magic, buf, 4); memcpy(&version, buf + 4, 4); memcpy(&total_len, buf + 8, 4);
+    memcpy(&json_len, buf + 12, 4); memcpy(&json_type, buf + 16, 4);
+    if (magic != 0x46546C67u || version != 2 || json_type != 0x4E4F534Au || 20 + json_len + 8 > (uint32_t)sz) { free(buf); return false; }
+    const char *json = (const char *)(buf + 20), *jend = json + json_len;
     uint32_t bin_len, bin_type;
-    memcpy(&bin_len, buf + 20 + json_len, 4);
-    memcpy(&bin_type, buf + 24 + json_len, 4);
+    memcpy(&bin_len, buf + 20 + json_len, 4); memcpy(&bin_type, buf + 24 + json_len, 4);
     if (bin_type != 0x004E4942u) { free(buf); return false; }
     const uint8_t *bin = buf + 28 + json_len;
 
-    glb_view views[128];
-    int view_count = 0;
+    glb_view views[128]; int view_count = 0;
     const char *bvp = find_json_key(json, jend, "bufferViews");
     if (bvp && *bvp == '[') {
         const char *p = bvp + 1;
@@ -319,9 +447,7 @@ static bool load_glb_human_skinned(hm_skin_mesh *out, const char *glb_path, glb_
             views[view_count++] = v;
         }
     }
-
-    glb_accessor accs[128];
-    int acc_count = 0;
+    glb_accessor accs[128]; int acc_count = 0;
     const char *acp = find_json_key(json, jend, "accessors");
     if (acp && *acp == '[') {
         const char *p = acp + 1;
@@ -339,17 +465,25 @@ static bool load_glb_human_skinned(hm_skin_mesh *out, const char *glb_path, glb_
         }
     }
 
+    const hm_vec3 COL_TUNIC    = hex_rgb(0x41613a);
+    const hm_vec3 COL_TROUSERS = hex_rgb(0x55504a);
+    const hm_vec3 COL_BOOTS    = hex_rgb(0x3a261a);
+    const hm_vec3 COL_SOLE     = hex_rgb(0x1c1410);
+    const hm_vec3 COL_LEATHER  = hex_rgb(0x6a4428);
+    const hm_vec3 COL_CLOAK    = hex_rgb(0x7a3023);
+    const hm_vec3 COL_METAL    = hex_rgb(0xbab4a8);
+    const hm_vec3 COL_GRIP     = hex_rgb(0x2e1d12);
+    const hm_vec3 COL_SKIN     = hex_rgb(0xd8a88a);
+
     const char *mp = find_json_key(json, jend, "meshes");
     if (!mp || *mp != '[') { free(buf); return false; }
-    const char *p = mp;
-    int tris_loaded = 0;
+    const char *p = mp; int tris_loaded = 0;
 
     while (p < jend) {
         const char *ap = find_json_key(p, jend, "attributes");
         if (!ap || *ap != '{') break;
         const char *ao_end = ap; int d = 0;
         while (ao_end < jend) { if (*ao_end == '{') d++; else if (*ao_end == '}') { d--; ao_end++; if (d == 0) break; continue; } ao_end++; }
-
         int pos_acc = -1, jnt_acc = -1, wgt_acc = -1, idx_acc = -1;
         parse_int_val(find_json_key(ap, ao_end, "POSITION"),  ao_end, &pos_acc);
         parse_int_val(find_json_key(ap, ao_end, "JOINTS_0"),  ao_end, &jnt_acc);
@@ -358,15 +492,13 @@ static bool load_glb_human_skinned(hm_skin_mesh *out, const char *glb_path, glb_
         while (prim_end < jend && *prim_end != '}') prim_end++;
         parse_int_val(find_json_key(ao_end, prim_end, "indices"), prim_end, &idx_acc);
         p = prim_end;
-
         if (pos_acc < 0 || pos_acc >= acc_count || idx_acc < 0 || idx_acc >= acc_count) continue;
         glb_accessor pa = accs[pos_acc], ia = accs[idx_acc];
         if (pa.buffer_view < 0 || pa.buffer_view >= view_count || ia.buffer_view < 0 || ia.buffer_view >= view_count) continue;
 
         const uint8_t *p_ptr = bin + views[pa.buffer_view].byte_offset + pa.byte_offset;
         int p_stride = views[pa.buffer_view].byte_stride ? views[pa.buffer_view].byte_stride : 12;
-        const uint8_t *j_ptr = NULL, *w_ptr = NULL;
-        int j_stride = 4, w_stride = 16, j_comp = 5121;
+        const uint8_t *j_ptr = NULL, *w_ptr = NULL; int j_stride = 4, w_stride = 16, j_comp = 5121;
         if (jnt_acc >= 0 && jnt_acc < acc_count && accs[jnt_acc].buffer_view >= 0) {
             j_comp = accs[jnt_acc].comp_type;
             j_ptr = bin + views[accs[jnt_acc].buffer_view].byte_offset + accs[jnt_acc].byte_offset;
@@ -377,415 +509,722 @@ static bool load_glb_human_skinned(hm_skin_mesh *out, const char *glb_path, glb_
             w_stride = views[accs[wgt_acc].buffer_view].byte_stride ? views[accs[wgt_acc].buffer_view].byte_stride : 16;
         }
         const uint8_t *i_ptr = bin + views[ia.buffer_view].byte_offset + ia.byte_offset;
+        int nv = pa.count, ni = ia.count;
 
-        hm_skin_vert *vtmp = (hm_skin_vert *)malloc((size_t)pa.count * sizeof(hm_skin_vert));
-        hm_vec3 *naccum = (hm_vec3 *)calloc((size_t)pa.count, sizeof(hm_vec3));
-        if (!vtmp || !naccum) { free(vtmp); free(naccum); continue; }
-
-        for (int vi = 0; vi < pa.count; vi++) {
-            float fp[3];
-            memcpy(fp, p_ptr + (size_t)vi * (size_t)p_stride, 12);
-            float x = fp[0], y = fp[1], z = fp[2];
-
-            /* Resolve smooth 2-bone canonical weights from real GLB JOINTS_0 + WEIGHTS_0 */
-            int b0 = HM_BONE_TORSO, b1 = HM_BONE_TORSO;
-            float bw0 = 1.0f, bw1 = 0.0f;
+        hm_vec3 *rest_p = (hm_vec3 *)malloc((size_t)nv * sizeof(hm_vec3));
+        hm_vec3 *rest_n = (hm_vec3 *)calloc((size_t)nv, sizeof(hm_vec3));
+        uint32_t *idx   = (uint32_t *)malloc((size_t)ni * sizeof(uint32_t));
+        int *b0_arr     = (int *)malloc((size_t)nv * sizeof(int));
+        int *b1_arr     = (int *)malloc((size_t)nv * sizeof(int));
+        float *w0_arr   = (float *)malloc((size_t)nv * sizeof(float));
+        float *w1_arr   = (float *)malloc((size_t)nv * sizeof(float));
+        uint8_t *under  = (uint8_t *)malloc((size_t)nv);
+        if (!rest_p || !rest_n || !idx || !b0_arr || !b1_arr || !w0_arr || !w1_arr || !under) {
+            free(rest_p); free(rest_n); free(idx); free(b0_arr); free(b1_arr); free(w0_arr); free(w1_arr); free(under);
+            continue;
+        }
+        for (int ii = 0; ii < ni; ii++) {
+            if (ia.comp_type == 5123) { uint16_t v; memcpy(&v, i_ptr + (size_t)ii * 2, 2); idx[ii] = v; }
+            else { memcpy(&idx[ii], i_ptr + (size_t)ii * 4, 4); }
+        }
+        for (int vi = 0; vi < nv; vi++) {
+            float fp[3]; memcpy(fp, p_ptr + (size_t)vi * (size_t)p_stride, 12);
+            rest_p[vi] = hm_v3(fp[0], fp[1], fp[2]);
+            int b0 = HM_BONE_TORSO, b1 = HM_BONE_TORSO; float bw0 = 1.0f, bw1 = 0.0f;
             if (j_ptr && w_ptr) {
-                float w4[4];
-                memcpy(w4, w_ptr + (size_t)vi * (size_t)w_stride, 16);
+                float w4[4]; memcpy(w4, w_ptr + (size_t)vi * (size_t)w_stride, 16);
                 int raw_j[4];
-                if (j_comp == 5123) {
-                    uint16_t jj[4];
-                    memcpy(jj, j_ptr + (size_t)vi * (size_t)j_stride, 8);
-                    for (int k = 0; k < 4; k++) raw_j[k] = map_glb_joint((int)jj[k]);
-                } else {
-                    const uint8_t *jj = j_ptr + (size_t)vi * (size_t)j_stride;
-                    for (int k = 0; k < 4; k++) raw_j[k] = map_glb_joint((int)jj[k]);
-                }
-                /* Accumulate weights into canonical bones and pick top 2 */
+                if (j_comp == 5123) { uint16_t jj[4]; memcpy(jj, j_ptr + (size_t)vi * (size_t)j_stride, 8); for (int k = 0; k < 4; k++) raw_j[k] = map_glb_joint((int)jj[k]); }
+                else { const uint8_t *jj = j_ptr + (size_t)vi * (size_t)j_stride; for (int k = 0; k < 4; k++) raw_j[k] = map_glb_joint((int)jj[k]); }
                 float accum[12] = { 0 };
-                for (int k = 0; k < 4; k++) {
-                    if (raw_j[k] >= 0 && raw_j[k] < 12) accum[raw_j[k]] += w4[k];
-                }
+                for (int k = 0; k < 4; k++) if (raw_j[k] >= 0 && raw_j[k] < 12) accum[raw_j[k]] += w4[k];
                 float best0 = -1.0f, best1 = -1.0f;
                 for (int b = 0; b < 12; b++) {
                     if (accum[b] > best0) { best1 = best0; b1 = b0; best0 = accum[b]; b0 = b; }
                     else if (accum[b] > best1) { best1 = accum[b]; b1 = b; }
                 }
                 float sum = fmaxf(best0 + fmaxf(best1, 0.0f), 1e-4f);
-                bw0 = fmaxf(best0, 0.0f) / sum;
-                bw1 = fmaxf(best1, 0.0f) / sum;
+                bw0 = fmaxf(best0, 0.0f) / sum; bw1 = fmaxf(best1, 0.0f) / sum;
             }
-
-            /* Outfit coloration */
-            float cr = 0.16f, cg = 0.42f, cb = 0.68f;
-            if (y < 0.26f)      { cr = 0.16f; cg = 0.13f; cb = 0.11f; }
-            else if (y < 0.92f) { cr = 0.14f; cg = 0.17f; cb = 0.24f; }
-            else if (y < 1.00f) { cr = 0.28f; cg = 0.19f; cb = 0.12f; }
-            else if (y > 1.56f) {
-                if (mode != GLB_POSE_WALKER && y > 1.65f && z > 0.04f && y < 1.74f && fabsf(x) < 0.075f) {
-                    cr = 0.10f; cg = 0.12f; cb = 0.18f;
-                } else if (y < 1.67f && z > 0.02f) {
-                    cr = 0.83f; cg = 0.65f; cb = 0.54f;
-                } else {
-                    cr = (mode == GLB_POSE_WALKER) ? 0.24f : 0.92f;
-                    cg = (mode == GLB_POSE_WALKER) ? 0.30f : 0.94f;
-                    cb = (mode == GLB_POSE_WALKER) ? 0.38f : 0.97f;
-                }
-            } else if (fabsf(x) > 0.68f) {
-                cr = 0.15f; cg = 0.14f; cb = 0.16f;
-            }
-
-            /* Lower T-pose arms smoothly into base neutral alpine/riding/walking posture */
-            if (fabsf(x) > 0.19f && y > 1.15f && y < 1.60f) {
-                float sgn = x >= 0.0f ? 1.0f : -1.0f;
-                float sh_x = sgn * 0.20f, sh_y = 1.44f, sh_z = -0.02f;
-                float ax = fabsf(x) - 0.20f;
-                float ay = y - sh_y;
-                float az = z - sh_z;
-                float w = hm_clampf(ax / 0.10f, 0.0f, 1.0f);
-                float ang_dn = (mode == GLB_POSE_WALKER ? 1.32f : (mode == GLB_POSE_MOUNTED ? 0.96f : 1.04f)) * w;
-                float ang_fw = (mode == GLB_POSE_WALKER ? 0.22f : (mode == GLB_POSE_MOUNTED ? 0.78f : 0.62f)) * w;
-                float rx = ax * cosf(ang_dn) + ay * sinf(ang_dn);
-                float ry = -ax * sinf(ang_dn) + ay * cosf(ang_dn);
-                float fx = rx * cosf(ang_fw) - az * sinf(ang_fw);
-                float fz = rx * sinf(ang_fw) + az * cosf(ang_fw);
-                if (ax > 0.30f && mode != GLB_POSE_WALKER) {
-                    float ef = hm_clampf((ax - 0.30f) / 0.25f, 0.0f, 1.0f);
-                    fz += ef * 0.20f;
-                    ry += ef * 0.13f;
-                }
-                x = sh_x + sgn * fx;
-                y = sh_y + ry;
-                z = sh_z + fz;
-            }
-
-            if (mode == GLB_POSE_MOUNTED) {
-                if (y < 0.96f) {
-                    float leg_t = hm_clampf((0.96f - y) / 0.96f, 0.0f, 1.0f);
-                    float sgn = x >= 0.0f ? 1.0f : -1.0f;
-                    x += sgn * (0.21f * sinf(leg_t * 2.1f) + 0.08f * leg_t);
-                    float knee = sinf(leg_t * (float)M_PI);
-                    z += knee * 0.28f - leg_t * 0.06f;
-                    y = 0.96f - leg_t * 0.74f;
-                } else {
-                    float dy = y - 0.96f;
-                    z += dy * 0.20f;
-                    y = 0.96f + dy * 0.96f;
-                }
-                y += 0.52f;
-                z -= 0.04f;
-            } else if (mode == GLB_POSE_SKIER) {
-                if (y < 0.94f) {
-                    float t = hm_clampf(y / 0.94f, 0.0f, 1.0f);
-                    float knee_fwd = sinf(t * (float)M_PI) * 0.15f;
-                    z += knee_fwd;
-                    y = y * 0.88f + 0.045f;
-                    x += (x >= 0.0f ? 0.055f : -0.055f) * (1.0f - t * 0.5f);
-                } else {
-                    float dy = y - 0.94f;
-                    float lean_ang = 0.18f;
-                    float ny_p = dy * cosf(lean_ang) - z * sinf(lean_ang);
-                    float nz_p = dy * sinf(lean_ang) + z * cosf(lean_ang);
-                    y = 0.87f + ny_p;
-                    z = nz_p;
-                }
-            } else {
-                y += 0.01f;
-            }
-
-            vtmp[vi] = (hm_skin_vert){ x, y, z, 0, 1, 0, cr, cg, cb, 0.0f, (float)b0, (float)b1, bw0, bw1 };
+            b0_arr[vi] = b0; b1_arr[vi] = b1; w0_arr[vi] = bw0; w1_arr[vi] = bw1;
         }
-
-        /* Pass 1: Area-weighted smooth vertex normals */
-        for (int ii = 0; ii + 2 < ia.count; ii += 3) {
-            uint32_t i0, i1, i2;
-            if (ia.comp_type == 5123) {
-                uint16_t a, b, c;
-                memcpy(&a, i_ptr + (size_t)(ii + 0) * 2, 2);
-                memcpy(&b, i_ptr + (size_t)(ii + 1) * 2, 2);
-                memcpy(&c, i_ptr + (size_t)(ii + 2) * 2, 2);
-                i0 = a; i1 = b; i2 = c;
-            } else {
-                memcpy(&i0, i_ptr + (size_t)(ii + 0) * 4, 4);
-                memcpy(&i1, i_ptr + (size_t)(ii + 1) * 4, 4);
-                memcpy(&i2, i_ptr + (size_t)(ii + 2) * 4, 4);
-            }
-            if ((int)i0 < pa.count && (int)i1 < pa.count && (int)i2 < pa.count) {
-                hm_vec3 ab = hm_v3(vtmp[i1].px - vtmp[i0].px, vtmp[i1].py - vtmp[i0].py, vtmp[i1].pz - vtmp[i0].pz);
-                hm_vec3 ac = hm_v3(vtmp[i2].px - vtmp[i0].px, vtmp[i2].py - vtmp[i0].py, vtmp[i2].pz - vtmp[i0].pz);
-                hm_vec3 fn = hm_v3_cross(ab, ac);
-                naccum[i0] = hm_v3_add(naccum[i0], fn);
-                naccum[i1] = hm_v3_add(naccum[i1], fn);
-                naccum[i2] = hm_v3_add(naccum[i2], fn);
+        for (int ii = 0; ii + 2 < ni; ii += 3) {
+            uint32_t i0 = idx[ii], i1 = idx[ii + 1], i2 = idx[ii + 2];
+            if ((int)i0 < nv && (int)i1 < nv && (int)i2 < nv) {
+                hm_vec3 fn = hm_v3_cross(hm_v3_sub(rest_p[i1], rest_p[i0]), hm_v3_sub(rest_p[i2], rest_p[i0]));
+                rest_n[i0] = hm_v3_add(rest_n[i0], fn); rest_n[i1] = hm_v3_add(rest_n[i1], fn); rest_n[i2] = hm_v3_add(rest_n[i2], fn);
             }
         }
-        for (int vi = 0; vi < pa.count; vi++) {
-            hm_vec3 n = hm_v3_norm(naccum[vi]);
-            vtmp[vi].nx = n.x; vtmp[vi].ny = n.y; vtmp[vi].nz = n.z;
+        for (int vi = 0; vi < nv; vi++) rest_n[vi] = hm_v3_norm(rest_n[vi]);
+
+        const float knee_y = 0.50f, hip_y = 0.94f, chest_y = 1.32f;
+        const hm_vec3 head_c = hm_v3(0.0f, 1.62f, 0.01f);
+        const float span = 0.22f, wrist_x = 0.72f, elbow_x = 0.45f, shoulder_x = 0.21f;
+
+        for (int vi = 0; vi < nv; vi++) {
+            hm_vec3 pt = rest_p[vi], nm = rest_n[vi]; float ax = fabsf(pt.x); int b = b0_arr[vi];
+            if ((b == HM_BONE_FARM_L || b == HM_BONE_FARM_R) && ax > wrist_x - 0.045f) under[vi] = GARM_GLOVE;
+            else if ((b == HM_BONE_CALF_L || b == HM_BONE_CALF_R) && pt.y < knee_y - 0.04f) under[vi] = GARM_BOOT;
+            else if ((b == HM_BONE_THIGH_L || b == HM_BONE_THIGH_R || b == HM_BONE_CALF_L || b == HM_BONE_CALF_R) && pt.y < hip_y - 0.14f) under[vi] = GARM_TROUSERS;
+            else if (b == HM_BONE_HEAD || pt.y > 1.54f) {
+                bool is_face = (nm.z > 0.22f && pt.z > head_c.z && pt.y < head_c.y + 0.62f * span && pt.y > head_c.y - 0.42f * span && ax < 0.34f * span);
+                under[vi] = is_face ? GARM_BARE : GARM_HOOD;
+            } else under[vi] = GARM_TUNIC;
         }
 
-        /* Pass 2: Emit smooth GPU-skinned triangles */
-        for (int ii = 0; ii + 2 < ia.count; ii += 3) {
-            uint32_t i0, i1, i2;
-            if (ia.comp_type == 5123) {
-                uint16_t a, b, c;
-                memcpy(&a, i_ptr + (size_t)(ii + 0) * 2, 2);
-                memcpy(&b, i_ptr + (size_t)(ii + 1) * 2, 2);
-                memcpy(&c, i_ptr + (size_t)(ii + 2) * 2, 2);
-                i0 = a; i1 = b; i2 = c;
-            } else {
-                memcpy(&i0, i_ptr + (size_t)(ii + 0) * 4, 4);
-                memcpy(&i1, i_ptr + (size_t)(ii + 1) * 4, 4);
-                memcpy(&i2, i_ptr + (size_t)(ii + 2) * 4, 4);
-            }
-            if ((int)i0 < pa.count && (int)i1 < pa.count && (int)i2 < pa.count) {
-                sm_push(out, vtmp[i0]);
-                sm_push(out, vtmp[i1]);
-                sm_push(out, vtmp[i2]);
+        /* Bare skin ONLY on the face */
+        for (int ii = 0; ii + 2 < ni; ii += 3) {
+            uint32_t tri[3] = { idx[ii], idx[ii + 1], idx[ii + 2] };
+            if ((int)tri[0] >= nv || (int)tri[1] >= nv || (int)tri[2] >= nv) continue;
+            if (under[tri[0]] == GARM_BARE || under[tri[1]] == GARM_BARE || under[tri[2]] == GARM_BARE) {
+                hm_vec3 tp[3];
+                for (int k = 0; k < 3; k++) tp[k] = pose_human_rest_pt(rest_p[tri[k]], mode);
+                hm_vec3 fn = hm_v3_norm(hm_v3_cross(hm_v3_sub(tp[1], tp[0]), hm_v3_sub(tp[2], tp[0])));
+                for (int k = 0; k < 3; k++) {
+                    uint32_t v = tri[k];
+                    hm_vec3 c = m_mottle(COL_SKIN, rest_p[v], 0.04f);
+                    sm_push(out, (hm_skin_vert){ tp[k].x, tp[k].y, tp[k].z, fn.x, fn.y, fn.z, c.x, c.y, c.z, 0.0f,
+                                                 (float)b0_arr[v], (float)b1_arr[v], w0_arr[v], w1_arr[v] });
+                }
                 tris_loaded++;
             }
         }
 
-        free(vtmp);
-        free(naccum);
+        /* Lifted & Laplacian-smoothed Ranger garment shells (`outfit.ts` L129-177) */
+        static const float THICK[8]   = { 0.0f, 0.008f, 0.020f, 0.014f, 0.028f, 0.050f, 0.036f, 0.062f };
+        static const int   SMOOTHS[8] = { 0, 1, 3, 4, 6, 3, 3, 8 };
+        hm_vec3 *lifted = (hm_vec3 *)malloc((size_t)nv * sizeof(hm_vec3));
+        hm_vec3 *acc    = (hm_vec3 *)malloc((size_t)nv * sizeof(hm_vec3));
+        int     *cnt    = (int *)malloc((size_t)nv * sizeof(int));
+        uint8_t *in_g   = (uint8_t *)malloc((size_t)nv);
+        hm_vec3 *snrm   = (hm_vec3 *)malloc((size_t)nv * sizeof(hm_vec3));
+
+        if (lifted && acc && cnt && in_g && snrm) {
+            for (int gk = GARM_GLOVE; gk <= GARM_MANTLE; gk++) {
+                memset(in_g, 0, (size_t)nv);
+                for (int vi = 0; vi < nv; vi++) {
+                    hm_vec3 pt = rest_p[vi]; float ax = fabsf(pt.x); int b = b0_arr[vi];
+                    bool covers = false;
+                    if (gk == GARM_BRACER) covers = (b == HM_BONE_FARM_L || b == HM_BONE_FARM_R) && ax > elbow_x + 0.04f && ax < wrist_x - 0.02f;
+                    else if (gk == GARM_MANTLE) {
+                        float hem = chest_y + (pt.z > 0.0f ? 0.08f : -0.05f);
+                        covers = (pt.y > hem && pt.y < 1.56f) && (b == HM_BONE_TORSO || ((b == HM_BONE_UARM_L || b == HM_BONE_UARM_R) && ax < shoulder_x + 0.14f));
+                    } else covers = (under[vi] == (uint8_t)gk);
+                    in_g[vi] = covers ? 1 : 0;
+                    float th = THICK[gk];
+                    if (gk == GARM_BOOT && pt.y > knee_y - 0.15f) th += 0.010f;
+                    if (gk == GARM_TUNIC && pt.y < hip_y) th += fminf(0.055f, (hip_y - pt.y) * 0.24f);
+                    if (gk == GARM_MANTLE) th += fmaxf(0.0f, chest_y + 0.12f - pt.y) * 0.24f;
+                    if (gk == GARM_HOOD) {
+                        hm_vec3 peak = hm_v3(head_c.x, head_c.y + 0.20f, head_c.z - 0.10f);
+                        float dp = hm_v3_len(hm_v3_sub(pt, peak));
+                        th += fmaxf(0.0f, head_c.z - pt.z) * 0.16f + 0.075f * expf(-(dp / 0.085f) * (dp / 0.085f))
+                            - 0.025f * hm_clampf((pt.z - head_c.z) / 0.08f, 0.0f, 1.0f);
+                    }
+                    lifted[vi] = hm_v3_add(pt, hm_v3_scale(rest_n[vi], th));
+                }
+                for (int pass = 0; pass < SMOOTHS[gk]; pass++) {
+                    memset(acc, 0, (size_t)nv * sizeof(hm_vec3));
+                    memset(cnt, 0, (size_t)nv * sizeof(int));
+                    for (int ii = 0; ii + 2 < ni; ii += 3) {
+                        uint32_t t0 = idx[ii], t1 = idx[ii + 1], t2 = idx[ii + 2];
+                        if ((int)t0 >= nv || (int)t1 >= nv || (int)t2 >= nv || !(in_g[t0] && in_g[t1] && in_g[t2])) continue;
+                        acc[t0] = hm_v3_add(acc[t0], hm_v3_add(lifted[t1], lifted[t2])); cnt[t0] += 2;
+                        acc[t1] = hm_v3_add(acc[t1], hm_v3_add(lifted[t0], lifted[t2])); cnt[t1] += 2;
+                        acc[t2] = hm_v3_add(acc[t2], hm_v3_add(lifted[t0], lifted[t1])); cnt[t2] += 2;
+                    }
+                    for (int vi = 0; vi < nv; vi++) {
+                        if (in_g[vi] && cnt[vi] >= 6) lifted[vi] = v3_lerp(lifted[vi], hm_v3_scale(acc[vi], 1.0f / (float)cnt[vi]), 0.45f);
+                    }
+                }
+                memset(snrm, 0, (size_t)nv * sizeof(hm_vec3));
+                for (int vi = 0; vi < nv; vi++) if (in_g[vi]) acc[vi] = pose_human_rest_pt(lifted[vi], mode);
+                for (int ii = 0; ii + 2 < ni; ii += 3) {
+                    uint32_t t0 = idx[ii], t1 = idx[ii + 1], t2 = idx[ii + 2];
+                    if ((int)t0 >= nv || (int)t1 >= nv || (int)t2 >= nv || !(in_g[t0] || in_g[t1] || in_g[t2])) continue;
+                    hm_vec3 p0 = in_g[t0] ? acc[t0] : pose_human_rest_pt(lifted[t0], mode);
+                    hm_vec3 p1 = in_g[t1] ? acc[t1] : pose_human_rest_pt(lifted[t1], mode);
+                    hm_vec3 p2 = in_g[t2] ? acc[t2] : pose_human_rest_pt(lifted[t2], mode);
+                    hm_vec3 fn = hm_v3_cross(hm_v3_sub(p1, p0), hm_v3_sub(p2, p0));
+                    snrm[t0] = hm_v3_add(snrm[t0], fn); snrm[t1] = hm_v3_add(snrm[t1], fn); snrm[t2] = hm_v3_add(snrm[t2], fn);
+                }
+                hm_vec3 gcol = (gk == GARM_GLOVE || gk == GARM_BRACER) ? COL_LEATHER
+                             : (gk == GARM_BOOT) ? COL_BOOTS : (gk == GARM_TROUSERS) ? COL_TROUSERS
+                             : (gk == GARM_TUNIC) ? COL_TUNIC : COL_CLOAK;
+                for (int ii = 0; ii + 2 < ni; ii += 3) {
+                    uint32_t tri[3] = { idx[ii], idx[ii + 1], idx[ii + 2] };
+                    if ((int)tri[0] >= nv || (int)tri[1] >= nv || (int)tri[2] >= nv || !(in_g[tri[0]] || in_g[tri[1]] || in_g[tri[2]])) continue;
+                    for (int k = 0; k < 3; k++) {
+                        uint32_t v = tri[k];
+                        hm_vec3 pv = in_g[v] ? acc[v] : pose_human_rest_pt(lifted[v], mode);
+                        hm_vec3 nv3 = hm_v3_norm(snrm[v]);
+                        hm_vec3 c = m_mottle(gcol, rest_p[v], 0.07f);
+                        if (gk == GARM_TUNIC && (b0_arr[v] == HM_BONE_TORSO || b0_arr[v] == HM_BONE_PELVIS) && fmodf((rest_p[v].y + 10.0f) / 0.07f, 1.0f) < 0.18f) c = hm_v3_scale(c, 0.78f);
+                        if (gk == GARM_BOOT && rest_p[v].y < 0.035f) c = COL_SOLE;
+                        sm_push(out, (hm_skin_vert){ pv.x, pv.y, pv.z, nv3.x, nv3.y, nv3.z, c.x, c.y, c.z, 0.0f,
+                                                     (float)b0_arr[v], (float)b1_arr[v], w0_arr[v], w1_arr[v] });
+                    }
+                    tris_loaded++;
+                }
+            }
+        }
+        free(lifted); free(acc); free(cnt); free(in_g); free(snrm);
+        free(rest_p); free(rest_n); free(idx); free(b0_arr); free(b1_arr); free(w0_arr); free(w1_arr); free(under);
+    }
+
+    /* Solid Ranger Accessories: Leather Belt + Steel Buckle, Hip Pouch, Draped Russet Back Cloak,
+       Diagonal Chest Baldric & Back-Slung Two-Handed Longsword in Scabbard! */
+    if (tris_loaded > 500) {
+        const float belt_y = 1.01f;
+        for (int s = 0; s < 24; s++) {
+            float a0 = (float)s * 6.2831853f / 24.0f, a1 = (float)(s + 1) * 6.2831853f / 24.0f;
+            hm_vec3 p0 = pose_human_rest_pt(hm_v3(sinf(a0) * 0.21f, belt_y - 0.025f, cosf(a0) * 0.155f), mode);
+            hm_vec3 p1 = pose_human_rest_pt(hm_v3(sinf(a1) * 0.21f, belt_y - 0.025f, cosf(a1) * 0.155f), mode);
+            hm_vec3 p2 = pose_human_rest_pt(hm_v3(sinf(a1) * 0.21f, belt_y + 0.025f, cosf(a1) * 0.155f), mode);
+            hm_vec3 p3 = pose_human_rest_pt(hm_v3(sinf(a0) * 0.21f, belt_y + 0.025f, cosf(a0) * 0.155f), mode);
+            add_skin_quad(out, p0, p1, p2, p3, COL_LEATHER, 0.0f, (float)HM_BONE_PELVIS, (float)HM_BONE_PELVIS, 1, 0);
+        }
+        add_skin_box_rot(out, pose_human_rest_pt(hm_v3(0.0f, belt_y, 0.165f), mode), hm_v3(0.055f, 0.055f, 0.018f), 0, 0, 0, COL_METAL, 0, (float)HM_BONE_PELVIS, (float)HM_BONE_PELVIS, 1, 0);
+        add_skin_box_rot(out, pose_human_rest_pt(hm_v3(-0.22f, belt_y - 0.07f, 0.03f), mode), hm_v3(0.06f, 0.13f, 0.11f), 0, 0, 0, COL_LEATHER, 0, (float)HM_BONE_PELVIS, (float)HM_BONE_PELVIS, 1, 0);
+
+        const int cols = 8, rows = 9;
+        hm_vec3 cpts[10][9];
+        for (int r = 0; r <= rows; r++) {
+            float v = (float)r / (float)rows, y = 1.44f - v * 0.62f, half_w = 0.21f + 0.075f * v;
+            for (int c = 0; c <= cols; c++) {
+                float u = (float)c / (float)cols, x = (u * 2.0f - 1.0f) * half_w;
+                float z = -0.17f - 0.075f * v - 0.035f * fabsf(u * 2.0f - 1.0f) * (1.0f - v);
+                cpts[r][c] = pose_human_rest_pt(hm_v3(x, y, z), mode);
+            }
+        }
+        for (int r = 0; r < rows; r++) {
+            float v = ((float)r + 0.5f) / (float)rows, wt = 1.0f - v * 0.6f, wp = v * 0.6f;
+            for (int c = 0; c < cols; c++) {
+                hm_vec3 col = m_mottle(COL_CLOAK, cpts[r][c], 0.06f);
+                add_skin_quad(out, cpts[r][c], cpts[r + 1][c], cpts[r + 1][c + 1], cpts[r][c + 1], col, 0, (float)HM_BONE_TORSO, (float)HM_BONE_PELVIS, wt, wp);
+                add_skin_quad(out, cpts[r][c], cpts[r][c + 1], cpts[r + 1][c + 1], cpts[r + 1][c], hm_v3_scale(col, 0.85f), 0, (float)HM_BONE_TORSO, (float)HM_BONE_PELVIS, wt, wp);
+            }
+        }
+        hm_vec3 sw_hi = pose_human_rest_pt(hm_v3(-0.14f, 1.54f, -0.22f), mode);
+        hm_vec3 sw_lo = pose_human_rest_pt(hm_v3( 0.16f, 0.90f, -0.26f), mode);
+        hm_vec3 sw_d = hm_v3_norm(hm_v3_sub(sw_lo, sw_hi));
+        hm_vec3 hilt_top = hm_v3_sub(sw_hi, hm_v3_scale(sw_d, 0.24f));
+        loft_ring scab[3] = {
+            { sw_hi, 0.036f, 0.018f, COL_BOOTS.x, COL_BOOTS.y, COL_BOOTS.z },
+            { v3_lerp(sw_hi, sw_lo, 0.5f), 0.034f, 0.016f, COL_BOOTS.x, COL_BOOTS.y, COL_BOOTS.z },
+            { sw_lo, 0.028f, 0.014f, COL_METAL.x, COL_METAL.y, COL_METAL.z }
+        };
+        add_skin_loft(out, scab, 3, 6, true, (float)HM_BONE_TORSO, (float)HM_BONE_TORSO);
+        loft_ring grip[2] = { { sw_hi, 0.018f, 0.018f, COL_GRIP.x, COL_GRIP.y, COL_GRIP.z }, { hilt_top, 0.016f, 0.016f, COL_GRIP.x, COL_GRIP.y, COL_GRIP.z } };
+        add_skin_loft(out, grip, 2, 6, true, (float)HM_BONE_TORSO, (float)HM_BONE_TORSO);
+        add_skin_box_rot(out, hm_v3_sub(sw_hi, hm_v3_scale(sw_d, 0.02f)), hm_v3(0.26f, 0.028f, 0.028f), 0, 0, -0.45f, COL_METAL, 0, (float)HM_BONE_TORSO, (float)HM_BONE_TORSO, 1, 0);
+        add_skin_ellipsoid(out, hilt_top, hm_v3(0.032f, 0.032f, 0.032f), 6, 8, COL_METAL.x, COL_METAL.y, COL_METAL.z, 0, (float)HM_BONE_TORSO);
+        hm_vec3 b_hi = pose_human_rest_pt(hm_v3(-0.14f, 1.46f, 0.16f), mode), b_lo = pose_human_rest_pt(hm_v3(0.17f, 1.03f, 0.15f), mode);
+        loft_ring baldric[3] = { { b_hi, 0.028f, 0.012f, COL_LEATHER.x, COL_LEATHER.y, COL_LEATHER.z }, { v3_lerp(b_hi, b_lo, 0.5f), 0.028f, 0.012f, COL_LEATHER.x, COL_LEATHER.y, COL_LEATHER.z }, { b_lo, 0.028f, 0.012f, COL_LEATHER.x, COL_LEATHER.y, COL_LEATHER.z } };
+        add_skin_loft(out, baldric, 3, 6, true, (float)HM_BONE_TORSO, (float)HM_BONE_TORSO);
     }
 
     free(buf);
     return tris_loaded > 500;
 }
 
-/* ---------------- Public Skinned Character, Mount & Held 3D Weapon Builders ---------------- */
+/* ---------------- Sculpted Organic Bay Horse (`horseSculpt.ts` + `horseBody.ts` + Medieval Tack) ---------------- */
+
+typedef struct {
+    hm_vec3 c, side, along, depth, r;
+    float blend, reach, rmax;
+    int bone0, bone1;
+} horse_mass;
+
+static inline float hm_smin(float a, float b, float k) {
+    if (k <= 0.0f) return fminf(a, b);
+    float h = fmaxf(k - fabsf(a - b), 0.0f) / k;
+    return fminf(a, b) - h * h * k * 0.25f;
+}
+
+static void add_hmass(horse_mass *arr, int *n, int cap, hm_vec3 c, hm_vec3 along, hm_vec3 r, float blend, int b0, int b1) {
+    if (*n >= cap) return;
+    along = hm_v3_norm(along);
+    hm_vec3 side = hm_v3_sub(hm_v3(1, 0, 0), hm_v3_scale(along, along.x));
+    if (hm_v3_dot(side, side) < 1e-4f) side = hm_v3_sub(hm_v3(0, 0, 1), hm_v3_scale(along, along.z));
+    side = hm_v3_norm(side);
+    hm_vec3 depth = hm_v3_norm(hm_v3_cross(along, side));
+    float rmax = fmaxf(r.x, fmaxf(r.y, r.z));
+    arr[(*n)++] = (horse_mass){ c, side, along, depth, r, blend, rmax + blend + 0.25f, rmax, b0, b1 };
+}
+
+static float horse_sdf_eval(const horse_mass *ms, int nm, hm_vec3 p, int *out_bone) {
+    float d = 1e9f, best_single = 1e9f;
+    int best_b = HM_BONE_H_BARREL;
+    for (int i = 0; i < nm; i++) {
+        const horse_mass *m = &ms[i];
+        hm_vec3 v = hm_v3_sub(p, m->c);
+        float far = hm_v3_len(v);
+        if (far > m->reach) {
+            float e = far - m->rmax;
+            if (e < d) d = e;
+            continue;
+        }
+        float ax = hm_v3_dot(v, m->side)  / m->r.x;
+        float ay = hm_v3_dot(v, m->along) / m->r.y;
+        float az = hm_v3_dot(v, m->depth) / m->r.z;
+        float k0 = sqrtf(ax * ax + ay * ay + az * az);
+        float bx = ax / m->r.x, by = ay / m->r.y, bz = az / m->r.z;
+        float k1 = sqrtf(bx * bx + by * by + bz * bz);
+        float dm = (k1 > 1e-7f) ? (k0 * (k0 - 1.0f)) / k1 : -m->rmax;
+        if (dm < best_single) { best_single = dm; best_b = m->bone0; }
+        d = hm_smin(d, dm, m->blend);
+    }
+    if (out_bone) *out_bone = best_b;
+    return d;
+}
+
+static hm_vec3 horse_sdf_normal(const horse_mass *ms, int nm, hm_vec3 p) {
+    const float e = 0.005f;
+    float gx = horse_sdf_eval(ms, nm, hm_v3(p.x + e, p.y, p.z), NULL) - horse_sdf_eval(ms, nm, hm_v3(p.x - e, p.y, p.z), NULL);
+    float gy = horse_sdf_eval(ms, nm, hm_v3(p.x, p.y + e, p.z), NULL) - horse_sdf_eval(ms, nm, hm_v3(p.x, p.y - e, p.z), NULL);
+    float gz = horse_sdf_eval(ms, nm, hm_v3(p.x, p.y, p.z + e), NULL) - horse_sdf_eval(ms, nm, hm_v3(p.x, p.y, p.z - e), NULL);
+    return hm_v3_norm(hm_v3(gx, gy, gz));
+}
+
+static hm_vec3 horse_sdf_surface(const horse_mass *ms, int nm, hm_vec3 from, hm_vec3 dir, hm_vec3 *out_n) {
+    dir = hm_v3_norm(dir);
+    float lo = 0.0f, hi = 0.02f;
+    while (hi < 1.2f && horse_sdf_eval(ms, nm, hm_v3_add(from, hm_v3_scale(dir, hi)), NULL) < 0.0f) { lo = hi; hi += 0.02f; }
+    for (int i = 0; i < 16; i++) {
+        float mid = 0.5f * (lo + hi);
+        if (horse_sdf_eval(ms, nm, hm_v3_add(from, hm_v3_scale(dir, mid)), NULL) < 0.0f) lo = mid; else hi = mid;
+    }
+    hm_vec3 at = hm_v3_add(from, hm_v3_scale(dir, 0.5f * (lo + hi)));
+    if (out_n) *out_n = horse_sdf_normal(ms, nm, at);
+    return at;
+}
+
+/* ---------------- Public Skinned Character, Mount & Exact 7-Tier Weapon Builders ---------------- */
 
 void hm_models_build_skier(hm_skin_mesh *out, const char *glb_path) {
     memset(out, 0, sizeof(*out));
-    add_curved_ski_skin(out, -0.19f, 0.05f, 1.88f, 0.11f, 0.86f, 0.16f, 0.14f, (float)HM_BONE_ROOT);
-    add_curved_ski_skin(out,  0.19f, 0.05f, 1.88f, 0.11f, 0.86f, 0.16f, 0.14f, (float)HM_BONE_ROOT);
+    const float bind0[1] = { -0.04f };
+    add_twintip_ski_skin(out, -0.17f, 1.68f, 0.082f, 0.88f, 0.020f, 0xc0322b, bind0, 1, (float)HM_BONE_ROOT);
+    add_twintip_ski_skin(out,  0.17f, 1.68f, 0.082f, 0.88f, 0.020f, 0xc0322b, bind0, 1, (float)HM_BONE_ROOT);
 
-    /* Ski poles skinned to Left/Right Forearm bones so they move naturally with grabs & carves! */
     for (int s = -1; s <= 1; s += 2) {
         float sx = (float)s * 0.44f;
         float b = (s > 0) ? (float)HM_BONE_FARM_L : (float)HM_BONE_FARM_R;
         loft_ring pr[2] = {
-            { hm_v3(sx, 0.86f, 0.36f), 0.015f, 0.015f, 0.18f, 0.20f, 0.24f },
-            { hm_v3(sx * 1.18f, 0.34f, -0.78f), 0.008f, 0.008f, 0.18f, 0.20f, 0.24f }
+            { hm_v3(sx, 0.86f, 0.36f), 0.013f, 0.013f, 0.18f, 0.20f, 0.24f },
+            { hm_v3(sx * 1.18f, 0.34f, -0.78f), 0.007f, 0.007f, 0.18f, 0.20f, 0.24f }
         };
         add_skin_loft(out, pr, 2, 6, true, b, b);
-        add_skin_ellipsoid(out, hm_v3(sx * 1.15f, 0.40f, -0.68f), hm_v3(0.05f, 0.05f, 0.015f), 5, 8, 0.12f, 0.12f, 0.14f, 0.0f, b);
+        add_skin_ellipsoid(out, hm_v3(sx * 1.15f, 0.40f, -0.68f), hm_v3(0.045f, 0.045f, 0.014f), 5, 8, 0.12f, 0.12f, 0.14f, 0.0f, b);
     }
 
     if (!load_glb_human_skinned(out, glb_path, GLB_POSE_SKIER)) {
-        add_skin_ellipsoid(out, hm_v3(0, 1.12f, 0.05f), hm_v3(0.24f, 0.36f, 0.18f), 10, 14, 0.16f, 0.42f, 0.68f, 0, (float)HM_BONE_TORSO);
-        add_skin_ellipsoid(out, hm_v3(0, 1.62f, 0.12f), hm_v3(0.14f, 0.15f, 0.15f), 10, 14, 0.93f, 0.94f, 0.97f, 0, (float)HM_BONE_HEAD);
+        hm_vec3 tun = hex_rgb(0x41613a), clk = hex_rgb(0x7a3023);
+        add_skin_ellipsoid(out, hm_v3(0, 1.12f, 0.05f), hm_v3(0.24f, 0.36f, 0.18f), 10, 14, tun.x, tun.y, tun.z, 0, (float)HM_BONE_TORSO);
+        add_skin_ellipsoid(out, hm_v3(0, 1.62f, 0.12f), hm_v3(0.14f, 0.16f, 0.16f), 10, 14, clk.x, clk.y, clk.z, 0, (float)HM_BONE_HEAD);
     }
 }
 
 void hm_models_build_walker(hm_skin_mesh *out, const char *glb_path) {
     memset(out, 0, sizeof(*out));
     if (!load_glb_human_skinned(out, glb_path, GLB_POSE_WALKER)) {
-        add_skin_ellipsoid(out, hm_v3(0, 1.12f, 0.0f), hm_v3(0.24f, 0.38f, 0.17f), 10, 14, 0.16f, 0.42f, 0.68f, 0, (float)HM_BONE_TORSO);
-        add_skin_ellipsoid(out, hm_v3(0, 1.66f, 0.02f), hm_v3(0.13f, 0.15f, 0.14f), 10, 14, 0.83f, 0.65f, 0.54f, 0, (float)HM_BONE_HEAD);
+        hm_vec3 tun = hex_rgb(0x41613a), clk = hex_rgb(0x7a3023);
+        add_skin_ellipsoid(out, hm_v3(0, 1.12f, 0.0f), hm_v3(0.24f, 0.38f, 0.17f), 10, 14, tun.x, tun.y, tun.z, 0, (float)HM_BONE_TORSO);
+        add_skin_ellipsoid(out, hm_v3(0, 1.66f, 0.02f), hm_v3(0.14f, 0.16f, 0.15f), 10, 14, clk.x, clk.y, clk.z, 0, (float)HM_BONE_HEAD);
     }
-    /* Sword held in right hand when fighting in dungeon / on foot */
+    hm_vec3 steel = hex_rgb(0xb8bcc4), grip = hex_rgb(0x24190f);
     loft_ring sw[4] = {
-        { hm_v3(-0.30f, 0.82f, 0.06f), 0.022f, 0.022f, 0.28f, 0.18f, 0.10f },
-        { hm_v3(-0.30f, 0.84f, 0.20f), 0.10f,  0.024f, 0.82f, 0.68f, 0.28f },
-        { hm_v3(-0.30f, 0.96f, 0.82f), 0.036f, 0.012f, 0.78f, 0.84f, 0.90f },
-        { hm_v3(-0.30f, 1.02f, 1.06f), 0.006f, 0.006f, 0.88f, 0.92f, 0.96f }
+        { hm_v3(-0.30f, 0.82f, 0.06f), 0.018f, 0.018f, grip.x, grip.y, grip.z },
+        { hm_v3(-0.30f, 0.84f, 0.22f), 0.135f, 0.016f, steel.x, steel.y, steel.z },
+        { hm_v3(-0.30f, 0.96f, 0.88f), 0.032f, 0.010f, steel.x, steel.y, steel.z },
+        { hm_v3(-0.30f, 1.02f, 1.24f), 0.006f, 0.006f, steel.x, steel.y, steel.z }
     };
     add_skin_loft(out, sw, 4, 6, true, (float)HM_BONE_FARM_R, (float)HM_BONE_FARM_R);
 }
 
 void hm_models_build_horse(hm_skin_mesh *out, const char *glb_path, bool with_rider) {
     memset(out, 0, sizeof(*out));
-    const float br = 0.45f, bg = 0.23f, bb = 0.12f;
-    const float dr = 0.18f, dg = 0.10f, db = 0.06f;
+    const hm_vec3 BAY     = hex_rgb(0x743e1f);
+    const hm_vec3 DARK    = hex_rgb(0x28211d);
+    const hm_vec3 MUZZLE  = hex_rgb(0x362821);
+    const hm_vec3 HOOF    = hex_rgb(0x352f2b);
+    const hm_vec3 STAR    = hex_rgb(0xe9e4dc);
+    const hm_vec3 CLOTH   = hex_rgb(0x2d3c5a);
+    const hm_vec3 BORDER  = hex_rgb(0xc8a64a);
+    const hm_vec3 LEATHER = hex_rgb(0x4e2f1a);
+    const hm_vec3 STEEL   = hex_rgb(0xa8a298);
 
-    add_curved_ski_skin(out, -0.22f, 0.06f, 2.45f, 0.15f, 0.84f, 0.18f, 0.14f, (float)HM_BONE_H_SKIS);
-    add_curved_ski_skin(out,  0.22f, 0.06f, 2.45f, 0.15f, 0.84f, 0.18f, 0.14f, (float)HM_BONE_H_SKIS);
+    /* 1. Exact Twin-Tip Horse Pair Skis (`horse.ts`: length=2.88m, ahead=1.49m, width=0.11m) */
+    const float hbinds[2] = { -0.55f, 0.68f };
+    add_twintip_ski_skin(out, -0.17f, 2.88f, 0.115f, 1.49f, 0.028f, 0xc0322b, hbinds, 2, (float)HM_BONE_H_SKIS);
+    add_twintip_ski_skin(out,  0.17f, 2.88f, 0.115f, 1.49f, 0.028f, 0xc0322b, hbinds, 2, (float)HM_BONE_H_SKIS);
 
-    const loft_ring trunk[10] = {
-        { hm_v3(0, 1.24f, -0.86f), 0.08f, 0.09f, br * 0.85f, bg * 0.85f, bb * 0.85f },
-        { hm_v3(0, 1.29f, -0.76f), 0.22f, 0.22f, br * 0.92f, bg * 0.92f, bb * 0.92f },
-        { hm_v3(0, 1.34f, -0.56f), 0.28f, 0.27f, br,         bg,         bb         },
-        { hm_v3(0, 1.31f, -0.26f), 0.25f, 0.26f, br,         bg,         bb         },
-        { hm_v3(0, 1.23f,  0.02f), 0.28f, 0.32f, br * 1.04f, bg * 1.04f, bb * 1.04f },
-        { hm_v3(0, 1.27f,  0.34f), 0.27f, 0.34f, br,         bg,         bb         },
-        { hm_v3(0, 1.25f,  0.56f), 0.24f, 0.29f, br * 0.96f, bg * 0.96f, bb * 0.96f },
-        { hm_v3(0, 1.19f,  0.72f), 0.19f, 0.22f, br * 0.92f, bg * 0.92f, bb * 0.92f },
-        { hm_v3(0, 1.16f,  0.80f), 0.12f, 0.14f, br * 0.88f, bg * 0.88f, bb * 0.88f },
-        { hm_v3(0, 1.16f,  0.84f), 0.04f, 0.05f, br * 0.85f, bg * 0.85f, bb * 0.85f }
-    };
-    add_skin_loft(out, trunk, 10, 18, true, (float)HM_BONE_H_BARREL, (float)HM_BONE_H_BARREL);
-    add_skin_ellipsoid(out, hm_v3(0, 1.47f, 0.38f), hm_v3(0.11f, 0.11f, 0.24f), 8, 12, br, bg, bb, 0, (float)HM_BONE_H_BARREL);
-
-    const loft_ring neck[7] = {
-        { hm_v3(0, 1.26f, 0.48f), 0.21f, 0.26f, br,         bg,         bb         },
-        { hm_v3(0, 1.38f, 0.64f), 0.18f, 0.24f, br,         bg,         bb         },
-        { hm_v3(0, 1.54f, 0.80f), 0.15f, 0.21f, br,         bg,         bb         },
-        { hm_v3(0, 1.72f, 0.94f), 0.13f, 0.18f, br * 0.98f, bg * 0.98f, bb * 0.98f },
-        { hm_v3(0, 1.88f, 1.05f), 0.11f, 0.15f, br * 0.96f, bg * 0.96f, bb * 0.96f },
-        { hm_v3(0, 1.99f, 1.12f), 0.10f, 0.13f, br * 0.94f, bg * 0.94f, bb * 0.94f },
-        { hm_v3(0, 2.04f, 1.15f), 0.08f, 0.10f, br * 0.92f, bg * 0.92f, bb * 0.92f }
-    };
-    add_skin_loft(out, neck, 7, 14, true, (float)HM_BONE_H_BARREL, (float)HM_BONE_H_NECK);
-
-    const loft_ring head[6] = {
-        { hm_v3(0, 2.05f, 1.10f), 0.09f, 0.11f, br,         bg,         bb         },
-        { hm_v3(0, 1.98f, 1.20f), 0.12f, 0.15f, br,         bg,         bb         },
-        { hm_v3(0, 1.89f, 1.35f), 0.09f, 0.11f, br * 0.95f, bg * 0.95f, bb * 0.95f },
-        { hm_v3(0, 1.80f, 1.50f), 0.075f,0.085f,br * 0.80f, bg * 0.80f, bb * 0.80f },
-        { hm_v3(0, 1.74f, 1.60f), 0.072f,0.078f,dr * 1.15f, dg * 1.15f, db * 1.15f },
-        { hm_v3(0, 1.72f, 1.64f), 0.045f,0.050f,dr,         dg,         db         }
-    };
-    add_skin_loft(out, head, 6, 12, true, (float)HM_BONE_H_HEAD, (float)HM_BONE_H_HEAD);
-
+    /* 2. Exact Sculpted Organic Horse Solid (`horseMasses` + Surface Nets at 0.030 m) */
+    horse_mass ms[96];
+    int nm = 0;
+    add_hmass(ms, &nm, 96, hm_v3(0, 1.19f,  0.02f), hm_v3(0, 0, 1),    hm_v3(0.275f, 0.57f, 0.33f), 0.00f, HM_BONE_H_BARREL, HM_BONE_H_BARREL);
+    add_hmass(ms, &nm, 96, hm_v3(0, 1.26f,  0.37f), hm_v3(0, 0, 1),    hm_v3(0.250f, 0.33f, 0.33f), 0.08f, HM_BONE_H_BARREL, HM_BONE_H_BARREL);
+    add_hmass(ms, &nm, 96, hm_v3(0, 1.15f,  0.56f), hm_v3(0, 0, 1),    hm_v3(0.195f, 0.18f, 0.18f), 0.08f, HM_BONE_H_BARREL, HM_BONE_H_BARREL);
+    add_hmass(ms, &nm, 96, hm_v3(0, 1.47f,  0.36f), hm_v3(0, 0.3f, 1), hm_v3(0.090f, 0.24f, 0.12f), 0.08f, HM_BONE_H_BARREL, HM_BONE_H_BARREL);
+    add_hmass(ms, &nm, 96, hm_v3(0, 1.42f, -0.22f), hm_v3(0, 0, 1),    hm_v3(0.200f, 0.30f, 0.13f), 0.08f, HM_BONE_H_BARREL, HM_BONE_H_BARREL);
+    add_hmass(ms, &nm, 96, hm_v3(0, 1.34f, -0.55f), hm_v3(0, 0, 1),    hm_v3(0.245f, 0.27f, 0.22f), 0.08f, HM_BONE_H_BARREL, HM_BONE_H_BARREL);
     for (int s = -1; s <= 1; s += 2) {
-        float sx = (float)s;
-        loft_ring ear[3] = {
-            { hm_v3(sx * 0.065f, 2.07f, 1.12f), 0.026f, 0.032f, br, bg, bb },
-            { hm_v3(sx * 0.085f, 2.18f, 1.14f), 0.020f, 0.024f, br * 0.9f, bg * 0.9f, bb * 0.9f },
-            { hm_v3(sx * 0.092f, 2.26f, 1.16f), 0.005f, 0.006f, dr, dg, db }
-        };
-        add_skin_loft(out, ear, 3, 8, true, (float)HM_BONE_H_HEAD, (float)HM_BONE_H_HEAD);
-        add_skin_ellipsoid(out, hm_v3(sx * 0.098f, 1.98f, 1.27f), hm_v3(0.022f, 0.022f, 0.026f), 6, 8, 0.05f, 0.04f, 0.04f, 0, (float)HM_BONE_H_HEAD);
+        add_hmass(ms, &nm, 96, hm_v3(0.10f * s, 1.24f, -0.68f), hm_v3(0, -0.3f, 1), hm_v3(0.12f, 0.13f, 0.19f), 0.06f, HM_BONE_H_BARREL, HM_BONE_H_BARREL);
+    }
+    const hm_vec3 nkeys[5] = { {0,1.30f,0.52f}, {0,1.45f,0.70f}, {0,1.61f,0.85f}, {0,1.78f,0.97f}, {0,1.93f,1.06f} };
+    const hm_vec3 nrads[5] = { {0.20f,0.20f,0.26f}, {0.17f,0.20f,0.225f}, {0.14f,0.18f,0.19f}, {0.12f,0.16f,0.16f}, {0.10f,0.13f,0.13f} };
+    for (int q = 0; q <= 12; q++) {
+        float u = ((float)q / 12.0f) * 4.0f; int i = (int)u; if (i > 3) i = 3; float t = u - (float)i;
+        hm_vec3 c = v3_lerp(nkeys[i], nkeys[i + 1], t);
+        hm_vec3 dir = hm_v3_norm(hm_v3_sub(nkeys[i + 1], nkeys[i]));
+        hm_vec3 crest = hm_v3_norm(hm_v3_scale(hm_v3_cross(hm_v3(1, 0, 0), dir), -1.0f));
+        hm_vec3 rr = v3_lerp(nrads[i], nrads[i + 1], t);
+        int nb = (u < 1.0f) ? HM_BONE_H_BARREL : ((u > 3.6f) ? HM_BONE_H_HEAD : HM_BONE_H_NECK);
+        add_hmass(ms, &nm, 96, c, dir, hm_v3(rr.x, 0.14f, rr.z), 0.05f, nb, nb);
+        if (u > 0.6f && u < 3.7f) add_hmass(ms, &nm, 96, hm_v3_add(c, hm_v3_scale(crest, rr.z * 0.5f)), dir, hm_v3(rr.x * 0.6f, 0.13f, rr.z * 0.5f), 0.05f, nb, nb);
+    }
+    for (int s = -1; s <= 1; s += 2) {
+        float sf = (float)s;
+        int b_hu = (s > 0) ? HM_BONE_H_HIND_UL : HM_BONE_H_HIND_UR;
+        int b_fu = (s > 0) ? HM_BONE_H_FORE_UL : HM_BONE_H_FORE_UR;
+        hm_vec3 stifle = hm_v3(0.21f * sf, 0.92f, -0.36f), hock = hm_v3(0.16f * sf, 0.56f, -0.70f);
+        hm_vec3 blade  = hm_v3(0.15f * sf, 1.48f,  0.42f), point = hm_v3(0.20f * sf, 1.18f, 0.73f);
+        hm_vec3 elbow  = hm_v3(0.19f * sf, 0.95f,  0.53f), knee  = hm_v3(0.17f * sf, 0.52f, 0.59f);
 
-        float bu_f = (s > 0) ? (float)HM_BONE_H_FORE_UL : (float)HM_BONE_H_FORE_UR;
-        float bl_f = (s > 0) ? (float)HM_BONE_H_FORE_LL : (float)HM_BONE_H_FORE_LR;
-        loft_ring fore_u[4] = {
-            { hm_v3(sx * 0.19f, 1.24f, 0.54f), 0.11f,  0.13f,  br,         bg,         bb         },
-            { hm_v3(sx * 0.21f, 0.98f, 0.56f), 0.082f, 0.095f, br * 0.95f, bg * 0.95f, bb * 0.95f },
-            { hm_v3(sx * 0.21f, 0.74f, 0.62f), 0.062f, 0.068f, br * 0.85f, bg * 0.85f, bb * 0.85f },
-            { hm_v3(sx * 0.21f, 0.52f, 0.65f), 0.052f, 0.054f, dr * 1.4f,  dg * 1.4f,  db * 1.4f  }
-        };
-        loft_ring fore_l[5] = {
-            { hm_v3(sx * 0.21f, 0.52f, 0.65f), 0.052f, 0.054f, dr * 1.4f,  dg * 1.4f,  db * 1.4f  },
-            { hm_v3(sx * 0.21f, 0.27f, 0.65f), 0.038f, 0.042f, dr,         dg,         db         },
-            { hm_v3(sx * 0.21f, 0.16f, 0.65f), 0.044f, 0.046f, dr,         dg,         db         },
-            { hm_v3(sx * 0.21f, 0.08f, 0.70f), 0.048f, 0.052f, 0.10f,      0.09f,      0.08f      },
-            { hm_v3(sx * 0.21f, 0.025f,0.72f), 0.058f, 0.062f, 0.08f,      0.08f,      0.08f      }
-        };
-        add_skin_loft(out, fore_u, 4, 10, true, bu_f, bu_f);
-        add_skin_loft(out, fore_l, 5, 10, true, bl_f, bl_f);
+        add_hmass(ms, &nm, 96, hm_v3(0.19f * sf, 1.40f, -0.44f), hm_v3(0, 0, 1), hm_v3(0.06f, 0.09f, 0.06f), 0.08f, HM_BONE_H_BARREL, HM_BONE_H_BARREL);
+        add_hmass(ms, &nm, 96, hm_v3(0.16f * sf, 1.17f, -0.57f), hm_v3(0.01f * sf, 1, -0.04f), hm_v3(0.105f, 0.21f, 0.20f), 0.08f, b_hu, b_hu);
+        add_hmass(ms, &nm, 96, hm_v3(0.175f * sf, 0.93f, -0.53f), hm_v3(0.02f * sf, 1, 0.12f), hm_v3(0.065f, 0.12f, 0.12f), 0.08f, b_hu, b_hu);
+        add_hmass(ms, &nm, 96, hm_v3_add(stifle, hm_v3(-0.01f * sf, 0.03f, 0)), hm_v3(0, 1, 0), hm_v3(0.055f, 0.075f, 0.06f), 0.06f, b_hu, b_hu);
+        add_hmass(ms, &nm, 96, hm_v3(0.15f * sf, 0.86f, -0.715f), hm_v3(0, -0.48f, 0.04f), hm_v3(0.05f, 0.24f, 0.062f), 0.06f, b_hu, b_hu);
+        add_hmass(ms, &nm, 96, hm_v3_add(v3_lerp(stifle, hock, 0.42f), hm_v3(-0.01f * sf, 0, -0.03f)), hm_v3_sub(hock, stifle), hm_v3(0.062f, 0.25f, 0.095f), 0.05f, b_hu, b_hu);
+        add_hmass(ms, &nm, 96, hm_v3_add(hock, hm_v3(0, 0.035f, -0.025f)), hm_v3_sub(hock, stifle), hm_v3(0.048f, 0.075f, 0.062f), 0.05f, b_hu, b_hu);
 
-        float bu_h = (s > 0) ? (float)HM_BONE_H_HIND_UL : (float)HM_BONE_H_HIND_UR;
-        float bl_h = (s > 0) ? (float)HM_BONE_H_HIND_LL : (float)HM_BONE_H_HIND_LR;
-        loft_ring hind_u[4] = {
-            { hm_v3(sx * 0.19f, 1.24f, -0.56f), 0.135f, 0.17f,  br,         bg,         bb         },
-            { hm_v3(sx * 0.21f, 0.96f, -0.50f), 0.095f, 0.115f, br * 0.96f, bg * 0.96f, bb * 0.96f },
-            { hm_v3(sx * 0.21f, 0.74f, -0.62f), 0.070f, 0.084f, br * 0.85f, bg * 0.85f, bb * 0.85f },
-            { hm_v3(sx * 0.21f, 0.54f, -0.68f), 0.054f, 0.062f, dr * 1.4f,  dg * 1.4f,  db * 1.4f  }
-        };
-        loft_ring hind_l[5] = {
-            { hm_v3(sx * 0.21f, 0.54f, -0.68f), 0.054f, 0.062f, dr * 1.4f,  dg * 1.4f,  db * 1.4f  },
-            { hm_v3(sx * 0.21f, 0.27f, -0.63f), 0.040f, 0.044f, dr,         dg,         db         },
-            { hm_v3(sx * 0.21f, 0.16f, -0.62f), 0.045f, 0.048f, dr,         dg,         db         },
-            { hm_v3(sx * 0.21f, 0.08f, -0.57f), 0.050f, 0.054f, 0.10f,      0.09f,      0.08f      },
-            { hm_v3(sx * 0.21f, 0.025f,-0.55f), 0.058f, 0.062f, 0.08f,      0.08f,      0.08f      }
-        };
-        add_skin_loft(out, hind_u, 4, 10, true, bu_h, bu_h);
-        add_skin_loft(out, hind_l, 5, 10, true, bl_h, bl_h);
+        add_hmass(ms, &nm, 96, hm_v3_add(v3_lerp(blade, point, 0.5f), hm_v3(0.02f * sf, 0, 0)), hm_v3_sub(point, blade), hm_v3(0.10f, 0.26f, 0.15f), 0.10f, HM_BONE_H_BARREL, b_fu);
+        add_hmass(ms, &nm, 96, hm_v3_add(v3_lerp(point, elbow, 0.5f), hm_v3(-0.01f * sf, 0, -0.025f)), hm_v3_sub(elbow, point), hm_v3(0.085f, 0.19f, 0.11f), 0.07f, b_fu, b_fu);
+        add_hmass(ms, &nm, 96, hm_v3_add(elbow, hm_v3(-0.01f * sf, 0.03f, -0.055f)), hm_v3(0, 1, 0), hm_v3(0.048f, 0.055f, 0.05f), 0.05f, b_fu, b_fu);
+        add_hmass(ms, &nm, 96, v3_lerp(elbow, knee, 0.33f), hm_v3_sub(knee, elbow), hm_v3(0.072f, 0.24f, 0.088f), 0.06f, b_fu, b_fu);
+        add_hmass(ms, &nm, 96, v3_lerp(elbow, knee, 0.75f), hm_v3_sub(knee, elbow), hm_v3(0.050f, 0.14f, 0.055f), 0.04f, b_fu, b_fu);
     }
 
-    const loft_ring mane[6] = {
-        { hm_v3(0.03f, 2.08f, 1.08f), 0.035f, 0.06f, 0.09f, 0.06f, 0.05f },
-        { hm_v3(0.05f, 1.94f, 0.94f), 0.045f, 0.09f, 0.09f, 0.06f, 0.05f },
-        { hm_v3(0.06f, 1.78f, 0.78f), 0.050f, 0.10f, 0.09f, 0.06f, 0.05f },
-        { hm_v3(0.06f, 1.62f, 0.62f), 0.048f, 0.09f, 0.09f, 0.06f, 0.05f },
-        { hm_v3(0.05f, 1.50f, 0.46f), 0.040f, 0.07f, 0.09f, 0.06f, 0.05f },
-        { hm_v3(0.03f, 1.46f, 0.34f), 0.020f, 0.04f, 0.09f, 0.06f, 0.05f }
-    };
-    add_skin_loft(out, mane, 6, 8, true, (float)HM_BONE_H_NECK, (float)HM_BONE_H_BARREL);
+    {
+        const float cell = 0.030f;
+        const hm_vec3 bmin = hm_v3(-0.42f, 0.44f, -0.96f), bmax = hm_v3(0.42f, 2.08f, 1.18f);
+        int nx = (int)ceilf((bmax.x - bmin.x) / cell), ny = (int)ceilf((bmax.y - bmin.y) / cell), nz = (int)ceilf((bmax.z - bmin.z) / cell);
+        int sx = nx + 1, sy = ny + 1, sz = nz + 1;
+        float *val = (float *)malloc((size_t)(sx * sy * sz) * sizeof(float));
+        hm_skin_vert *cverts = (hm_skin_vert *)malloc((size_t)(nx * ny * nz) * sizeof(hm_skin_vert));
+        uint8_t *chas = (uint8_t *)calloc((size_t)(nx * ny * nz), 1);
+        if (val && cverts && chas) {
+            for (int k = 0; k <= nz; k++) {
+                float pz = bmin.z + k * cell;
+                for (int j = 0; j <= ny; j++) {
+                    float py = bmin.y + j * cell;
+                    for (int i = 0; i <= nx; i++) val[(k * sy + j) * sx + i] = horse_sdf_eval(ms, nm, hm_v3(bmin.x + i * cell, py, pz), NULL);
+                }
+            }
+            static const int ce[12][2] = { {0,1},{1,3},{3,2},{2,0},{4,5},{5,7},{7,6},{6,4},{0,4},{1,5},{2,6},{3,7} };
+            for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++) {
+                float cv[8]; int mask = 0;
+                for (int c = 0; c < 8; c++) {
+                    cv[c] = val[((k + ((c >> 2) & 1)) * sy + (j + ((c >> 1) & 1))) * sx + (i + (c & 1))];
+                    if (cv[c] < 0.0f) mask |= (1 << c);
+                }
+                if (mask == 0 || mask == 255) continue;
+                hm_vec3 avg = hm_v3(0, 0, 0); int crossings = 0;
+                for (int e = 0; e < 12; e++) {
+                    int a = ce[e][0], b = ce[e][1];
+                    if ((cv[a] < 0.0f) == (cv[b] < 0.0f)) continue;
+                    float t = cv[a] / (cv[a] - cv[b]);
+                    avg = hm_v3_add(avg, hm_v3(
+                        bmin.x + ((float)i + hm_lerpf((float)(a & 1), (float)(b & 1), t)) * cell,
+                        bmin.y + ((float)j + hm_lerpf((float)((a >> 1) & 1), (float)((b >> 1) & 1), t)) * cell,
+                        bmin.z + ((float)k + hm_lerpf((float)((a >> 2) & 1), (float)((b >> 2) & 1), t)) * cell));
+                    crossings++;
+                }
+                if (crossings > 0) {
+                    hm_vec3 q = hm_v3_scale(avg, 1.0f / (float)crossings);
+                    int b0 = HM_BONE_H_BARREL; horse_sdf_eval(ms, nm, q, &b0);
+                    hm_vec3 n = horse_sdf_normal(ms, nm, q);
+                    hm_vec3 col = hm_v3_scale(BAY, 1.0f - 0.25f * m_smooth((n.y - 0.45f) / 0.45f));
+                    col = m_mottle(v3_lerp(col, DARK, m_smooth((0.68f - q.y) / 0.16f)), q, 0.06f);
+                    int cid = (k * ny + j) * nx + i;
+                    chas[cid] = 1;
+                    cverts[cid] = (hm_skin_vert){ q.x, q.y, q.z, n.x, n.y, n.z, col.x, col.y, col.z, 0.0f, (float)b0, (float)b0, 1.0f, 0.0f };
+                }
+            }
+            for (int k = 1; k < nz; k++) for (int j = 1; j < ny; j++) for (int i = 1; i < nx; i++) {
+                float v0 = val[(k * sy + j) * sx + i];
+                if (i < nx - 1) {
+                    float v1 = val[(k * sy + j) * sx + (i + 1)];
+                    if ((v0 < 0.0f) != (v1 < 0.0f)) {
+                        int c0 = ((k - 1) * ny + (j - 1)) * nx + i, c1 = ((k - 1) * ny + j) * nx + i;
+                        int c2 = (k * ny + j) * nx + i,             c3 = (k * ny + (j - 1)) * nx + i;
+                        if (chas[c0] && chas[c1] && chas[c2] && chas[c3]) {
+                            if (v0 < 0.0f) { sm_push(out, cverts[c0]); sm_push(out, cverts[c1]); sm_push(out, cverts[c2]); sm_push(out, cverts[c0]); sm_push(out, cverts[c2]); sm_push(out, cverts[c3]); }
+                            else           { sm_push(out, cverts[c0]); sm_push(out, cverts[c2]); sm_push(out, cverts[c1]); sm_push(out, cverts[c0]); sm_push(out, cverts[c3]); sm_push(out, cverts[c2]); }
+                        }
+                    }
+                }
+                if (j < ny - 1) {
+                    float v1 = val[(k * sy + (j + 1)) * sx + i];
+                    if ((v0 < 0.0f) != (v1 < 0.0f)) {
+                        int c0 = ((k - 1) * ny + j) * nx + (i - 1), c1 = (k * ny + j) * nx + (i - 1);
+                        int c2 = (k * ny + j) * nx + i,             c3 = ((k - 1) * ny + j) * nx + i;
+                        if (chas[c0] && chas[c1] && chas[c2] && chas[c3]) {
+                            if (v0 < 0.0f) { sm_push(out, cverts[c0]); sm_push(out, cverts[c1]); sm_push(out, cverts[c2]); sm_push(out, cverts[c0]); sm_push(out, cverts[c2]); sm_push(out, cverts[c3]); }
+                            else           { sm_push(out, cverts[c0]); sm_push(out, cverts[c2]); sm_push(out, cverts[c1]); sm_push(out, cverts[c0]); sm_push(out, cverts[c3]); sm_push(out, cverts[c2]); }
+                        }
+                    }
+                }
+                if (k < nz - 1) {
+                    float v1 = val[((k + 1) * sy + j) * sx + i];
+                    if ((v0 < 0.0f) != (v1 < 0.0f)) {
+                        int c0 = (k * ny + (j - 1)) * nx + (i - 1), c1 = (k * ny + (j - 1)) * nx + i;
+                        int c2 = (k * ny + j) * nx + i,             c3 = (k * ny + j) * nx + (i - 1);
+                        if (chas[c0] && chas[c1] && chas[c2] && chas[c3]) {
+                            if (v0 < 0.0f) { sm_push(out, cverts[c0]); sm_push(out, cverts[c1]); sm_push(out, cverts[c2]); sm_push(out, cverts[c0]); sm_push(out, cverts[c2]); sm_push(out, cverts[c3]); }
+                            else           { sm_push(out, cverts[c0]); sm_push(out, cverts[c2]); sm_push(out, cverts[c1]); sm_push(out, cverts[c0]); sm_push(out, cverts[c3]); sm_push(out, cverts[c2]); }
+                        }
+                    }
+                }
+            }
+        }
+        free(val); free(cverts); free(chas);
+    }
 
-    const loft_ring tail[6] = {
-        { hm_v3(0, 1.40f, -0.80f), 0.055f, 0.055f, 0.09f, 0.06f, 0.05f },
-        { hm_v3(0, 1.32f, -0.94f), 0.075f, 0.080f, 0.08f, 0.05f, 0.04f },
-        { hm_v3(0, 1.12f, -1.04f), 0.092f, 0.095f, 0.08f, 0.05f, 0.04f },
-        { hm_v3(0, 0.86f, -1.10f), 0.085f, 0.090f, 0.08f, 0.05f, 0.04f },
-        { hm_v3(0, 0.60f, -1.14f), 0.062f, 0.065f, 0.08f, 0.05f, 0.04f },
-        { hm_v3(0, 0.42f, -1.18f), 0.022f, 0.024f, 0.08f, 0.05f, 0.04f }
-    };
-    add_skin_loft(out, tail, 6, 10, true, (float)HM_BONE_H_TAIL, (float)HM_BONE_H_TAIL);
-
-    if (with_rider) {
-        add_skin_ellipsoid(out, hm_v3(0, 1.46f, -0.04f), hm_v3(0.32f, 0.12f, 0.36f), 8, 14, 0.56f, 0.14f, 0.14f, 0, (float)HM_BONE_H_BARREL);
-        add_skin_ellipsoid(out, hm_v3(0, 1.54f, -0.05f), hm_v3(0.26f, 0.09f, 0.28f), 8, 14, 0.22f, 0.12f, 0.07f, 0, (float)HM_BONE_H_BARREL);
+    /* 3. Exact Lofted Horse Head (Cheeks, Deep Jaw, Dark Muzzle, White Star, Eyes, Nostrils & Leaf Ears) */
+    const hm_vec3 poll = hm_v3(0, 2.02f, 1.14f), muzzle = hm_v3(0, 1.58f, 1.62f);
+    hm_vec3 hdir = hm_v3_norm(hm_v3_sub(muzzle, poll));
+    hm_vec3 face_up = hm_v3_norm(hm_v3_scale(hm_v3_cross(hm_v3(1, 0, 0), hdir), -1.0f));
+    float hlen = hm_v3_len(hm_v3_sub(muzzle, poll));
+    {
+        static const float ss[9] = { -0.08f, 0.05f, 0.20f, 0.38f, 0.60f, 0.80f, 0.93f, 1.02f, 1.07f };
+        static const float sh[9][3] = {
+            {0.085f,0.080f,0.090f}, {0.105f,0.080f,0.150f}, {0.120f,0.072f,0.190f},
+            {0.108f,0.068f,0.130f}, {0.085f,0.062f,0.095f}, {0.078f,0.062f,0.090f},
+            {0.082f,0.066f,0.095f}, {0.070f,0.058f,0.080f}, {0.040f,0.035f,0.045f}
+        };
+        const int around = 22, nsec = 25;
+        hm_vec3 hpts[25][22], hcols[25][22];
+        hm_vec3 star_at = hm_v3_add(hm_v3_add(poll, hm_v3_scale(hdir, 0.30f * hlen)), hm_v3_scale(face_up, 0.065f));
+        for (int i = 0; i < nsec; i++) {
+            float u = (float)i / (float)(nsec - 1) * 8.0f; int k = (int)u; if (k > 7) k = 7;
+            float e = m_smooth(u - (float)k), s = hm_lerpf(ss[k], ss[k + 1], u - (float)k);
+            float w = hm_lerpf(sh[k][0], sh[k + 1][0], e), tp = hm_lerpf(sh[k][1], sh[k + 1][1], e), bt = hm_lerpf(sh[k][2], sh[k + 1][2], e);
+            hm_vec3 c = hm_v3_add(hm_v3_add(poll, hm_v3_scale(hdir, s * hlen)), hm_v3_scale(face_up, -(bt - tp) * 0.35f));
+            for (int j = 0; j < around; j++) {
+                float th = (float)j * 6.2831853f / (float)around, cs = cosf(th), sn = sinf(th);
+                float px = w * (cs >= 0 ? 1.0f : -1.0f) * powf(fabsf(cs), 0.8f);
+                float py = (sn >= 0 ? tp : bt) * (sn >= 0 ? 1.0f : -1.0f) * powf(fabsf(sn), 0.8f);
+                hm_vec3 pt = hm_v3_add(hm_v3_add(c, hm_v3(px, 0, 0)), hm_v3_scale(face_up, py));
+                hm_vec3 col = m_mottle(v3_lerp(BAY, MUZZLE, m_smooth((s - 0.62f) / 0.30f)), pt, 0.05f);
+                col = v3_lerp(col, STAR, m_smooth((0.042f - hm_v3_len(hm_v3_sub(pt, star_at))) / 0.02f));
+                hpts[i][j] = pt; hcols[i][j] = col;
+            }
+        }
+        for (int i = 0; i < nsec - 1; i++) for (int j = 0; j < around; j++) {
+            int j1 = (j + 1) % around;
+            add_skin_quad(out, hpts[i][j], hpts[i][j1], hpts[i + 1][j1], hpts[i + 1][j], hcols[i][j], 0.0f, (float)HM_BONE_H_HEAD, (float)HM_BONE_H_HEAD, 1, 0);
+        }
         for (int s = -1; s <= 1; s += 2) {
-            float sx = (float)s;
+            float sf = (float)s;
+            hm_vec3 ep = hm_v3_add(hm_v3_add(poll, hm_v3_scale(hdir, 0.26f * hlen)), hm_v3_add(hm_v3_scale(face_up, 0.012f), hm_v3(sf * 0.095f, 0, 0)));
+            add_skin_ellipsoid(out, ep, hm_v3(0.022f, 0.026f, 0.026f), 6, 8, 0.03f, 0.02f, 0.02f, 0, (float)HM_BONE_H_HEAD);
+            hm_vec3 np = hm_v3_add(hm_v3_add(poll, hm_v3_scale(hdir, 0.93f * hlen)), hm_v3_add(hm_v3_scale(face_up, 0.015f), hm_v3(sf * 0.052f, 0, 0)));
+            add_skin_ellipsoid(out, np, hm_v3(0.018f, 0.014f, 0.018f), 5, 6, 0.02f, 0.015f, 0.015f, 0, (float)HM_BONE_H_HEAD);
+            hm_vec3 em = v3_lerp(BAY, DARK, 0.45f);
+            loft_ring ear[4] = {
+                { hm_v3(sf * 0.070f, 2.06f, 1.11f), 0.040f, 0.020f, BAY.x, BAY.y, BAY.z },
+                { hm_v3(sf * 0.082f, 2.13f, 1.11f), 0.044f, 0.018f, BAY.x, BAY.y, BAY.z },
+                { hm_v3(sf * 0.092f, 2.20f, 1.10f), 0.036f, 0.014f, em.x, em.y, em.z },
+                { hm_v3(sf * 0.100f, 2.27f, 1.09f), 0.005f, 0.004f, DARK.x, DARK.y, DARK.z }
+            };
+            add_skin_loft(out, ear, 4, 10, true, (float)HM_BONE_H_HEAD, (float)HM_BONE_H_HEAD);
+        }
+    }
+
+    /* 4. Lofted Lower Legs (Knee/Hock -> Cannon -> Fetlock -> Pastern -> Horn Hoof!) */
+    for (int s = -1; s <= 1; s += 2) {
+        float sf = (float)s;
+        int bl_f = (s > 0) ? HM_BONE_H_FORE_LL : HM_BONE_H_FORE_LR;
+        int bl_h = (s > 0) ? HM_BONE_H_HIND_LL : HM_BONE_H_HIND_LR;
+        loft_ring fl[6] = {
+            { hm_v3(0.17f * sf, 0.62f, 0.57f), 0.050f, 0.052f, BAY.x * 0.7f, BAY.y * 0.7f, BAY.z * 0.7f },
+            { hm_v3(0.17f * sf, 0.52f, 0.59f), 0.056f, 0.054f, DARK.x, DARK.y, DARK.z },
+            { hm_v3(0.16f * sf, 0.34f, 0.60f), 0.042f, 0.044f, DARK.x, DARK.y, DARK.z },
+            { hm_v3(0.15f * sf, 0.17f, 0.61f), 0.050f, 0.052f, DARK.x, DARK.y, DARK.z },
+            { hm_v3(0.15f * sf, 0.07f, 0.66f), 0.054f, 0.056f, HOOF.x, HOOF.y, HOOF.z },
+            { hm_v3(0.15f * sf, 0.02f, 0.68f), 0.062f, 0.064f, HOOF.x, HOOF.y, HOOF.z }
+        };
+        add_skin_loft(out, fl, 6, 14, true, (float)bl_f, (float)bl_f);
+        loft_ring hl[6] = {
+            { hm_v3(0.17f * sf, 0.66f, -0.62f), 0.052f, 0.058f, BAY.x * 0.7f, BAY.y * 0.7f, BAY.z * 0.7f },
+            { hm_v3(0.16f * sf, 0.56f, -0.70f), 0.055f, 0.066f, DARK.x, DARK.y, DARK.z },
+            { hm_v3(0.155f * sf, 0.36f, -0.67f), 0.042f, 0.048f, DARK.x, DARK.y, DARK.z },
+            { hm_v3(0.15f * sf, 0.17f, -0.64f), 0.050f, 0.054f, DARK.x, DARK.y, DARK.z },
+            { hm_v3(0.15f * sf, 0.07f, -0.57f), 0.054f, 0.058f, HOOF.x, HOOF.y, HOOF.z },
+            { hm_v3(0.15f * sf, 0.02f, -0.55f), 0.062f, 0.064f, HOOF.x, HOOF.y, HOOF.z }
+        };
+        add_skin_loft(out, hl, 6, 14, true, (float)bl_h, (float)bl_h);
+    }
+
+    /* 5. Flowing Black Mane & 20-Strand Flowing Tail */
+    for (int i = 0; i < 24; i++) {
+        float u = (float)i / 23.0f;
+        hm_vec3 c = v3_lerp(hm_v3(0, 1.98f, 1.09f), hm_v3(0, 1.38f, 0.54f), u);
+        hm_vec3 root = horse_sdf_surface(ms, nm, c, hm_v3(0, 0.7f, -0.7f), NULL);
+        float len = 0.17f + 0.11f * sinf(u * (float)M_PI);
+        hm_vec3 tip = hm_v3(root.x + 0.09f + len * 0.45f, root.y - len * 0.85f, root.z - 0.03f);
+        float mb = (u < 0.7f) ? (float)HM_BONE_H_NECK : (float)HM_BONE_H_BARREL;
+        add_skin_quad(out, hm_v3(root.x + 0.01f, root.y + 0.01f, root.z - 0.028f), hm_v3(root.x + 0.01f, root.y + 0.01f, root.z + 0.028f),
+                      hm_v3(tip.x, tip.y, tip.z + 0.012f), hm_v3(tip.x, tip.y, tip.z - 0.012f), DARK, 0, mb, mb, 1, 0);
+    }
+    for (int q = 0; q < 20; q++) {
+        float a = (float)q * 6.2831853f / 20.0f, sp = 0.025f + 0.035f * (float)(q % 3) * 0.5f;
+        hm_vec3 off = hm_v3(cosf(a) * sp, 0, sinf(a) * sp), wv = hm_v3(-sinf(a) * 0.032f, 0, cosf(a) * 0.032f);
+        hm_vec3 p0 = hm_v3_add(hm_v3(0, 1.42f, -0.86f), hm_v3_scale(off, 0.6f));
+        hm_vec3 p1 = hm_v3_add(hm_v3(0, 1.15f, -1.01f), hm_v3_scale(off, 1.2f));
+        hm_vec3 p2 = hm_v3_add(hm_v3(0, 0.54f, -1.05f), hm_v3_scale(off, 1.9f));
+        add_skin_quad(out, hm_v3_add(p0, wv), hm_v3_sub(p0, wv), hm_v3_sub(p1, wv), hm_v3_add(p1, wv), DARK, 0, (float)HM_BONE_H_TAIL, (float)HM_BONE_H_TAIL, 1, 0);
+        add_skin_quad(out, hm_v3_add(p1, wv), hm_v3_sub(p1, wv), hm_v3_sub(p2, hm_v3_scale(wv, 0.5f)), hm_v3_add(p2, hm_v3_scale(wv, 0.5f)), DARK, 0, (float)HM_BONE_H_TAIL, (float)HM_BONE_H_TAIL, 1, 0);
+    }
+
+    /* 6. Exact Medieval Tack + Mounted Ranger Rider */
+    if (with_rider) {
+        const int nu = 10, nv = 18;
+        hm_vec3 spts[11][19];
+        for (int i = 0; i <= nu; i++) {
+            float u = (float)i / (float)nu, z = hm_lerpf(-0.36f, 0.30f, u);
+            for (int j = 0; j <= nv; j++) {
+                float v = (float)j / (float)nv, th = hm_lerpf(-1.75f, 1.75f, v);
+                hm_vec3 sn; hm_vec3 hit = horse_sdf_surface(ms, nm, hm_v3(0, 1.20f, z), hm_v3(sinf(th), cosf(th), 0), &sn);
+                spts[i][j] = hm_v3_add(hit, hm_v3_scale(sn, 0.015f));
+            }
+        }
+        for (int i = 0; i < nu; i++) for (int j = 0; j < nv; j++) {
+            float u = ((float)i + 0.5f) / (float)nu, v = ((float)j + 0.5f) / (float)nv;
+            hm_vec3 col = (u < 0.09f || u > 0.91f || v < 0.08f || v > 0.92f) ? BORDER : CLOTH;
+            add_skin_quad(out, spts[i][j], spts[i][j + 1], spts[i + 1][j + 1], spts[i + 1][j], col, 0, (float)HM_BONE_H_BARREL, (float)HM_BONE_H_BARREL, 1, 0);
+        }
+        for (int i = 0; i <= 10; i++) {
+            float u = (float)i / 10.0f, z = hm_lerpf(-0.24f, 0.20f, u);
+            for (int j = 0; j <= 12; j++) {
+                float v = (float)j / 12.0f, th = hm_lerpf(-0.85f, 0.85f, v);
+                float lift = 0.032f + 0.11f * m_smooth((0.20f - u) / 0.20f) * (1.0f - fabsf(v * 2.0f - 1.0f) * 0.6f)
+                           + 0.085f * m_smooth((u - 0.80f) / 0.20f) * (1.0f - fabsf(v * 2.0f - 1.0f) * 0.5f);
+                hm_vec3 sn; hm_vec3 hit = horse_sdf_surface(ms, nm, hm_v3(0, 1.20f, z), hm_v3(sinf(th), cosf(th), 0), &sn);
+                spts[i][j] = hm_v3_add(hit, hm_v3_scale(sn, lift));
+            }
+        }
+        for (int i = 0; i < 10; i++) for (int j = 0; j < 12; j++) {
+            add_skin_quad(out, spts[i][j], spts[i][j + 1], spts[i + 1][j + 1], spts[i + 1][j], LEATHER, 0, (float)HM_BONE_H_BARREL, (float)HM_BONE_H_BARREL, 1, 0);
+        }
+        for (int s = -1; s <= 1; s += 2) {
+            float sf = (float)s;
+            hm_vec3 st_top = horse_sdf_surface(ms, nm, hm_v3(0, 1.20f, -0.02f), hm_v3(sinf(sf * 1.15f), cosf(sf * 1.15f), 0), NULL);
+            hm_vec3 st_ft  = hm_v3(sf * 0.36f, 0.99f, 0.0f);
+            loft_ring strap[2] = { { st_top, 0.012f, 0.005f, LEATHER.x, LEATHER.y, LEATHER.z }, { st_ft, 0.012f, 0.005f, LEATHER.x, LEATHER.y, LEATHER.z } };
+            add_skin_loft(out, strap, 2, 6, true, (float)HM_BONE_H_BARREL, (float)HM_BONE_H_BARREL);
+            add_skin_box_rot(out, hm_v3(st_ft.x, st_ft.y - 0.04f, st_ft.z), hm_v3(0.02f, 0.09f, 0.10f), 0, 0, 0, STEEL, 0, (float)HM_BONE_H_BARREL, (float)HM_BONE_H_BARREL, 1, 0);
+            hm_vec3 bit_at = hm_v3_add(hm_v3_add(poll, hm_v3_scale(hdir, 0.86f * hlen)), hm_v3_add(hm_v3_scale(face_up, -0.06f), hm_v3(sf * 0.09f, 0, 0)));
+            loft_ring cheek[2] = { { hm_v3_add(poll, hm_v3(sf * 0.12f, 0.02f, 0.02f)), 0.010f, 0.006f, LEATHER.x, LEATHER.y, LEATHER.z }, { bit_at, 0.010f, 0.006f, LEATHER.x, LEATHER.y, LEATHER.z } };
+            add_skin_loft(out, cheek, 2, 6, true, (float)HM_BONE_H_HEAD, (float)HM_BONE_H_HEAD);
+            add_skin_ellipsoid(out, bit_at, hm_v3(0.012f, 0.028f, 0.028f), 5, 8, STEEL.x, STEEL.y, STEEL.z, 0, (float)HM_BONE_H_HEAD);
             loft_ring rein[3] = {
-                { hm_v3(sx * 0.08f, 1.76f, 1.52f), 0.010f, 0.010f, 0.18f, 0.11f, 0.07f },
-                { hm_v3(sx * 0.24f, 1.62f, 0.92f), 0.010f, 0.010f, 0.18f, 0.11f, 0.07f },
-                { hm_v3(sx * 0.38f, 1.62f, 0.42f), 0.010f, 0.010f, 0.18f, 0.11f, 0.07f }
+                { bit_at, 0.008f, 0.008f, LEATHER.x, LEATHER.y, LEATHER.z },
+                { hm_v3(sf * 0.24f, 1.62f, 0.92f), 0.008f, 0.008f, LEATHER.x, LEATHER.y, LEATHER.z },
+                { hm_v3(sf * 0.36f, 1.64f, 0.42f), 0.008f, 0.008f, LEATHER.x, LEATHER.y, LEATHER.z }
             };
             add_skin_loft(out, rein, 3, 6, true, (float)HM_BONE_H_HEAD, (float)HM_BONE_TORSO);
         }
         if (!load_glb_human_skinned(out, glb_path, GLB_POSE_MOUNTED)) {
-            add_skin_ellipsoid(out, hm_v3(0, 1.98f, 0.02f), hm_v3(0.24f, 0.34f, 0.18f), 10, 14, 0.16f, 0.42f, 0.68f, 0, (float)HM_BONE_TORSO);
-            add_skin_ellipsoid(out, hm_v3(0, 2.46f, 0.10f), hm_v3(0.14f, 0.15f, 0.15f), 10, 14, 0.93f, 0.94f, 0.97f, 0, (float)HM_BONE_HEAD);
+            hm_vec3 tun = hex_rgb(0x41613a), clk = hex_rgb(0x7a3023);
+            add_skin_ellipsoid(out, hm_v3(0, 1.98f, 0.02f), hm_v3(0.24f, 0.34f, 0.18f), 10, 14, tun.x, tun.y, tun.z, 0, (float)HM_BONE_TORSO);
+            add_skin_ellipsoid(out, hm_v3(0, 2.46f, 0.10f), hm_v3(0.14f, 0.16f, 0.16f), 10, 14, clk.x, clk.y, clk.z, 0, (float)HM_BONE_HEAD);
         }
     }
 }
 
+/* Exact 7-Tier Weapon Models from `game/slopeArms.ts` + `game/slopeGun.ts`!
+   0 = Sword, 1 = Pistol, 2 = Shotgun, 3 = Flamethrower, 4 = Tommy gun, 5 = Lightning gun, 6 = Bazooka */
 void hm_models_build_weapon(hm_skin_mesh *out, int weapon_kind, bool mounted) {
     memset(out, 0, sizeof(*out));
-    float b = (float)HM_BONE_FARM_R;
-    float hx = -0.36f, hy = mounted ? 1.50f : 0.96f, hz = 0.44f;
+    const float b = (float)HM_BONE_FARM_R;
+    const float hx = -0.34f, hy = mounted ? 1.54f : 0.96f, hz = 0.44f;
+    const float BORE = 0.065f, TUBE = 0.12f;
+    const hm_vec3 STEEL  = hex_rgb(0x24262b);
+    const hm_vec3 BLADE  = hex_rgb(0xb8bcc4);
+    const hm_vec3 WOOD   = hex_rgb(0x5c3317);
+    const hm_vec3 GRIP   = hex_rgb(0x24190f);
+    const hm_vec3 DRUM   = hex_rgb(0x2c3036);
+    const hm_vec3 TANK   = hex_rgb(0x6b2a1a);
+    const hm_vec3 BRASS  = hex_rgb(0xb08a3a);
+    const hm_vec3 COPPER = hex_rgb(0xb8643a);
+    const hm_vec3 DRAB   = hex_rgb(0x4a5236);
+    const hm_vec3 WARHD  = hex_rgb(0x6d6a52);
 
     if (weapon_kind == 0) {
-        /* Tommy Gun (`slopeGun.ts`): walnut buttstock, blued steel receiver, finned barrel & iconic drum magazine! */
-        loft_ring body[4] = {
-            { hm_v3(hx, hy - 0.04f, hz - 0.28f), 0.028f, 0.055f, 0.38f, 0.22f, 0.11f }, /* walnut stock */
-            { hm_v3(hx, hy + 0.01f, hz + 0.02f), 0.032f, 0.042f, 0.16f, 0.17f, 0.20f }, /* steel receiver */
-            { hm_v3(hx, hy + 0.02f, hz + 0.34f), 0.020f, 0.020f, 0.18f, 0.19f, 0.22f }, /* finned barrel */
-            { hm_v3(hx, hy + 0.02f, hz + 0.62f), 0.015f, 0.015f, 0.14f, 0.15f, 0.17f }  /* muzzle */
+        loft_ring blade[3] = {
+            { hm_v3(hx, hy, hz + 0.06f), 0.036f, 0.013f, BLADE.x, BLADE.y, BLADE.z },
+            { hm_v3(hx, hy, hz + 0.65f), 0.026f, 0.010f, BLADE.x, BLADE.y, BLADE.z },
+            { hm_v3(hx, hy, hz + 1.12f), 0.006f, 0.004f, BLADE.x, BLADE.y, BLADE.z }
         };
-        add_skin_loft(out, body, 4, 8, true, b, b);
-        /* Round drum magazine under receiver */
-        add_skin_ellipsoid(out, hm_v3(hx, hy - 0.07f, hz + 0.14f), hm_v3(0.095f, 0.095f, 0.036f), 6, 10, 0.16f, 0.17f, 0.20f, 0.0f, b);
+        add_skin_loft(out, blade, 3, 4, true, b, b);
+        add_skin_box_rot(out, hm_v3(hx, hy, hz + 0.055f), hm_v3(0.27f, 0.028f, 0.032f), 0, 0, 0, BLADE, 0, b, b, 1, 0);
+        loft_ring gr[2] = { { hm_v3(hx, hy, hz - 0.21f), 0.018f, 0.018f, GRIP.x, GRIP.y, GRIP.z }, { hm_v3(hx, hy, hz + 0.045f), 0.018f, 0.018f, GRIP.x, GRIP.y, GRIP.z } };
+        add_skin_loft(out, gr, 2, 8, true, b, b);
+        add_skin_ellipsoid(out, hm_v3(hx, hy, hz - 0.23f), hm_v3(0.030f, 0.030f, 0.030f), 6, 8, BLADE.x, BLADE.y, BLADE.z, 0, b);
     } else if (weapon_kind == 1) {
-        /* Frost Crossbow: timber stock, curved steel prod & glowing cyan frost bolt */
-        loft_ring stock[3] = {
-            { hm_v3(hx, hy, hz - 0.20f), 0.030f, 0.036f, 0.36f, 0.23f, 0.12f },
-            { hm_v3(hx, hy + 0.02f, hz + 0.25f), 0.026f, 0.030f, 0.38f, 0.25f, 0.14f },
-            { hm_v3(hx, hy + 0.02f, hz + 0.50f), 0.018f, 0.020f, 0.45f, 0.52f, 0.60f }
-        };
-        add_skin_loft(out, stock, 3, 6, true, b, b);
-        loft_ring bow[5] = {
-            { hm_v3(hx - 0.42f, hy + 0.02f, hz + 0.32f), 0.014f, 0.018f, 0.62f, 0.85f, 0.98f },
-            { hm_v3(hx - 0.22f, hy + 0.02f, hz + 0.46f), 0.020f, 0.024f, 0.45f, 0.65f, 0.82f },
-            { hm_v3(hx,         hy + 0.02f, hz + 0.50f), 0.026f, 0.028f, 0.35f, 0.48f, 0.62f },
-            { hm_v3(hx + 0.22f, hy + 0.02f, hz + 0.46f), 0.020f, 0.024f, 0.45f, 0.65f, 0.82f },
-            { hm_v3(hx + 0.42f, hy + 0.02f, hz + 0.32f), 0.014f, 0.018f, 0.62f, 0.85f, 0.98f }
-        };
-        add_skin_loft(out, bow, 5, 6, true, b, b);
-        add_skin_ellipsoid(out, hm_v3(hx, hy + 0.045f, hz + 0.48f), hm_v3(0.016f, 0.016f, 0.16f), 5, 6, 0.55f, 0.95f, 1.0f, 1.5f, b);
+        add_skin_box_rot(out, hm_v3(hx, hy + BORE, hz + 0.08f), hm_v3(0.032f, 0.036f, 0.21f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
+        add_skin_box_rot(out, hm_v3(hx, hy - 0.005f, hz + 0.03f), hm_v3(0.010f, 0.012f, 0.055f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
+        add_skin_box_rot(out, hm_v3(hx, hy - 0.01f, hz - 0.01f), hm_v3(0.028f, 0.11f, 0.040f), 0.28f, 0, 0, WOOD, 0, b, b, 1, 0);
     } else if (weapon_kind == 2) {
-        /* Dragon Flamer: brass canister, heavy nozzle & glowing amber pilot flame */
-        loft_ring fl[3] = {
-            { hm_v3(hx, hy, hz - 0.12f), 0.065f, 0.065f, 0.65f, 0.34f, 0.12f },
-            { hm_v3(hx, hy, hz + 0.28f), 0.045f, 0.045f, 0.32f, 0.26f, 0.20f },
-            { hm_v3(hx, hy, hz + 0.62f), 0.055f, 0.055f, 0.24f, 0.20f, 0.18f }
-        };
-        add_skin_loft(out, fl, 3, 8, true, b, b);
-        add_skin_ellipsoid(out, hm_v3(hx, hy + 0.01f, hz + 0.68f), hm_v3(0.042f, 0.042f, 0.065f), 6, 8, 1.0f, 0.58f, 0.14f, 2.0f, b);
+        add_skin_box_rot(out, hm_v3(hx, hy + BORE - 0.004f, hz + 0.04f), hm_v3(0.044f, 0.060f, 0.22f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
+        loft_ring brl[2] = { { hm_v3(hx, hy + BORE + 0.012f, hz + 0.14f), 0.014f, 0.014f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + BORE + 0.012f, hz + 0.78f), 0.014f, 0.014f, STEEL.x, STEEL.y, STEEL.z } };
+        loft_ring mag[2] = { { hm_v3(hx, hy + BORE - 0.016f, hz + 0.14f), 0.011f, 0.011f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + BORE - 0.016f, hz + 0.66f), 0.011f, 0.011f, STEEL.x, STEEL.y, STEEL.z } };
+        loft_ring pmp[2] = { { hm_v3(hx, hy + BORE - 0.016f, hz + 0.30f), 0.022f, 0.022f, WOOD.x, WOOD.y, WOOD.z }, { hm_v3(hx, hy + BORE - 0.016f, hz + 0.46f), 0.022f, 0.022f, WOOD.x, WOOD.y, WOOD.z } };
+        add_skin_loft(out, brl, 2, 8, true, b, b); add_skin_loft(out, mag, 2, 8, true, b, b); add_skin_loft(out, pmp, 2, 8, true, b, b);
+        add_skin_box_rot(out, hm_v3(hx, hy + BORE - 0.05f, hz - 0.24f), hm_v3(0.040f, 0.075f, 0.32f), -0.14f, 0, 0, WOOD, 0, b, b, 1, 0);
+        add_skin_box_rot(out, hm_v3(hx, hy - 0.012f, hz - 0.012f), hm_v3(0.034f, 0.10f, 0.040f), 0.26f, 0, 0, WOOD, 0, b, b, 1, 0);
     } else if (weapon_kind == 3) {
-        /* Avalanche Rocket Launcher: heavy olive-steel launch tube + crimson warhead */
-        loft_ring tube[3] = {
-            { hm_v3(hx, hy + 0.06f, hz - 0.42f), 0.072f, 0.072f, 0.26f, 0.30f, 0.24f },
-            { hm_v3(hx, hy + 0.06f, hz + 0.20f), 0.075f, 0.075f, 0.28f, 0.32f, 0.26f },
-            { hm_v3(hx, hy + 0.06f, hz + 0.64f), 0.080f, 0.080f, 0.22f, 0.24f, 0.22f }
-        };
-        add_skin_loft(out, tube, 3, 10, true, b, b);
-        add_skin_ellipsoid(out, hm_v3(hx, hy + 0.06f, hz + 0.72f), hm_v3(0.062f, 0.062f, 0.14f), 6, 8, 0.90f, 0.20f, 0.16f, 0.6f, b);
+        add_skin_box_rot(out, hm_v3(hx, hy + BORE - 0.005f, hz + 0.04f), hm_v3(0.050f, 0.070f, 0.24f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
+        loft_ring tb[2]  = { { hm_v3(hx, hy + BORE, hz + 0.16f), 0.016f, 0.016f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + BORE, hz + 0.60f), 0.016f, 0.016f, STEEL.x, STEEL.y, STEEL.z } };
+        loft_ring shr[2] = { { hm_v3(hx, hy + BORE, hz + 0.50f), 0.030f, 0.030f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + BORE, hz + 0.66f), 0.030f, 0.030f, STEEL.x, STEEL.y, STEEL.z } };
+        loft_ring tnk[2] = { { hm_v3(hx, hy + BORE - 0.10f, hz + 0.07f), 0.060f, 0.060f, TANK.x, TANK.y, TANK.z }, { hm_v3(hx, hy + BORE - 0.10f, hz + 0.37f), 0.060f, 0.060f, TANK.x, TANK.y, TANK.z } };
+        add_skin_loft(out, tb, 2, 8, true, b, b); add_skin_loft(out, shr, 2, 10, true, b, b); add_skin_loft(out, tnk, 2, 12, true, b, b);
+        add_skin_ellipsoid(out, hm_v3(hx, hy + BORE - 0.10f, hz + 0.10f), hm_v3(0.065f, 0.065f, 0.010f), 5, 10, BRASS.x, BRASS.y, BRASS.z, 0, b);
+        add_skin_ellipsoid(out, hm_v3(hx, hy + BORE - 0.10f, hz + 0.34f), hm_v3(0.065f, 0.065f, 0.010f), 5, 10, BRASS.x, BRASS.y, BRASS.z, 0, b);
+        add_skin_ellipsoid(out, hm_v3(hx, hy + BORE, hz + 0.68f), hm_v3(0.016f, 0.016f, 0.030f), 6, 8, 0.45f, 0.72f, 1.0f, 2.2f, b);
+    } else if (weapon_kind == 4) {
+        add_skin_box_rot(out, hm_v3(hx, hy + 0.069f, hz + 0.04f), hm_v3(0.046f, 0.066f, 0.24f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
+        loft_ring brl[2] = { { hm_v3(hx, hy + 0.075f, hz + 0.16f), 0.013f, 0.013f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + 0.075f, hz + 0.53f), 0.019f, 0.019f, STEEL.x, STEEL.y, STEEL.z } };
+        add_skin_loft(out, brl, 2, 10, true, b, b);
+        for (int k = 0; k < 8; k++) add_skin_ellipsoid(out, hm_v3(hx, hy + 0.075f, hz + 0.18f + (float)k * 0.019f), hm_v3(0.025f, 0.025f, 0.005f), 4, 8, STEEL.x, STEEL.y, STEEL.z, 0, b);
+        add_skin_box_rot(out, hm_v3(hx, hy + 0.025f, hz - 0.23f), hm_v3(0.040f, 0.075f, 0.30f), -0.14f, 0, 0, WOOD, 0, b, b, 1, 0);
+        add_skin_box_rot(out, hm_v3(hx, hy - 0.012f, hz - 0.012f), hm_v3(0.034f, 0.11f, 0.042f), 0.26f, 0, 0, WOOD, 0, b, b, 1, 0);
+        add_skin_box_rot(out, hm_v3(hx, hy + 0.005f, hz + 0.30f), hm_v3(0.034f, 0.10f, 0.040f), 0.10f, 0, 0, WOOD, 0, b, b, 1, 0);
+        add_skin_ellipsoid(out, hm_v3(hx, hy - 0.030f, hz + 0.085f), hm_v3(0.088f, 0.088f, 0.032f), 8, 12, DRUM.x, DRUM.y, DRUM.z, 0, b);
+    } else if (weapon_kind == 5) {
+        add_skin_box_rot(out, hm_v3(hx, hy + BORE - 0.004f, hz + 0.03f), hm_v3(0.050f, 0.070f, 0.22f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
+        loft_ring brl[2] = { { hm_v3(hx, hy + BORE + 0.01f, hz + 0.14f), 0.013f, 0.013f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + BORE + 0.01f, hz + 0.56f), 0.013f, 0.013f, STEEL.x, STEEL.y, STEEL.z } };
+        add_skin_loft(out, brl, 2, 8, true, b, b);
+        for (int k = 0; k < 9; k++) add_skin_ellipsoid(out, hm_v3(hx, hy + BORE + 0.01f, hz + 0.18f + (float)k * 0.042f), hm_v3(0.034f, 0.034f, 0.009f), 5, 10, COPPER.x, COPPER.y, COPPER.z, 0, b);
+        add_skin_box_rot(out, hm_v3(hx, hy + BORE - 0.05f, hz - 0.20f), hm_v3(0.040f, 0.075f, 0.26f), -0.14f, 0, 0, STEEL, 0, b, b, 1, 0);
+        add_skin_ellipsoid(out, hm_v3(hx, hy + BORE + 0.01f, hz + 0.60f), hm_v3(0.038f, 0.038f, 0.038f), 8, 10, 0.35f, 0.72f, 1.0f, 2.4f, b);
     } else {
-        /* Runed Greatsword: gilded crossguard + broad frost-runed silver blade */
-        loft_ring sw[4] = {
-            { hm_v3(hx, hy, hz - 0.12f), 0.024f, 0.024f, 0.30f, 0.20f, 0.12f },
-            { hm_v3(hx, hy, hz + 0.08f), 0.14f,  0.028f, 0.88f, 0.70f, 0.24f },
-            { hm_v3(hx, hy + 0.12f, hz + 0.92f), 0.052f, 0.016f, 0.74f, 0.92f, 1.00f },
-            { hm_v3(hx, hy + 0.18f, hz + 1.24f), 0.008f, 0.008f, 0.92f, 0.98f, 1.00f }
+        loft_ring bzk[3] = {
+            { hm_v3(hx, hy + TUBE, hz - 0.67f), 0.064f, 0.064f, DRAB.x, DRAB.y, DRAB.z },
+            { hm_v3(hx, hy + TUBE, hz - 0.52f), 0.049f, 0.049f, DRAB.x, DRAB.y, DRAB.z },
+            { hm_v3(hx, hy + TUBE, hz + 0.65f), 0.049f, 0.049f, DRAB.x, DRAB.y, DRAB.z }
         };
-        add_skin_loft(out, sw, 4, 6, true, b, b);
+        add_skin_loft(out, bzk, 3, 12, true, b, b);
+        const float rzs[3] = { -0.28f, 0.10f, 0.52f };
+        for (int k = 0; k < 3; k++) add_skin_ellipsoid(out, hm_v3(hx, hy + TUBE, hz + rzs[k]), hm_v3(0.056f, 0.056f, 0.012f), 5, 10, STEEL.x, STEEL.y, STEEL.z, 0, b);
+        add_skin_box_rot(out, hm_v3(hx, hy + 0.03f, hz + 0.00f), hm_v3(0.030f, 0.10f, 0.050f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
+        add_skin_box_rot(out, hm_v3(hx, hy + 0.03f, hz + 0.34f), hm_v3(0.030f, 0.10f, 0.045f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
+        loft_ring wh[2] = { { hm_v3(hx, hy + TUBE, hz + 0.64f), 0.042f, 0.042f, WARHD.x, WARHD.y, WARHD.z }, { hm_v3(hx, hy + TUBE, hz + 0.78f), 0.006f, 0.006f, WARHD.x, WARHD.y, WARHD.z } };
+        add_skin_loft(out, wh, 2, 10, true, b, b);
     }
 }
 
@@ -980,8 +1419,7 @@ static void build_frost_king(hm_mesh *out) {
     };
     add_loft_tube(out, band, 2, 12, false);
     for (int i = 0; i < 8; i++) {
-        float a = (float)i * (6.2831853f / 8.0f);
-        float sh = (i % 2 == 0) ? 0.26f : 0.16f;
+        float a = (float)i * (6.2831853f / 8.0f), sh = (i % 2 == 0) ? 0.26f : 0.16f;
         float sx = sinf(a) * 0.19f, sz = cosf(a) * 0.19f + 0.04f;
         loft_ring sp[2] = { { hm_v3(sx, 2.16f, sz), 0.032f, 0.032f, 0.92f, 0.74f, 0.26f },
                             { hm_v3(sx * 1.12f, 2.16f + sh, sz), 0.005f, 0.005f, 1.0f, 0.86f, 0.40f } };
@@ -1019,7 +1457,6 @@ static void build_frost_king(hm_mesh *out) {
 }
 
 static void build_draugr(hm_mesh *out) {
-    /* Frozen Undead Draugr (`draugrBody` in `slopeFoes.ts`): gaunt pale ice-blue skin, frosted grave-clothes, glowing blue eyes, icicles */
     const loft_ring torso[5] = {
         { hm_v3(0, 0.78f, -0.02f), 0.20f, 0.16f, 0.36f, 0.40f, 0.44f },
         { hm_v3(0, 1.08f,  0.00f), 0.26f, 0.19f, 0.46f, 0.52f, 0.56f },
@@ -1028,7 +1465,6 @@ static void build_draugr(hm_mesh *out) {
         { hm_v3(0, 1.66f,  0.08f), 0.13f, 0.13f, 0.82f, 0.93f, 1.00f }
     };
     add_loft_tube(out, torso, 5, 10, true);
-    /* Tattered frosted grave-cloak */
     const loft_ring cloak[4] = {
         { hm_v3(0, 1.56f, -0.14f), 0.34f, 0.05f, 0.66f, 0.74f, 0.80f },
         { hm_v3(0, 1.15f, -0.22f), 0.38f, 0.05f, 0.54f, 0.62f, 0.68f },
@@ -1036,7 +1472,6 @@ static void build_draugr(hm_mesh *out) {
         { hm_v3(0, 0.32f, -0.32f), 0.34f, 0.04f, 0.38f, 0.44f, 0.50f }
     };
     add_loft_tube(out, cloak, 4, 8, true);
-    /* Pale frost skull + glowing ice-blue eyes + chin/brow icicles */
     add_ellipsoid(out, hm_v3(0, 1.80f, 0.10f), hm_v3(0.16f, 0.19f, 0.17f), 8, 10, 0.82f, 0.93f, 1.00f, 0.12f);
     add_ellipsoid(out, hm_v3(-0.06f, 1.82f, 0.25f), hm_v3(0.026f, 0.020f, 0.018f), 5, 6, 0.48f, 0.90f, 1.0f, 2.0f);
     add_ellipsoid(out, hm_v3( 0.06f, 1.82f, 0.25f), hm_v3(0.026f, 0.020f, 0.018f), 5, 6, 0.48f, 0.90f, 1.0f, 2.0f);
@@ -1053,7 +1488,6 @@ static void build_draugr(hm_mesh *out) {
             { hm_v3(sx * 0.17f, 0.04f, 0.06f), 0.09f, 0.07f, 0.22f, 0.25f, 0.28f }
         };
         add_loft_tube(out, leg, 3, 8, true);
-        /* Outstretched shambling zombie arms */
         loft_ring arm[3] = {
             { hm_v3(sx * 0.34f, 1.44f, 0.06f), 0.08f, 0.08f, 0.46f, 0.52f, 0.58f },
             { hm_v3(sx * 0.36f, 1.30f, 0.34f), 0.07f, 0.07f, 0.58f, 0.68f, 0.74f },
@@ -1061,7 +1495,6 @@ static void build_draugr(hm_mesh *out) {
         };
         add_loft_tube(out, arm, 3, 8, true);
     }
-    /* Frosted iron ancient blade */
     loft_ring sw[3] = {
         { hm_v3(0.32f, 1.24f, 0.64f), 0.02f, 0.03f, 0.40f, 0.44f, 0.48f },
         { hm_v3(0.32f, 1.32f, 1.18f), 0.03f, 0.015f, 0.76f, 0.86f, 0.92f },
@@ -1084,7 +1517,6 @@ void hm_models_build_foe_kind(hm_mesh *out, int kind) {
 
 void hm_models_build_npc(hm_mesh *out) {
     memset(out, 0, sizeof(*out));
-    /* Cozy Threewaters villager / Innkeeper / Smith / Hermit / Captive (tinted per NPC in instance buffer) */
     const loft_ring coat[5] = {
         { hm_v3(0, 0.38f, 0.0f), 0.28f, 0.24f, 0.82f, 0.82f, 0.84f },
         { hm_v3(0, 0.78f, 0.0f), 0.24f, 0.20f, 0.92f, 0.92f, 0.94f },
@@ -1093,7 +1525,6 @@ void hm_models_build_npc(hm_mesh *out) {
         { hm_v3(0, 1.54f, 0.0f), 0.12f, 0.12f, 0.85f, 0.76f, 0.68f }
     };
     add_loft_tube(out, coat, 5, 10, true);
-    /* Warm head + winter fur cap */
     add_ellipsoid(out, hm_v3(0, 1.68f, 0.02f), hm_v3(0.14f, 0.16f, 0.15f), 8, 10, 0.86f, 0.68f, 0.56f, 0);
     add_ellipsoid(out, hm_v3(0, 1.80f, 0.00f), hm_v3(0.16f, 0.10f, 0.16f), 6, 10, 0.42f, 0.32f, 0.24f, 0);
     for (int s = -1; s <= 1; s += 2) {

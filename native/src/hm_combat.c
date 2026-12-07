@@ -19,15 +19,48 @@ static inline int crng_d(uint32_t *s, int sides) {
     return 1 + (int)(crng_next(s) % (uint32_t)sides);
 }
 
+static const int WEAP_AFTER[HM_WEAP_COUNT] = { 0, 10, 15, 20, 25, 30, 35 };
+
 const char *hm_weapon_name(hm_weapon_kind w) {
     switch (w) {
-        case HM_WEAP_TOMMY:  return "Tommy Gun";
-        case HM_WEAP_BOLT:   return "Frost Crossbow";
-        case HM_WEAP_FLAME:  return "Dragon Flamer";
-        case HM_WEAP_ROCKET: return "Avalanche Rocket";
-        case HM_WEAP_SWORD:  return "Runed Greatsword";
-        default:             return "Arms";
+        case HM_WEAP_SWORD:     return "Sword";
+        case HM_WEAP_PISTOL:    return "Pistol";
+        case HM_WEAP_SHOTGUN:   return "Shotgun";
+        case HM_WEAP_FLAMER:    return "Flamethrower";
+        case HM_WEAP_TOMMY:     return "Tommy gun";
+        case HM_WEAP_LIGHTNING: return "Lightning gun";
+        case HM_WEAP_BAZOOKA:   return "Bazooka";
+        default:                return "Arms";
     }
+}
+
+static const char *weapon_hint(hm_weapon_kind w) {
+    switch (w) {
+        case HM_WEAP_SWORD:     return "Swing to cut at either side, or ride foes down";
+        case HM_WEAP_PISTOL:    return "Crisp accurate sidearm · 10 kills unlocked";
+        case HM_WEAP_SHOTGUN:   return "Heavy 6-pellet spread blast · 25 kills unlocked";
+        case HM_WEAP_FLAMER:    return "Hold to pour liquid fire across the snow · 45 kills";
+        case HM_WEAP_TOMMY:     return "700 RPM full-auto drum magazine · 70 kills";
+        case HM_WEAP_LIGHTNING: return "Throws arcing lightning that leaps from foe to foe · 100 kills";
+        case HM_WEAP_BAZOOKA:   return "Shoulder-fired AOE rockets · 135 kills";
+        default:                return "";
+    }
+}
+
+hm_weapon_kind hm_combat_arm_for_slain(int slain, int *out_kills_to_next) {
+    int at = 0, idx = 0;
+    for (int k = 1; k < HM_WEAP_COUNT; k++) {
+        if (slain >= at + WEAP_AFTER[k]) {
+            at += WEAP_AFTER[k];
+            idx = k;
+        } else {
+            break;
+        }
+    }
+    if (out_kills_to_next) {
+        *out_kills_to_next = (idx + 1 < HM_WEAP_COUNT) ? (at + WEAP_AFTER[idx + 1] - slain) : 0;
+    }
+    return (hm_weapon_kind)idx;
 }
 
 void hm_combat_recalc_gear(hm_combat *c) {
@@ -115,7 +148,8 @@ bool hm_combat_add_item(hm_combat *c, hm_item it) {
 void hm_combat_init(hm_combat *c) {
     memset(c, 0, sizeof(*c));
     c->enabled = false;
-    c->weapon = HM_WEAP_TOMMY;
+    c->weapon = HM_WEAP_SWORD;
+    c->highest_unlocked = 0;
     c->locked_idx = -1;
     c->player_hp = 100.0f;
     c->player_max_hp = 100.0f;
@@ -163,6 +197,8 @@ void hm_combat_populate_run(hm_combat *c, const hm_slice *slice, int run_idx, bo
     memset(c->foes, 0, sizeof(c->foes));
     memset(c->projs, 0, sizeof(c->projs));
     memset(c->loot, 0, sizeof(c->loot));
+    memset(c->bolts, 0, sizeof(c->bolts));
+    memset(c->pools, 0, sizeof(c->pools));
     c->locked_idx = -1;
     c->player_hp = c->player_max_hp;
 
@@ -285,6 +321,16 @@ static void damage_foe(hm_combat *c, hm_score_sys *sc, hm_spectacle_sys *spec,
 
     if (f->hp <= 0.0f) {
         sc->foes_slain++;
+        /* Check `slopeArms.ts` 7-tier kill-ladder unlock! */
+        hm_weapon_kind ladder_arm = hm_combat_arm_for_slain(sc->foes_slain, NULL);
+        if ((int)ladder_arm > c->highest_unlocked) {
+            c->highest_unlocked = (int)ladder_arm;
+            c->weapon = ladder_arm;
+            char title[96];
+            snprintf(title, sizeof(title), "NEW ARM: %s!", hm_weapon_name(ladder_arm));
+            hm_score_banner(sc, title, weapon_hint(ladder_arm), 4.0f);
+        }
+
         bool boss = (f->kind == HM_FOE_YETI || f->kind == HM_FOE_FROST_KING);
         int pts = f->kind == HM_FOE_FROST_KING ? 5000 : (f->kind == HM_FOE_YETI ? 1200 : (f->kind == HM_FOE_DRAUGR ? 480 : 320));
         int gold = f->kind == HM_FOE_FROST_KING ? 150 : (f->kind == HM_FOE_YETI ? 45 : (f->kind == HM_FOE_GOBLIN_SLED ? 24 : 12));
@@ -325,6 +371,52 @@ static void damage_foe(hm_combat *c, hm_score_sys *sc, hm_spectacle_sys *spec,
     }
 }
 
+static void add_bolt_seg(hm_combat *c, hm_vec3 a, hm_vec3 b, float life) {
+    int slot = -1;
+    float oldest = 1e9f;
+    for (int i = 0; i < HM_MAX_BOLTS; i++) {
+        if (!c->bolts[i].active) { slot = i; break; }
+        if (c->bolts[i].life < oldest) { oldest = c->bolts[i].life; slot = i; }
+    }
+    if (slot < 0) return;
+    c->bolts[slot] = (hm_bolt_seg){ true, a.x, a.y, a.z, b.x, b.y, b.z, life, life };
+}
+
+static void add_fire_pool(hm_combat *c, float x, float y, float z, float radius, float life) {
+    for (int i = 0; i < HM_MAX_POOLS; i++) {
+        if (c->pools[i].active) {
+            float dx = c->pools[i].x - x, dz = c->pools[i].z - z;
+            if (dx * dx + dz * dz < 1.3f * 1.3f) {
+                c->pools[i].life = fmaxf(c->pools[i].life, life * 0.7f);
+                return;
+            }
+        }
+    }
+    int slot = -1;
+    float oldest = 1e9f;
+    for (int i = 0; i < HM_MAX_POOLS; i++) {
+        if (!c->pools[i].active) { slot = i; break; }
+        if (c->pools[i].life < oldest) { oldest = c->pools[i].life; slot = i; }
+    }
+    if (slot < 0) return;
+    c->pools[slot] = (hm_fire_pool){ true, x, y, z, radius, life };
+}
+
+static void spawn_proj(hm_combat *c, hm_weapon_kind kind, hm_vec3 pos, hm_vec3 vel,
+                       float damage, float radius, float life) {
+    for (int i = 0; i < HM_MAX_PROJS; i++) {
+        if (!c->projs[i].active) {
+            c->projs[i] = (hm_proj){
+                true, false, kind,
+                pos.x, pos.y, pos.z,
+                vel.x, vel.y, vel.z,
+                life, radius, damage
+            };
+            return;
+        }
+    }
+}
+
 void hm_combat_step(hm_combat *c,
                     const hm_slice *slice,
                     hm_score_sys *sc,
@@ -346,11 +438,13 @@ void hm_combat_step(hm_combat *c,
     c->gpu_foe_count = 0;
     c->gpu_orb_count = 0;
     if (c->hurt_flash > 0.0f) c->hurt_flash = fmaxf(0.0f, c->hurt_flash - dt * 2.5f);
+    if (c->swing_flash > 0.0f) c->swing_flash = fmaxf(0.0f, c->swing_flash - dt * 3.0f);
     if (!c->enabled) return;
 
     if (c->fire_cd > 0.0f) c->fire_cd -= dt;
 
     hm_vec3 p_fwd = hm_v3(sinf(player_heading), 0.0f, cosf(player_heading));
+    hm_vec3 p_right = hm_v3(cosf(player_heading), 0.0f, -sinf(player_heading));
     if (c->locked_idx >= 0) {
         hm_foe *lf = &c->foes[c->locked_idx];
         float dx = lf->x - player_pos.x, dz = lf->z - player_pos.z;
@@ -371,54 +465,135 @@ void hm_combat_step(hm_combat *c,
         }
     }
 
-    /* 2. Weapon Firing */
+    /* Sword ride-down slash (`slopeArms.ts`: "swing and slay or ride over enemies") */
+    if (c->weapon == HM_WEAP_SWORD && player_speed > 9.0f) {
+        for (int i = 0; i < HM_MAX_FOES; i++) {
+            hm_foe *f = &c->foes[i];
+            if (!f->alive || f->launched || f->hit_flash > 0.25f) continue;
+            float dx = f->x - player_pos.x, dz = f->z - player_pos.z;
+            float r = f->scale + 2.0f;
+            if (dx * dx + dz * dz < r * r) {
+                c->swing_flash = 1.0f;
+                damage_foe(c, sc, spec, i, 55.0f, p_fwd, out_hit_snd);
+            }
+        }
+    }
+
+    /* 2. Exact 7-Tier `slopeArms.ts` Weapon Firing */
     if (fire_held && c->fire_cd <= 0.0f) {
         hm_vec3 aim = p_fwd;
         if (c->locked_idx >= 0) {
             const hm_foe *lf = &c->foes[c->locked_idx];
             aim = hm_v3_norm(hm_v3(lf->x - player_pos.x, (lf->y + lf->scale * 0.9f) - (player_pos.y + 1.4f), lf->z - player_pos.z));
         }
+        hm_vec3 muzzle = hm_v3(player_pos.x + p_fwd.x * 1.1f + p_right.x * 0.22f,
+                               player_pos.y + 1.45f,
+                               player_pos.z + p_fwd.z * 1.1f + p_right.z * 0.22f);
 
         if (c->weapon == HM_WEAP_SWORD) {
-            c->fire_cd = 0.34f;
+            c->fire_cd = 0.52f;
+            c->swing_flash = 1.0f;
             if (out_shot_snd) *out_shot_snd = true;
             for (int i = 0; i < HM_MAX_FOES; i++) {
                 if (!c->foes[i].alive || c->foes[i].launched) continue;
                 float dx = c->foes[i].x - player_pos.x, dz = c->foes[i].z - player_pos.z;
-                if (dx * dx + dz * dz < 11.5f * 11.5f) {
-                    damage_foe(c, sc, spec, i, 58.0f, aim, out_hit_snd);
+                if (dx * dx + dz * dz < 10.5f * 10.5f) {
+                    damage_foe(c, sc, spec, i, 66.0f, aim, out_hit_snd);
                 }
             }
-        } else {
-            int pslot = -1;
-            for (int i = 0; i < HM_MAX_PROJS; i++) {
-                if (!c->projs[i].active) { pslot = i; break; }
+        } else if (c->weapon == HM_WEAP_PISTOL) {
+            c->fire_cd = 0.16f;
+            spawn_proj(c, HM_WEAP_PISTOL, muzzle, hm_v3_scale(aim, 128.0f), 34.0f, 0.22f, 1.6f);
+            if (out_shot_snd) *out_shot_snd = true;
+        } else if (c->weapon == HM_WEAP_SHOTGUN) {
+            c->fire_cd = 0.75f;
+            for (int p = 0; p < 6; p++) {
+                float sx = (crng_f(&c->rng) - 0.5f) * 0.14f;
+                float sy = (crng_f(&c->rng) - 0.5f) * 0.08f;
+                hm_vec3 dir = hm_v3_norm(hm_v3(aim.x + p_right.x * sx, aim.y + sy, aim.z + p_right.z * sx));
+                spawn_proj(c, HM_WEAP_SHOTGUN, muzzle, hm_v3_scale(dir, 108.0f + crng_f(&c->rng) * 14.0f),
+                           24.0f, 0.20f, 0.95f);
             }
-            if (pslot >= 0) {
-                hm_proj pr;
-                memset(&pr, 0, sizeof(pr));
-                pr.active = true;
-                pr.kind = c->weapon;
-                pr.x = player_pos.x + p_fwd.x * 1.1f;
-                pr.y = player_pos.y + 1.45f;
-                pr.z = player_pos.z + p_fwd.z * 1.1f;
-
-                float spd = 95.0f;
-                switch (c->weapon) {
-                    case HM_WEAP_TOMMY:
-                        c->fire_cd = 0.11f; spd = 115.0f; pr.damage = 22.0f; pr.radius = 0.25f; pr.life = 1.6f; break;
-                    case HM_WEAP_BOLT:
-                        c->fire_cd = 0.36f; spd = 135.0f; pr.damage = 64.0f; pr.radius = 0.35f; pr.life = 2.0f; break;
-                    case HM_WEAP_FLAME:
-                        c->fire_cd = 0.055f; spd = 42.0f + player_speed; pr.damage = 16.0f; pr.radius = 0.85f; pr.life = 0.65f; break;
-                    case HM_WEAP_ROCKET:
-                        c->fire_cd = 0.72f; spd = 72.0f + player_speed; pr.damage = 115.0f; pr.radius = 0.55f; pr.life = 2.8f; break;
-                    default: break;
+            if (out_shot_snd) *out_shot_snd = true;
+            if (out_boom_snd) *out_boom_snd = true;
+        } else if (c->weapon == HM_WEAP_FLAMER) {
+            c->fire_cd = 0.045f;
+            for (int k = 0; k < 2; k++) {
+                float sx = (crng_f(&c->rng) - 0.5f) * 0.08f;
+                float sy = (crng_f(&c->rng) - 0.5f) * 0.06f;
+                hm_vec3 dir = hm_v3_norm(hm_v3(aim.x + p_right.x * sx, aim.y + sy - 0.03f, aim.z + p_right.z * sx));
+                float spd = (36.0f + player_speed) * (0.92f + crng_f(&c->rng) * 0.15f);
+                hm_vec3 pos = hm_v3_add(muzzle, hm_v3_scale(dir, (float)k * 0.55f));
+                spawn_proj(c, HM_WEAP_FLAMER, pos, hm_v3_scale(dir, spd), 16.0f, 0.85f, 0.72f);
+            }
+            if (out_shot_snd) *out_shot_snd = true;
+        } else if (c->weapon == HM_WEAP_TOMMY) {
+            c->fire_cd = 60.0f / 700.0f; /* 700 RPM exact */
+            float sx = (crng_f(&c->rng) - 0.5f) * 0.035f;
+            float sy = (crng_f(&c->rng) - 0.5f) * 0.025f;
+            hm_vec3 dir = hm_v3_norm(hm_v3(aim.x + p_right.x * sx, aim.y + sy, aim.z + p_right.z * sx));
+            spawn_proj(c, HM_WEAP_TOMMY, muzzle, hm_v3_scale(dir, 122.0f), 24.0f, 0.24f, 1.5f);
+            if (out_shot_snd) *out_shot_snd = true;
+        } else if (c->weapon == HM_WEAP_LIGHTNING) {
+            /* Arcing chain-lightning bolt: strikes primary target, jumps to up to 3 nearby foes within 18 m! */
+            c->fire_cd = 0.48f;
+            if (out_shot_snd) *out_shot_snd = true;
+            int hit_list[4];
+            int hit_n = 0;
+            int first = -1;
+            if (c->locked_idx >= 0 && c->foes[c->locked_idx].alive && !c->foes[c->locked_idx].launched) {
+                float dx = c->foes[c->locked_idx].x - player_pos.x, dz = c->foes[c->locked_idx].z - player_pos.z;
+                if (dx * dx + dz * dz <= 65.0f * 65.0f) first = c->locked_idx;
+            }
+            if (first < 0) {
+                float best_d = 58.0f;
+                for (int i = 0; i < HM_MAX_FOES; i++) {
+                    if (!c->foes[i].alive || c->foes[i].launched) continue;
+                    float dx = c->foes[i].x - player_pos.x, dz = c->foes[i].z - player_pos.z;
+                    float d = sqrtf(dx * dx + dz * dz);
+                    if (d < best_d && d > 0.5f && (dx * p_fwd.x + dz * p_fwd.z) / d > 0.25f) {
+                        best_d = d;
+                        first = i;
+                    }
                 }
-                pr.vx = aim.x * spd; pr.vy = aim.y * spd; pr.vz = aim.z * spd;
-                c->projs[pslot] = pr;
-                if (out_shot_snd) *out_shot_snd = true;
             }
+            if (first >= 0) {
+                hm_vec3 prev = muzzle;
+                int cur = first;
+                float dmg = 62.0f;
+                for (int hop = 0; hop < 4 && cur >= 0; hop++) {
+                    hit_list[hit_n++] = cur;
+                    hm_vec3 tgt = hm_v3(c->foes[cur].x, c->foes[cur].y + c->foes[cur].scale * 0.9f, c->foes[cur].z);
+                    add_bolt_seg(c, prev, tgt, 0.26f);
+                    damage_foe(c, sc, spec, cur, dmg, hm_v3_norm(hm_v3_sub(tgt, prev)), out_hit_snd);
+                    prev = tgt;
+                    dmg *= 0.80f;
+                    /* Find closest unhit foe within 18 m to jump to */
+                    int next_f = -1;
+                    float best_j = 18.0f;
+                    for (int j = 0; j < HM_MAX_FOES; j++) {
+                        if (!c->foes[j].alive || c->foes[j].launched) continue;
+                        bool seen = false;
+                        for (int h = 0; h < hit_n; h++) if (hit_list[h] == j) { seen = true; break; }
+                        if (seen) continue;
+                        float dx = c->foes[j].x - tgt.x, dz = c->foes[j].z - tgt.z;
+                        float d = sqrtf(dx * dx + dz * dz);
+                        if (d < best_j) { best_j = d; next_f = j; }
+                    }
+                    cur = next_f;
+                }
+            } else {
+                /* Visual bolt into the snow ahead when firing freely */
+                hm_vec3 end = hm_v3_add(muzzle, hm_v3_scale(aim, 28.0f));
+                end.y = hm_slice_height(slice, end.x, end.z) + 0.35f;
+                add_bolt_seg(c, muzzle, end, 0.20f);
+            }
+        } else if (c->weapon == HM_WEAP_BAZOOKA) {
+            c->fire_cd = 1.05f;
+            float spd = 68.0f + player_speed;
+            spawn_proj(c, HM_WEAP_BAZOOKA, muzzle, hm_v3_scale(aim, spd), 135.0f, 0.55f, 2.8f);
+            if (out_shot_snd) *out_shot_snd = true;
+            if (out_boom_snd) *out_boom_snd = true;
         }
     }
 
@@ -459,7 +634,7 @@ void hm_combat_step(hm_combat *c,
                             for (int p = 0; p < HM_MAX_PROJS; p++) {
                                 if (!c->projs[p].active) {
                                     hm_vec3 d3 = hm_v3_norm(hm_v3(dx, (player_pos.y + 1.0f) - (f->y + 4.5f), dz));
-                                    c->projs[p] = (hm_proj){ true, true, HM_WEAP_ROCKET,
+                                    c->projs[p] = (hm_proj){ true, true, HM_WEAP_BAZOOKA,
                                         f->x, f->y + 4.5f, f->z, d3.x * 38.0f, d3.y * 38.0f, d3.z * 38.0f, 3.2f, 1.1f, 18.0f };
                                     break;
                                 }
@@ -511,7 +686,12 @@ void hm_combat_step(hm_combat *c,
         pr->life -= dt;
         if (pr->life <= 0.0f) { pr->active = false; continue; }
         pr->x += pr->vx * dt; pr->y += pr->vy * dt; pr->z += pr->vz * dt;
-        if (pr->kind == HM_WEAP_FLAME) pr->vy += 2.2f * dt;
+        if (pr->kind == HM_WEAP_FLAMER) {
+            /* `Flames` in `slopeArms.ts`: liquid fuel slows & rises as it burns */
+            float drag = expf(-1.5f * dt);
+            pr->vx *= drag; pr->vz *= drag;
+            pr->vy += (pr->life > 0.35f ? -2.8f : 4.2f) * dt;
+        }
 
         float gh = hm_slice_height(slice, pr->x, pr->z);
         bool hit_ground = (pr->y <= gh);
@@ -525,17 +705,20 @@ void hm_combat_step(hm_combat *c,
                 float hr = f->scale * 0.95f + pr->radius;
                 if (dx * dx + dy * dy + dz * dz < hr * hr) {
                     hm_vec3 hd = hm_v3_norm(hm_v3(pr->vx, 0.0f, pr->vz));
-                    if (pr->kind == HM_WEAP_ROCKET) {
+                    if (pr->kind == HM_WEAP_BAZOOKA) {
                         exploded = true;
-                        if (spec) hm_spectacle_add_blast(spec, hm_v3(pr->x, pr->y, pr->z), 12.0f, 1.0f, 0.55f, 0.14f);
+                        if (spec) hm_spectacle_add_blast(spec, hm_v3(pr->x, pr->y, pr->z), 12.5f, 1.0f, 0.55f, 0.14f);
                         for (int fj = 0; fj < HM_MAX_FOES; fj++) {
                             if (!c->foes[fj].alive || c->foes[fj].launched) continue;
                             float ex = c->foes[fj].x - pr->x, ez = c->foes[fj].z - pr->z;
-                            if (ex * ex + ez * ez < 12.0f * 12.0f) damage_foe(c, sc, spec, fj, pr->damage, hd, out_hit_snd);
+                            if (ex * ex + ez * ez < 12.5f * 12.5f) damage_foe(c, sc, spec, fj, pr->damage, hd, out_hit_snd);
                         }
                         if (out_boom_snd) *out_boom_snd = true;
                     } else {
                         damage_foe(c, sc, spec, fi, pr->damage, hd, out_hit_snd);
+                        if (pr->kind == HM_WEAP_FLAMER) {
+                            add_fire_pool(c, f->x, hm_slice_height(slice, f->x, f->z), f->z, 1.1f, 3.8f);
+                        }
                     }
                     pr->active = false;
                     break;
@@ -552,20 +735,86 @@ void hm_combat_step(hm_combat *c,
         }
 
         if (pr->active && hit_ground) {
-            if (pr->kind == HM_WEAP_ROCKET && !exploded) {
-                if (spec) hm_spectacle_add_blast(spec, hm_v3(pr->x, gh, pr->z), 11.0f, 1.0f, 0.55f, 0.14f);
+            if (pr->kind == HM_WEAP_BAZOOKA && !exploded) {
+                if (spec) hm_spectacle_add_blast(spec, hm_v3(pr->x, gh, pr->z), 11.5f, 1.0f, 0.55f, 0.14f);
+                for (int fj = 0; fj < HM_MAX_FOES; fj++) {
+                    if (!c->foes[fj].alive || c->foes[fj].launched) continue;
+                    float ex = c->foes[fj].x - pr->x, ez = c->foes[fj].z - pr->z;
+                    if (ex * ex + ez * ez < 11.0f * 11.0f) {
+                        damage_foe(c, sc, spec, fj, pr->damage * 0.75f, hm_v3_norm(hm_v3(ex, 0.0f, ez)), out_hit_snd);
+                    }
+                }
                 if (out_boom_snd) *out_boom_snd = true;
+            } else if (pr->kind == HM_WEAP_FLAMER) {
+                add_fire_pool(c, pr->x, gh, pr->z, 0.9f, 3.2f);
             }
             pr->active = false;
         }
 
-        if (pr->active && c->gpu_orb_count < HM_MAX_PROJS + HM_MAX_LOOT) {
+        if (pr->active && c->gpu_orb_count < HM_MAX_GPU_ORBS) {
             float r = 1.0f, g = 0.88f, b = 0.35f, em = 2.4f;
-            if (pr->from_foe) { r = 0.45f; g = 0.85f; b = 1.0f; em = 2.0f; }
-            else if (pr->kind == HM_WEAP_BOLT)   { r = 0.30f; g = 0.90f; b = 1.0f; em = 2.8f; }
-            else if (pr->kind == HM_WEAP_FLAME)  { r = 1.0f; g = 0.42f; b = 0.10f; em = 2.6f; }
-            else if (pr->kind == HM_WEAP_ROCKET) { r = 1.0f; g = 0.65f; b = 0.15f; em = 3.2f; }
-            c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){ pr->x, pr->y, pr->z, pr->radius * 1.4f, r, g, b, em };
+            float sz = pr->radius * 1.4f;
+            if (pr->from_foe)                   { r = 0.45f; g = 0.85f; b = 1.0f; em = 2.0f; }
+            else if (pr->kind == HM_WEAP_PISTOL)  { r = 1.00f; g = 0.94f; b = 0.65f; em = 2.6f; }
+            else if (pr->kind == HM_WEAP_SHOTGUN) { r = 1.00f; g = 0.78f; b = 0.38f; em = 2.4f; }
+            else if (pr->kind == HM_WEAP_FLAMER)  {
+                float hot = hm_clampf(pr->life / 0.72f, 0.0f, 1.0f);
+                r = 1.0f; g = 0.25f + hot * 0.68f; b = 0.05f + hot * 0.40f; em = 2.6f + hot * 1.2f;
+                sz = (0.45f + (1.0f - hot) * 0.95f);
+            }
+            else if (pr->kind == HM_WEAP_TOMMY)   { r = 1.00f; g = 0.90f; b = 0.32f; em = 2.8f; }
+            else if (pr->kind == HM_WEAP_BAZOOKA) { r = 1.00f; g = 0.62f; b = 0.14f; em = 3.4f; sz = 0.72f; }
+            c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){ pr->x, pr->y, pr->z, sz, r, g, b, em };
+        }
+    }
+
+    /* 4b. Active Chain-Lightning Arcs -> Jagged Electric Orbs (`Bolts` in `slopeArms.ts`) */
+    for (int i = 0; i < HM_MAX_BOLTS; i++) {
+        hm_bolt_seg *b = &c->bolts[i];
+        if (!b->active) continue;
+        b->life -= dt;
+        if (b->life <= 0.0f) { b->active = false; continue; }
+        float fade = b->life / fmaxf(b->max_life, 0.01f);
+        const int segs = 10;
+        for (int s = 0; s <= segs && c->gpu_orb_count < HM_MAX_GPU_ORBS; s++) {
+            float t = (float)s / (float)segs;
+            float jit = (s == 0 || s == segs) ? 0.0f : 0.42f * sinf(t * 3.14159f);
+            float ox = b->x0 + (b->x1 - b->x0) * t + (crng_f(&c->rng) - 0.5f) * jit;
+            float oy = b->y0 + (b->y1 - b->y0) * t + (crng_f(&c->rng) - 0.5f) * jit;
+            float oz = b->z0 + (b->z1 - b->z0) * t + (crng_f(&c->rng) - 0.5f) * jit;
+            c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){
+                ox, oy, oz, 0.28f + 0.20f * fade,
+                0.55f, 0.85f, 1.00f, 3.8f * fade
+            };
+        }
+    }
+
+    /* 4c. Burning Snow Pools from Flamethrower (`Flames.pools`) */
+    for (int i = 0; i < HM_MAX_POOLS; i++) {
+        hm_fire_pool *fp = &c->pools[i];
+        if (!fp->active) continue;
+        fp->life -= dt;
+        if (fp->life <= 0.0f) { fp->active = false; continue; }
+        /* Burn foes walking into the pool */
+        for (int fi = 0; fi < HM_MAX_FOES; fi++) {
+            hm_foe *f = &c->foes[fi];
+            if (!f->alive || f->launched || f->hit_flash > 0.4f) continue;
+            float dx = f->x - fp->x, dz = f->z - fp->z;
+            float rr = fp->radius + f->scale * 0.7f;
+            if (dx * dx + dz * dz < rr * rr) {
+                damage_foe(c, sc, spec, fi, 14.0f, hm_v3(0.0f, 1.0f, 0.0f), out_hit_snd);
+            }
+        }
+        /* Emit rising fire tongues */
+        for (int k = 0; k < 2 && c->gpu_orb_count < HM_MAX_GPU_ORBS; k++) {
+            float a = crng_f(&c->rng) * 6.28318f;
+            float r = sqrtf(crng_f(&c->rng)) * fp->radius;
+            float h = 0.25f + crng_f(&c->rng) * 0.85f;
+            float s = fminf(1.0f, fp->life) * (0.35f + crng_f(&c->rng) * 0.25f);
+            c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){
+                fp->x + cosf(a) * r, fp->y + h, fp->z + sinf(a) * r,
+                s, 1.0f, 0.44f + crng_f(&c->rng) * 0.35f, 0.08f, 2.8f
+            };
         }
     }
 
@@ -598,7 +847,7 @@ void hm_combat_step(hm_combat *c,
             continue;
         }
 
-        if (c->gpu_orb_count < HM_MAX_PROJS + HM_MAX_LOOT) {
+        if (c->gpu_orb_count < HM_MAX_GPU_ORBS) {
             float r = 0.85f, g = 0.88f, b = 0.92f;
             if (d->item.rarity == 1)      { r = 0.28f; g = 0.90f; b = 0.42f; }
             else if (d->item.rarity == 2) { r = 0.30f; g = 0.68f; b = 1.00f; }

@@ -497,12 +497,48 @@ static void populate_pistes_and_kickers(hm_world *w, const hm_slice *slice) {
             float w_left  = fabsf(r->piste[k].y);
             if (w_right < 6.0f || w_left < 6.0f) continue;
 
-            /* Size kicker to landing steepness (matching KICK_SIZES in slope.ts) */
-            float sz = hm_clampf(0.85f + (slope_drop - 0.11f) * 2.4f, 0.85f, 1.48f);
+            /* Size kicker via exact ballistic landing test (`KICK_SIZES` in `game/slope.ts`) */
+            static const float KICK_SIZES[7] = { 1.8f, 1.55f, 1.35f, 1.15f, 1.0f, 0.88f, 0.78f };
             float max_lat = fminf(fminf(w_right, w_left) - 6.0f, 7.0f);
             float lat = (wrng_f(&rng) * 2.0f - 1.0f) * fmaxf(0.0f, max_lat);
             float kx = p0.x + lx * lat;
             float kz = p0.y + lz * lat;
+
+            float chosen_sz = 0.0f;
+            for (int si = 0; si < 7; si++) {
+                float sz = KICK_SIZES[si];
+                float kL = 7.0f * sz, kH = 1.5f * powf(sz, 1.4f), kB = 2.4f * sz;
+                float lip_x = kx + tx * (kL * 0.5f), lip_z = kz + tz * (kL * 0.5f);
+                float h_m = hm_slice_height(slice, lip_x - tx, lip_z - tz);
+                float h_p = hm_slice_height(slice, lip_x + tx, lip_z + tz);
+                float ground_a = atanf((h_p - h_m) * 0.5f);
+                float a = ground_a + atanf((2.0f * kH) / kL);
+                float spd = 20.0f;
+                float vx = tx * spd * cosf(a), vz = tz * spd * cosf(a), vy = spd * sinf(a);
+                float qx = lip_x, qz = lip_z, qy = hm_slice_height(slice, lip_x, lip_z) + kH;
+                float air_t = 0.0f;
+                bool ok = false;
+                for (int step = 0; step < 360; step++) {
+                    float dt = 1.0f / 60.0f;
+                    float vm = sqrtf(vx * vx + vy * vy + vz * vz);
+                    vy -= 9.81f * dt;
+                    vx -= 0.004f * vm * vx * dt;
+                    vy -= 0.004f * vm * vy * dt;
+                    vz -= 0.004f * vm * vz * dt;
+                    qx += vx * dt; qy += vy * dt; qz += vz * dt;
+                    air_t += dt;
+                    float gh = hm_slice_height(slice, qx, qz);
+                    if (qy <= gh) {
+                        hm_vec3 gn = hm_slice_normal(slice, qx, qz);
+                        float blow = -(vx * gn.x + vy * gn.y + vz * gn.z);
+                        float reach_d = (qx - lip_x) * tx + (qz - lip_z) * tz;
+                        if (blow <= 11.2f && reach_d > kB + 4.0f && air_t > 0.65f) ok = true;
+                        break;
+                    }
+                }
+                if (ok) { chosen_sz = sz; break; }
+            }
+            if (chosen_sz <= 0.0f) chosen_sz = 0.88f;
 
             last_kick_s = s;
             w->kickers[w->kicker_count++] = (hm_kicker){
@@ -513,10 +549,10 @@ static void populate_pistes_and_kickers(hm_world *w, const hm_slice *slice) {
                 .z = kz,
                 .dir_x = tx,
                 .dir_z = tz,
-                .width  = 5.4f * (0.8f + 0.2f * sz),
-                .length = 7.0f * sz,
-                .back   = 2.6f * sz,
-                .height = 1.5f * powf(sz, 1.35f)
+                .width  = 5.0f * (0.8f + 0.2f * chosen_sz),
+                .length = 7.0f * chosen_sz,
+                .back   = 2.4f * chosen_sz,
+                .height = 1.5f * powf(chosen_sz, 1.4f)
             };
         }
 
@@ -972,7 +1008,7 @@ void hm_world_update_fx(hm_world *w,
                 float sy = h->y + h->h + 2.8f + u * 8.5f;
                 float sz = h->z + u * 1.1f;
                 w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
-                    sx, sy, sz, 0.65f + u * 1.85f, (1.0f - u) * 0.28f, 1.0f, 0.0f, 0.0f
+                    sx, sy, sz, 0.65f + u * 1.85f, (1.0f - u) * 0.28f, 2.0f, 0.0f, 0.0f
                 };
             }
         }
@@ -992,35 +1028,38 @@ void hm_world_update_fx(hm_world *w,
     }
 }
 
-float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_lip_slope) {
-    if (out_lip_slope) *out_lip_slope = 0.0f;
+float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_share) {
+    float best_h = 0.0f;
+    float best_share = 0.0f;
     for (int i = 0; i < w->kicker_count; i++) {
         const hm_kicker *k = &w->kickers[i];
         float rx = x - k->x, rz = z - k->z;
         float along = rx * k->dir_x + rz * k->dir_z;
         float half_l = k->length * 0.5f;
-        if (along < -half_l || along > half_l + k->back) continue;
+        float u = along + half_l; /* 0 at ramp foot, L at lip, L+B at back end */
+        if (u <= 0.0f || u >= k->length + k->back) continue;
         float lx = k->dir_z, lz = -k->dir_x;
         float lat = fabsf(rx * lx + rz * lz);
         float half_w = k->width * 0.5f;
-        if (lat > half_w + 1.2f) continue;
+        float side = 1.2f * (k->length / 7.0f);
+        if (lat >= half_w + side) continue;
 
-        float edge = 1.0f - hm_clampf((lat - half_w * 0.78f) / (half_w * 0.22f + 1.2f), 0.0f, 1.0f);
-        if (along <= half_l) {
-            float u = (along + half_l) / k->length; /* 0 at entry, 1 at lip */
-            float lift = u * u * k->height * edge;
-            if (out_lip_slope && u > 0.84f) {
-                /* True parabolic tangent slope dy/ds = 2*H/L at lip */
-                *out_lip_slope = (2.0f * k->height / fmaxf(k->length, 1.0f)) * edge;
-            }
-            return lift;
+        float edge_t = hm_clampf((lat - half_w) / fmaxf(side, 0.2f), 0.0f, 1.0f);
+        float edge = 1.0f - edge_t * edge_t * (3.0f - 2.0f * edge_t);
+        float h = 0.0f;
+        if (u <= k->length) {
+            float t = u / k->length;
+            h = k->height * t * t * edge;
         } else {
-            /* Smooth sloping back down to terrain behind the lip (no vertical cliff!) */
-            float b = 1.0f - (along - half_l) / fmaxf(k->back, 0.5f);
-            return b * b * k->height * edge;
+            h = k->height * (1.0f - (u - k->length) / fmaxf(k->back, 0.5f)) * edge;
+        }
+        if (h > best_h) {
+            best_h = h;
+            best_share = (k->height > 1e-4f) ? (h / k->height) : 0.0f;
         }
     }
-    return 0.0f;
+    if (out_share) *out_share = best_share;
+    return best_h;
 }
 
 /* ---------------- Exact World Collisions (`intoTree`, `intoHouse`, Boulders) ---------------- */

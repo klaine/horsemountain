@@ -14,10 +14,13 @@
  * Multi-Phase Frost King Finale (Ice Spires + Wolf Packs) & Beaten-Yeti Launch Spectacles.
  */
 
-#define HM_MAX_FOES   96
-#define HM_MAX_PROJS 192
-#define HM_MAX_LOOT   48
-#define HM_PACK_MAX   24
+#define HM_MAX_FOES     96
+#define HM_MAX_PROJS   256
+#define HM_MAX_LOOT     48
+#define HM_MAX_BOLTS    48
+#define HM_MAX_POOLS    26
+#define HM_MAX_GPU_ORBS (HM_MAX_PROJS + HM_MAX_LOOT + 192)
+#define HM_PACK_MAX     24
 
 typedef enum {
     HM_FOE_ORC = 0,
@@ -28,13 +31,18 @@ typedef enum {
     HM_FOE_DRAUGR = 5
 } hm_foe_kind;
 
+/* Exact 7-tier `LADDER` from `game/slopeArms.ts`:
+ *   0=Sword (0) -> 1=Pistol (+10) -> 2=Shotgun (+15) -> 3=Flamethrower (+20)
+ *   -> 4=Tommy gun (+25) -> 5=Lightning gun (+30) -> 6=Bazooka (+35). */
 typedef enum {
-    HM_WEAP_TOMMY = 0,
-    HM_WEAP_BOLT = 1,
-    HM_WEAP_FLAME = 2,
-    HM_WEAP_ROCKET = 3,
-    HM_WEAP_SWORD = 4,
-    HM_WEAP_COUNT = 5
+    HM_WEAP_SWORD     = 0,
+    HM_WEAP_PISTOL    = 1,
+    HM_WEAP_SHOTGUN   = 2,
+    HM_WEAP_FLAMER    = 3,
+    HM_WEAP_TOMMY     = 4,
+    HM_WEAP_LIGHTNING = 5,
+    HM_WEAP_BAZOOKA   = 6,
+    HM_WEAP_COUNT     = 7
 } hm_weapon_kind;
 
 typedef struct {
@@ -104,9 +112,26 @@ typedef struct {
 } hm_gpu_orb;
 
 typedef struct {
+    bool  active;
+    float x0, y0, z0;
+    float x1, y1, z1;
+    float life;
+    float max_life;
+} hm_bolt_seg;
+
+typedef struct {
+    bool  active;
+    float x, y, z;
+    float radius;
+    float life;
+} hm_fire_pool;
+
+typedef struct {
     bool enabled;
     hm_weapon_kind weapon;
+    int   highest_unlocked; /* tracks `armAfter(slain)` auto-unlocks on the 7-tier ladder */
     float fire_cd;
+    float swing_flash;      /* >0 right after a sword swing (for arm animation) */
     int   locked_idx;
     float player_hp;
     float player_max_hp;
@@ -131,10 +156,12 @@ typedef struct {
     hm_foe foes[HM_MAX_FOES];
     hm_proj projs[HM_MAX_PROJS];
     hm_loot_drop loot[HM_MAX_LOOT];
+    hm_bolt_seg bolts[HM_MAX_BOLTS];
+    hm_fire_pool pools[HM_MAX_POOLS];
 
     hm_gpu_foe gpu_foes[HM_MAX_FOES];
     int gpu_foe_count;
-    hm_gpu_orb gpu_orbs[HM_MAX_PROJS + HM_MAX_LOOT];
+    hm_gpu_orb gpu_orbs[HM_MAX_GPU_ORBS];
     int gpu_orb_count;
 
     uint32_t rng;
@@ -151,6 +178,7 @@ bool hm_combat_equip_item(hm_combat *c, int pack_idx);
 hm_item hm_combat_roll_item(hm_combat *c, bool is_boss);
 bool hm_combat_add_item(hm_combat *c, hm_item it);
 const char *hm_weapon_name(hm_weapon_kind w);
+hm_weapon_kind hm_combat_arm_for_slain(int slain, int *out_kills_to_next);
 
 void hm_combat_step(hm_combat *c,
                     const hm_slice *slice,

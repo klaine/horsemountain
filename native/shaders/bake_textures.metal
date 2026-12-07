@@ -200,3 +200,158 @@ kernel void bake_turf_height(texture2d<float, access::write> outTurf [[texture(0
     float n = fbmTile(uv + 3.17f, float2(6.0f), 5, 0.55f) * 0.5f + 0.5f;
     outTurf.write(float4(saturate(n), 0.0f, 0.0f, 1.0f), gid);
 }
+
+/*
+ * Helper: evaluate one bristling conifer shoot segment from A to B with radiating side needles
+ * (exact GPU port of `shoot()` in `src/render/vegetation.ts` L320-338).
+ * Returns float2(alpha, shade_tone).
+ */
+static inline float2 evalConiferShoot(float2 p, float2 a, float2 b, float needleLen, float seedOffset) {
+    float2 ab = b - a;
+    float segLen = max(length(ab), 1e-4f);
+    float2 dir = ab / segLen;
+    float2 perp = float2(-dir.y, dir.x);
+    float2 rel = p - a;
+    float along = dot(rel, dir);
+    float across = dot(rel, perp);
+
+    float alpha = 0.0f;
+    float tone = 0.0f;
+
+    /* Central woody stem */
+    if (along >= -0.008f && along <= segLen + 0.008f) {
+        float stemD = abs(across);
+        float stemA = 1.0f - smoothstep(0.0035f, 0.0075f, stemD);
+        if (stemA > alpha) { alpha = stemA; tone = 0.28f; }
+    }
+
+    /* Bristling paired needles sweeping forward at ~56 deg along the shoot */
+    float side = (across >= 0.0f) ? 1.0f : -1.0f;
+    float absAc = abs(across);
+    /* Project backwards along needle sweep direction (needles angle forward by 0.55 * absAc) */
+    float rootAlong = along - absAc * 0.52f;
+    if (rootAlong >= -0.015f && rootAlong <= segLen + 0.01f && absAc <= needleLen * 1.25f) {
+        float spacing = 0.0115f;
+        float idx = floor(rootAlong / spacing);
+        for (int di = -1; di <= 1; di++) {
+            float ni = idx + float(di);
+            float rAlong = (ni + 0.5f) * spacing;
+            if (rAlong < 0.0f || rAlong > segLen) continue;
+            float h1 = hash21(float2(ni * 1.73f + seedOffset, side * 19.3f + seedOffset * 0.37f));
+            float h2 = hash21(float2(ni * 3.11f + seedOffset * 1.9f, side * 7.7f));
+            float tShoot = saturate(rAlong / segLen);
+            float nLen = needleLen * (0.72f + 0.36f * h1) * (1.05f - 0.32f * tShoot * tShoot);
+            float sweep = 0.44f + 0.28f * h2;
+            float2 nDir = normalize(perp * side + dir * sweep);
+            float2 nRoot = a + dir * rAlong;
+            float2 nRel = p - nRoot;
+            float nt = dot(nRel, nDir);
+            float nd = abs(dot(nRel, float2(-nDir.y, nDir.x)));
+            if (nt >= -0.003f && nt <= nLen) {
+                float uTip = saturate(nt / max(nLen, 1e-4f));
+                float thick = mix(0.0046f, 0.0018f, uTip);
+                float na = (1.0f - smoothstep(thick * 0.55f, thick * 1.35f, nd))
+                         * (1.0f - smoothstep(nLen * 0.88f, nLen, nt));
+                if (na > alpha) {
+                    alpha = na;
+                    /* Darker near twig, brighter toward sunlit needle tips */
+                    tone = mix(0.42f, 0.98f, uTip) * (0.76f + 0.28f * h2);
+                }
+            }
+        }
+    }
+    return float2(alpha, tone);
+}
+
+/*
+ * Bake 1024x512 Conifer Foliage Atlas (RGBA8Unorm):
+ *   - Left  512x512 (u in [0, 0.5]): `needle` spruce/fir bough with central stem + 9 paired side shoots
+ *   - Right 512x512 (u in [0.5, 1]): `pine` radiating fan brush of long Scots pine needles
+ * Exact GPU procedural port of `paintCards('needle')` and `paintCards('pine')` in `src/render/vegetation.ts`.
+ */
+kernel void bake_conifer_atlas(texture2d<float, access::write> outAtlas [[texture(0)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+    uint w = outAtlas.get_width(), h = outAtlas.get_height();
+    if (gid.x >= w || gid.y >= h) return;
+
+    bool isPine = (gid.x >= w / 2);
+    uint halfW = w / 2;
+    float2 p = (float2(float(gid.x - (isPine ? halfW : 0)), float(gid.y)) + 0.5f)
+             / float2(float(halfW), float(h));
+
+    float bestA = 0.0f;
+    float bestT = 0.0f;
+
+    if (!isPine) {
+        /* Left tile: Spruce / Fir bough (`needle` in `vegetation.ts` L339-343) */
+        /* Central bough stem (top y=0.03 is trunk attachment, bottom y=0.96 is outer tip) */
+        float2 res = evalConiferShoot(p, float2(0.50f, 0.03f), float2(0.50f, 0.96f), 0.068f, 1.0f);
+        bestA = res.x; bestT = res.y;
+
+        /* 9 pairs of side shoots bristling outward and forward */
+        for (int k = 0; k < 9; k++) {
+            float f = 0.10f + 0.80f * (float(k) / 8.0f);
+            float y0 = 0.04f + 0.90f * f;
+            float reach = 0.15f + 0.30f * sin(f * 2.55f + 0.25f);
+            for (int si = 0; si < 2; si++) {
+                float side = (si == 0) ? -1.0f : 1.0f;
+                float hR = hash21(float2(float(k) * 5.3f, side * 11.7f));
+                float hY = hash21(float2(float(k) * 9.1f, side * 23.1f));
+                float2 s0 = float2(0.50f, y0);
+                float2 s1 = float2(0.50f + side * reach * (0.84f + 0.24f * hR),
+                                   min(0.97f, y0 + reach * (0.42f + 0.28f * hY)));
+                float2 sr = evalConiferShoot(p, s0, s1, 0.056f, 17.0f + float(k) * 7.0f + side * 3.0f);
+                if (sr.x > bestA) { bestA = sr.x; bestT = sr.y; }
+            }
+        }
+    } else {
+        /* Right tile: Scots Pine radiating needle brush (`pine` in `vegetation.ts` L370-387) */
+        /* Twig stub at bottom center */
+        float twigD = abs(p.x - 0.50f);
+        if (p.y >= 0.78f && p.y <= 1.0f) {
+            float ta = 1.0f - smoothstep(0.010f, 0.016f, twigD);
+            if (ta > bestA) { bestA = ta; bestT = 0.24f; }
+        }
+        /* Dense radial fan of long pine needles fanning upward from twig tip */
+        float2 origin = float2(0.50f, 0.86f);
+        float2 rel = p - origin;
+        float dist = length(rel);
+        float ang = atan2(rel.x, -rel.y); /* 0 = straight up, +/-1.35 = sides */
+        if (abs(ang) < 1.48f && dist < 0.84f) {
+            /* Layer 3 overlapping angular needle combs so the fan reads as 150+ crisp needles */
+            for (int layer = 0; layer < 3; layer++) {
+                float lf = float(layer);
+                float stepA = 0.042f + lf * 0.008f;
+                float shift = lf * 0.37f;
+                float idx = floor((ang + 1.5f) / stepA + shift);
+                for (int di = -1; di <= 1; di++) {
+                    float ni = idx + float(di);
+                    float h1 = hash21(float2(ni * 2.17f + lf * 31.0f, lf * 13.3f + 5.1f));
+                    float h2 = hash21(float2(ni * 4.71f + lf * 17.0f, lf * 29.7f + 1.9f));
+                    float baseA = (ni + 0.5f - shift) * stepA - 1.5f + (h1 - 0.5f) * stepA * 0.7f;
+                    if (abs(baseA) > 1.38f) continue;
+                    float yOff = (h2 - 0.5f) * 0.14f;
+                    float2 nOrg = float2(0.50f + (h1 - 0.5f) * 0.03f, 0.86f + yOff);
+                    float2 nDir = float2(sin(baseA), -cos(baseA));
+                    float2 nr = p - nOrg;
+                    float nt = dot(nr, nDir);
+                    float nd = abs(dot(nr, float2(-nDir.y, nDir.x)));
+                    float nLen = (0.48f + 0.34f * h1) * (1.0f - 0.28f * abs(baseA) / 1.38f);
+                    if (nt >= 0.0f && nt <= nLen) {
+                        float uTip = saturate(nt / max(nLen, 1e-4f));
+                        float thick = mix(0.0062f, 0.0022f, uTip);
+                        float na = (1.0f - smoothstep(thick * 0.5f, thick * 1.4f, nd))
+                                 * (1.0f - smoothstep(nLen * 0.90f, nLen, nt));
+                        if (na > bestA) {
+                            bestA = na;
+                            bestT = mix(0.40f, 1.00f, uTip) * (0.68f + 0.34f * h2);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    float3 rgb = float3(saturate(bestT));
+    outAtlas.write(float4(rgb, saturate(bestA)), gid);
+}

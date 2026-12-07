@@ -199,65 +199,39 @@ void hm_score_step(hm_score_sys *sc,
         sc->flow = fmaxf(1.0f, sc->flow - dt * 0.65f);
     }
 
-    /* 1. Full Aerial Trick Accumulation: Spins (180..900), Back/Frontflips, Corks, Double Corks, Barrel Rolls & 4 Grabs! */
+    /* 1. Aerial Trick Scoring (exact `slope.ts` `stepAir` drives `spin_rad`/`flip_rad`/`roll_rad`/`grab_kind` in `hm_game.c`!) */
+    (void)steer_l; (void)steer_r; (void)fwd; (void)brake; (void)grab; (void)barrel_roll;
     if (airborne) {
-        float spin_in = (steer_l ? 1.0f : 0.0f) - (steer_r ? 1.0f : 0.0f);
-        float flip_in = (fwd ? 1.0f : 0.0f) - (brake ? 1.0f : 0.0f);
-        float spin_v = sc->auto_spin_rate + spin_in * 6.8f;
-        float flip_v = sc->auto_flip_rate + flip_in * 5.8f;
-        float roll_v = sc->auto_roll_rate + (barrel_roll ? 6.2f : 0.0f);
-        sc->spin_rad += spin_v * dt;
-        sc->flip_rad += flip_v * dt;
-        sc->roll_rad += roll_v * dt;
-        if (grab) {
-            sc->grab_held = true;
-            if (sc->grab_kind == 0) {
-                if (fwd) sc->grab_kind = 1;
-                else if (brake) sc->grab_kind = 2;
-                else if (steer_l || steer_r) sc->grab_kind = 3;
-                else sc->grab_kind = 4;
-            }
-        }
+        /* Angles and grabs are paced directly by `stepAir` in `hm_game.c` using `timeToSnow()`. */
     } else if (landed_this_frame) {
         float two_pi = 6.2831853f;
-        float flip_mod = fmodf(fabsf(sc->flip_rad), two_pi);
-        if (flip_mod > 3.14159265f) flip_mod = two_pi - flip_mod;
-        float roll_mod = fmodf(fabsf(sc->roll_rad), two_pi);
-        if (roll_mod > 3.14159265f) roll_mod = two_pi - roll_mod;
-        bool bad_flip = (fabsf(sc->flip_rad) > 0.9f && flip_mod > 1.05f) ||
-                        (fabsf(sc->roll_rad) > 0.9f && roll_mod > 1.15f);
+        int spins = (int)floorf((fabsf(sc->spin_rad) + 0.65f) / 3.14159265f);
+        int flips = (int)floorf((fabsf(sc->flip_rad) + 1.05f) / two_pi);
+        int rolls = (int)floorf((fabsf(sc->roll_rad) + 1.15f) / two_pi);
+        if ((spins & 1) && out_toggle_switch) *out_toggle_switch = true;
 
-        if (bad_flip) {
-            if (out_bad_landing) *out_bad_landing = true;
-        } else {
-            int spins = (int)floorf((fabsf(sc->spin_rad) + 0.65f) / 3.14159265f);
-            int flips = (int)floorf((fabsf(sc->flip_rad) + 1.05f) / two_pi);
-            int rolls = (int)floorf((fabsf(sc->roll_rad) + 1.15f) / two_pi);
-            if ((spins & 1) && out_toggle_switch) *out_toggle_switch = true;
-
-            if (spins > 0 || flips > 0 || rolls > 0 || sc->grab_held) {
-                static const char *gnames[5] = { "", " Mute Grab", " Tail Grab", " Spread Eagle", " Layout" };
-                const char *gn = (sc->grab_kind >= 1 && sc->grab_kind <= 4) ? gnames[sc->grab_kind] : "";
-                int pts = spins * 190 + flips * 480 + rolls * 520 + (sc->grab_held ? 160 : 0);
-                char name[64];
-                if (rolls > 0) {
-                    snprintf(name, sizeof(name), "%sBarrel Roll%s", rolls >= 2 ? "Double " : "", gn);
-                } else if (flips > 0 && spins >= 2) {
-                    snprintf(name, sizeof(name), "%sCork %d°%s", flips >= 2 ? "Double " : "", spins * 180, gn);
-                } else if (flips > 0 && spins > 0) {
-                    snprintf(name, sizeof(name), "%s %d°%s", sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip", spins * 180, gn);
-                } else if (flips > 0) {
-                    snprintf(name, sizeof(name), "%s%s%s", flips >= 2 ? "Double " : "", sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip", gn);
-                } else if (spins > 0) {
-                    snprintf(name, sizeof(name), "%d°%s%s", spins * 180, (spins & 1) ? " Switch" : "", gn);
-                } else {
-                    snprintf(name, sizeof(name), "%s", gn[0] ? gn + 1 : "Big Air");
-                }
-                sc->tricks_landed++;
-                hm_score_add_points(sc, pts, 0.55f + 0.25f * (float)(spins + flips + rolls), name);
-                sc->gold += 2 + spins + (flips + rolls) * 3;
-                if (out_trick_chime) *out_trick_chime = true;
+        if (spins > 0 || flips > 0 || rolls > 0 || sc->grab_held) {
+            static const char *gnames[5] = { "", " Mute Grab", " Tail Grab", " Spread Eagle", " Layout" };
+            const char *gn = (sc->grab_kind >= 1 && sc->grab_kind <= 4) ? gnames[sc->grab_kind] : "";
+            int pts = spins * 190 + flips * 480 + rolls * 520 + (sc->grab_held ? 160 : 0);
+            char name[64];
+            if (rolls > 0) {
+                snprintf(name, sizeof(name), "%sBarrel Roll%s", rolls >= 2 ? "Double " : "", gn);
+            } else if (flips > 0 && spins >= 2) {
+                snprintf(name, sizeof(name), "%sCork %d°%s", flips >= 2 ? "Double " : "", spins * 180, gn);
+            } else if (flips > 0 && spins > 0) {
+                snprintf(name, sizeof(name), "%s %d°%s", sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip", spins * 180, gn);
+            } else if (flips > 0) {
+                snprintf(name, sizeof(name), "%s%s%s", flips >= 2 ? "Double " : "", sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip", gn);
+            } else if (spins > 0) {
+                snprintf(name, sizeof(name), "%d°%s%s", spins * 180, (spins & 1) ? " Switch" : "", gn);
+            } else {
+                snprintf(name, sizeof(name), "%s", gn[0] ? gn + 1 : "Big Air");
             }
+            sc->tricks_landed++;
+            hm_score_add_points(sc, pts, 0.55f + 0.25f * (float)(spins + flips + rolls), name);
+            sc->gold += 2 + spins + (flips + rolls) * 3;
+            if (out_trick_chime) *out_trick_chime = true;
         }
         sc->spin_rad = 0.0f;
         sc->flip_rad = 0.0f;

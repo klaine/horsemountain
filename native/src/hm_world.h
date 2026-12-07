@@ -251,8 +251,8 @@ void hm_world_update_fx(hm_world *w,
                         float dt,
                         float time_sec);
 
-/* Query kicker ramp elevation lift + ramp lip launch slope (`dy/ds`) at world (x, z). */
-float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_lip_slope);
+/* Query kicker ramp elevation lift + ramp fraction (`bumpShare`, 0..1) at world (x, z). */
+float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_share);
 
 /* Exact collision queries (`intoTree`, `intoHouse` with open doors for Inn/Shop/Lodge, boulders). */
 hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float body_r);

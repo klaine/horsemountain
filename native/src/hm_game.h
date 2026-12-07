@@ -35,7 +35,7 @@ typedef enum {
 } hm_weather_kind;
 
 typedef struct {
-    bool left, right, forward, brake, jump;
+    bool left, right, forward, stand_tall, brake, jump;
     bool fire, interact, grab, barrel_roll;
     bool free_up, free_down;
     float steer_axis;
@@ -45,20 +45,75 @@ typedef struct {
     bool mouse_look;
 } hm_input;
 
+typedef enum {
+    HM_AIR_HOP    = 0,
+    HM_AIR_AIR    = 1,
+    HM_AIR_FLIGHT = 2,
+    HM_AIR_FLIP   = 3,
+    HM_AIR_ROLL   = 4
+} hm_air_kind;
+
 typedef struct {
     float x, y, z;
     float vx, vy, vz;
     float heading;
     float ski_yaw;
     float speed;
-    float ask_x;
+    float ask_x;          /* -1 left .. +1 right (exact `ask.x` in `slope.ts`) */
+    float ask_y;          /* -1 tall .. +1 tuck  (exact `ask.y` in `slope.ts`) */
+    float held_turn;      /* how long left/right key held (ramps carve -> skid) */
     float steer_rate;
     float lean_angle;
     float tuck_amt;
+    float tall_amt;       /* 0..1 standing tall (drag 0.012, backflip takeoff!) */
     float absorb;
+    float sink;
     float skid;
     float brake_amt;
     float brake_side;
+    float deep;           /* 0..1 off-piste deep powder (`DEEP` in `slope.ts`) */
+    float stones;         /* 0..1 rocky ground (`STONES` in `slope.ts`) */
+    float over_stones;
+    float sunk;           /* visual ski sink into powder (m) */
+    bool  skating;
+    float skate;
+    float stride;
+    float out_bump;       /* kicker bump height last frame */
+    float knoll_after;    /* cooldown timer for natural knoll airtime */
+    float settle_spin;
+    float settle_flip;
+    float settle_left;
+
+    /* Ground 180 (`G180` in `slope.ts`: pop / nose butter / smooth / tail butter) */
+    bool  g180_active;
+    int   g180_kind;
+    int   g180_next;
+    float g180_t;
+    float g180_dir;
+    float g180_rot;
+    float g180_lift;
+
+    /* Exact `Air` trick state from `slope.ts` (`takeOff` / `stepAir` / `timeToSnow`) */
+    hm_air_kind air_kind;
+    float air_T;
+    float air_spin_to;
+    float air_flip_to;
+    float air_roll_to;
+    float air_roll_at;
+    float air_roll_for;
+    float air_cork;
+    float air_spin_dir;
+    bool  air_holding;
+    bool  air_flip_hold;
+    bool  air_done;
+    float air_done_t;
+    float air_rate_spin;
+    float air_rate_flip;
+    float air_nose;
+    float air_open;
+    bool  air_plain;
+    float air_from_x, air_from_z;
+
     hm_vec3 ground_n;
     float down_s;
     float left_off;
@@ -67,7 +122,7 @@ typedef struct {
     bool  from_kicker;
     float air_time;
     float land_impulse;
-    bool  riding_switch;  /* 180 deg backwards switch skiing! */
+    bool  riding_switch;
     bool  on_foot;
     bool  fallen;
     float fall_timer;

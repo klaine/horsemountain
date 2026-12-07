@@ -9,8 +9,10 @@
  * High-Poly Skinned 3D Character, Mount, Weapon & Foe Models (pure C11, macOS + iOS):
  *   - Real `.glb` binary loader reading `figures/superhero-male.glb` WITH `JOINTS_0` & `WEIGHTS_0`
  *     mapped onto our 32-bone GPU linear-blend skinning palette (`hm_anim.h`)
- *   - Articulated Alpine Horse (barrel, arched neck, head, ears, tail, 4 upper/lower legs, skis, reins)
- *   - 5 Distinct Held 3D Weapons (`Tommy Gun`, `Frost Crossbow`, `Dragon Flamer`, `Avalanche Rocket`, `Runed Greatsword`)
+ *   - Exact 7-tier `game/slopeArms.ts` Held 3D Weapons (`Sword`, `Pistol`, `Shotgun`, `Flamethrower`,
+ *     `Tommy gun`, `Lightning gun`, `Bazooka`)
+ *   - Medieval Fantasy Ranger outfit (`src/figures/outfit.ts`) & cambered twin-tip skis (`src/figures/gear.ts`)
+ *   - Surface-Nets sculpted organic bay horse with medieval tack (`horseSculpt.ts` + `horseBody.ts`)
  *   - 6 Distinct Sculpted 3D Foe Archetypes matching `game/slopeFoes.ts`:
  *       0 = Orc Raider   1 = Goblin Tea-Tray Sledder   2 = Quadruped Frost Wolf
  *       3 = Alpine Yeti  4 = Crowned Frost King        5 = Frozen Draugr
@@ -58,7 +60,7 @@ void hm_models_build_walker(hm_skin_mesh *out, const char *glb_path);
 /* Build GPU-skinned Articulated Horse (and optional mounted `.glb` Rider with bridle & reins). */
 void hm_models_build_horse(hm_skin_mesh *out, const char *glb_path, bool with_rider);
 
-/* Build GPU-skinned Held 3D Weapon attached to `HM_BONE_FARM_R` (0=Tommy..4=Greatsword). */
+/* Build GPU-skinned Held 3D Weapon attached to `HM_BONE_FARM_R` (0=Sword..6=Bazooka). */
 void hm_models_build_weapon(hm_skin_mesh *out, int weapon_kind, bool mounted);
 
 /* Build distinct sculpted 3D mesh for each of the 6 foe archetypes (0..5). */
