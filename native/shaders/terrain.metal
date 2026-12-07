@@ -1,0 +1,1474 @@
+#include <metal_stdlib>
+using namespace metal;
+
+/*
+ * Grand Horse Mountain — Native Apple Silicon Metal Shaders (Full Material Parity & Ultra+ Fidelity)
+ *
+ * Shared identically between macOS (Apple Silicon) and iOS (A/M-series GPUs):
+ *   1. Sub-metre GPU CDLOD terrain (0.25m -> 0.5m -> 1m -> 2m -> 4m -> 8m -> 16m+)
+ *      with bicubic Catmull-Rom snow interpolation, `worldSlope(y)` unsquashed cliffs, and `rockRiseAt` rib protrusion
+ *   2. Exact port of `makeSnowMaterial` + `cragOf` from `src/render/siteMaterial.ts`:
+ *        - `faceForm` 20m gullies & 7.3m ribs with snow settling in gullies
+ *        - 20-step (Standard) / 32-step (Ultra+) triplanar POM rock raymarching + 5/8-step sun cleft self-shadowing
+ *        - Dipping folded rock strata (`bedY`), bed ledges, `facetsBoth` 9.5m/28m rock slabs, `joint`, `stain`, snow dust
+ *        - Cavity-sharpened `snowCover` + dark overhang `lipAo`
+ *        - 3-scale wind-carved snow ripples + true 4.8m machine-aligned piste lanes & 6cm anti-aliased corduroy
+ *        - Snow subsurface scattering (`snowSss`), snow-bounce light (`bounceOf`), twinkling 4cm `snowGlints`
+ *        - `farCrowns` Voronoi distant tree canopies
+ *   3. 2048x2048 Directional Sun Shadow Map (3x3 Standard / 5x5 Poisson Ultra+), Mountain Ridge Self-Shadows,
+ *      Volumetric Sunlit Alpine Clouds + Drifting Cloud Shadows
+ *   4. Instanced snow-laden conifers, frost-shattered snow-capped alpine boulders (`slopeRocks.ts`),
+ *      piste poles & fluttering slalom gates, Threewaters village chalets with glowing windows,
+ *      carved twin ski tracks, and snowfall/powder-spray particles
+ */
+
+struct FrameUniforms {
+    float4x4 viewProj;
+    float4x4 shadowVP;
+    float4 camPosTime;     // xyz = camera world pos, w = time_sec
+    float4 sunDirMicro;    // xyz = sun dir, w = micro_detail (0 or 1)
+    float4 snowMeta;       // x0, z0, inv_cell, pad
+    float4 snowSize;       // nx, nz, 0, 0
+    float4 nearMeta;       // x0, z0, inv_cell, pad
+    float4 nearSize;       // nx, nz, 0, 0
+    float4 farMeta;        // x0, z0, inv_cell, pad
+    float4 farSize;        // nx, nz, 0, 0
+    float4 flags;          // x = lod_heatmap, y = fog_near, z = fog_far, w = patch_res
+    float4 fxFlags;        // x = shadows_on, y = weather_on, z = cam_yaw, w = valley_y
+    float4 matParams;      // x = squash_above, y = inv_squash_keep, z = ultra_materials, w = proj_scale_y
+    float4 wxParams;       // x = night_amt, y = whiteout_amt, z = torch_on, w = dungeon_mode
+    float4 torchPos;       // xyz = headlamp / torch world pos, w = torch_radius
+};
+
+struct FoeInstance {
+    float x, y, z;
+    float scale;
+    float heading;
+    float r, g, b;
+    float hpFrac;
+    float hitFlash;
+    float locked;
+    float kindF;
+};
+
+struct OrbInstance {
+    float x, y, z;
+    float size;
+    float r, g, b;
+    float emissive;
+};
+
+struct CDLODPatch {
+    float x0;
+    float z0;
+    float size;
+    float lodLevel;
+    float morphStart;
+    float morphEnd;
+    float pad0;
+    float pad1;
+};
+
+struct TreeInstance {
+    float x, y, z;
+    float scale;
+    float yaw;
+    float tint;
+    float lean;
+    float pad;
+};
+
+struct BoulderInstance {
+    float x, y, z;
+    float sx, sy, sz;
+    float yaw;
+    float pitch;
+};
+
+struct PoleInstance {
+    float x, y, z;
+    float height;
+    float r, g, b;
+    float flagYaw;
+};
+
+struct GPUParticle {
+    float x, y, z;
+    float size;
+    float alpha;
+    float kind;
+    float pad0, pad1;
+};
+
+struct PatchVertex {
+    float2 gridPos [[attribute(0)]];
+};
+
+struct MeshVertex {
+    float3 pos      [[attribute(0)]];
+    float3 norm     [[attribute(1)]];
+    float3 color    [[attribute(2)]];
+    float  emissive [[attribute(3)]];
+};
+
+struct TrackVertex {
+    float3 pos  [[attribute(0)]];
+    float  age  [[attribute(1)]];
+    float  side [[attribute(2)]];
+};
+
+struct SkierUniforms {
+    float4x4 viewProj;
+    float4x4 shadowVP;
+    float4 posHeading;     // xyz = world pos, w = heading
+    float4 sunDirSpeed;    // xyz = sunDir, w = speed
+    float4 poseParams;     // x = lean, y = tuck, z = spin_rad, w = flip_rad
+    float4 tintAlpha;      // rgb = tint, w = alpha (1 = solid, 0.48 = ghost)
+};
+
+/* ---------------- Exact Noise & Analytic Gradient Helpers (`siteMaterial.ts`) ---------------- */
+
+static inline float farHash(float2 p) {
+    return fract(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453123f);
+}
+
+static inline float hash31(float3 p, float3 k, float s) {
+    return fract(sin(dot(p, k)) * s);
+}
+
+static inline float farNoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3.0f - 2.0f * f);
+    float a = farHash(i);
+    float b = farHash(i + float2(1.0f, 0.0f));
+    float c = farHash(i + float2(0.0f, 1.0f));
+    float d = farHash(i + float2(1.0f, 1.0f));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+/* Value + analytic derivative (d/dx, d/dy) — matches `farNoiseBoth` in `siteMaterial.ts`. */
+static inline float3 farNoiseBoth(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3.0f - 2.0f * f);
+    float2 du = 6.0f * f * (1.0f - f);
+    float a = farHash(i);
+    float b = farHash(i + float2(1.0f, 0.0f));
+    float c = farHash(i + float2(0.0f, 1.0f));
+    float d = farHash(i + float2(1.0f, 1.0f));
+    float v = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    float dx = du.x * mix(b - a, d - c, u.y);
+    float dy = du.y * mix(c - a, d - b, u.x);
+    return float3(v, dx, dy);
+}
+
+static inline float2 farNoiseSlope(float2 p) {
+    return farNoiseBoth(p).yz;
+}
+
+static inline float fbm3(float2 p) {
+    float s = 0.0f, a = 0.5f;
+    float2x2 rot = float2x2(0.8f, 0.6f, -0.6f, 0.8f);
+    for (int i = 0; i < 3; i++) {
+        s += a * farNoise(p);
+        p = rot * p * 2.03f + float2(17.1f, 31.7f);
+        a *= 0.5f;
+    }
+    return s;
+}
+
+static inline float fbm4(float2 p) {
+    float s = 0.0f, a = 0.5f;
+    float2x2 rot = float2x2(0.8f, 0.6f, -0.6f, 0.8f);
+    for (int i = 0; i < 4; i++) {
+        s += a * farNoise(p);
+        p = rot * p * 2.02f + float2(11.3f, 29.7f);
+        a *= 0.5f;
+    }
+    return s;
+}
+
+/* Ridge/gully line with analytic gradient (`lineBoth` in `siteMaterial.ts`). */
+static inline float3 lineBoth(float2 q) {
+    float3 nb = farNoiseBoth(q);
+    float t = nb.x * 2.0f - 1.0f;
+    float r = sqrt(t * t + 0.0484f);
+    float v = 1.0f - r + 0.22f;
+    float dvdt = -t / r;
+    float2 g = nb.yz * (4.0f * v * dvdt);
+    return float3(v * v, g.x, g.y);
+}
+
+/* `faceForm(sx, y)`: 20 m gullies & 7.3 m ribs running down steep alpine rock faces. */
+static inline float faceForm(float sx, float y) {
+    float wv = farNoise(float2(sx / 37.0f, y / 61.0f) + 5.3f);
+    float t1 = farNoise(float2(sx / 19.0f + wv * 1.6f, y / 48.0f) + 1.7f) * 2.0f - 1.0f;
+    float v1 = 1.0f - sqrt(t1 * t1 + 0.0484f) + 0.22f;
+    float t2 = farNoise(float2(sx / 7.3f + wv * 2.4f, y / 17.0f) + 8.2f) * 2.0f - 1.0f;
+    float v2 = 1.0f - sqrt(t2 * t2 + 0.0484f) + 0.22f;
+    return v1 * v1 * 0.8f + v2 * v2 * 0.5f;
+}
+
+/* Faceted Voronoi rock slabs (`facetsBoth` in `siteMaterial.ts`): returns (height, gradX, gradY, grooveDist). */
+static inline float4 facetsBoth(float2 q, float tilt) {
+    float2 i = floor(q);
+    float2 f = fract(q);
+    float best = -9.0f, next = -9.0f;
+    float2 grad = float2(0.0f);
+    for (int yy = -1; yy <= 1; yy++) {
+        for (int xx = -1; xx <= 1; xx++) {
+            float2 g = float2(float(xx), float(yy));
+            float2 c = i + g;
+            float2 d = f - g - (float2(farHash(c), farHash(c + float2(17.31f, 5.13f))) * 0.8f + 0.1f);
+            float2 n = float2(farHash(c + 31.7f), farHash(c + float2(47.9f, 11.3f))) * 2.0f - 1.0f;
+            float h = farHash(c + 5.1f) * 0.5f - dot(d, n) * tilt - dot(d, d) * 0.35f;
+            if (h > best) {
+                next = best;
+                best = h;
+                grad = -n * tilt - d * 0.7f;
+            } else if (h > next) {
+                next = h;
+            }
+        }
+    }
+    return float4(best, grad.x, grad.y, best - next);
+}
+
+/* Distant Voronoi tree canopy crowns (`farCrowns` in `siteMaterial.ts`). */
+static inline float4 farCrowns(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float best = 9.0f, id = 0.0f;
+    float2 to = float2(0.0f);
+    for (int yy = -1; yy <= 1; yy++) {
+        for (int xx = -1; xx <= 1; xx++) {
+            float2 g = float2(float(xx), float(yy));
+            float h = farHash(i + g);
+            float2 o = g + 0.1f + float2(h, fract(h * 57.31f)) * 0.8f - f;
+            float d = dot(o, o) / (fract(h * 13.7f) * 0.22f + 0.3f);
+            if (d < best) { best = d; to = o; id = h; }
+        }
+    }
+    float h = max(0.0f, 1.0f - best);
+    return float4(h, to * step(0.001f, h) * 2.4f, id);
+}
+
+/* Drifting cloud shadow transmittance on the terrain. */
+static inline float sampleCloudLit(float2 worldXZ, float timeSec, float weatherOn) {
+    if (weatherOn < 0.5f) return 1.0f;
+    float2 uv = worldXZ * 0.00055f + float2(timeSec * 0.0065f, timeSec * 0.0032f);
+    float c = fbm3(uv);
+    float shade = smoothstep(0.46f, 0.72f, c);
+    return 1.0f - shade * 0.34f;
+}
+
+static inline float3 acesFilm(float3 x) {
+    return (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+}
+
+/* Directional Sun Shadow Map: 3x3 PCF (Standard) or 16-tap rotated Poisson disk PCF (Ultra+). */
+static inline float sampleSunShadow(depth2d<float, access::sample> shadowMap,
+                                    float4x4 shadowVP,
+                                    float3 worldPos,
+                                    float3 worldNormal,
+                                    float3 sunDir,
+                                    float shadowsOn,
+                                    bool ultra) {
+    if (shadowsOn < 0.5f) return 1.0f;
+    float3 biased = worldPos + worldNormal * 0.26f + sunDir * 0.16f;
+    float4 sc = shadowVP * float4(biased, 1.0f);
+    float3 ndc = sc.xyz / max(sc.w, 1e-5f);
+    float2 uv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+    if (uv.x <= 0.02f || uv.x >= 0.98f || uv.y <= 0.02f || uv.y >= 0.98f || ndc.z <= 0.0f || ndc.z >= 1.0f) {
+        return 1.0f;
+    }
+
+    constexpr sampler sCmp(filter::linear, compare_func::less_equal, address::clamp_to_edge);
+    float2 texel = float2(1.0f / 2048.0f);
+    float pcf = 1.0f;
+
+    if (ultra) {
+        const float2 poisson[16] = {
+            float2(-0.94201624f, -0.39906216f), float2( 0.94558609f, -0.76890725f),
+            float2(-0.09418410f, -0.92938870f), float2( 0.34495938f,  0.29387760f),
+            float2(-0.91588581f,  0.45771432f), float2(-0.81544232f, -0.87912464f),
+            float2(-0.38277543f,  0.27676845f), float2( 0.97484398f,  0.75648379f),
+            float2( 0.44323325f, -0.97511554f), float2( 0.53742981f, -0.47373420f),
+            float2(-0.26496911f, -0.41893023f), float2( 0.79197514f,  0.19090188f),
+            float2(-0.24188840f,  0.99706507f), float2(-0.81409955f,  0.91437590f),
+            float2( 0.19984126f,  0.78641367f), float2( 0.14383161f, -0.14100790f)
+        };
+        float ang = farHash(floor(worldPos.xz * 4.0f)) * 6.2831853f;
+        float ca = cos(ang), sa = sin(ang);
+        float2x2 rot = float2x2(ca, sa, -sa, ca);
+        float acc = 0.0f;
+        for (int i = 0; i < 16; i++) {
+            float2 off = (rot * poisson[i]) * texel * 1.9f;
+            acc += shadowMap.sample_compare(sCmp, uv + off, ndc.z - 0.00055f);
+        }
+        pcf = acc * (1.0f / 16.0f);
+    } else {
+        float acc = 0.0f;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                acc += shadowMap.sample_compare(sCmp, uv + float2(dx, dy) * texel, ndc.z - 0.0006f);
+            }
+        }
+        pcf = acc * (1.0f / 9.0f);
+    }
+
+    float edge = min(min(uv.x, 1.0f - uv.x), min(uv.y, 1.0f - uv.y));
+    return mix(1.0f, pcf, smoothstep(0.02f, 0.10f, edge));
+}
+
+/* ---------------- NaN-Safe Heightmap & Mask Sampling ---------------- */
+
+static inline bool sampleGridBilinear(texture2d<float, access::read> tex,
+                                      float4 meta, float4 sz,
+                                      float2 xz, thread float &outH) {
+    float fx = (xz.x - meta.x) * meta.z;
+    float fz = (xz.y - meta.y) * meta.z;
+    if (fx < 0.0f || fz < 0.0f || fx > sz.x - 1.001f || fz > sz.y - 1.001f) return false;
+    uint ix = min(uint(fx), uint(sz.x) - 2u);
+    uint iz = min(uint(fz), uint(sz.y) - 2u);
+    float tx = fx - float(ix);
+    float tz = fz - float(iz);
+    float h00 = tex.read(uint2(ix,      iz     )).r;
+    float h10 = tex.read(uint2(ix + 1u, iz     )).r;
+    float h01 = tex.read(uint2(ix,      iz + 1u)).r;
+    float h11 = tex.read(uint2(ix + 1u, iz + 1u)).r;
+    if (isnan(h00) || isnan(h10) || isnan(h01) || isnan(h11)) return false;
+    outH = mix(mix(h00, h10, tx), mix(h01, h11, tx), tz);
+    return true;
+}
+
+static inline float catmullRom(float p0, float p1, float p2, float p3, float t) {
+    float t2 = t * t, t3 = t2 * t;
+    return 0.5f * ((2.0f * p1) + (-p0 + p2) * t + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2
+                 + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+}
+
+static inline bool sampleGridBicubic(texture2d<float, access::read> tex,
+                                     float4 meta, float4 sz,
+                                     float2 xz, thread float &outH) {
+    float fx = (xz.x - meta.x) * meta.z;
+    float fz = (xz.y - meta.y) * meta.z;
+    if (fx < 1.0f || fz < 1.0f || fx > sz.x - 2.001f || fz > sz.y - 2.001f) {
+        return sampleGridBilinear(tex, meta, sz, xz, outH);
+    }
+    int ix = int(floor(fx)), iz = int(floor(fz));
+    float tx = fx - float(ix), tz = fz - float(iz);
+    float rows[4];
+    for (int j = 0; j < 4; j++) {
+        uint rz = uint(iz - 1 + j);
+        float c0 = tex.read(uint2(uint(ix - 1), rz)).r;
+        float c1 = tex.read(uint2(uint(ix),     rz)).r;
+        float c2 = tex.read(uint2(uint(ix + 1), rz)).r;
+        float c3 = tex.read(uint2(uint(ix + 2), rz)).r;
+        if (isnan(c0) || isnan(c1) || isnan(c2) || isnan(c3)) {
+            return sampleGridBilinear(tex, meta, sz, xz, outH);
+        }
+        rows[j] = catmullRom(c0, c1, c2, c3, tx);
+    }
+    outH = catmullRom(rows[0], rows[1], rows[2], rows[3], tz);
+    return true;
+}
+
+static inline float sampleMaskR8(texture2d<float, access::read> tex,
+                                 float4 meta, float4 sz, float2 xz, float fallback) {
+    float fx = (xz.x - meta.x) * meta.z;
+    float fz = (xz.y - meta.y) * meta.z;
+    if (fx < 0.0f || fz < 0.0f || fx > sz.x - 1.001f || fz > sz.y - 1.001f) return fallback;
+    uint ix = min(uint(fx), uint(sz.x) - 2u);
+    uint iz = min(uint(fz), uint(sz.y) - 2u);
+    float tx = fx - float(ix), tz = fz - float(iz);
+    float m00 = tex.read(uint2(ix, iz)).r;
+    float m10 = tex.read(uint2(ix + 1u, iz)).r;
+    float m01 = tex.read(uint2(ix, iz + 1u)).r;
+    float m11 = tex.read(uint2(ix + 1u, iz + 1u)).r;
+    return mix(mix(m00, m10, tx), mix(m01, m11, tx), tz);
+}
+
+static inline float4 samplePisteRGBA(texture2d<float, access::read> tex,
+                                     float4 meta, float4 sz, float2 xz) {
+    float fx = (xz.x - meta.x) * meta.z;
+    float fz = (xz.y - meta.y) * meta.z;
+    if (fx < 0.0f || fz < 0.0f || fx > sz.x - 1.001f || fz > sz.y - 1.001f) {
+        return float4(0.0f, 0.5f, 1.0f, 0.0f);
+    }
+    uint ix = min(uint(fx), uint(sz.x) - 2u);
+    uint iz = min(uint(fz), uint(sz.y) - 2u);
+    float tx = fx - float(ix), tz = fz - float(iz);
+    float4 c00 = tex.read(uint2(ix, iz));
+    float4 c10 = tex.read(uint2(ix + 1u, iz));
+    float4 c01 = tex.read(uint2(ix, iz + 1u));
+    float4 c11 = tex.read(uint2(ix + 1u, iz + 1u));
+    return mix(mix(c00, c10, tx), mix(c01, c11, tx), tz);
+}
+
+static inline float sampleHeight3Tier(texture2d<float, access::read> snowTex,
+                                      texture2d<float, access::read> nearTex,
+                                      texture2d<float, access::read> farTex,
+                                      constant FrameUniforms &u,
+                                      float2 xz,
+                                      bool useBicubic,
+                                      thread float &tierOut) {
+    float h = 0.0f;
+    if (useBicubic ? sampleGridBicubic(snowTex, u.snowMeta, u.snowSize, xz, h)
+                   : sampleGridBilinear(snowTex, u.snowMeta, u.snowSize, xz, h)) {
+        tierOut = 0.0f;
+        return h;
+    }
+    if (sampleGridBilinear(nearTex, u.nearMeta, u.nearSize, xz, h)) {
+        tierOut = 1.0f;
+        return h;
+    }
+    if (sampleGridBilinear(farTex, u.farMeta, u.farSize, xz, h)) {
+        tierOut = 2.0f;
+        return h;
+    }
+    float2 clamped = clamp(xz, u.farMeta.xy, u.farMeta.xy + (u.farSize.xy - 2.0f) / u.farMeta.z);
+    sampleGridBilinear(farTex, u.farMeta, u.farSize, clamped, h);
+    tierOut = 2.0f;
+    return h;
+}
+
+static inline float sampleRidgeLit(texture2d<float, access::read> ridgeNear,
+                                   texture2d<float, access::read> ridgeFar,
+                                   constant FrameUniforms &u,
+                                   float2 xz) {
+    if (u.fxFlags.x < 0.5f) return 1.0f;
+    float fx = (xz.x - u.nearMeta.x) * u.nearMeta.z;
+    float fz = (xz.y - u.nearMeta.y) * u.nearMeta.z;
+    if (fx >= 2.0f && fz >= 2.0f && fx <= u.nearSize.x - 3.0f && fz <= u.nearSize.y - 3.0f) {
+        return sampleMaskR8(ridgeNear, u.nearMeta, u.nearSize, xz, 1.0f);
+    }
+    return sampleMaskR8(ridgeFar, u.farMeta, u.farSize, xz, 1.0f);
+}
+
+static inline float3 applyAlpineFog(float3 lit, float3 worldPos, float3 camPos, float3 sunDir,
+                                    float fogNear, float fogFar, float valleyY, float nightAmt, float whiteoutAmt) {
+    float3 viewVec = worldPos - camPos;
+    float dist = length(viewVec);
+    float3 dir = viewVec / max(dist, 1e-4f);
+
+    float fn = mix(fogNear, 55.0f, whiteoutAmt);
+    float ff = mix(fogFar, 520.0f, whiteoutAmt);
+    float distFog = smoothstep(fn, ff, dist);
+    float heightAboveValley = max(0.0f, worldPos.y - valleyY);
+    float lowMist = exp(-heightAboveValley * 0.0085f) * smoothstep(140.0f, 1600.0f, dist) * 0.40f;
+    float fogT = saturate(distFog * mix(0.90f, 0.98f, whiteoutAmt) + lowMist);
+
+    float sunGlow = pow(max(dot(dir, sunDir), 0.0f), 6.0f) * (1.0f - nightAmt);
+    float3 dayFog   = mix(float3(0.68f, 0.79f, 0.92f), float3(0.98f, 0.92f, 0.84f), sunGlow * 0.48f);
+    float3 whiteFog = float3(0.84f, 0.88f, 0.94f);
+    float3 nightFog = float3(0.03f, 0.06f, 0.13f);
+    float3 fogColor = mix(mix(dayFog, whiteFog, whiteoutAmt), nightFog, nightAmt);
+    return mix(lit, fogColor, fogT);
+}
+
+/* Warm dynamic headlamp / dungeon torch light */
+static inline float3 evalTorchLight(float3 worldPos, float3 N, constant FrameUniforms &u) {
+    if (u.wxParams.z < 0.05f) return float3(0.0f);
+    float3 d = u.torchPos.xyz - worldPos;
+    float dist = length(d);
+    float rad = max(u.torchPos.w, 12.0f);
+    float att = saturate(1.0f - dist / rad);
+    att = att * att;
+    float ndl = max(dot(N, d / max(dist, 1e-4f)), 0.18f);
+    float flicker = 0.94f + 0.06f * sin(u.camPosTime.w * 13.0f + worldPos.x * 0.4f);
+    return float3(1.85f, 1.32f, 0.72f) * (att * ndl * u.wxParams.z * flicker);
+}
+
+/* ---------------- Snow Glints (`snowGlints` in `siteMaterial.ts`) ---------------- */
+
+static inline float computeSnowGlint(float3 worldPos, float3 N, float3 L, float3 V, float dist, float share, bool ultra) {
+    if (share < 0.01f || dist > 28.0f) return 0.0f;
+    float3 P = worldPos * 26.0f;
+    float3 cell = floor(P);
+    float spot = 1.0f - smoothstep(0.13f, 0.34f, length(fract(P) - 0.5f));
+    float amount = step(1.0f - share, hash31(cell, float3(12.9898f, 78.233f, 37.719f), 43758.5453f))
+                 * spot * (1.0f - smoothstep(12.0f, 26.0f, dist));
+    float3 lean = float3(hash31(cell, float3(39.3468f, 11.135f, 83.155f), 24634.6345f) - 0.5f,
+                         0.0f,
+                         hash31(cell, float3(73.156f, 52.235f, 9.151f), 43758.5453f) - 0.5f) * 4.2f;
+    float3 facet = normalize(N + lean);
+    float3 H = normalize(L + V);
+    float flash = pow(max(dot(facet, H), 0.0f), 96.0f) * amount * 3.8f;
+
+    /* Ultra+ adds a second finer 48-cell diamond ice crystal shimmer right near the skis */
+    if (ultra && dist < 14.0f) {
+        float3 P2 = worldPos * 48.0f + 13.7f;
+        float3 c2 = floor(P2);
+        float sp2 = 1.0f - smoothstep(0.10f, 0.30f, length(fract(P2) - 0.5f));
+        float am2 = step(1.0f - share * 0.75f, hash31(c2, float3(19.19f, 91.37f, 47.11f), 29183.123f))
+                  * sp2 * (1.0f - smoothstep(5.0f, 14.0f, dist));
+        float3 ln2 = float3(hash31(c2, float3(51.2f, 17.8f, 73.1f), 19283.4f) - 0.5f, 0.0f,
+                            hash31(c2, float3(83.4f, 29.1f, 41.7f), 31721.9f) - 0.5f) * 4.5f;
+        flash += pow(max(dot(normalize(N + ln2), H), 0.0f), 110.0f) * am2 * 3.2f;
+    }
+    return flash;
+}
+
+/* ---------------- 1. Sub-Metre CDLOD Terrain Shaders (Full `makeSnowMaterial` + `cragOf`) ---------------- */
+
+struct TerrainOut {
+    float4 position [[position]];
+    float3 worldPos;
+    float3 worldNormal;  // unsquashed normal (`worldSlope`) for rock/snow & lighting
+    float  lie;          // actual drawn geometry flatness (`lies` in `slopeLand.ts`)
+    float  lodLevel;
+    float  morphK;
+    float3 groomWay;     // x = groom (0..1), y = dirX, z = dirZ
+    float  ridgeLit;
+    float  forestCov;
+};
+
+vertex TerrainOut terrain_vertex(PatchVertex in [[stage_in]],
+                                 uint instanceId [[instance_id]],
+                                 constant FrameUniforms &u [[buffer(1)]],
+                                 const device CDLODPatch *patches [[buffer(2)]],
+                                 texture2d<float, access::read> snowTex   [[texture(0)]],
+                                 texture2d<float, access::read> nearTex   [[texture(1)]],
+                                 texture2d<float, access::read> farTex    [[texture(2)]],
+                                 texture2d<float, access::read> pisteTex  [[texture(3)]],
+                                 texture2d<float, access::read> ridgeNear [[texture(4)]],
+                                 texture2d<float, access::read> ridgeFar  [[texture(5)]],
+                                 texture2d<float, access::read> coverTex  [[texture(6)]]) {
+    CDLODPatch p = patches[instanceId];
+    float patchRes = u.flags.w; // 64.0
+    float cellStep = p.size / patchRes;
+
+    float2 farMin = u.farMeta.xy;
+    float2 farMax = u.farMeta.xy + (u.farSize.xy - 2.0f) / u.farMeta.z;
+
+    float2 g = in.gridPos;
+    float2 wxz = clamp(float2(p.x0 + g.x * cellStep, p.z0 + g.y * cellStep), farMin, farMax);
+
+    float tier = 0.0f;
+    bool subMetreBicubic = (p.lodLevel <= 1.5f && u.sunDirMicro.w > 0.5f);
+    float wy = sampleHeight3Tier(snowTex, nearTex, farTex, u, wxz, false, tier);
+
+    float dist = length(float3(wxz.x, wy, wxz.y) - u.camPosTime.xyz);
+    float morphK = saturate((dist - p.morphStart) / max(1.0f, p.morphEnd - p.morphStart));
+
+    /* Crack-free CDLOD vertex morphing onto even parent lattice */
+    float2 fracPart = fract(g * 0.5f) * 2.0f;
+    float2 morphedG = g - fracPart * morphK;
+    float2 morphedXZ = clamp(float2(p.x0 + morphedG.x * cellStep, p.z0 + morphedG.y * cellStep), farMin, farMax);
+
+    float morphedY = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ, subMetreBicubic, tier);
+    float4 pRGBA = samplePisteRGBA(pisteTex, u.nearMeta, u.nearSize, morphedXZ);
+    float groom = pRGBA.r;
+    float2 pWay = normalize(pRGBA.gb * 2.0f - 1.0f + float2(0.0f, 1e-4f));
+
+    /* Central-difference slope matching `slopeLand.ts` `nrm()` + `worldSlope(y)` */
+    float eps = clamp(cellStep * 0.9f, 2.5f, 16.0f);
+    float tDummy = 0.0f;
+    float hL = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ - float2(eps, 0.0f), false, tDummy);
+    float hR = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ + float2(eps, 0.0f), false, tDummy);
+    float hD = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ - float2(0.0f, eps), false, tDummy);
+    float hU = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ + float2(0.0f, eps), false, tDummy);
+
+    float gx = (hR - hL) / (2.0f * eps);
+    float gz = (hU - hD) / (2.0f * eps);
+    float lie = 1.0f / sqrt(gx * gx + 1.0f + gz * gz);
+
+    /* Unsquash off-piste slopes above `squash_above` (300 m) — exact port of `worldSlope(y)` in `slopeLand.ts`! */
+    float kWorld = (morphedY > u.matParams.x) ? u.matParams.y : 1.0f;
+    float slopeScale = mix(kWorld, 1.0f, smoothstep(0.35f, 0.65f, groom));
+    float wgx = gx * slopeScale;
+    float wgz = gz * slopeScale;
+    float3 worldNormal = normalize(float3(-wgx, 1.0f, -wgz));
+
+    /*
+     * Physical cliff rib protrusion (`rockRiseAt` in `siteMaterial.ts`):
+     * Lifts bare steep rocky ribs 1.0..5.5 m out of the snow right at sub-metre vertex resolution
+     * so rocky faces have dramatic craggy silhouettes! Kept off groomed pistes.
+     */
+    if (u.sunDirMicro.w > 0.5f && groom < 0.05f) {
+        float steep = smoothstep(0.72f, 0.52f, worldNormal.y);
+        if (steep > 0.001f) {
+            float wz = worldNormal.x * worldNormal.x;
+            float wx = worldNormal.z * worldNormal.z;
+            float form = (faceForm(morphedXZ.x, morphedY) * wx + faceForm(morphedXZ.y, morphedY) * wz)
+                       / max(wx + wz, 0.0001f);
+            float bare = 1.0f - smoothstep(0.0f, 0.12f,
+                0.75f + (worldNormal.y - 0.80f) * 2.4f - (form - 0.84f) * steep * 1.4f);
+            float rise = bare * steep * (1.0f + 4.5f * max(form - 0.55f, 0.0f));
+            float distFade = 1.0f - smoothstep(500.0f, 1800.0f, dist);
+            morphedY += rise * distFade * (1.0f - smoothstep(0.0f, 0.05f, groom));
+        }
+
+        /* Subtle sub-metre wind-sculpted snow sastrugi near the skier */
+        float microWeight = (1.0f - smoothstep(22.0f, 120.0f, dist)) * (u.matParams.z > 0.5f ? 1.25f : 0.85f);
+        if (microWeight > 0.001f) {
+            float drift = (fbm3(morphedXZ * float2(0.08f, 0.28f)) - 0.5f) * 0.24f;
+            float fine  = (fbm3(morphedXZ * 0.42f) - 0.5f) * 0.12f;
+            morphedY += (drift + fine) * microWeight * (1.0f - groom);
+        }
+    }
+
+    /* Distant forest cover from `g2.json` (`COVER.forest == 6`, plus treeline pasture/moor 5,7) */
+    float covCode = sampleMaskR8(coverTex, u.farMeta, u.farSize, morphedXZ, 0.0f) * 255.0f;
+    float forestCov = smoothstep(5.2f, 5.8f, covCode) * (1.0f - smoothstep(6.2f, 6.8f, covCode));
+
+    TerrainOut out;
+    out.worldPos = float3(morphedXZ.x, morphedY, morphedXZ.y);
+    out.position = u.viewProj * float4(out.worldPos, 1.0f);
+    out.worldNormal = worldNormal;
+    out.lie = lie;
+    out.lodLevel = p.lodLevel;
+    out.morphK = morphK;
+    out.groomWay = float3(groom, pWay.x, pWay.y);
+    out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, morphedXZ);
+    out.forestCov = forestCov;
+    return out;
+}
+
+static inline float3 lodHeatmapColor(float level, float morphK) {
+    float3 palette[8] = {
+        float3(0.70f, 1.00f, 0.35f), // 0.25 m
+        float3(0.10f, 0.88f, 0.45f), // 0.50 m
+        float3(0.12f, 0.78f, 0.96f), // 1.00 m
+        float3(0.26f, 0.46f, 0.98f), // 2.00 m
+        float3(0.96f, 0.86f, 0.16f), // 4.00 m
+        float3(0.98f, 0.50f, 0.12f), // 8.00 m
+        float3(0.88f, 0.22f, 0.66f), // 16.0 m
+        float3(0.54f, 0.32f, 0.94f)  // 32m+
+    };
+    int idx = clamp(int(level + 0.5f), 0, 7);
+    return mix(palette[idx], palette[min(idx + 1, 7)], morphK * 0.45f);
+}
+
+/* Complete port of `makeSnowMaterial` + `cragOf` from `src/render/siteMaterial.ts` */
+fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
+                                 constant FrameUniforms &u [[buffer(1)]],
+                                 depth2d<float, access::sample> shadowMap [[texture(7)]],
+                                 texture2d<float, access::sample> cragMap [[texture(8)]],
+                                 texture2d<float, access::sample> cragNorm [[texture(9)]],
+                                 texture2d<float, access::sample> turfMap [[texture(10)]]) {
+    constexpr sampler sWrap(filter::linear, mip_filter::linear, address::repeat);
+
+    const float3 SNOW_COL = float3(0.79f, 0.83f, 0.90f);
+    const float3 ROCK_TINT = float3(0.72f, 0.71f, 0.70f);
+    const float FORM_MEAN = 0.84f, FORM_SNOW = 1.4f, DRIFT_ON_FACE = 0.6f;
+    const float DIP = 0.09f, STRENGTH = 3.4f, TILE = 5.0f, FINE = 1.4f, DEPTH = 1.2f, LEDGE = 1.7f;
+    const float K1 = 1.0f / TILE, K2 = 1.0f / FINE;
+
+    float3 P = in.worldPos;
+    float2 at0 = P.xz;
+    float3 camPos = u.camPosTime.xyz;
+    float3 viewVec = camPos - P;
+    float farDist = length(viewVec);
+    float3 V = viewVec / max(farDist, 1e-4f);
+    float3 L = normalize(u.sunDirMicro.xyz);
+    bool ultra = (u.matParams.z > 0.5f);
+
+    float3 n0 = normalize(in.worldNormal);
+    float up = clamp(n0.y, 0.0f, 1.0f);
+    float lie = clamp(in.lie, 0.02f, 1.0f);
+
+    /* Macro & mid drifts from GPU-baked tileable turf noise (exact scales /41 and /9.7) */
+    float macro = turfMap.sample(sWrap, at0 / 41.0f + 0.37f).r;
+    float mid   = turfMap.sample(sWrap, at0 / 9.7f  + 0.11f).r;
+    float drift = macro * 0.65f + mid * 0.35f;
+
+    /* Ragged snow edge fringe turned off world axes */
+    float2 turned = float2(P.x * 0.8f - P.z * 0.6f, P.x * 0.6f + P.z * 0.8f);
+    float fringe = farNoise(turned * 0.85f) * 0.6f + farNoise(turned.yx * 2.3f + 5.3f) * 0.4f;
+
+    /* Steep face gullies & ribs (`faceForm`) so snow fills gullies and blows off rocky ribs */
+    float steepFace = smoothstep(0.82f, 0.62f, up);
+    float formed = 0.0f;
+    if (steepFace > 0.0f) {
+        float wz = n0.x * n0.x, wx = n0.z * n0.z;
+        float ff = (faceForm(P.x, P.y) * wx + faceForm(P.z, P.y) * wz) / max(wx + wz, 0.0001f);
+        formed = (ff - FORM_MEAN) * steepFace;
+    }
+
+    float groomed = clamp(in.groomWay.x, 0.0f, 1.0f);
+    /* Exact `snowy` formula from `makeSnowMaterial` (kept snow-covered on groomed pistes) */
+    float snowyRaw = 0.75f + (up - 0.8f) * 2.4f
+                   + (drift - 0.5f) * mix(1.5f, DRIFT_ON_FACE, steepFace)
+                   - formed * FORM_SNOW
+                   + (fringe - 0.5f) * 0.35f
+                   + groomed * 1.4f;
+    float snowy = smoothstep(0.0f, 0.12f, snowyRaw);
+
+    /* Screen-space pixel footprint (`grainOf` in `siteMaterial.ts`) */
+    float facing = abs(dot(V, n0));
+    float grain = (farDist * 2.0f) / max(u.matParams.w * 2.0f * sqrt(clamp(facing, 0.08f, 1.0f)), 1e-4f);
+
+    /* Pre-compute screen derivatives before branching (required for Metal `sample(..., gradient2d)`) */
+    float3 dPx = dfdx(P);
+    float3 dPy = dfdy(P);
+
+    /* ---------------- `cragOf`: Full Triplanar POM Rock + Beds + Facets + Cleft Shadows ---------------- */
+    float3 rockBase = ROCK_TINT * float3(0.5f, 0.5f, 0.505f) * (macro * 0.3f + 0.84f) * (mid * 0.22f + 0.89f);
+    float3 cragCol = rockBase;
+    float3 cragNormal = n0;
+    float  cragCavity = 1.0f;
+    float  cragRough = 0.95f;
+    float  cragSun = 1.0f;
+
+    float shown = 1.0f - snowy;
+    float weight = smoothstep(0.95f, 0.74f, up);
+
+    if (shown > 0.004f) {
+        float side = smoothstep(0.1f, 0.4f, 1.0f - lie);
+        auto fade = [&](float a, float b) -> float { return 1.0f - smoothstep(a, b, grain); };
+        float o1 = fade(2.2f, 4.5f), o2 = fade(0.9f, 1.8f), o3 = fade(0.35f, 0.7f);
+        float oBed = fade(2.5f, 6.0f), oLam = fade(0.12f, 0.3f), oStreak = fade(0.5f, 1.3f);
+        float oF1 = fade(1.2f, 3.0f), oF2 = fade(3.5f, 9.0f), oJoint = fade(0.2f, 0.6f);
+
+        /* Dipping folded strata (`bedY`) */
+        float along = P.x * 0.8f + P.z * 0.6f;
+        float waver = farNoise(float2(along / 70.0f, P.y / 90.0f) + 2.1f) * 16.0f
+                    + farNoise(float2(along / 8.3f,  P.y / 12.7f) + 6.6f) * 2.6f;
+        float bedY = P.y + along * DIP + waver;
+        float3 bedUp = float3(0.8f * DIP, 1.0f, 0.6f * DIP);
+        float bedK = floor(bedY / 11.0f);
+        float bf = fract(bedY / 11.0f);
+
+        auto shadeOf = [&](float k) -> float {
+            float kind = farHash(float2(k, 3.0f));
+            return mix(0.88f, 1.08f, fract(kind * 7.31f))
+                 * mix(1.0f, 0.84f, step(0.86f, kind))
+                 * mix(1.0f, 1.14f, step(kind, 0.08f));
+        };
+        float tone = mix(0.97f, mix(shadeOf(bedK), shadeOf(bedK + 1.0f), smoothstep(0.8f, 1.0f, bf)),
+                         oBed * mix(0.3f, 1.0f, side))
+                   + (farNoise(float2(bedY / 0.42f, along / 13.0f) + 17.7f) - 0.5f) * 0.16f * oLam * side;
+
+        /* Bed top ledges */
+        float high = 0.0f;
+        float3 rise = float3(0.0f);
+        {
+            float there = smoothstep(0.3f, 0.8f, farNoise(float2(along / 46.0f, bedK * 1.31f) + 4.4f))
+                        * step(0.35f, farNoise(float2(bedK * 0.73f, 7.7f)))
+                        * o2 * 0.15f * mix(1.0f, 0.3f, fade(0.06f, 0.3f));
+            float t1 = clamp((bf - 0.72f) / 0.18f, 0.0f, 1.0f);
+            float t2 = clamp((bf - 0.90f) / 0.10f, 0.0f, 1.0f);
+            float s1 = t1 * t1 * (3.0f - 2.0f * t1);
+            float s2 = 1.0f - t2 * t2 * (3.0f - 2.0f * t2);
+            high += s1 * s2 * there;
+            rise += bedUp * ((t1 * (1.0f - t1) * (6.0f / 0.18f) * s2 - s1 * (t2 * (1.0f - t2) * (6.0f / 0.10f))) * there / 11.0f);
+        }
+
+        /* Triplanar weights based on true geometric flatness (`lie`) */
+        float2 flatWay = (n0.xz / max(length(n0.xz), 0.0001f)) * sqrt(max(1.0f - lie * lie, 0.0f));
+        float3 tn = normalize(float3(flatWay.x, max(lie, 0.02f), flatWay.y));
+        float3 w0 = pow(abs(tn), float3(4.0f));
+        float3 wAct = w0 * step((w0.x + w0.y + w0.z) * 0.05f, w0);
+        float3 tw = wAct / max(wAct.x + wAct.y + wAct.z, 1e-4f);
+
+        float cragSize = float(cragMap.get_width());
+        float lod1 = log2(max(grain * K1 * cragSize, 1.0f));
+        float broken = mix(0.5f, 1.0f, smoothstep(0.3f, 0.65f,
+            farNoise(float2(P.x + P.y * 0.7f, P.z - P.y * 0.6f) / 13.0f + 9.4f)));
+        float ledged = side * smoothstep(0.4f, 0.7f, farNoise(float2(along / 11.0f, bedY / 5.0f) + 14.4f))
+                     * 0.24f * fade(0.03f, 0.09f);
+        float tread = clamp(lie * lie, 0.15f, 0.6f);
+
+        auto ledgeAt = [&](float3 S) -> float {
+            float lup = S.y + S.x * (0.8f * DIP) + S.z * (0.6f * DIP) + waver;
+            float lt = fract((lup + sin(lup * 1.31f) * 0.55f + sin(lup * 0.37f + 1.9f) * 1.3f) / (-LEDGE));
+            return min(lt / tread, (1.0f - lt) / (1.0f - tread));
+        };
+
+        auto stands = [&](float3 S) -> float {
+            float hSum = 0.0f;
+            if (tw.x > 0.0f) hSum += cragMap.sample(sWrap, S.zy * K1, level(lod1)).a * tw.x;
+            if (tw.y > 0.0f) hSum += cragMap.sample(sWrap, S.xz * K1, level(lod1)).a * tw.y;
+            if (tw.z > 0.0f) hSum += cragMap.sample(sWrap, S.xy * K1, level(lod1)).a * tw.z;
+            return hSum * (1.0f - ledged) + ledgeAt(S) * ledged;
+        };
+
+        /* Triplanar Parallax Occlusion Raymarching (20 steps / 44m Standard; 32 steps / 85m Ultra+!) */
+        float3 at = P;
+        float pomFar0 = ultra ? 55.0f : 26.0f;
+        float pomFar1 = ultra ? 85.0f : 44.0f;
+        float pomNear = 1.0f - smoothstep(pomFar0, pomFar1, farDist);
+        if (pomNear > 0.01f) {
+            float deepHere = pomNear * broken * DEPTH;
+            float3 reach = -V * (deepHere / max(dot(V, tn), 0.33f));
+            int steps = ultra ? 32 : 20;
+            float invSteps = 1.0f / float(steps);
+            float sunk = 0.0f, lastS = 0.0f, over = 1.0f, into = 0.0f;
+            for (int st = 0; st < steps; st++) {
+                float gap = (1.0f - stands(P + reach * sunk)) - sunk;
+                if (gap <= 0.0f) { into = -gap; break; }
+                lastS = sunk;
+                over = gap;
+                sunk += invSteps;
+            }
+            sunk = min(mix(lastS, sunk, over / max(over + into, 0.0001f)), 1.0f);
+            at = P + reach * sunk;
+
+            /* Sun self-shadow raymarch back out of rock clefts (5 steps Standard; 8 steps Ultra+) */
+            float sunUp = dot(L, tn);
+            if (sunUp > 0.03f) {
+                float3 outSun = L * (deepHere / max(sunUp, 0.18f));
+                if (ultra) {
+                    const float ks[8] = { 0.06f, 0.14f, 0.24f, 0.36f, 0.50f, 0.65f, 0.80f, 0.94f };
+                    for (int si = 0; si < 8; si++) {
+                        float t = sunk * ks[si];
+                        cragSun = min(cragSun, smoothstep(-0.08f, -0.01f, (1.0f - stands(at + outSun * t)) - (sunk - t)));
+                    }
+                } else {
+                    const float ks[5] = { 0.08f, 0.20f, 0.38f, 0.60f, 0.85f };
+                    for (int si = 0; si < 5; si++) {
+                        float t = sunk * ks[si];
+                        cragSun = min(cragSun, smoothstep(-0.09f, -0.01f, (1.0f - stands(at + outSun * t)) - (sunk - t)));
+                    }
+                }
+            }
+        }
+
+        /* Macro face relief: gullies, ribs, chips, 9.5m & 28m faceted slabs, dark joints & water stains */
+        float4 face = float4(0.0f);
+        float stain = 0.0f, joint = 0.0f;
+        float eased = mix(1.0f, 0.55f, fade(0.06f, 0.3f));
+
+        auto addFaceAt = [&](float sx, float y, bool isX, float share) {
+            float wv = farNoise(float2(sx / 37.0f, y / 61.0f) + 5.3f);
+            float3 gully = lineBoth(float2(sx / 19.0f + wv * 1.6f, y / 48.0f) + 1.7f) * (o1 * 0.8f * eased);
+            float3 rib   = lineBoth(float2(sx / 7.3f  + wv * 2.4f, y / 17.0f) + 8.2f) * (o2 * 0.5f * eased);
+            float3 chip  = farNoiseBoth(float2(sx / 2.6f, y / 3.1f) + 3.3f) * (o3 * 0.1f);
+            float4 fa = float4(0.0f, 0.0f, 0.0f, 1.0f);
+            float4 fb = float4(0.0f);
+            if (oF1 > 0.001f) fa = facetsBoth(float2(sx / 9.5f + wv * 0.6f, y / 6.5f) + 3.9f, 0.9f) * (oF1 * eased * 0.9f);
+            if (oF2 > 0.001f) fb = facetsBoth(float2(sx / 28.0f + wv * 0.4f, y / 19.0f) + 7.3f, 0.8f) * (oF2 * eased * 1.6f);
+            float fh = gully.x + rib.x + chip.x + (fa.x - oF1 * eased * 0.9f * 0.63f) + (fb.x - oF2 * eased * 1.6f * 0.63f);
+            float fRun = gully.y / 19.0f + rib.y / 7.3f + chip.y / 2.6f + fa.y / 9.5f + fb.y / 28.0f;
+            float fUp  = gully.z / 48.0f + rib.z / 17.0f + chip.z / 3.1f + fa.z / 6.5f + fb.z / 19.0f;
+            face += (isX ? float4(fh, fRun, fUp, 0.0f) : float4(fh, 0.0f, fUp, fRun)) * share;
+            joint += (1.0f - smoothstep(0.0f, 0.05f, fa.w / max(oF1 * eased * 0.9f, 0.0001f))) * oJoint * share;
+            stain += smoothstep(0.6f, 0.86f, farNoise(float2(sx / 2.3f + wv * 2.0f, y / 31.0f) + 31.7f)) * oStreak * share;
+        };
+
+        float wz = n0.x * n0.x, wx = n0.z * n0.z, wsum = max(wx + wz, 0.0001f);
+        if (side > 0.01f) {
+            float shX = side * wx / wsum, shZ = side * wz / wsum;
+            if (shX > 0.02f) addFaceAt(P.x, P.y, true, shX);
+            if (shZ > 0.02f) addFaceAt(P.z, P.y, false, shZ);
+        }
+        if (side < 0.99f) {
+            float sh = 1.0f - side;
+            float3 sw = farNoiseBoth(float2(P.x / 6.1f, P.z / 4.3f) + 2.9f) * (o2 * 0.5f);
+            float3 ch = farNoiseBoth(float2(P.x / 2.6f, P.z / 3.1f) + 3.3f) * (o3 * 0.1f);
+            face += float4(sw.x + ch.x + 0.4f, sw.y / 6.1f + ch.y / 2.6f, 0.0f, sw.z / 4.3f + ch.z / 3.1f) * sh;
+        }
+
+        /* Sample GPU-baked crag albedo, height & fine grain normal at POM-displaced `at` */
+        float4 m1 = float4(0.0f), m2 = float4(0.0f);
+        float3 grainy = float3(0.0f);
+        if (tw.x > 0.0f) {
+            m1 += cragMap.sample(sWrap, at.zy * K1, gradient2d(dPx.zy * K1, dPy.zy * K1)) * tw.x;
+            m2 += cragMap.sample(sWrap, at.zy * K2 + 0.37f, gradient2d(dPx.zy * K2, dPy.zy * K2)) * tw.x;
+            float3 gn = cragNorm.sample(sWrap, at.zy * K2 + 0.37f, gradient2d(dPx.zy * K2, dPy.zy * K2)).xyz * 2.0f - 1.0f;
+            float2 tl = (gn.xy / max(gn.z, 0.25f)) * (0.16f * K2 * 512.0f / 24.0f);
+            grainy += float3(0.0f, tl.y, tl.x) * tw.x;
+        }
+        if (tw.y > 0.0f) {
+            m1 += cragMap.sample(sWrap, at.xz * K1, gradient2d(dPx.xz * K1, dPy.xz * K1)) * tw.y;
+            m2 += cragMap.sample(sWrap, at.xz * K2 + 0.37f, gradient2d(dPx.xz * K2, dPy.xz * K2)) * tw.y;
+            float3 gn = cragNorm.sample(sWrap, at.xz * K2 + 0.37f, gradient2d(dPx.xz * K2, dPy.xz * K2)).xyz * 2.0f - 1.0f;
+            float2 tl = (gn.xy / max(gn.z, 0.25f)) * (0.16f * K2 * 512.0f / 24.0f);
+            grainy += float3(tl.x, 0.0f, tl.y) * tw.y;
+        }
+        if (tw.z > 0.0f) {
+            m1 += cragMap.sample(sWrap, at.xy * K1, gradient2d(dPx.xy * K1, dPy.xy * K1)) * tw.z;
+            m2 += cragMap.sample(sWrap, at.xy * K2 + 0.37f, gradient2d(dPx.xy * K2, dPy.xy * K2)) * tw.z;
+            float3 gn = cragNorm.sample(sWrap, at.xy * K2 + 0.37f, gradient2d(dPx.xy * K2, dPy.xy * K2)).xyz * 2.0f - 1.0f;
+            float2 tl = (gn.xy / max(gn.z, 0.25f)) * (0.16f * K2 * 512.0f / 24.0f);
+            grainy += float3(tl.x, tl.y, 0.0f) * tw.z;
+        }
+
+        float h0 = m1.a * (1.0f - ledged) + ledgeAt(at) * ledged;
+        float seen = fade(0.3f, 1.0f);
+        float dGrad = max(grain * 1.5f, 0.03f);
+        float3 gVec = (float3(stands(at + float3(dGrad, 0, 0)),
+                              stands(at + float3(0, dGrad, 0)),
+                              stands(at + float3(0, 0, dGrad))) - h0) / dGrad;
+        float3 shaped = normalize(tn - (gVec - tn * dot(gVec, tn)) * (broken * DEPTH * 1.4f * seen));
+        float3 underN = normalize(n0 + (normalize(shaped + grainy) - tn));
+
+        float3 upFace = normalize(float3(0.0f, 1.0f, 0.0f) - n0 * n0.y + float3(0.0f, 0.0001f, 0.0f));
+        float3 faced = float3(face.y, 0.0f, face.w) + upFace * (face.z * upFace.y);
+        faced *= mix(1.0f, weight, side);
+        float3 through = (rise - underN * dot(rise, underN)) * weight;
+        cragNormal = normalize(underN - (faced + through) * STRENGTH);
+
+        cragCavity = mix(1.0f, mix(0.70f, 1.12f, smoothstep(0.05f, 1.2f, face.x + high)), weight * 0.9f)
+                   * mix(1.0f, mix(0.42f, 1.12f, smoothstep(0.10f, 0.62f, h0)), seen);
+
+        cragCol = rockBase * tone * (1.0f - stain * 0.2f) * (1.0f - joint * 0.4f);
+        cragCol *= mix(float3(1.0f), mix(m1.rgb, m2.rgb, 0.35f) * 1.4f, mix(0.5f, 1.0f, seen));
+        cragCol *= mix(0.86f, 1.05f, smoothstep(0.2f, 0.7f, m2.a));
+        cragCol *= mix(1.0f, cragCavity, 0.3f);
+
+        /* Snow dust lodged on upward-facing rock ledges & block tops */
+        float lodged = smoothstep(0.20f, 0.42f, cragNormal.y - underN.y) * smoothstep(0.3f, 0.85f, side)
+                     * weight * smoothstep(0.3f, 0.5f, h0)
+                     * smoothstep(0.3f, 0.55f, farNoise(float2(along / 5.3f, P.y / 3.1f) + 13.9f));
+        cragCol = mix(cragCol, SNOW_COL * 0.93f, lodged * 0.9f);
+        cragRough = mix(0.95f, 0.70f, lodged);
+    }
+
+    /* ---------------- Groomed Piste Lanes (4.8m) & Anti-Aliased 6cm Corduroy ---------------- */
+    float2 way = normalize(in.groomWay.yz + float2(0.0f, 1e-4f));
+    float2 across = float2(-way.y, way.x);
+    float lanePos = dot(at0, across) / 4.8f;
+    float lane = farHash(float2(floor(lanePos), 7.0f));
+    float ridgePos = dot(at0, across) / 0.06f;
+    float ridgeSeen = 1.0f - smoothstep(0.08f, 0.22f, fwidth(ridgePos));
+    float ridges = sin(fract(ridgePos) * 6.2831853f) * ridgeSeen;
+
+    float3 snowCol = SNOW_COL * mix(0.94f, 1.04f, macro)
+                   * mix(1.0f, lane * 0.05f + 0.975f + ridges * 0.015f, groomed);
+
+    /* Distant Voronoi tree-canopy crowns on forested mountain flanks (`farCrowns` from `makeFarMaterial`) */
+    float farWood = in.forestCov * (1.0f - groomed) * smoothstep(340.0f, 760.0f, farDist);
+    if (farWood > 0.01f) {
+        float4 cr = farCrowns(at0 / 9.5f);
+        float3 canopyBase = mix(float3(0.11f, 0.19f, 0.15f), float3(0.19f, 0.28f, 0.22f), cr.w);
+        float3 canopyLit  = mix(canopyBase, SNOW_COL * 0.88f, smoothstep(0.35f, 0.85f, cr.x) * 0.65f);
+        float crownAO = mix(0.48f, 1.05f, cr.x);
+        snowCol = mix(snowCol, canopyLit * crownAO, farWood * 0.78f);
+    }
+
+    /* Crevice-sharpened snow-over-rock border & overhang contact shadow (`snowCover` + `lipAo`) */
+    float snowCover = (snowy > 0.001f && snowy < 0.999f)
+        ? smoothstep(0.18f, 0.82f, snowy + ((1.0f - cragCavity) - 0.35f) * 0.45f)
+        : snowy;
+    float lipAo = 1.0f - snowCover * (1.0f - snowCover) * 0.34f;
+
+    float3 albedo = mix(cragCol, snowCol, snowCover) * lipAo;
+
+    /* ---------------- 3-Scale Wind-Carved Snow Ripples + Corduroy Surface Normals ---------------- */
+    float2 snowTilt = float2(0.0f);
+    if (snowCover > 0.01f) {
+        float2 drifted = float2(0.0f);
+        if (farDist < 95.0f && groomed < 0.98f) {
+            auto rip = [&](float k) -> float2 {
+                return farNoiseSlope(float2(at0.x * 0.8f + at0.y * 0.35f, at0.y * 2.6f - at0.x * 0.5f) * k);
+            };
+            drifted = (rip(0.9f) * 0.16f + rip(0.16f) * 0.35f
+                     + rip(2.7f) * 0.05f * (1.0f - smoothstep(6.0f, 18.0f, farDist)))
+                    * (1.0f - smoothstep(22.0f, 95.0f, farDist));
+        }
+        float2 cordTilt = across * (cos(fract(ridgePos) * 6.2831853f) * 0.16f * ridgeSeen);
+        snowTilt = mix(drifted, cordTilt, groomed);
+    }
+
+    /* Perturb snow normal cleanly in world XZ */
+    float3 snowN = normalize(n0 + float3(-snowTilt.x, 0.0f, -snowTilt.y) * 0.65f);
+    float3 N = normalize(mix(cragNormal, snowN, snowCover));
+
+    if (u.flags.x > 0.5f) {
+        albedo = mix(albedo * 0.38f, lodHeatmapColor(in.lodLevel, in.morphK), 0.65f);
+    }
+
+    /* ---------------- Lighting: Sun + PCF + Ridge + Clouds + Bounce + Snow SSS + Glints ---------------- */
+    float pcfShadow = sampleSunShadow(shadowMap, u.shadowVP, P, N, L, u.fxFlags.x, ultra);
+    float cloudLit  = sampleCloudLit(at0, u.camPosTime.w, u.fxFlags.y);
+    float rockSun   = mix(cragSun, 1.0f, snowCover);
+    float sunVis    = min(pcfShadow, in.ridgeLit) * cloudLit * rockSun;
+
+    float ndl = dot(N, L);
+    float directDiff = max(ndl, 0.0f);
+
+    float3 sunColor = mix(float3(1.32f, 1.18f, 1.00f), float3(0.20f, 0.30f, 0.52f), u.wxParams.x);
+    float3 skyColor = mix(float3(0.40f, 0.56f, 0.84f), float3(0.06f, 0.11f, 0.22f), u.wxParams.x);
+    /* Snow-bounce light onto rock faces & overhangs (`bounceOf` in `siteMaterial.ts`) */
+    float3 snowBounce = mix(float3(0.38f, 0.45f, 0.58f), float3(0.05f, 0.08f, 0.16f), u.wxParams.x)
+                      * clamp(0.5f - N.y * 0.5f, 0.0f, 1.0f) * 0.85f;
+    float3 irradiance = (mix(mix(float3(0.26f, 0.33f, 0.46f), float3(0.03f, 0.05f, 0.10f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f) + snowBounce)
+                      * mix(mix(1.0f, cragCavity, 0.8f), 1.0f, snowCover) * lipAo;
+    float3 torchLit = evalTorchLight(P, N, u);
+
+    /* Snow Subsurface Scattering (`snowSss` in `siteMaterial.ts`): icy-blue wrap + warm grazing crest rim */
+    float wrap = max(max(ndl + 0.24f, 0.0f) / 1.24f - directDiff, 0.0f);
+    float rim  = pow(max(dot(-V, L), 0.0f), 3.0f) * pow(1.0f - max(dot(N, V), 0.0f), 2.0f);
+    float3 sss = (float3(0.76f, 0.87f, 1.0f) * (wrap * 0.22f) + float3(1.0f, 0.96f, 0.90f) * (rim * 0.34f))
+               * snowCover * sunVis;
+
+    /* Specular + View-dependent twinkling ice-crystal glints (`snowGlints`) */
+    float3 H = normalize(L + V);
+    float rough = mix(cragRough, mix(0.66f, 0.58f, groomed), snowCover);
+    float specExp = mix(10.0f, 64.0f, 1.0f - rough);
+    float spec = pow(max(dot(N, H), 0.0f), specExp) * mix(0.12f, 0.42f, snowCover) * sunVis;
+    float glint = computeSnowGlint(P, N, L, V, farDist, mix(0.45f, 0.28f, groomed) * snowCover, ultra) * sunVis;
+
+    float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f + sss) + torchLit)
+               + sunColor * (spec + glint);
+
+    lit = applyAlpineFog(lit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    return float4(acesFilm(lit), 1.0f);
+}
+
+/* ---------------- 2. Volumetric Alpine Sky Dome + Sunlit Clouds ---------------- */
+
+struct SkyOut {
+    float4 position [[position]];
+    float2 ndc;
+};
+
+vertex SkyOut sky_vertex(uint vid [[vertex_id]]) {
+    float2 pos[3] = { float2(-1.0f, -1.0f), float2(3.0f, -1.0f), float2(-1.0f, 3.0f) };
+    SkyOut out;
+    out.position = float4(pos[vid], 0.9999f, 1.0f);
+    out.ndc = pos[vid];
+    return out;
+}
+
+fragment float4 sky_fragment(SkyOut in [[stage_in]],
+                             constant FrameUniforms &u [[buffer(1)]]) {
+    if (u.wxParams.w > 0.5f) {
+        return float4(0.02f, 0.025f, 0.035f, 1.0f); /* underground cave backdrop */
+    }
+    float yaw = u.fxFlags.z;
+    float3 fwd = float3(sin(yaw), 0.0f, cos(yaw));
+    float3 right = float3(-cos(yaw), 0.0f, sin(yaw));
+    float3 rd = normalize(fwd + right * (in.ndc.x * 0.85f) + float3(0.0f, in.ndc.y * 0.55f + 0.14f, 0.0f));
+    float3 L = normalize(u.sunDirMicro.xyz);
+    float nightAmt = u.wxParams.x;
+    float whiteAmt = u.wxParams.y;
+
+    float elev = saturate(rd.y);
+    float3 daySky   = mix(float3(0.76f, 0.85f, 0.96f), float3(0.14f, 0.34f, 0.68f), pow(elev, 0.58f));
+    float3 whiteSky = mix(float3(0.84f, 0.88f, 0.94f), float3(0.62f, 0.69f, 0.78f), pow(elev, 0.7f));
+    float3 nightSky = mix(float3(0.04f, 0.08f, 0.16f), float3(0.01f, 0.02f, 0.06f), pow(elev, 0.55f));
+    float3 sky = mix(mix(daySky, whiteSky, whiteAmt), nightSky, nightAmt);
+
+    float sunDot = max(dot(rd, L), 0.0f);
+    sky += float3(1.0f, 0.88f, 0.70f) * pow(sunDot, 10.0f) * 0.35f * (1.0f - nightAmt) * (1.0f - whiteAmt * 0.8f);
+    sky += float3(1.6f, 1.45f, 1.25f) * smoothstep(0.9965f, 0.9992f, sunDot) * (1.0f - nightAmt);
+
+    /* Starry Alpine Night + Shimmering Aurora Borealis Ribbons! */
+    if (nightAmt > 0.05f && rd.y > 0.04f) {
+        /* Crisp twinkling stars */
+        float2 starUV = rd.xz / max(rd.y + 0.25f, 0.1f) * 95.0f;
+        float sVal = farHash(floor(starUV));
+        float star = step(0.994f, sVal) * (0.65f + 0.35f * sin(u.camPosTime.w * 3.5f + sVal * 90.0f));
+        sky += float3(0.85f, 0.92f, 1.0f) * star * nightAmt * smoothstep(0.05f, 0.28f, rd.y);
+
+        /* Moon disc */
+        sky += float3(0.85f, 0.90f, 1.0f) * smoothstep(0.995f, 0.9985f, sunDot) * nightAmt * 1.1f;
+
+        /* Animated Aurora Borealis curtains */
+        float2 au = rd.xz / max(rd.y + 0.18f, 0.12f);
+        float wave = sin(au.x * 2.2f + u.camPosTime.w * 0.35f + fbm3(au * 1.4f + u.camPosTime.w * 0.08f) * 4.0f);
+        float curtain = exp(-abs(au.y - wave * 0.55f - 0.6f) * 3.2f) * smoothstep(0.08f, 0.35f, rd.y);
+        float shimmer = 0.6f + 0.4f * fbm3(float2(au.x * 6.0f, u.camPosTime.w * 0.45f));
+        float3 auroraCol = mix(float3(0.10f, 0.95f, 0.58f), float3(0.55f, 0.24f, 0.95f), smoothstep(0.15f, 0.55f, rd.y));
+        sky += auroraCol * curtain * shimmer * nightAmt * 0.72f;
+    }
+
+    if (u.fxFlags.y > 0.5f && rd.y > 0.02f && nightAmt < 0.9f) {
+        float2 cloudUV = (rd.xz / (rd.y + 0.14f)) * 0.55f + float2(u.camPosTime.w * 0.008f, u.camPosTime.w * 0.004f);
+        float c0 = fbm4(cloudUV);
+        float cSun = fbm4(cloudUV + L.xz * 0.12f);
+        float density = smoothstep(0.45f, 0.76f, c0) * smoothstep(0.02f, 0.24f, rd.y);
+        float silverLining = saturate((c0 - cSun) * 2.8f + 0.45f + pow(sunDot, 4.0f) * 0.5f);
+        float3 cloudCol = mix(float3(0.58f, 0.67f, 0.80f), float3(1.04f, 1.00f, 0.95f), silverLining);
+        sky = mix(sky, cloudCol, density * 0.84f * (1.0f - nightAmt));
+    }
+    return float4(acesFilm(sky), 1.0f);
+}
+
+/* ---------------- 3. Instanced Winter Conifer Trees (Main + Shadow Pass) ---------------- */
+
+struct PropOut {
+    float4 position [[position]];
+    float3 worldPos;
+    float3 worldNormal;
+    float3 color;
+    float  emissive;
+    float  ridgeLit;
+};
+
+static inline float3 treeWorldPos(float3 localPos, TreeInstance inst, float timeSec, thread float3 &outNorm, float3 localNorm) {
+    float c = cos(inst.yaw), s = sin(inst.yaw);
+    float3 lp = localPos * inst.scale;
+    float sway = sin(timeSec * 1.6f + inst.x * 0.07f + inst.z * 0.05f) * 0.12f * (localPos.y * localPos.y) * inst.scale * 0.12f;
+    lp.x += sway + inst.lean * lp.y;
+    float3 rp = float3(lp.x * c + lp.z * s, lp.y, -lp.x * s + lp.z * c);
+    outNorm = normalize(float3(localNorm.x * c + localNorm.z * s, localNorm.y, -localNorm.x * s + localNorm.z * c));
+    return float3(inst.x, inst.y, inst.z) + rp;
+}
+
+vertex float4 tree_shadow_vertex(MeshVertex in [[stage_in]],
+                                 uint iid [[instance_id]],
+                                 constant FrameUniforms &u [[buffer(1)]],
+                                 const device TreeInstance *trees [[buffer(2)]]) {
+    float3 dummyN;
+    float3 wp = treeWorldPos(in.pos, trees[iid], u.camPosTime.w, dummyN, in.norm);
+    return u.shadowVP * float4(wp, 1.0f);
+}
+
+vertex PropOut tree_vertex(MeshVertex in [[stage_in]],
+                           uint iid [[instance_id]],
+                           constant FrameUniforms &u [[buffer(1)]],
+                           const device TreeInstance *trees [[buffer(2)]],
+                           texture2d<float, access::read> ridgeNear [[texture(4)]],
+                           texture2d<float, access::read> ridgeFar  [[texture(5)]]) {
+    TreeInstance inst = trees[iid];
+    float3 wn;
+    float3 wp = treeWorldPos(in.pos, inst, u.camPosTime.w, wn, in.norm);
+    float3 col = in.color;
+    if (in.emissive < 0.1f && col.g > col.r) {
+        col *= mix(float3(0.84f, 0.92f, 0.88f), float3(1.12f, 1.06f, 0.94f), inst.tint);
+    }
+    PropOut out;
+    out.worldPos = wp;
+    out.position = u.viewProj * float4(wp, 1.0f);
+    out.worldNormal = wn;
+    out.color = col;
+    out.emissive = 0.0f;
+    out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, wp.xz);
+    return out;
+}
+
+/* ---------------- 4. Frost-Shattered Snow-Capped Alpine Boulders (`slopeRocks.ts`) ---------------- */
+
+static inline float3 boulderWorldPos(float3 lp, BoulderInstance b, thread float3 &outN, float3 ln) {
+    float3 sp = lp * float3(b.sx, b.sy, b.sz);
+    float cp = cos(b.pitch), spc = sin(b.pitch);
+    float3 p1 = float3(sp.x, sp.y * cp - sp.z * spc, sp.y * spc + sp.z * cp);
+    float3 n1 = float3(ln.x, ln.y * cp - ln.z * spc, ln.y * spc + ln.z * cp);
+    float cy = cos(b.yaw), sy = sin(b.yaw);
+    outN = normalize(float3(n1.x * cy + n1.z * sy, n1.y, -n1.x * sy + n1.z * cy));
+    return float3(b.x, b.y, b.z) + float3(p1.x * cy + p1.z * sy, p1.y, -p1.x * sy + p1.z * cy);
+}
+
+vertex float4 boulder_shadow_vertex(MeshVertex in [[stage_in]],
+                                    uint iid [[instance_id]],
+                                    constant FrameUniforms &u [[buffer(1)]],
+                                    const device BoulderInstance *boulders [[buffer(2)]]) {
+    float3 dummyN;
+    float3 wp = boulderWorldPos(in.pos, boulders[iid], dummyN, in.norm);
+    return u.shadowVP * float4(wp, 1.0f);
+}
+
+vertex PropOut boulder_vertex(MeshVertex in [[stage_in]],
+                              uint iid [[instance_id]],
+                              constant FrameUniforms &u [[buffer(1)]],
+                              const device BoulderInstance *boulders [[buffer(2)]],
+                              texture2d<float, access::read> ridgeNear [[texture(4)]],
+                              texture2d<float, access::read> ridgeFar  [[texture(5)]]) {
+    float3 wn;
+    float3 wp = boulderWorldPos(in.pos, boulders[iid], wn, in.norm);
+    PropOut out;
+    out.worldPos = wp;
+    out.position = u.viewProj * float4(wp, 1.0f);
+    out.worldNormal = wn;
+    out.color = float3(1.0f);
+    out.emissive = 0.0f;
+    out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, wp.xz);
+    return out;
+}
+
+/* Exact port of `boulderMaterial()` in `game/slopeRocks.ts` */
+fragment float4 boulder_fragment(PropOut in [[stage_in]],
+                                 constant FrameUniforms &u [[buffer(1)]],
+                                 depth2d<float, access::sample> shadowMap [[texture(7)]]) {
+    float3 P = in.worldPos;
+    float3 N = normalize(in.worldNormal);
+    float3 L = normalize(u.sunDirMicro.xyz);
+    float3 viewVec = u.camPosTime.xyz - P;
+    float dist = length(viewVec);
+    float3 V = viewVec / max(dist, 1e-4f);
+    bool ultra = (u.matParams.z > 0.5f);
+
+    float broad = farNoise(P.xz * 0.55f + P.y * 0.35f + 2.3f);
+    float fine  = farNoise(P.xz * 3.4f  + P.y * 2.1f  + 7.1f);
+    float lichen = smoothstep(0.56f, 0.78f, farNoise(P.xz * 1.8f + 14.7f)) * smoothstep(0.05f, 0.55f, N.y);
+
+    float3 rockBase = mix(float3(0.24f, 0.245f, 0.26f), float3(0.42f, 0.40f, 0.38f), broad) * mix(0.82f, 1.12f, fine);
+    float3 rock = mix(rockBase, float3(0.46f, 0.42f, 0.30f), lichen * 0.32f);
+
+    float cap = smoothstep(0.46f, 0.70f, N.y + (broad - 0.5f) * 0.24f + (fine - 0.5f) * 0.14f);
+    float lipAo = 1.0f - cap * (1.0f - cap) * 0.32f;
+    float3 snow = float3(0.78f, 0.81f, 0.86f) * mix(0.95f, 1.04f, broad);
+    float3 albedo = mix(rock, snow, cap) * lipAo;
+
+    float pcf = sampleSunShadow(shadowMap, u.shadowVP, P, N, L, u.fxFlags.x, ultra);
+    float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
+    float sunVis = min(pcf, in.ridgeLit) * cloudLit;
+
+    float ndl = max(dot(N, L), 0.0f);
+    float3 hemi = mix(mix(float3(0.32f, 0.38f, 0.50f), float3(0.05f, 0.08f, 0.14f), u.wxParams.x),
+                      mix(float3(0.40f, 0.55f, 0.80f), float3(0.07f, 0.12f, 0.22f), u.wxParams.x), N.y * 0.5f + 0.5f);
+    float3 sunCol = mix(float3(1.28f, 1.15f, 0.98f), float3(0.20f, 0.30f, 0.52f), u.wxParams.x);
+    float glint = computeSnowGlint(P, N, L, V, dist, cap * 0.42f, ultra) * sunVis;
+
+    float3 lit = albedo * (hemi * 0.68f + sunCol * ndl * sunVis * 1.02f + evalTorchLight(P, N, u)) + sunCol * glint;
+    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    return float4(acesFilm(lit), 1.0f);
+}
+
+/* ---------------- 5. Piste Poles, Slalom Gates, Village, Kickers & Skier ---------------- */
+
+vertex PropOut pole_vertex(MeshVertex in [[stage_in]],
+                           uint iid [[instance_id]],
+                           constant FrameUniforms &u [[buffer(1)]],
+                           const device PoleInstance *poles [[buffer(2)]]) {
+    PoleInstance p = poles[iid];
+    float3 lp = in.pos;
+    bool isFlag = in.emissive > 0.5f;
+    if (isFlag && p.flagYaw < 0.0f) {
+        lp = float3(0.0f);
+    } else if (isFlag) {
+        lp.z += sin(u.camPosTime.w * 7.5f + p.x * 0.2f + lp.x * 4.0f) * 0.07f * lp.x;
+    }
+    lp.y *= p.height;
+
+    float yaw = p.flagYaw >= 0.0f ? p.flagYaw : 0.0f;
+    float c = cos(yaw), s = sin(yaw);
+    float3 rp = float3(lp.x * c + lp.z * s, lp.y, -lp.x * s + lp.z * c);
+    float3 rn = normalize(float3(in.norm.x * c + in.norm.z * s, in.norm.y, -in.norm.x * s + in.norm.z * c));
+
+    PropOut out;
+    out.worldPos = float3(p.x, p.y, p.z) + rp;
+    out.position = u.viewProj * float4(out.worldPos, 1.0f);
+    out.worldNormal = rn;
+    out.color = in.color * float3(p.r, p.g, p.b);
+    out.emissive = 0.0f;
+    out.ridgeLit = 1.0f;
+    return out;
+}
+
+vertex float4 static_shadow_vertex(MeshVertex in [[stage_in]],
+                                   constant FrameUniforms &u [[buffer(1)]]) {
+    return u.shadowVP * float4(in.pos, 1.0f);
+}
+
+vertex PropOut static_vertex(MeshVertex in [[stage_in]],
+                             constant FrameUniforms &u [[buffer(1)]],
+                             texture2d<float, access::read> ridgeNear [[texture(4)]],
+                             texture2d<float, access::read> ridgeFar  [[texture(5)]]) {
+    PropOut out;
+    out.worldPos = in.pos;
+    out.position = u.viewProj * float4(in.pos, 1.0f);
+    out.worldNormal = normalize(in.norm);
+    out.color = in.color;
+    out.emissive = in.emissive;
+    out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, in.pos.xz);
+    return out;
+}
+
+fragment float4 prop_fragment(PropOut in [[stage_in]],
+                              constant FrameUniforms &u [[buffer(1)]],
+                              depth2d<float, access::sample> shadowMap [[texture(7)]]) {
+    float3 N = normalize(in.worldNormal);
+    float3 L = normalize(u.sunDirMicro.xyz);
+    float3 V = normalize(u.camPosTime.xyz - in.worldPos);
+    bool ultra = (u.matParams.z > 0.5f);
+
+    float pcf = sampleSunShadow(shadowMap, u.shadowVP, in.worldPos, N, L, u.fxFlags.x, ultra);
+    float cloudLit = sampleCloudLit(in.worldPos.xz, u.camPosTime.w, u.fxFlags.y);
+    float sunVis = min(pcf, in.ridgeLit) * cloudLit;
+
+    float ndl = max(dot(N, L), 0.0f);
+    float3 hemi = mix(mix(float3(0.30f, 0.36f, 0.48f), float3(0.04f, 0.06f, 0.12f), u.wxParams.x),
+                      mix(float3(0.42f, 0.56f, 0.80f), float3(0.08f, 0.13f, 0.24f), u.wxParams.x), N.y * 0.5f + 0.5f);
+    float3 sunCol = mix(float3(1.24f, 1.12f, 0.96f), float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
+    if (u.wxParams.w > 0.5f) {
+        /* Inside underground stone dungeon: warm torchlight + cool blue ice ambient */
+        hemi = float3(0.09f, 0.11f, 0.16f);
+        sunCol = float3(0.08f, 0.10f, 0.16f);
+    }
+
+    float3 H = normalize(L + V);
+    float spec = pow(max(dot(N, H), 0.0f), 28.0f) * 0.14f * sunVis;
+
+    float3 lit = in.color * (hemi * 0.68f + sunCol * ndl * sunVis * 0.96f + evalTorchLight(in.worldPos, N, u)) + sunCol * spec;
+    /* Warm glowing village chalet windows shine brightly at night! */
+    lit += in.color * in.emissive * (1.45f + u.wxParams.x * 2.4f);
+
+    if (u.wxParams.w < 0.5f) {
+        lit = applyAlpineFog(lit, in.worldPos, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    } else {
+        float dd = length(in.worldPos - u.camPosTime.xyz);
+        lit = mix(lit, float3(0.03f, 0.04f, 0.07f), smoothstep(25.0f, 110.0f, dd));
+    }
+    return float4(acesFilm(lit), 1.0f);
+}
+
+static inline float3 skierLocalTransform(float3 lp, SkierUniforms su, thread float3 &rn, float3 ln) {
+    if (lp.y > 0.7f) {
+        lp.y -= su.poseParams.y * 0.24f;
+        lp.z += su.poseParams.y * 0.18f;
+    }
+    /* Aerial Frontflip / Backflip around local X */
+    float cf = cos(su.poseParams.w), sf = sin(su.poseParams.w);
+    float3 piv = lp - float3(0.0f, 1.0f, 0.0f);
+    lp = float3(piv.x, piv.y * cf - piv.z * sf, piv.y * sf + piv.z * cf) + float3(0.0f, 1.0f, 0.0f);
+    ln = float3(ln.x, ln.y * cf - ln.z * sf, ln.y * sf + ln.z * cf);
+
+    /* Carving lean around local Z */
+    float cl = cos(su.poseParams.x), sl = sin(su.poseParams.x);
+    float3 leaned = float3(lp.x * cl - lp.y * sl, lp.x * sl + lp.y * cl, lp.z);
+    float3 lnorm  = float3(ln.x * cl - ln.y * sl, ln.x * sl + ln.y * cl, ln.z);
+
+    /* World heading + aerial 360/720 spin around Y */
+    float ang = su.posHeading.w + su.poseParams.z;
+    float c = cos(ang), s = sin(ang);
+    rn = normalize(float3(lnorm.x * c + lnorm.z * s, lnorm.y, -lnorm.x * s + lnorm.z * c));
+    return su.posHeading.xyz + float3(leaned.x * c + leaned.z * s, leaned.y, -leaned.x * s + leaned.z * c);
+}
+
+vertex float4 skier_shadow_vertex(MeshVertex in [[stage_in]],
+                                  constant SkierUniforms &su [[buffer(1)]]) {
+    float3 dummyN;
+    float3 wp = skierLocalTransform(in.pos, su, dummyN, in.norm);
+    return su.shadowVP * float4(wp, 1.0f);
+}
+
+vertex PropOut skier_vertex(MeshVertex in [[stage_in]],
+                            constant SkierUniforms &su [[buffer(1)]]) {
+    float3 wn;
+    float3 wp = skierLocalTransform(in.pos, su, wn, in.norm);
+    PropOut out;
+    out.worldPos = wp;
+    out.position = su.viewProj * float4(wp, 1.0f);
+    out.worldNormal = wn;
+    out.color = in.color * su.tintAlpha.rgb;
+    out.emissive = (su.tintAlpha.w < 0.95f) ? 0.65f : 0.0f;
+    out.ridgeLit = 1.0f;
+    return out;
+}
+
+fragment float4 ghost_fragment(PropOut in [[stage_in]]) {
+    return float4(0.32f, 0.88f, 1.0f, 0.42f);
+}
+
+/* ---------------- Instanced Foes (Orcs, Goblin Sleds, Wolves, Yetis, Frost King) ---------------- */
+
+vertex PropOut foe_vertex(MeshVertex in [[stage_in]],
+                          uint iid [[instance_id]],
+                          constant FrameUniforms &u [[buffer(1)]],
+                          const device FoeInstance *foes [[buffer(2)]]) {
+    FoeInstance f = foes[iid];
+    float3 lp = in.pos * f.scale;
+    /* Subtle stride bob */
+    lp.y += abs(sin(u.camPosTime.w * 6.0f + f.x)) * 0.10f * f.scale;
+    float c = cos(f.heading), s = sin(f.heading);
+    float3 rp = float3(lp.x * c + lp.z * s, lp.y, -lp.x * s + lp.z * c);
+    float3 rn = normalize(float3(in.norm.x * c + in.norm.z * s, in.norm.y, -in.norm.x * s + in.norm.z * c));
+
+    PropOut out;
+    out.worldPos = float3(f.x, f.y, f.z) + rp;
+    out.position = u.viewProj * float4(out.worldPos, 1.0f);
+    out.worldNormal = rn;
+    float3 baseCol = in.color * float3(f.r, f.g, f.b);
+    baseCol = mix(baseCol, float3(1.0f, 0.96f, 0.90f), f.hitFlash);
+    out.color = baseCol;
+    out.emissive = f.hitFlash * 0.9f + f.locked * 0.35f + (f.kindF > 3.5f ? 0.25f : 0.0f);
+    out.ridgeLit = 1.0f;
+    return out;
+}
+
+/* ---------------- Glowing Projectiles, Flames, Rockets & Loot Beams ---------------- */
+
+struct OrbOut {
+    float4 position [[position]];
+    float2 uv;
+    float3 color;
+    float  emissive;
+};
+
+vertex OrbOut orb_vertex(uint vid [[vertex_id]],
+                         uint iid [[instance_id]],
+                         constant FrameUniforms &u [[buffer(1)]],
+                         const device OrbInstance *orbs [[buffer(2)]]) {
+    const float2 quad[6] = {
+        float2(-1.0f, -1.0f), float2( 1.0f, -1.0f), float2(-1.0f,  1.0f),
+        float2(-1.0f,  1.0f), float2( 1.0f, -1.0f), float2( 1.0f,  1.0f)
+    };
+    OrbInstance o = orbs[iid];
+    float2 q = quad[vid];
+    float3 toCam = normalize(u.camPosTime.xyz - float3(o.x, o.y, o.z));
+    float3 right = normalize(cross(float3(0.0f, 1.0f, 0.0f), toCam));
+    float3 up    = cross(toCam, right);
+    float3 wp = float3(o.x, o.y, o.z) + (right * q.x + up * q.y) * o.size;
+
+    OrbOut out;
+    out.position = u.viewProj * float4(wp, 1.0f);
+    out.uv = q;
+    out.color = float3(o.r, o.g, o.b);
+    out.emissive = o.emissive;
+    return out;
+}
+
+fragment float4 orb_fragment(OrbOut in [[stage_in]]) {
+    float r2 = dot(in.uv, in.uv);
+    if (r2 > 1.0f) discard_fragment();
+    float core = pow(1.0f - r2, 1.6f);
+    float3 col = mix(in.color, float3(1.0f), core * 0.55f) * in.emissive;
+    return float4(acesFilm(col), core);
+}
+
+/* ---------------- 6. Carved Twin Ski Tracks & Snow/Spray Particles ---------------- */
+
+struct TrackOut {
+    float4 position [[position]];
+    float age;
+    float side;
+};
+
+vertex TrackOut track_vertex(TrackVertex in [[stage_in]],
+                             constant FrameUniforms &u [[buffer(1)]]) {
+    TrackOut out;
+    out.position = u.viewProj * float4(in.pos, 1.0f);
+    out.age = in.age;
+    out.side = in.side;
+    return out;
+}
+
+fragment float4 track_fragment(TrackOut in [[stage_in]]) {
+    float edgeFade = sin(in.side * 3.14159265f);
+    float alpha = (1.0f - in.age) * edgeFade * 0.42f;
+    return float4(0.46f, 0.58f, 0.74f, alpha);
+}
+
+struct PartOut {
+    float4 position [[position]];
+    float2 uv;
+    float alpha;
+    float kind;
+};
+
+vertex PartOut particle_vertex(uint vid [[vertex_id]],
+                               uint iid [[instance_id]],
+                               constant FrameUniforms &u [[buffer(1)]],
+                               const device GPUParticle *parts [[buffer(2)]]) {
+    const float2 quad[6] = {
+        float2(-1.0f, -1.0f), float2( 1.0f, -1.0f), float2(-1.0f,  1.0f),
+        float2(-1.0f,  1.0f), float2( 1.0f, -1.0f), float2( 1.0f,  1.0f)
+    };
+    GPUParticle pt = parts[iid];
+    float2 q = quad[vid];
+    float3 toCam = normalize(u.camPosTime.xyz - float3(pt.x, pt.y, pt.z));
+    float3 right = normalize(cross(float3(0.0f, 1.0f, 0.0f), toCam));
+    float3 up    = cross(toCam, right);
+    float3 wp = float3(pt.x, pt.y, pt.z) + (right * q.x + up * q.y) * pt.size;
+    PartOut out;
+    out.position = u.viewProj * float4(wp, 1.0f);
+    out.uv = q;
+    out.alpha = pt.alpha;
+    out.kind = pt.kind;
+    return out;
+}
+
+fragment float4 particle_fragment(PartOut in [[stage_in]]) {
+    float r2 = dot(in.uv, in.uv);
+    if (r2 > 1.0f) discard_fragment();
+    float soft = (in.kind > 0.5f) ? pow(1.0f - r2, 1.8f) : smoothstep(1.0f, 0.15f, r2);
+    float3 col = (in.kind > 0.5f) ? float3(0.95f, 0.97f, 1.00f) : float3(0.98f, 0.99f, 1.00f);
+    return float4(col, soft * in.alpha);
+}

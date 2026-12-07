@@ -1,0 +1,41 @@
+#ifndef HM_PLATFORM_H
+#define HM_PLATFORM_H
+
+#include "hm_game.h"
+
+/*
+ * Platform boundary between pure C11 core (`native/src/`) and Apple host
+ * (`native/platform/macos/` or `native/platform/ios/`).
+ *
+ * All Metal shader uniform structs live here so CPU (C11) and GPU (MSL) stay
+ * byte-for-byte aligned across macOS Apple Silicon and iOS.
+ */
+
+typedef struct {
+    hm_mat4 view_proj;
+    hm_mat4 shadow_vp;
+    hm_vec4 cam_pos_time;     /* xyz = cam_pos, w = time_sec */
+    hm_vec4 sun_dir_micro;    /* xyz = sun_dir, w = micro_detail (0 or 1) */
+    hm_vec4 snow_meta;        /* x0, z0, inv_cell, pad */
+    hm_vec4 snow_size;        /* nx, nz, 0, 0 */
+    hm_vec4 near_meta;        /* x0, z0, inv_cell, pad */
+    hm_vec4 near_size;        /* nx, nz, 0, 0 */
+    hm_vec4 far_meta;         /* x0, z0, inv_cell, pad */
+    hm_vec4 far_size;         /* nx, nz, 0, 0 */
+    hm_vec4 flags;            /* x = lod_heatmap, y = fog_near, z = fog_far, w = patch_res */
+    hm_vec4 fx_flags;         /* x = shadows_on, y = weather_on, z = cam_yaw, w = valley_y */
+    hm_vec4 mat_params;       /* x = squash_above, y = inv_squash_keep, z = ultra_materials, w = proj_scale_y */
+    hm_vec4 wx_params;        /* x = night_amt, y = whiteout_amt, z = torch_on, w = dungeon_mode */
+    hm_vec4 torch_pos;        /* xyz = headlamp / torch world pos, w = torch_radius */
+} hm_gpu_frame_uniforms;
+
+typedef struct {
+    hm_mat4 view_proj;
+    hm_mat4 shadow_vp;
+    hm_vec4 pos_heading;      /* xyz = world pos, w = heading rad */
+    hm_vec4 sun_dir_speed;    /* xyz = sun_dir, w = speed */
+    hm_vec4 pose_params;      /* x = lean_angle, y = tuck_amt, z = spin_rad, w = flip_rad */
+    hm_vec4 tint_alpha;       /* rgb = tint, w = alpha (1 = solid, 0.48 = ghost skier!) */
+} hm_gpu_skier_uniforms;
+
+#endif /* HM_PLATFORM_H */
