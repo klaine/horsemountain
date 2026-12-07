@@ -8,14 +8,14 @@
 #include "hm_world.h"
 
 /*
- * Interactive Threewaters Village Stations (`game/slopeTown.ts` port in pure C11):
- *   - Inn (rest, heal, hear mountain rumours, view boss trophies)
- *   - Smithy (upgrade arms & skis for Gold)
- *   - Trader (buy alpine boosts / sell loot)
- *   - Church (lay 3 Crown Shards on the altar to summon the Frost King!)
- *   - Lift Rack (ride the lift back to the summit of the next piste)
- *   - Lake Lodge (warm cider & 3 Ice Fishing casts per visit on the frozen tarn!)
+ * Living Threewaters Village (`game/slopeTown.ts` + `game/slopeFolk.ts` port in pure C11):
+ *   - Interactive stations: Inn, Smithy, Ylva's Stall, Mountain Church (+ Crypt!), Lift Rack, Lake Lodge
+ *   - Walkable interiors (Inn, Shop, Lake Lodge) with cutaway roof (`seeThrough` shader uniform!)
+ *   - Animated NPC townsfolk: Keepers behind counters, patrolling villagers & freed dungeon captives
+ *   - Triggerable Village Orc Raids on Threewaters Square
  */
+
+#define HM_MAX_NPCS 24
 
 typedef enum {
     HM_STATION_NONE = 0,
@@ -34,23 +34,56 @@ typedef struct {
 } hm_station;
 
 typedef struct {
+    bool  active;
+    float x, y, z;
+    float home_x, home_z;
+    float yaw;
+    float r, g, b;     /* cloak/tunic tint */
+    float patrol_r;    /* 0 = stationary keeper behind counter; >0 = strolling villager */
+    float phase;
+    const char *name;
+} hm_npc;
+
+typedef struct {
     hm_station stations[8];
     int station_count;
     int near_idx;
     int fish_casts_left;
     int rumour_idx;
+    int captives_freed;
+
+    /* Living townsfolk NPCs (rendered using `npcVB` via `foePipe`!) */
+    hm_npc npcs[HM_MAX_NPCS];
+    int npc_count;
+    hm_gpu_foe gpu_npcs[HM_MAX_NPCS];
+    int gpu_npc_count;
+
+    /* Active walkable interior cutaway state (`seeThrough.room` in `slopeVillage.ts`) */
+    bool  in_interior;
+    float room_x, room_z, room_r, room_cut_y;
+    hm_house_role room_role;
+
     char prompt[160];
     uint32_t rng;
 } hm_village_sys;
 
 void hm_village_init(hm_village_sys *v, const hm_world *world, const hm_slice *slice);
-void hm_village_update(hm_village_sys *v, hm_vec3 player_pos, const hm_score_sys *sc, const hm_combat *cb);
+void hm_village_add_freed_captive(hm_village_sys *v, const hm_world *world, const hm_slice *slice);
 
-/* Interact with the nearest station ([E]); sets flags if lift ride or Frost King finale is triggered. */
+void hm_village_update(hm_village_sys *v,
+                       const hm_world *world,
+                       const hm_slice *slice,
+                       hm_vec3 player_pos,
+                       const hm_score_sys *sc,
+                       const hm_combat *cb,
+                       float dt,
+                       float time_sec);
+
 bool hm_village_interact(hm_village_sys *v,
                          hm_score_sys *sc,
                          hm_combat *cb,
                          bool *out_take_lift,
-                         bool *out_summon_king);
+                         bool *out_summon_king,
+                         bool *out_enter_crypt);
 
 #endif /* HM_VILLAGE_H */

@@ -27,6 +27,8 @@ typedef struct {
     hm_vec4 mat_params;       /* x = squash_above, y = inv_squash_keep, z = ultra_materials, w = proj_scale_y */
     hm_vec4 wx_params;        /* x = night_amt, y = whiteout_amt, z = torch_on, w = dungeon_mode */
     hm_vec4 torch_pos;        /* xyz = headlamp / torch world pos, w = torch_radius */
+    hm_vec4 room_cut;         /* x = room_x, y = room_z, z = room_r (0 = off), w = room_cut_y */
+    hm_vec4 post_params;      /* x = bloom_strength, y = agx_on, z = hurt_flash, w = pad */
 } hm_gpu_frame_uniforms;
 
 typedef struct {
@@ -37,6 +39,12 @@ typedef struct {
     hm_vec4 pose_params;      /* x = lean_angle, y = tuck_amt, z = spin_rad, w = flip_rad */
     hm_vec4 tint_alpha;       /* rgb = tint, w = alpha (1 = solid, 0.48 = ghost skier!) */
     hm_vec4 ground_n_absorb;  /* xyz = 3D snow normal for slope alignment, w = absorb crouch */
+    hm_vec4 extra_pose;       /* x = roll_rad (barrel roll), y = switch_blend, z = ragdoll_on, w = pad */
 } hm_gpu_skier_uniforms;
+
+typedef struct {
+    hm_vec4 params0;          /* x = bloom_strength, y = hurt_flash, z = night_amt, w = whiteout_amt */
+    hm_vec4 texel_dir;        /* x = blur_dx, y = blur_dy, z = threshold, w = exposure */
+} hm_gpu_post_uniforms;
 
 #endif /* HM_PLATFORM_H */

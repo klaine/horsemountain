@@ -3,12 +3,14 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "hm_anim.h"
 #include "hm_cdlod.h"
 #include "hm_combat.h"
 #include "hm_dungeon.h"
 #include "hm_ghost.h"
 #include "hm_math.h"
 #include "hm_slice.h"
+#include "hm_spectacle.h"
 #include "hm_village.h"
 #include "hm_world.h"
 
@@ -19,7 +21,7 @@ typedef enum {
 } hm_cam_mode;
 
 typedef enum {
-    HM_RIDER_MOUNTED = 0, /* Horse & Rider — iconic Grand Horse Mountain! */
+    HM_RIDER_MOUNTED = 0, /* Horse & Rider */
     HM_RIDER_SKIER   = 1, /* Alpine Skier */
     HM_RIDER_HORSE   = 2  /* Solo Horse on quad skis */
 } hm_rider_kind;
@@ -28,17 +30,17 @@ typedef enum {
     HM_WX_CLEAR    = 0,
     HM_WX_SNOW     = 1,
     HM_WX_WHITEOUT = 2,
-    HM_WX_NIGHT    = 3,   /* Starry night + Aurora Borealis + headlamp! */
+    HM_WX_NIGHT    = 3,
     HM_WX_COUNT    = 4
 } hm_weather_kind;
 
 typedef struct {
     bool left, right, forward, brake, jump;
-    bool fire, interact, grab;
+    bool fire, interact, grab, barrel_roll;
     bool free_up, free_down;
-    float steer_axis;     /* -1..+1 analog gamepad steering */
-    float mouse_steer_x;  /* -1..+1 normalized cursor X when mouse steering is active */
-    float mouse_steer_y;  /* -1..+1 normalized cursor Y (up=tuck, down=tall) */
+    float steer_axis;
+    float mouse_steer_x;
+    float mouse_steer_y;
     float mouse_dx, mouse_dy;
     bool mouse_look;
 } hm_input;
@@ -46,29 +48,31 @@ typedef struct {
 typedef struct {
     float x, y, z;
     float vx, vy, vz;
-    float heading;        /* travel direction in XZ plane (0 = +Z) */
-    float ski_yaw;        /* visual ski yaw (includes skid pivot & 78-deg hockey-stop brake!) */
-    float speed;          /* m/s along slope */
-    float ask_x;          /* eased steering input (-1..+1) */
-    float steer_rate;     /* current turn rate (rad/s) */
-    float lean_angle;     /* centripetal carving lean (radians) */
-    float tuck_amt;       /* 0..1 aerodynamic tuck crouch */
-    float absorb;         /* 0..1 landing / kicker knee compression */
-    float skid;           /* 0..1 skidded turn intensity */
-    float brake_amt;      /* 0..1 hockey-stop brake */
-    float brake_side;     /* -1 or +1 side skis swing during hockey stop */
-    hm_vec3 ground_n;     /* smoothed 3D surface normal under skis for slope alignment */
+    float heading;
+    float ski_yaw;
+    float speed;
+    float ask_x;
+    float steer_rate;
+    float lean_angle;
+    float tuck_amt;
+    float absorb;
+    float skid;
+    float brake_amt;
+    float brake_side;
+    hm_vec3 ground_n;
     float down_s;
     float left_off;
     float start_y;
     bool  airborne;
+    bool  from_kicker;
     float air_time;
     float land_impulse;
-    bool  on_foot;        /* strolling Threewaters village on foot */
-    bool  fallen;         /* crashed / tumbling in the snow (`stepFallen` in slope.ts) */
+    bool  riding_switch;  /* 180 deg backwards switch skiing! */
+    bool  on_foot;
+    bool  fallen;
     float fall_timer;
     float fall_roll;
-    float grace_timer;    /* brief post-recovery collision grace */
+    float grace_timer;
     char  fall_reason[64];
 } hm_skier;
 
@@ -77,13 +81,15 @@ typedef struct {
 } hm_sfx_events;
 
 typedef struct {
-    hm_slice       slice;
-    hm_cdlod       cdlod;
-    hm_world       world;
-    hm_score_sys   score;
-    hm_combat      combat;
-    hm_dungeon     dungeon;
-    hm_village_sys village;
+    hm_slice         slice;
+    hm_cdlod         cdlod;
+    hm_world         world;
+    hm_score_sys     score;
+    hm_combat        combat;
+    hm_dungeon       dungeon;
+    hm_village_sys   village;
+    hm_anim_state    anim;
+    hm_spectacle_sys spectacle;
 
     int active_run;
     hm_skier skier;
@@ -91,12 +97,20 @@ typedef struct {
     hm_weather_kind weather;
     bool king_due;
 
+    /* Modes & Options */
+    bool demo_mode;       /* Autonomous Demo / Watch Pilot */
+    bool daily_dungeon;   /* Daily UTC-seeded dungeons */
+    bool tricks_by_hand;  /* Pure manual aerial tricks vs assisted takeoff tricks */
+    bool slow_mo_jumps;   /* Cinematic slow-motion kicker airs */
+    bool bloom_on;        /* HDR Selective Bloom + AgX post-FX */
+    float time_scale;     /* smoothed time dilation (0.45 in slow-mo, 1.0 normal) */
+
     /* Camera */
     hm_cam_mode cam_mode;
     hm_vec3 cam_pos;
     hm_vec3 cam_target;
-    hm_vec3 cam_ahead;    /* smoothly blended runDir + travelDir (`placeView` in slope.ts) */
-    hm_vec3 cam_follow;   /* laterally eased follow point */
+    hm_vec3 cam_ahead;
+    hm_vec3 cam_follow;
     float cam_yaw;
     float cam_pitch;
     float fovy_deg;
@@ -120,8 +134,8 @@ typedef struct {
     hm_mat4 view_proj;
     hm_mat4 shadow_vp;
     hm_vec3 sun_dir;
-    float   night_amt;       /* smooth 0..1 */
-    float   whiteout_amt;    /* smooth 0..1 */
+    float   night_amt;
+    float   whiteout_amt;
     float   proj_scale_y;
     float   fps_smooth;
     float   frame_ms;
@@ -136,8 +150,12 @@ void hm_game_free(hm_game *g);
 void hm_game_reset_run(hm_game *g, int run_index);
 void hm_game_goto_village(hm_game *g);
 void hm_game_enter_cave(hm_game *g);
+void hm_game_enter_deeps(hm_game *g);
+void hm_game_trigger_raid(hm_game *g);
 void hm_game_summon_king(hm_game *g);
 void hm_game_toggle_orcs(hm_game *g);
+void hm_game_toggle_demo(hm_game *g);
+void hm_game_ground_180(hm_game *g);
 void hm_game_cycle_rider(hm_game *g);
 void hm_game_cycle_weather(hm_game *g);
 void hm_game_set_lod_preset(hm_game *g, int preset_0_to_6);

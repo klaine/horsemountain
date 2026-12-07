@@ -41,12 +41,16 @@ typedef struct {
     bool  run_finished;
     int   last_medal;
 
-    /* Aerial trick state */
+    /* Aerial trick state (spins, flips, corks, barrel rolls & 4 grabs!) */
     float spin_rad;      /* accumulated Y spin in current jump */
     float flip_rad;      /* accumulated X flip in current jump */
+    float roll_rad;      /* accumulated Z barrel roll in current jump */
     float auto_spin_rate;/* initial spin rate from kicker takeoff */
     float auto_flip_rate;/* initial flip rate from kicker takeoff */
+    float auto_roll_rate;/* initial barrel roll rate */
     bool  grab_held;
+    int   grab_kind;     /* 0=none, 1=Mute, 2=Tail, 3=Spread Eagle, 4=Layout */
+    int   tricks_landed; /* count of tricks landed on current run */
     float trick_meter;   /* 0..1 charges up special weapons / boosts */
     char  banner_title[64];
     char  banner_sub[128];
@@ -100,9 +104,11 @@ void hm_score_step(hm_score_sys *sc,
                    bool airborne,
                    bool landed_this_frame,
                    bool steer_l, bool steer_r, bool fwd, bool brake, bool grab,
+                   bool barrel_roll,
                    float dt,
                    bool *out_gate_chime,
                    bool *out_trick_chime,
-                   bool *out_bad_landing);
+                   bool *out_bad_landing,
+                   bool *out_toggle_switch);
 
 #endif /* HM_GHOST_H */

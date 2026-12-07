@@ -37,7 +37,7 @@ typedef struct {
     float yaw;
     float tint;
     float lean;
-    float pad;
+    float species;    /* 0 = Alpine Spruce, 1 = Mountain Pine, 2 = Heavy Snow Fir */
 } hm_tree_instance;
 
 typedef struct {
@@ -156,6 +156,15 @@ typedef struct {
     const char *what; /* "ran into a tree", "ran into a house", etc. */
 } hm_hit_info;
 
+#define HM_MAX_BIRDS      18
+#define HM_MAX_TRAIL_PTS  24
+
+typedef struct {
+    float cx, cy, cz;
+    float radius, speed, phase;
+    float x, y, z, yaw, wing_phase;
+} hm_bird;
+
 typedef struct {
     hm_tree_instance *all_trees;
     int total_trees;
@@ -188,6 +197,12 @@ typedef struct {
     hm_vec2 village_foot;
     bool has_village_foot;
     hm_lake lake;
+
+    /* Soaring alpine birds (`slopeAir.ts`) & Forgotten Slope backcountry trail (`slopeTrail.ts`) */
+    hm_bird birds[HM_MAX_BIRDS];
+    int bird_count;
+    hm_vec3 trail_pts[HM_MAX_TRAIL_PTS];
+    int trail_count;
 
     hm_track_node track_ring[HM_TRACK_MAX_SEGMENTS];
     int track_head;
@@ -239,9 +254,9 @@ void hm_world_update_fx(hm_world *w,
 /* Query kicker ramp elevation lift + ramp lip launch slope (`dy/ds`) at world (x, z). */
 float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_lip_slope);
 
-/* Exact collision queries (`intoTree`, `intoHouse`, boulders). */
+/* Exact collision queries (`intoTree`, `intoHouse` with open doors for Inn/Shop/Lodge, boulders). */
 hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float body_r);
 hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float y, float body_r);
-hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r);
+hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r, bool on_foot);
 
 #endif /* HM_WORLD_H */

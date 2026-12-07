@@ -6,22 +6,26 @@
 #include "hm_ghost.h"
 #include "hm_math.h"
 #include "hm_slice.h"
+#include "hm_spectacle.h"
 
 /*
- * Orc Hunt, Foes, Weapons Arsenal, Bosses & Loot Pack in pure C11.
- * Shared across macOS and iOS.
+ * Full RPG Orc Hunt, 6 Foe Archetypes (incl. Draugr), d20 Attack/Guard Dice Rolls (`slopeDice.ts`),
+ * Equippable Item Pack & Ward Rings (`slopeLoot.ts`), Trick-Meter Weapon Ladder (`slopeArms.ts`),
+ * Multi-Phase Frost King Finale (Ice Spires + Wolf Packs) & Beaten-Yeti Launch Spectacles.
  */
 
 #define HM_MAX_FOES   96
 #define HM_MAX_PROJS 192
 #define HM_MAX_LOOT   48
+#define HM_PACK_MAX   24
 
 typedef enum {
     HM_FOE_ORC = 0,
     HM_FOE_GOBLIN_SLED = 1,
     HM_FOE_WOLF = 2,
     HM_FOE_YETI = 3,
-    HM_FOE_FROST_KING = 4
+    HM_FOE_FROST_KING = 4,
+    HM_FOE_DRAUGR = 5
 } hm_foe_kind;
 
 typedef enum {
@@ -34,17 +38,32 @@ typedef enum {
 } hm_weapon_kind;
 
 typedef struct {
+    bool  valid;
+    int   rarity;       /* 0=Common, 1=Alpine, 2=Glacier, 3=Ancient */
+    int   slot;         /* 0=Skis, 1=Boots, 2=Arms, 3=Cloak, 4=Ward Ring */
+    float speed_bonus;
+    float dmg_bonus;
+    float jump_bonus;
+    float ward_bonus;
+    bool  is_map;       /* Forgotten Slope Treasure Map (`slopeTrail.ts`) */
+    char  name[64];
+} hm_item;
+
+typedef struct {
     bool alive;
     hm_foe_kind kind;
     float x, y, z;
     float vx, vy, vz;
     float heading;
     float hp, max_hp;
+    int   guard_ac;     /* d20 target armor class (`FOES[k].guard`) */
+    bool  bloody;       /* false for Draugr / Frost King */
     float scale;
     float hit_flash;
     float anim_phase;
     float attack_cd;
-    bool  launched; /* Yeti / boss sent flying when defeated */
+    float spire_cd;     /* Frost King glacial spire timer */
+    bool  launched;
 } hm_foe;
 
 typedef struct {
@@ -60,15 +79,12 @@ typedef struct {
 
 typedef struct {
     bool active;
-    int  rarity; /* 0=common, 1=uncommon, 2=rare, 3=ancient */
-    int  slot;   /* 0=skis, 1=boots, 2=weapon, 3=cloak */
+    hm_item item;
     float x, y, z;
     float vy;
     float age;
-    char name[64];
 } hm_loot_drop;
 
-/* GPU instance structs matching `terrain.metal` */
 typedef struct {
     float x, y, z;
     float scale;
@@ -95,20 +111,27 @@ typedef struct {
     float player_hp;
     float player_max_hp;
     float hurt_flash;
+    float ward_shield;  /* damage reduction from Ward Ring */
 
-    /* Equipped gear bonuses from loot & smithy upgrades */
+    /* Equippable Inventory Pack (`slopeLoot.ts`) */
+    hm_item pack[HM_PACK_MAX];
+    int     pack_count;
+    int     equipped[5]; /* indices into `pack` for Skis, Boots, Arms, Cloak, Ward (-1 = none) */
+    bool    has_forgotten_map;
+
+    /* Derived total bonuses */
     float speed_mult;
     float damage_mult;
     float jump_mult;
     int   smith_level;
     int   items_found;
     char  last_loot[64];
+    char  last_roll[96]; /* Live d20 dice roll feedback (`slopeDice.ts`) */
 
     hm_foe foes[HM_MAX_FOES];
     hm_proj projs[HM_MAX_PROJS];
     hm_loot_drop loot[HM_MAX_LOOT];
 
-    /* Per-frame GPU upload arrays */
     hm_gpu_foe gpu_foes[HM_MAX_FOES];
     int gpu_foe_count;
     hm_gpu_orb gpu_orbs[HM_MAX_PROJS + HM_MAX_LOOT];
@@ -120,13 +143,19 @@ typedef struct {
 void hm_combat_init(hm_combat *c);
 void hm_combat_populate_run(hm_combat *c, const hm_slice *slice, int run_idx, bool spawn_king);
 void hm_combat_spawn_boss(hm_combat *c, const hm_slice *slice, hm_vec3 ahead_pos, hm_foe_kind kind);
+void hm_combat_spawn_raid(hm_combat *c, const hm_slice *slice, hm_vec3 square_pos);
 void hm_combat_cycle_target(hm_combat *c, hm_vec3 player_pos);
 void hm_combat_cycle_weapon(hm_combat *c);
+void hm_combat_recalc_gear(hm_combat *c);
+bool hm_combat_equip_item(hm_combat *c, int pack_idx);
+hm_item hm_combat_roll_item(hm_combat *c, bool is_boss);
+bool hm_combat_add_item(hm_combat *c, hm_item it);
 const char *hm_weapon_name(hm_weapon_kind w);
 
 void hm_combat_step(hm_combat *c,
                     const hm_slice *slice,
                     hm_score_sys *sc,
+                    hm_spectacle_sys *spec,
                     hm_vec3 player_pos,
                     float player_heading,
                     float player_speed,

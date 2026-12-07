@@ -63,6 +63,12 @@ static inline hm_vec3 hm_v3_norm(hm_vec3 a) {
     return l > 1e-6f ? hm_v3_scale(a, 1.0f / l) : (hm_vec3){ 0.0f, 1.0f, 0.0f };
 }
 
+static inline hm_mat4 hm_mat4_identity(void) {
+    hm_mat4 r = { { 0 } };
+    r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.0f;
+    return r;
+}
+
 static inline hm_mat4 hm_mat4_mul(hm_mat4 a, hm_mat4 b) {
     hm_mat4 r;
     for (int c = 0; c < 4; c++) {

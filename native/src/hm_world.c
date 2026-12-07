@@ -377,7 +377,7 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
                 .yaw = wrng_f(&rng) * 6.2831853f,
                 .tint = wrng_f(&rng),
                 .lean = (wrng_f(&rng) - 0.5f) * 0.08f,
-                .pad = 0.0f
+                .species = (float)(wrng_next(&rng) % 3)
             };
         }
     }
@@ -702,6 +702,39 @@ void hm_world_build(hm_world *w, hm_slice *slice, const char *village_path) {
         w->snow_offsets[i * 4 + 2] = wrng_f(&w->rng_state) * 140.0f;
         w->snow_offsets[i * 4 + 3] = wrng_f(&w->rng_state) * 6.2831853f;
     }
+
+    /* Populate soaring alpine birds (`slopeAir.ts`) circling high over peaks & Threewaters */
+    w->bird_count = HM_MAX_BIRDS;
+    for (int i = 0; i < w->bird_count; i++) {
+        int ri = (slice->run_count > 0) ? (i % slice->run_count) : 0;
+        const hm_run *r = &slice->runs[ri];
+        int k = (r->count > 10) ? ((i * 73) % (r->count - 8) + 4) : 0;
+        hm_vec2 p = r->points[k];
+        float gy = hm_slice_height(slice, p.x, p.y);
+        w->birds[i] = (hm_bird){
+            .cx = p.x, .cy = gy + 45.0f + wrng_f(&w->rng_state) * 55.0f, .cz = p.y,
+            .radius = 40.0f + wrng_f(&w->rng_state) * 55.0f,
+            .speed = 0.22f + wrng_f(&w->rng_state) * 0.18f,
+            .phase = wrng_f(&w->rng_state) * 6.2831853f,
+            .x = p.x, .y = gy + 50.0f, .z = p.y, .yaw = 0, .wing_phase = 0
+        };
+    }
+
+    /* Plan off-piste Forgotten Slope backcountry trail beside Run 0 (`slopeTrail.ts`) */
+    w->trail_count = 0;
+    if (slice->run_count > 0 && slice->runs[0].count > 80) {
+        const hm_run *r = &slice->runs[0];
+        for (int i = 0; i < HM_MAX_TRAIL_PTS; i++) {
+            int k = 30 + (i * (r->count - 70)) / HM_MAX_TRAIL_PTS;
+            hm_vec2 p0 = r->points[k], p1 = r->points[k + 1];
+            float dx = p1.x - p0.x, dz = p1.y - p0.y;
+            float seg = fmaxf(sqrtf(dx * dx + dz * dz), 1e-4f);
+            float lx = dz / seg, lz = -dx / seg;
+            float off = 32.0f + sinf((float)i * 0.55f) * 14.0f;
+            float tx = p0.x + lx * off, tz = p0.y + lz * off;
+            w->trail_pts[w->trail_count++] = hm_v3(tx, hm_slice_height(slice, tx, tz) + 0.4f, tz);
+        }
+    }
 }
 
 void hm_world_free(hm_world *w) {
@@ -926,6 +959,37 @@ void hm_world_update_fx(hm_world *w,
             p->x, p->y, p->z, p->size * (1.0f + t * 2.2f), alpha, 1.0f, 0.0f, 0.0f
         };
     }
+
+    /* Chimney smoke puffs rising gently from Threewaters village chalets */
+    if (w->house_count > 0 && w->gpu_particle_count + 48 < HM_MAX_TOTAL_PARTS) {
+        for (int i = 0; i < w->house_count && i < 16; i += 2) {
+            const hm_house *h = &w->houses[i];
+            float dx = h->x - cam_pos.x, dz = h->z - cam_pos.z;
+            if (dx * dx + dz * dz > 280.0f * 280.0f) continue;
+            for (int k = 0; k < 3 && w->gpu_particle_count < HM_MAX_TOTAL_PARTS; k++) {
+                float u = fmodf(time_sec * 0.28f + (float)i * 0.19f + (float)k * 0.33f, 1.0f);
+                float sx = h->x + u * 2.4f + sinf(time_sec + (float)i) * 0.4f * u;
+                float sy = h->y + h->h + 2.8f + u * 8.5f;
+                float sz = h->z + u * 1.1f;
+                w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
+                    sx, sy, sz, 0.65f + u * 1.85f, (1.0f - u) * 0.28f, 1.0f, 0.0f, 0.0f
+                };
+            }
+        }
+    }
+
+    /* Update soaring alpine birds */
+    for (int i = 0; i < w->bird_count; i++) {
+        hm_bird *b = &w->birds[i];
+        float a = time_sec * b->speed + b->phase;
+        float nx = b->cx + cosf(a) * b->radius;
+        float nz = b->cz + sinf(a) * b->radius;
+        b->yaw = atan2f(nx - b->x, nz - b->z);
+        b->x = nx;
+        b->y = b->cy + sinf(a * 2.0f) * 3.5f;
+        b->z = nz;
+        b->wing_phase = time_sec * 5.2f + b->phase;
+    }
 }
 
 float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_lip_slope) {
@@ -1010,8 +1074,8 @@ hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float 
     return res;
 }
 
-hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r) {
-    /* Exact port of `VillageLook.wall` in `game/slopeVillage.ts` (L954-971) using `ownPoint` */
+hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r, bool on_foot) {
+    /* Exact port of `VillageLook.wall` + `walkWall` open doors for Inn/Shop/Lake Lodge! */
     hm_hit_info res = { false, 0, 0, 0, NULL };
     for (int i = 0; i < w->house_count; i++) {
         const hm_house *b = &w->houses[i];
@@ -1022,9 +1086,16 @@ hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y,
 
         float fx = cosf(b->turn), fz = sinf(b->turn);
         float dx = x - b->x, dz = z - b->z;
-        /* `u` across width (-w/2 .. +w/2), `v` from front (0 .. d) */
         float u = dx * fz - dz * fx;
         float v = b->d * 0.5f - (dx * fx + dz * fz);
+
+        /* Walkable open interiors for Inn, Shop & Lake Lodge when on foot (`slopeVillage.ts` walkWall!) */
+        if (on_foot && (b->role == HM_HOUSE_INN || b->role == HM_HOUSE_SHOP || b->role == HM_HOUSE_LODGE)) {
+            bool in_door = (fabsf(u) < 1.15f && v >= -body_r && v <= 1.2f);
+            bool in_room = (fabsf(u) < b->w * 0.5f - 0.65f && v > 0.35f && v < b->d - 0.65f);
+            if (in_door || in_room) continue;
+        }
+
         float p0 = u - (-b->w * 0.5f - body_r);
         float p1 = (b->w * 0.5f + body_r) - u;
         float p2 = v - (-body_r);

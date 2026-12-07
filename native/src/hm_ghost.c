@@ -84,9 +84,12 @@ void hm_score_reset_flow(hm_score_sys *sc) {
     sc->gate_streak = 0;
     sc->spin_rad = 0.0f;
     sc->flip_rad = 0.0f;
+    sc->roll_rad = 0.0f;
     sc->auto_spin_rate = 0.0f;
     sc->auto_flip_rate = 0.0f;
+    sc->auto_roll_rate = 0.0f;
     sc->grab_held = false;
+    sc->grab_kind = 0;
 }
 
 void hm_score_add_points(hm_score_sys *sc, int base_pts, float flow_boost, const char *label) {
@@ -136,9 +139,13 @@ void hm_score_begin_run(hm_score_sys *sc, hm_world *world, int run_idx) {
     sc->run_finished = false;
     sc->spin_rad = 0.0f;
     sc->flip_rad = 0.0f;
+    sc->roll_rad = 0.0f;
     sc->auto_spin_rate = 0.0f;
     sc->auto_flip_rate = 0.0f;
+    sc->auto_roll_rate = 0.0f;
     sc->grab_held = false;
+    sc->grab_kind = 0;
+    sc->tricks_landed = 0;
     sc->rec_count = 0;
     sc->rec_accum = 0.0f;
     sc->near_miss_cd = 0.0f;
@@ -165,13 +172,16 @@ void hm_score_step(hm_score_sys *sc,
                    bool airborne,
                    bool landed_this_frame,
                    bool steer_l, bool steer_r, bool fwd, bool brake, bool grab,
+                   bool barrel_roll,
                    float dt,
                    bool *out_gate_chime,
                    bool *out_trick_chime,
-                   bool *out_bad_landing) {
+                   bool *out_bad_landing,
+                   bool *out_toggle_switch) {
     if (out_gate_chime) *out_gate_chime = false;
     if (out_trick_chime) *out_trick_chime = false;
     if (out_bad_landing) *out_bad_landing = false;
+    if (out_toggle_switch) *out_toggle_switch = false;
 
     if (sc->banner_timer > 0.0f) {
         sc->banner_timer -= dt;
@@ -189,60 +199,83 @@ void hm_score_step(hm_score_sys *sc,
         sc->flow = fmaxf(1.0f, sc->flow - dt * 0.65f);
     }
 
-    /* 1. Aerial Trick Accumulation & Landing Evaluation */
+    /* 1. Full Aerial Trick Accumulation: Spins (180..900), Back/Frontflips, Corks, Double Corks, Barrel Rolls & 4 Grabs! */
     if (airborne) {
         float spin_in = (steer_l ? 1.0f : 0.0f) - (steer_r ? 1.0f : 0.0f);
         float flip_in = (fwd ? 1.0f : 0.0f) - (brake ? 1.0f : 0.0f);
         float spin_v = sc->auto_spin_rate + spin_in * 6.8f;
         float flip_v = sc->auto_flip_rate + flip_in * 5.8f;
+        float roll_v = sc->auto_roll_rate + (barrel_roll ? 6.2f : 0.0f);
         sc->spin_rad += spin_v * dt;
         sc->flip_rad += flip_v * dt;
-        if (grab) sc->grab_held = true;
+        sc->roll_rad += roll_v * dt;
+        if (grab) {
+            sc->grab_held = true;
+            if (sc->grab_kind == 0) {
+                if (fwd) sc->grab_kind = 1;
+                else if (brake) sc->grab_kind = 2;
+                else if (steer_l || steer_r) sc->grab_kind = 3;
+                else sc->grab_kind = 4;
+            }
+        }
     } else if (landed_this_frame) {
-        /* Check if the skier landed upside-down mid-flip! */
         float two_pi = 6.2831853f;
         float flip_mod = fmodf(fabsf(sc->flip_rad), two_pi);
         if (flip_mod > 3.14159265f) flip_mod = two_pi - flip_mod;
-        bool bad_flip = (fabsf(sc->flip_rad) > 0.9f && flip_mod > 1.05f);
+        float roll_mod = fmodf(fabsf(sc->roll_rad), two_pi);
+        if (roll_mod > 3.14159265f) roll_mod = two_pi - roll_mod;
+        bool bad_flip = (fabsf(sc->flip_rad) > 0.9f && flip_mod > 1.05f) ||
+                        (fabsf(sc->roll_rad) > 0.9f && roll_mod > 1.15f);
 
         if (bad_flip) {
             if (out_bad_landing) *out_bad_landing = true;
         } else {
             int spins = (int)floorf((fabsf(sc->spin_rad) + 0.65f) / 3.14159265f);
             int flips = (int)floorf((fabsf(sc->flip_rad) + 1.05f) / two_pi);
-            if (spins > 0 || flips > 0 || sc->grab_held) {
-                int pts = spins * 180 + flips * 450 + (sc->grab_held ? 140 : 0);
+            int rolls = (int)floorf((fabsf(sc->roll_rad) + 1.15f) / two_pi);
+            if ((spins & 1) && out_toggle_switch) *out_toggle_switch = true;
+
+            if (spins > 0 || flips > 0 || rolls > 0 || sc->grab_held) {
+                static const char *gnames[5] = { "", " Mute Grab", " Tail Grab", " Spread Eagle", " Layout" };
+                const char *gn = (sc->grab_kind >= 1 && sc->grab_kind <= 4) ? gnames[sc->grab_kind] : "";
+                int pts = spins * 190 + flips * 480 + rolls * 520 + (sc->grab_held ? 160 : 0);
                 char name[64];
-                if (flips > 0 && spins > 0) {
-                    snprintf(name, sizeof(name), "%s %d°%s",
-                             sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip",
-                             spins * 180, sc->grab_held ? " Grab" : "");
+                if (rolls > 0) {
+                    snprintf(name, sizeof(name), "%sBarrel Roll%s", rolls >= 2 ? "Double " : "", gn);
+                } else if (flips > 0 && spins >= 2) {
+                    snprintf(name, sizeof(name), "%sCork %d°%s", flips >= 2 ? "Double " : "", spins * 180, gn);
+                } else if (flips > 0 && spins > 0) {
+                    snprintf(name, sizeof(name), "%s %d°%s", sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip", spins * 180, gn);
                 } else if (flips > 0) {
-                    snprintf(name, sizeof(name), "%s%s%s",
-                             flips >= 2 ? "Double " : "",
-                             sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip",
-                             sc->grab_held ? " Indy" : "");
+                    snprintf(name, sizeof(name), "%s%s%s", flips >= 2 ? "Double " : "", sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip", gn);
                 } else if (spins > 0) {
-                    snprintf(name, sizeof(name), "%d°%s", spins * 180, sc->grab_held ? " Tail Grab" : " Spin");
+                    snprintf(name, sizeof(name), "%d°%s%s", spins * 180, (spins & 1) ? " Switch" : "", gn);
                 } else {
-                    snprintf(name, sizeof(name), "Spread Eagle Grab");
+                    snprintf(name, sizeof(name), "%s", gn[0] ? gn + 1 : "Big Air");
                 }
-                hm_score_add_points(sc, pts, 0.55f + 0.25f * (float)(spins + flips), name);
-                sc->gold += 2 + spins + flips * 3;
+                sc->tricks_landed++;
+                hm_score_add_points(sc, pts, 0.55f + 0.25f * (float)(spins + flips + rolls), name);
+                sc->gold += 2 + spins + (flips + rolls) * 3;
                 if (out_trick_chime) *out_trick_chime = true;
             }
         }
         sc->spin_rad = 0.0f;
         sc->flip_rad = 0.0f;
+        sc->roll_rad = 0.0f;
         sc->auto_spin_rate = 0.0f;
         sc->auto_flip_rate = 0.0f;
+        sc->auto_roll_rate = 0.0f;
         sc->grab_held = false;
+        sc->grab_kind = 0;
     } else {
         sc->spin_rad = 0.0f;
         sc->flip_rad = 0.0f;
+        sc->roll_rad = 0.0f;
         sc->auto_spin_rate = 0.0f;
         sc->auto_flip_rate = 0.0f;
+        sc->auto_roll_rate = 0.0f;
         sc->grab_held = false;
+        sc->grab_kind = 0;
     }
 
     /* 2. Active-Run Slalom Gate Line-Crossing Check (`Gates.cross` in `slopeGates.ts`) */

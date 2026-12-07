@@ -6,17 +6,15 @@
 #include "hm_math.h"
 
 /*
- * High-Poly 3D Character & Creature Models in pure C11 (shared across macOS & iOS):
- *   - Real `.glb` binary loader reading `figures/superhero-male.glb` with smooth
- *     area-weighted vertex normals, athletic skiing/riding/walking poses, ski poles,
- *     reins, belted sword & curved twin alpine skis
- *   - Smooth organic sculpted Alpine Horse matching `src/figures/horse.ts` & `horseSculpt.ts`
- *   - 5 Distinct Sculpted 3D Foe Archetypes matching `game/slopeFoes.ts`:
- *       0 = Orc Raider (hunched green warrior with tusks, pauldrons & cleaver)
- *       1 = Goblin Tea-Tray Sledder (long-eared goblin riding curved metallic tea-tray)
- *       2 = Frost Wolf (true quadruped galloping alpine wolf with snout, ears & bushy tail)
- *       3 = Alpine Yeti (towering hunched shaggy white-furred mountain beast with fangs)
- *       4 = Frost King / Barrow-King (crowned undead king with spiked gold crown, ice cape & greatsword)
+ * High-Poly Skinned 3D Character, Mount, Weapon & Foe Models (pure C11, macOS + iOS):
+ *   - Real `.glb` binary loader reading `figures/superhero-male.glb` WITH `JOINTS_0` & `WEIGHTS_0`
+ *     mapped onto our 32-bone GPU linear-blend skinning palette (`hm_anim.h`)
+ *   - Articulated Alpine Horse (barrel, arched neck, head, ears, tail, 4 upper/lower legs, skis, reins)
+ *   - 5 Distinct Held 3D Weapons (`Tommy Gun`, `Frost Crossbow`, `Dragon Flamer`, `Avalanche Rocket`, `Runed Greatsword`)
+ *   - 6 Distinct Sculpted 3D Foe Archetypes matching `game/slopeFoes.ts`:
+ *       0 = Orc Raider   1 = Goblin Tea-Tray Sledder   2 = Quadruped Frost Wolf
+ *       3 = Alpine Yeti  4 = Crowned Frost King        5 = Frozen Draugr
+ *   - Threewaters Villager / Keeper / Captive NPC mesh
  */
 
 typedef struct {
@@ -32,18 +30,41 @@ typedef struct {
     int cap;
 } hm_mesh;
 
+/* GPU-skinned vertex for Skier, Walker, Horse, Mounted Rider & Held 3D Weapons (56 bytes). */
+typedef struct {
+    float px, py, pz;
+    float nx, ny, nz;
+    float r, g, b;
+    float emissive;
+    float j0, j1;     /* primary & secondary bone indices (0..31) */
+    float w0, w1;     /* normalized blend weights */
+} hm_skin_vert;
+
+typedef struct {
+    hm_skin_vert *data;
+    int count;
+    int cap;
+} hm_skin_mesh;
+
 void hm_mesh_free(hm_mesh *m);
+void hm_skin_mesh_free(hm_skin_mesh *m);
 
-/* Build alpine skier using real `figures/superhero-male.glb` (smooth normals + aligned poles + skis). */
-void hm_models_build_skier(hm_mesh *out, const char *glb_path);
+/* Build GPU-skinned Alpine Skier (`figures/superhero-male.glb` + curved skis + poles). */
+void hm_models_build_skier(hm_skin_mesh *out, const char *glb_path);
 
-/* Build booted on-foot adventurer (no skis/poles, belted sword at hip) for Village & Dungeons. */
-void hm_models_build_walker(hm_mesh *out, const char *glb_path);
+/* Build GPU-skinned On-Foot Adventurer (boots + tunic + belted sword, no skis/poles). */
+void hm_models_build_walker(hm_skin_mesh *out, const char *glb_path);
 
-/* Build smooth sculpted organic Horse (and optional mounted `.glb` Rider with bridle & reins!). */
-void hm_models_build_horse(hm_mesh *out, const char *glb_path, bool with_rider);
+/* Build GPU-skinned Articulated Horse (and optional mounted `.glb` Rider with bridle & reins). */
+void hm_models_build_horse(hm_skin_mesh *out, const char *glb_path, bool with_rider);
 
-/* Build distinct sculpted 3D mesh for each foe archetype (0=Orc, 1=Goblin Sled, 2=Wolf, 3=Yeti, 4=Frost King). */
+/* Build GPU-skinned Held 3D Weapon attached to `HM_BONE_FARM_R` (0=Tommy..4=Greatsword). */
+void hm_models_build_weapon(hm_skin_mesh *out, int weapon_kind, bool mounted);
+
+/* Build distinct sculpted 3D mesh for each of the 6 foe archetypes (0..5). */
 void hm_models_build_foe_kind(hm_mesh *out, int kind);
+
+/* Build sculpted Threewaters NPC / Townsfolk / Keeper / Captive mesh. */
+void hm_models_build_npc(hm_mesh *out);
 
 #endif /* HM_MODELS_H */

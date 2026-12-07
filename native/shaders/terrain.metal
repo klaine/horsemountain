@@ -38,6 +38,20 @@ struct FrameUniforms {
     float4 matParams;      // x = squash_above, y = inv_squash_keep, z = ultra_materials, w = proj_scale_y
     float4 wxParams;       // x = night_amt, y = whiteout_amt, z = torch_on, w = dungeon_mode
     float4 torchPos;       // xyz = headlamp / torch world pos, w = torch_radius
+    float4 roomCut;        // x = room_x, y = room_z, z = room_r (0 = off), w = room_cut_y
+    float4 postParams;     // x = bloom_strength, y = hdr_mode (1 = linear HDR out), z = hurt_flash, w = pad
+};
+
+struct DynPropInstance {
+    float x, y, z;
+    float sx, sy, sz;
+    float yaw, pitch;
+    float r, g, b, emissive;
+};
+
+struct PostUniforms {
+    float4 params0;        // x = bloom_strength, y = hurt_flash, z = night_amt, w = whiteout_amt
+    float4 texelDir;       // x = blur_dx, y = blur_dy, z = threshold, w = exposure
 };
 
 struct FoeInstance {
@@ -111,6 +125,15 @@ struct MeshVertex {
     float  emissive [[attribute(3)]];
 };
 
+struct SkinVertex {
+    float3 pos      [[attribute(0)]];
+    float3 norm     [[attribute(1)]];
+    float3 color    [[attribute(2)]];
+    float  emissive [[attribute(3)]];
+    float2 joints   [[attribute(4)]];
+    float2 weights  [[attribute(5)]];
+};
+
 struct TrackVertex {
     float3 pos  [[attribute(0)]];
     float  age  [[attribute(1)]];
@@ -125,6 +148,7 @@ struct SkierUniforms {
     float4 poseParams;     // x = lean, y = tuck, z = spin_rad, w = flip_rad
     float4 tintAlpha;      // rgb = tint, w = alpha (1 = solid, 0.48 = ghost)
     float4 groundNAbsorb;  // xyz = 3D snow normal, w = landing absorb crouch
+    float4 extraPose;      // x = roll_rad (barrel roll), y = switch_blend, z = ragdoll_on, w = pad
 };
 
 /* ---------------- Exact Noise & Analytic Gradient Helpers (`siteMaterial.ts`) ---------------- */
@@ -266,6 +290,10 @@ static inline float sampleCloudLit(float2 worldXZ, float timeSec, float weatherO
 
 static inline float3 acesFilm(float3 x) {
     return (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+}
+
+static inline float3 maybeToneMap(float3 c, constant FrameUniforms &u) {
+    return (u.postParams.y > 0.5f) ? max(c, float3(0.0f)) : acesFilm(max(c, float3(0.0f)));
 }
 
 /* Directional Sun Shadow Map: 3x3 PCF (Standard) or 16-tap rotated Poisson disk PCF (Ultra+). */
@@ -1008,7 +1036,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
                + sunColor * (spec + glint);
 
     lit = applyAlpineFog(lit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
-    return float4(acesFilm(lit), 1.0f);
+    return float4(maybeToneMap(lit, u), 1.0f);
 }
 
 /* ---------------- 2. Volumetric Alpine Sky Dome + Sunlit Clouds ---------------- */
@@ -1078,7 +1106,7 @@ fragment float4 sky_fragment(SkyOut in [[stage_in]],
         float3 cloudCol = mix(float3(0.58f, 0.67f, 0.80f), float3(1.04f, 1.00f, 0.95f), silverLining);
         sky = mix(sky, cloudCol, density * 0.84f * (1.0f - nightAmt));
     }
-    return float4(acesFilm(sky), 1.0f);
+    return float4(maybeToneMap(sky, u), 1.0f);
 }
 
 /* ---------------- 3. Instanced Winter Conifer Trees (Main + Shadow Pass) ---------------- */
@@ -1209,7 +1237,7 @@ fragment float4 boulder_fragment(PropOut in [[stage_in]],
 
     float3 lit = albedo * (hemi * 0.68f + sunCol * ndl * sunVis * 1.02f + evalTorchLight(P, N, u)) + sunCol * glint;
     lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
-    return float4(acesFilm(lit), 1.0f);
+    return float4(maybeToneMap(lit, u), 1.0f);
 }
 
 /* ---------------- 5. Piste Poles, Slalom Gates, Village, Kickers & Skier ---------------- */
@@ -1265,6 +1293,14 @@ vertex PropOut static_vertex(MeshVertex in [[stage_in]],
 fragment float4 prop_fragment(PropOut in [[stage_in]],
                               constant FrameUniforms &u [[buffer(1)]],
                               depth2d<float, access::sample> shadowMap [[texture(7)]]) {
+    /* Walkable interior roof cutaway (`seeThrough.room` in `slopeVillage.ts`) */
+    if (u.roomCut.z > 0.5f) {
+        float2 dRoom = in.worldPos.xz - u.roomCut.xy;
+        if (dot(dRoom, dRoom) < u.roomCut.z * u.roomCut.z && in.worldPos.y > u.roomCut.w) {
+            discard_fragment();
+        }
+    }
+
     float3 N = normalize(in.worldNormal);
     float3 L = normalize(u.sunDirMicro.xyz);
     float3 V = normalize(u.camPosTime.xyz - in.worldPos);
@@ -1273,6 +1309,16 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
     float pcf = sampleSunShadow(shadowMap, u.shadowVP, in.worldPos, N, L, u.fxFlags.x, ultra);
     float cloudLit = sampleCloudLit(in.worldPos.xz, u.camPosTime.w, u.fxFlags.y);
     float sunVis = min(pcf, in.ridgeLit) * cloudLit;
+
+    /* Subtle architectural wood/stone/plaster grain (`builtMaterials.ts` parity) */
+    float3 baseCol = in.color;
+    if (in.emissive < 0.15f) {
+        float3 gp = in.worldPos;
+        float plank = farNoise(float2(gp.x * 1.4f + gp.z * 1.4f, gp.y * 6.5f));
+        float masonry = farNoise(float2(gp.x * 2.8f - gp.z * 2.2f, gp.y * 3.1f + 4.3f));
+        float grain = mix(0.90f, 1.09f, plank * 0.55f + masonry * 0.45f);
+        baseCol *= grain;
+    }
 
     float ndl = max(dot(N, L), 0.0f);
     float3 hemi = mix(mix(float3(0.30f, 0.36f, 0.48f), float3(0.04f, 0.06f, 0.12f), u.wxParams.x),
@@ -1287,9 +1333,9 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
     float3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0f), 28.0f) * 0.14f * sunVis;
 
-    float3 lit = in.color * (hemi * 0.68f + sunCol * ndl * sunVis * 0.96f + evalTorchLight(in.worldPos, N, u)) + sunCol * spec;
-    /* Warm glowing village chalet windows shine brightly at night! */
-    lit += in.color * in.emissive * (1.45f + u.wxParams.x * 2.4f);
+    float3 lit = baseCol * (hemi * 0.68f + sunCol * ndl * sunVis * 0.96f + evalTorchLight(in.worldPos, N, u)) + sunCol * spec;
+    /* Warm glowing chalet windows, torches, flames, UFO beams & weapons shine brightly into HDR bloom! */
+    lit += in.color * in.emissive * (1.55f + u.wxParams.x * 2.4f);
 
     if (u.wxParams.w < 0.5f) {
         lit = applyAlpineFog(lit, in.worldPos, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
@@ -1297,36 +1343,41 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
         float dd = length(in.worldPos - u.camPosTime.xyz);
         lit = mix(lit, float3(0.03f, 0.04f, 0.07f), smoothstep(25.0f, 110.0f, dd));
     }
-    return float4(acesFilm(lit), 1.0f);
+    return float4(maybeToneMap(lit, u), 1.0f);
 }
 
-static inline float3 skierLocalTransform(float3 lp, SkierUniforms su, thread float3 &rn, float3 ln) {
-    float speed = su.sunDirSpeed.w;
-    /* Subtle living motion: knee pump & horse tail/mane flutter in alpine wind */
-    float t = su.posHeading.x * 0.1f + su.posHeading.z * 0.1f;
-    if (lp.z < -0.78f && lp.y > 0.30f) {
-        /* Flowing horse tail flutter scaled by skiing speed */
-        float flutter = sin(t * 2.4f + lp.y * 4.0f) * saturate(speed / 18.0f) * 0.08f * saturate(-lp.z - 0.78f);
-        lp.x += flutter;
-    }
+/* ---------------- 32-Bone GPU Linear-Blend Skinning + Barrel Roll + Ragdoll ---------------- */
 
-    /* Athletic tuck crouch + landing knee compression */
-    float crouch = saturate(su.poseParams.y + su.groundNAbsorb.w * 0.65f);
-    if (lp.y > 0.35f) {
-        float w = saturate((lp.y - 0.35f) / 0.85f);
-        lp.y -= crouch * 0.22f * w;
-        lp.z += crouch * 0.16f * w;
-    }
-    /* Aerial Frontflip / Backflip (or crash tumble) around local X */
-    float cf = cos(su.poseParams.w), sf = sin(su.poseParams.w);
-    float3 piv = lp - float3(0.0f, 1.0f, 0.0f);
-    lp = float3(piv.x, piv.y * cf - piv.z * sf, piv.y * sf + piv.z * cf) + float3(0.0f, 1.0f, 0.0f);
-    ln = float3(ln.x, ln.y * cf - ln.z * sf, ln.y * sf + ln.z * cf);
+static inline float3 skierSkinnedTransform(SkinVertex in,
+                                           SkierUniforms su,
+                                           constant float4x4 *bones,
+                                           thread float3 &rn) {
+    int j0 = clamp(int(in.joints.x + 0.5f), 0, 31);
+    int j1 = clamp(int(in.joints.y + 0.5f), 0, 31);
+    float w0 = in.weights.x;
+    float w1 = in.weights.y;
+    float wsum = w0 + w1;
+    if (wsum < 1e-4f) { w0 = 1.0f; w1 = 0.0f; } else { w0 /= wsum; w1 /= wsum; }
 
-    /* Centripetal carving lean around local Z: +lean_angle tilts head toward +R (screen LEFT on left turn!) */
-    float cl = cos(su.poseParams.x), sl = sin(su.poseParams.x);
-    float3 leaned = float3(lp.x * cl + lp.y * sl, -lp.x * sl + lp.y * cl, lp.z);
-    float3 lnorm  = float3(ln.x * cl + ln.y * sl, -ln.x * sl + ln.y * cl, ln.z);
+    float4x4 M = bones[j0] * w0 + bones[j1] * w1;
+    float3 lp = (M * float4(in.pos, 1.0f)).xyz;
+    float3 ln = normalize((M * float4(in.norm, 0.0f)).xyz + float3(0.0f, 1e-5f, 0.0f));
+
+    bool ragdoll = (su.extraPose.z > 0.5f);
+    if (!ragdoll) {
+        /* Aerial Frontflip / Backflip around local X */
+        float cf = cos(su.poseParams.w), sf = sin(su.poseParams.w);
+        float3 piv = lp - float3(0.0f, 1.0f, 0.0f);
+        lp = float3(piv.x, piv.y * cf - piv.z * sf, piv.y * sf + piv.z * cf) + float3(0.0f, 1.0f, 0.0f);
+        ln = float3(ln.x, ln.y * cf - ln.z * sf, ln.y * sf + ln.z * cf);
+
+        /* Aerial Barrel Roll (`extraPose.x`) + Centripetal Carving Lean (`poseParams.x`) around local Z */
+        float rollZ = su.poseParams.x + su.extraPose.x;
+        float cl = cos(rollZ), sl = sin(rollZ);
+        float3 pivZ = lp - float3(0.0f, 0.85f, 0.0f);
+        lp = float3(pivZ.x * cl + pivZ.y * sl, -pivZ.x * sl + pivZ.y * cl, pivZ.z) + float3(0.0f, 0.85f, 0.0f);
+        ln = float3(ln.x * cl + ln.y * sl, -ln.x * sl + ln.y * cl, ln.z);
+    }
 
     /* True 3D snow-surface slope alignment (`standAt` in `game/slope.ts`): skis & horse sit flush on every pitch & bank! */
     float ang = su.posHeading.w + su.poseParams.z;
@@ -1335,27 +1386,29 @@ static inline float3 skierLocalTransform(float3 lp, SkierUniforms su, thread flo
     float3 F = normalize(fwdXZ - U * dot(fwdXZ, U));
     float3 R = normalize(cross(U, F));
 
-    rn = normalize(R * lnorm.x + U * lnorm.y + F * lnorm.z);
-    return su.posHeading.xyz + R * leaned.x + U * leaned.y + F * leaned.z;
+    rn = normalize(R * ln.x + U * ln.y + F * ln.z);
+    return su.posHeading.xyz + R * lp.x + U * lp.y + F * lp.z;
 }
 
-vertex float4 skier_shadow_vertex(MeshVertex in [[stage_in]],
-                                  constant SkierUniforms &su [[buffer(1)]]) {
+vertex float4 skier_shadow_vertex(SkinVertex in [[stage_in]],
+                                  constant SkierUniforms &su [[buffer(1)]],
+                                  constant float4x4 *bones [[buffer(2)]]) {
     float3 dummyN;
-    float3 wp = skierLocalTransform(in.pos, su, dummyN, in.norm);
+    float3 wp = skierSkinnedTransform(in, su, bones, dummyN);
     return su.shadowVP * float4(wp, 1.0f);
 }
 
-vertex PropOut skier_vertex(MeshVertex in [[stage_in]],
-                            constant SkierUniforms &su [[buffer(1)]]) {
+vertex PropOut skier_vertex(SkinVertex in [[stage_in]],
+                            constant SkierUniforms &su [[buffer(1)]],
+                            constant float4x4 *bones [[buffer(2)]]) {
     float3 wn;
-    float3 wp = skierLocalTransform(in.pos, su, wn, in.norm);
+    float3 wp = skierSkinnedTransform(in, su, bones, wn);
     PropOut out;
     out.worldPos = wp;
     out.position = su.viewProj * float4(wp, 1.0f);
     out.worldNormal = wn;
     out.color = in.color * su.tintAlpha.rgb;
-    out.emissive = (su.tintAlpha.w < 0.95f) ? 0.65f : 0.0f;
+    out.emissive = max(in.emissive, (su.tintAlpha.w < 0.95f) ? 0.65f : 0.0f);
     out.ridgeLit = 1.0f;
     return out;
 }
@@ -1364,19 +1417,47 @@ fragment float4 ghost_fragment(PropOut in [[stage_in]]) {
     return float4(0.32f, 0.88f, 1.0f, 0.42f);
 }
 
-/* ---------------- Instanced Foes (Orcs, Goblin Sleds, Wolves, Yetis, Frost King) ---------------- */
+/* ---------------- Animated Instanced Foes (6 Archetypes incl. Draugr) & Threewaters NPCs ---------------- */
 
 vertex PropOut foe_vertex(MeshVertex in [[stage_in]],
                           uint iid [[instance_id]],
                           constant FrameUniforms &u [[buffer(1)]],
                           const device FoeInstance *foes [[buffer(2)]]) {
     FoeInstance f = foes[iid];
+    float t = u.camPosTime.w;
+    int kind = int(f.kindF + 0.5f);
     float3 lp = in.pos * f.scale;
-    /* Subtle stride bob */
-    lp.y += abs(sin(u.camPosTime.w * 6.0f + f.x)) * 0.10f * f.scale;
+    float3 ln = in.norm;
+
+    if (kind == 2) {
+        /* Quadruped Frost Wolf: rapid bounding gallop rock */
+        float gal = sin(t * 11.0f + f.x * 0.7f);
+        float pitch = gal * 0.20f;
+        float cp = cos(pitch), sp = sin(pitch);
+        lp = float3(lp.x, lp.y * cp - lp.z * sp + max(0.0f, -gal) * 0.18f * f.scale, lp.y * sp + lp.z * cp);
+        ln = float3(ln.x, ln.y * cp - ln.z * sp, ln.y * sp + ln.z * cp);
+    } else if (kind == 1) {
+        /* Goblin Tea-Tray Sledder: side-to-side carving lean */
+        float sway = sin(t * 5.2f + f.z * 0.3f) * 0.18f;
+        float cz = cos(sway), sz = sin(sway);
+        lp = float3(lp.x * cz + lp.y * sz, -lp.x * sz + lp.y * cz, lp.z);
+        ln = float3(ln.x * cz + ln.y * sz, -ln.x * sz + ln.y * cz, ln.z);
+    } else if (kind == 5) {
+        /* Frozen Draugr: eerie glacial hover & slight torso sway */
+        lp.y += sin(t * 3.2f + f.x) * 0.08f * f.scale;
+        lp.x += sin(t * 2.4f + f.z) * 0.05f * lp.y;
+    } else {
+        /* Orc / Yeti / Frost King / Villager NPC: lively bipedal stride bob & torso twist */
+        float ph = t * (kind == 6 ? 4.2f : 6.4f) + f.x * 0.6f + f.z * 0.4f;
+        lp.y += abs(sin(ph)) * (kind == 6 ? 0.045f : 0.10f) * f.scale;
+        float tw = sin(ph) * 0.12f * smoothstep(0.4f * f.scale, 1.4f * f.scale, lp.y);
+        float ct = cos(tw), st = sin(tw);
+        lp = float3(lp.x * ct + lp.z * st, lp.y, -lp.x * st + lp.z * ct);
+    }
+
     float c = cos(f.heading), s = sin(f.heading);
     float3 rp = float3(lp.x * c + lp.z * s, lp.y, -lp.x * s + lp.z * c);
-    float3 rn = normalize(float3(in.norm.x * c + in.norm.z * s, in.norm.y, -in.norm.x * s + in.norm.z * c));
+    float3 rn = normalize(float3(ln.x * c + ln.z * s, ln.y, -ln.x * s + ln.z * c));
 
     PropOut out;
     out.worldPos = float3(f.x, f.y, f.z) + rp;
@@ -1385,7 +1466,36 @@ vertex PropOut foe_vertex(MeshVertex in [[stage_in]],
     float3 baseCol = in.color * float3(f.r, f.g, f.b);
     baseCol = mix(baseCol, float3(1.0f, 0.96f, 0.90f), f.hitFlash);
     out.color = baseCol;
-    out.emissive = f.hitFlash * 0.9f + f.locked * 0.35f + (f.kindF > 3.5f ? 0.25f : 0.0f);
+    float bossAura = (kind == 4) ? (0.32f + 0.12f * sin(t * 4.5f)) : ((kind == 5) ? 0.24f : 0.0f);
+    out.emissive = max(in.emissive, f.hitFlash * 0.9f + f.locked * 0.42f + bossAura);
+    out.ridgeLit = 1.0f;
+    return out;
+}
+
+/* ---------------- Dynamic Instanced 3D Props (Spectacles, Ice Spires, Arena Boosters, Blasts, Birds) ---------------- */
+
+vertex PropOut dyn_prop_vertex(MeshVertex in [[stage_in]],
+                               uint iid [[instance_id]],
+                               constant FrameUniforms &u [[buffer(1)]],
+                               const device DynPropInstance *props [[buffer(2)]]) {
+    DynPropInstance d = props[iid];
+    float3 lp = in.pos * float3(d.sx, d.sy, d.sz);
+    float3 ln = in.norm;
+
+    float cp = cos(d.pitch), sp = sin(d.pitch);
+    float3 p1 = float3(lp.x, lp.y * cp - lp.z * sp, lp.y * sp + lp.z * cp);
+    float3 n1 = float3(ln.x, ln.y * cp - ln.z * sp, ln.y * sp + ln.z * cp);
+
+    float cy = cos(d.yaw), sy = sin(d.yaw);
+    float3 rp = float3(p1.x * cy + p1.z * sy, p1.y, -p1.x * sy + p1.z * cy);
+    float3 rn = normalize(float3(n1.x * cy + n1.z * sy, n1.y, -n1.x * sy + n1.z * cy));
+
+    PropOut out;
+    out.worldPos = float3(d.x, d.y, d.z) + rp;
+    out.position = u.viewProj * float4(out.worldPos, 1.0f);
+    out.worldNormal = rn;
+    out.color = float3(d.r, d.g, d.b);
+    out.emissive = d.emissive;
     out.ridgeLit = 1.0f;
     return out;
 }
@@ -1422,15 +1532,16 @@ vertex OrbOut orb_vertex(uint vid [[vertex_id]],
     return out;
 }
 
-fragment float4 orb_fragment(OrbOut in [[stage_in]]) {
+fragment float4 orb_fragment(OrbOut in [[stage_in]],
+                             constant FrameUniforms &u [[buffer(1)]]) {
     float r2 = dot(in.uv, in.uv);
     if (r2 > 1.0f) discard_fragment();
     float core = pow(1.0f - r2, 1.6f);
     float3 col = mix(in.color, float3(1.0f), core * 0.55f) * in.emissive;
-    return float4(acesFilm(col), core);
+    return float4(maybeToneMap(col, u), core);
 }
 
-/* ---------------- 6. Carved Twin Ski Tracks & Snow/Spray Particles ---------------- */
+/* ---------------- 6. Carved Twin Ski Tracks & Snow / Powder / Chimney Smoke Particles ---------------- */
 
 struct TrackOut {
     float4 position [[position]];
@@ -1485,7 +1596,109 @@ vertex PartOut particle_vertex(uint vid [[vertex_id]],
 fragment float4 particle_fragment(PartOut in [[stage_in]]) {
     float r2 = dot(in.uv, in.uv);
     if (r2 > 1.0f) discard_fragment();
+    if (in.kind > 1.5f) {
+        /* Warm village hearth chimney smoke */
+        float puff = pow(1.0f - r2, 1.4f);
+        return float4(0.76f, 0.78f, 0.82f, puff * in.alpha * 0.65f);
+    }
     float soft = (in.kind > 0.5f) ? pow(1.0f - r2, 1.8f) : smoothstep(1.0f, 0.15f, r2);
     float3 col = (in.kind > 0.5f) ? float3(0.95f, 0.97f, 1.00f) : float3(0.98f, 0.99f, 1.00f);
     return float4(col, soft * in.alpha);
+}
+
+/* ---------------- 7. HDR Selective Bloom & AgX Filmic Tone Mapping Post-FX ---------------- */
+
+struct PostOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex PostOut post_vertex(uint vid [[vertex_id]]) {
+    const float2 pos[3] = { float2(-1.0f, -1.0f), float2(3.0f, -1.0f), float2(-1.0f, 3.0f) };
+    PostOut out;
+    out.position = float4(pos[vid], 0.0f, 1.0f);
+    out.uv = float2(pos[vid].x * 0.5f + 0.5f, 0.5f - pos[vid].y * 0.5f);
+    return out;
+}
+
+fragment float4 bloom_extract_fragment(PostOut in [[stage_in]],
+                                       constant PostUniforms &pu [[buffer(0)]],
+                                       texture2d<float, access::sample> hdrTex [[texture(0)]]) {
+    constexpr sampler sLin(filter::linear, address::clamp_to_edge);
+    float3 c = hdrTex.sample(sLin, in.uv).rgb;
+    float lum = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+    float thr = pu.texelDir.z; // ~1.18
+    float soft = smoothstep(thr * 0.72f, thr * 1.45f, lum);
+    float3 bright = max(c - float3(thr * 0.65f), float3(0.0f)) * soft;
+    return float4(min(bright, float3(6.0f)), 1.0f);
+}
+
+fragment float4 bloom_blur_fragment(PostOut in [[stage_in]],
+                                    constant PostUniforms &pu [[buffer(0)]],
+                                    texture2d<float, access::sample> srcTex [[texture(0)]]) {
+    constexpr sampler sLin(filter::linear, address::clamp_to_edge);
+    const float w[5] = { 0.227027f, 0.1945946f, 0.1216216f, 0.054054f, 0.016216f };
+    float2 stepUV = pu.texelDir.xy;
+    float3 acc = srcTex.sample(sLin, in.uv).rgb * w[0];
+    for (int i = 1; i < 5; i++) {
+        float2 off = stepUV * float(i) * 1.35f;
+        acc += srcTex.sample(sLin, in.uv + off).rgb * w[i];
+        acc += srcTex.sample(sLin, in.uv - off).rgb * w[i];
+    }
+    return float4(acc, 1.0f);
+}
+
+/* Blender / Troy Sobotka AgX Filmic Tone Mapping (exact parity with WebGPU AgXToneMapping!) */
+static inline float3 agxDefaultContrastApprox(float3 x) {
+    float3 x2 = x * x;
+    float3 x4 = x2 * x2;
+    return + 15.5f    * x4 * x2
+           - 40.14f   * x4 * x
+           + 31.96f   * x4
+           - 6.868f   * x2 * x
+           + 0.4298f  * x2
+           + 0.1191f  * x
+           - 0.00232f;
+}
+
+static inline float3 agxToneMap(float3 col) {
+    const float3x3 agxMat = float3x3(
+        float3(0.842479062253094f,  0.0423282422610123f, 0.0423756549057051f),
+        float3(0.0784335999999992f, 0.878468636469772f,  0.0784336f),
+        float3(0.0792237451477643f, 0.0791661274605434f, 0.879142973793104f)
+    );
+    const float3x3 agxMatInv = float3x3(
+        float3( 1.19687900512017f,   -0.0528968517574562f, -0.0529716355144438f),
+        float3(-0.0980208811401368f,  1.15190312990417f,   -0.0980434501171241f),
+        float3(-0.0990297440797205f, -0.0989611768448433f,  1.15107367264116f)
+    );
+    float3 v = agxMat * max(col, float3(1e-6f));
+    v = clamp(log2(v), -12.47393f, 4.026069f);
+    v = (v - (-12.47393f)) / (4.026069f - (-12.47393f));
+    v = agxDefaultContrastApprox(v);
+    v = agxMatInv * v;
+    /* Subtle AgX "Punchy" alpine vibrancy look */
+    float lum = dot(v, float3(0.2126f, 0.7152f, 0.0722f));
+    v = mix(float3(lum), v, 1.12f);
+    return saturate(v);
+}
+
+fragment float4 composite_agx_fragment(PostOut in [[stage_in]],
+                                       constant PostUniforms &pu [[buffer(0)]],
+                                       texture2d<float, access::sample> hdrTex   [[texture(0)]],
+                                       texture2d<float, access::sample> bloomTex [[texture(1)]]) {
+    constexpr sampler sLin(filter::linear, address::clamp_to_edge);
+    float3 hdr = hdrTex.sample(sLin, in.uv).rgb;
+    float3 bloom = bloomTex.sample(sLin, in.uv).rgb * pu.params0.x;
+    float3 col = agxToneMap((hdr + bloom) * pu.texelDir.w);
+
+    /* Subtle natural camera vignette + combat hurt crimson edge pulse */
+    float2 centered = in.uv * 2.0f - 1.0f;
+    float r2 = dot(centered, centered);
+    col *= (1.0f - r2 * 0.075f);
+    if (pu.params0.y > 0.01f) {
+        float edge = smoothstep(0.30f, 1.35f, r2) * pu.params0.y;
+        col = mix(col, float3(0.88f, 0.12f, 0.10f), saturate(edge * 0.65f));
+    }
+    return float4(col, 1.0f);
 }
