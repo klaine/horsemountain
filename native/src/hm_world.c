@@ -47,6 +47,36 @@ static bool parse_num_at(const char *p, const char *end, float *out) {
     return true;
 }
 
+static bool parse_vec2_at(const char *p, const char *end, hm_vec2 *out, const char **after) {
+    if (!p || p >= end) return false;
+    while (p < end && *p != '[') p++;
+    if (p >= end) return false;
+    char *ep = NULL;
+    double x = strtod(p + 1, &ep);
+    if (!ep || ep == p + 1) return false;
+    while (ep < end && (*ep == ' ' || *ep == ',')) ep++;
+    char *ep2 = NULL;
+    double z = strtod(ep, &ep2);
+    if (!ep2 || ep2 == ep) return false;
+    while (ep2 < end && *ep2 != ']') ep2++;
+    if (ep2 < end && *ep2 == ']') ep2++;
+    out->x = (float)x;
+    out->y = (float)z;
+    if (after) *after = ep2;
+    return true;
+}
+
+static const char *skip_braced(const char *p, const char *end, char open_c, char close_c) {
+    if (!p || p >= end || *p != open_c) return p;
+    int depth = 0;
+    while (p < end) {
+        if (*p == open_c) depth++;
+        else if (*p == close_c) { depth--; p++; if (depth == 0) break; continue; }
+        p++;
+    }
+    return p;
+}
+
 static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
     if (!path || !path[0]) return;
     FILE *f = fopen(path, "rb");
@@ -70,18 +100,14 @@ static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
             while (p < end && *p != '{' && *p != ']') p++;
             if (p >= end || *p == ']') break;
             const char *obj_start = p;
-            int depth = 0;
-            while (p < end) {
-                if (*p == '{') depth++;
-                else if (*p == '}') { depth--; p++; if (depth == 0) break; continue; }
-                p++;
-            }
-            const char *obj_end = p;
+            const char *obj_end = skip_braced(p, end, '{', '}');
+            p = obj_end;
 
             hm_house h;
             memset(&h, 0, sizeof(h));
             h.w = 7.0f; h.d = 6.0f; h.storeys = 2;
             h.r = 0.78f; h.g = 0.66f; h.b = 0.48f;
+            h.role = HM_HOUSE_PLAIN;
 
             float fx = 0, fz = 0, fy = 0, st = 2;
             if (!parse_num_at(find_key(obj_start, obj_end, "x"), obj_end, &fx)) continue;
@@ -95,7 +121,6 @@ static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
             if (parse_num_at(find_key(obj_start, obj_end, "storeys"), obj_end, &st)) h.storeys = (int)st;
             h.h = 2.6f * (float)(h.storeys > 0 ? h.storeys : 2) + 0.6f;
 
-            /* Parse heights array sum if present */
             const char *hp_arr = find_key(obj_start, obj_end, "heights");
             if (hp_arr && *hp_arr == '[') {
                 float sum = 0.0f;
@@ -109,7 +134,6 @@ static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
                 if (sum > 2.0f) h.h = sum;
             }
 
-            /* Parse colour `[r, g, b]` */
             const char *cp = find_key(obj_start, obj_end, "colour");
             if (cp && *cp == '[') {
                 float col[3] = { h.r, h.g, h.b };
@@ -127,40 +151,113 @@ static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
             const char *st_s = find_key(obj_start, obj_end, "style");
             if (st_s && st_s + 8 < obj_end && memcmp(st_s, "\"chapel\"", 8) == 0) {
                 h.is_chapel = true;
+                h.role = HM_HOUSE_CHAPEL;
             }
             const char *ro_s = find_key(obj_start, obj_end, "role");
-            if (ro_s && ro_s + 5 < obj_end && memcmp(ro_s, "\"inn\"", 5) == 0) {
-                h.is_inn = true;
+            if (ro_s && ro_s < obj_end) {
+                if (ro_s + 5 <= obj_end && memcmp(ro_s, "\"inn\"", 5) == 0)            { h.role = HM_HOUSE_INN; h.is_inn = true; }
+                else if (ro_s + 8 <= obj_end && memcmp(ro_s, "\"smithy\"", 8) == 0)    h.role = HM_HOUSE_SMITHY;
+                else if (ro_s + 6 <= obj_end && memcmp(ro_s, "\"shop\"", 6) == 0)      h.role = HM_HOUSE_SHOP;
+                else if (ro_s + 7 <= obj_end && memcmp(ro_s, "\"lodge\"", 7) == 0)     h.role = HM_HOUSE_LODGE;
+                else if (ro_s + 11 <= obj_end && memcmp(ro_s, "\"boathouse\"", 11) == 0) h.role = HM_HOUSE_BOATHOUSE;
             }
 
-            /* Anchor slightly into terrain so foundations never float on slopes */
-            float ground_y = hm_slice_height(slice, h.x, h.z);
-            if (fabsf(ground_y - h.y) > 4.0f) h.y = ground_y;
             w->houses[w->house_count++] = h;
         }
     }
 
-    /* 2. Parse `"lake":{ "level":..., "made":{ "at":[x,z], "turn":..., "long":..., "broad":... } }` */
+    /* 2. Parse `"foot":[x, z]` */
+    const char *fp = find_key(buf, end, "foot");
+    if (fp && parse_vec2_at(fp, end, &w->village_foot, NULL)) {
+        w->has_village_foot = true;
+    }
+
+    /* 3. Parse `"square":{ "x":..., "z":..., "ax":..., "az":..., "along":..., "across":..., "y":... }` */
+    const char *sp = find_key(buf, end, "square");
+    if (sp && *sp == '{') {
+        const char *se = skip_braced(sp, end, '{', '}');
+        hm_level_square sq;
+        memset(&sq, 0, sizeof(sq));
+        if (parse_num_at(find_key(sp, se, "x"), se, &sq.x) &&
+            parse_num_at(find_key(sp, se, "z"), se, &sq.z) &&
+            parse_num_at(find_key(sp, se, "y"), se, &sq.y)) {
+            sq.ax = 0.0f; sq.az = 1.0f; sq.along = 15.0f; sq.across = 11.0f;
+            parse_num_at(find_key(sp, se, "ax"), se, &sq.ax);
+            parse_num_at(find_key(sp, se, "az"), se, &sq.az);
+            parse_num_at(find_key(sp, se, "along"), se, &sq.along);
+            parse_num_at(find_key(sp, se, "across"), se, &sq.across);
+            sq.valid = true;
+            w->square = sq;
+        }
+    }
+
+    /* 4. Parse `"lake":{ "level", "made":{ "at", "turn", "long", "broad" }, "bridge", "jetty", "rink", "huts" }` */
     const char *lp = find_key(buf, end, "lake");
     if (lp && *lp == '{') {
+        const char *le = skip_braced(lp, end, '{', '}');
         float lvl = 0;
-        parse_num_at(find_key(lp, end, "level"), end, &lvl);
-        const char *mp = find_key(lp, end, "made");
+        parse_num_at(find_key(lp, le, "level"), le, &lvl);
+
+        const char *mp = find_key(lp, le, "made");
         if (mp && *mp == '{') {
-            const char *atp = find_key(mp, end, "at");
-            float ax = 0, az = 0, turn = 0, lng = 50, brd = 35;
-            if (atp && *atp == '[') {
-                char *ep = NULL;
-                ax = (float)strtod(atp + 1, &ep);
-                if (ep && *ep == ',') az = (float)strtod(ep + 1, &ep);
-            }
-            parse_num_at(find_key(mp, end, "turn"), end, &turn);
-            parse_num_at(find_key(mp, end, "long"), end, &lng);
-            parse_num_at(find_key(mp, end, "broad"), end, &brd);
+            const char *me = skip_braced(mp, le, '{', '}');
+            hm_vec2 at = { 0, 0 };
+            float turn = 0, lng = 62, brd = 40;
+            parse_vec2_at(find_key(mp, me, "at"), me, &at, NULL);
+            parse_num_at(find_key(mp, me, "turn"), me, &turn);
+            parse_num_at(find_key(mp, me, "long"), me, &lng);
+            parse_num_at(find_key(mp, me, "broad"), me, &brd);
             if (lng > 5.0f && brd > 5.0f) {
                 w->lake.valid = true;
-                w->lake.cx = ax; w->lake.cz = az; w->lake.level = lvl;
-                w->lake.turn = turn; w->lake.rx = lng; w->lake.rz = brd;
+                w->lake.cx = at.x; w->lake.cz = at.y; w->lake.level = lvl;
+                w->lake.turn = turn;
+                /* `long` and `broad` in `slopeVillage.ts` are full diameters! Semi-axes are half! */
+                w->lake.rx = lng * 0.5f;
+                w->lake.rz = brd * 0.5f;
+            }
+        }
+
+        const char *brp = find_key(lp, le, "bridge");
+        if (brp && *brp == '[') {
+            const char *after0 = NULL;
+            if (parse_vec2_at(brp + 1, le, &w->lake.bridge[0], &after0) &&
+                parse_vec2_at(after0, le, &w->lake.bridge[1], NULL)) {
+                w->lake.has_bridge = true;
+            }
+        }
+        const char *jtp = find_key(lp, le, "jetty");
+        if (jtp && *jtp == '[') {
+            const char *after0 = NULL;
+            if (parse_vec2_at(jtp + 1, le, &w->lake.jetty[0], &after0) &&
+                parse_vec2_at(after0, le, &w->lake.jetty[1], NULL)) {
+                w->lake.has_jetty = true;
+            }
+        }
+        const char *rkp = find_key(lp, le, "rink");
+        if (rkp && *rkp == '[') {
+            char *ep = NULL;
+            double rx = strtod(rkp + 1, &ep);
+            while (ep && ep < le && (*ep == ' ' || *ep == ',')) ep++;
+            double rz = strtod(ep, &ep);
+            while (ep && ep < le && (*ep == ' ' || *ep == ',')) ep++;
+            double rr = strtod(ep, &ep);
+            if (rr > 1.0) {
+                w->lake.has_rink = true;
+                w->lake.rink_x = (float)rx;
+                w->lake.rink_z = (float)rz;
+                w->lake.rink_r = (float)rr;
+            }
+        }
+        const char *htp = find_key(lp, le, "huts");
+        if (htp && *htp == '[') {
+            const char *he = skip_braced(htp, le, '[', ']');
+            const char *p = htp + 1;
+            while (p < he && w->lake.hut_count < 8) {
+                hm_vec2 pt;
+                const char *next = NULL;
+                if (!parse_vec2_at(p, he, &pt, &next)) break;
+                w->lake.huts[w->lake.hut_count++] = pt;
+                p = next;
             }
         }
     }
@@ -168,7 +265,7 @@ static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
     free(buf);
 }
 
-/* ---------------- Procedural Forest, Piste Poles, Gates & Kickers ---------------- */
+/* ---------------- Procedural Forest, Boulders, Piste Poles, Gates & Kickers ---------------- */
 
 static uint8_t sample_cover(const hm_slice *s, float x, float z) {
     if (!s->cover) return 0;
@@ -188,26 +285,26 @@ static uint8_t sample_piste(const hm_slice *s, float x, float z) {
     return s->piste_rgba[((size_t)j * (size_t)ng->nx + (size_t)i) * 4];
 }
 
-static bool near_village_or_lake(const hm_world *w, float x, float z) {
+static bool near_village_or_lake(const hm_world *w, float x, float z, float extra_margin) {
     if (w->lake.valid) {
         float dx = x - w->lake.cx, dz = z - w->lake.cz;
-        float r = fmaxf(w->lake.rx, w->lake.rz) + 10.0f;
+        float r = fmaxf(w->lake.rx, w->lake.rz) + 12.0f + extra_margin;
+        if (dx * dx + dz * dz < r * r) return true;
+    }
+    if (w->square.valid) {
+        float dx = x - w->square.x, dz = z - w->square.z;
+        float r = 24.0f + extra_margin;
         if (dx * dx + dz * dz < r * r) return true;
     }
     for (int i = 0; i < w->house_count; i++) {
         float dx = x - w->houses[i].x, dz = z - w->houses[i].z;
-        float pad = fmaxf(w->houses[i].w, w->houses[i].d) + 8.0f;
+        float pad = fmaxf(w->houses[i].w, w->houses[i].d) * 0.65f + 7.5f + extra_margin;
         if (dx * dx + dz * dz < pad * pad) return true;
     }
     return false;
 }
 
 static void populate_forest(hm_world *w, const hm_slice *slice) {
-    /*
-     * Scatter deterministic winter conifers across the entire `near_grid` (covering all pistes
-     * and valleys) using `COVER.forest == 6` (dense) and alpine meadows (`pasture == 5`, `moor == 7`)
-     * for natural treeline scatter.
-     */
     const hm_grid *ng = &slice->near_grid;
     uint32_t rng = 0x71E3A51Du;
 
@@ -220,9 +317,8 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
     float x0 = ng->x0 + 16.0f, x1 = ng->x0 + (float)(ng->nx - 1) * ng->cell - 16.0f;
     float z0 = ng->z0 + 16.0f, z1 = ng->z0 + (float)(ng->nz - 1) * ng->cell - 16.0f;
 
-    /* Determine summit & valley heights to create a realistic alpine treeline gradient */
     float valley_y = w->lake.valid ? w->lake.level : 220.0f;
-    float treeline_y = valley_y + 330.0f; /* sparse alpine pines up to ~550 m, bare summit peaks above */
+    float treeline_y = valley_y + 330.0f;
 
     for (float gz = z0; gz < z1; gz += cell) {
         for (float gx = x0; gx < x1; gx += cell) {
@@ -233,7 +329,6 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
             if (isnan(y)) continue;
 
             uint8_t cov = sample_cover(slice, wx, wz);
-            /* Natural clustered alpine groves via smooth trigonometric patchiness */
             float grove = 0.5f + 0.5f * sinf(wx * 0.011f + cosf(wz * 0.009f) * 2.1f)
                                       * cosf(wz * 0.012f - sinf(wx * 0.008f) * 1.9f);
             float elev_t = hm_clampf((treeline_y - y) / 260.0f, 0.0f, 1.0f);
@@ -242,7 +337,6 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
             if (cov == 6) prob = 0.78f;
             else if (cov == 5 || cov == 7) prob = 0.34f + 0.36f * grove;
             else if ((cov == 8 || cov == 9) && elev_t > 0.02f) {
-                /* Sub-alpine snow-laden pines clustering in sheltered glades below treeline */
                 prob = elev_t * elev_t * (0.14f + 0.54f * grove);
             } else if (cov == 4 || cov == 3) {
                 prob = 0.16f;
@@ -252,18 +346,16 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
 
             if (wrng_f(&rng) > prob) continue;
 
-            /* Keep pistes completely clear of trees (with comfortable safety margin) */
             if (sample_piste(slice, wx, wz) > 6) continue;
             if (sample_piste(slice, wx + 4.5f, wz) > 28 || sample_piste(slice, wx - 4.5f, wz) > 28 ||
                 sample_piste(slice, wx, wz + 4.5f) > 28 || sample_piste(slice, wx, wz - 4.5f) > 28) {
                 continue;
             }
 
-            /* Keep cliffs & very steep faces clear */
             hm_vec3 n = hm_slice_normal(slice, wx, wz);
             if (n.y < 0.74f) continue;
 
-            if (near_village_or_lake(w, wx, wz)) continue;
+            if (near_village_or_lake(w, wx, wz, 0.0f)) continue;
 
             float sy = hm_slice_height(slice, wx, wz);
 
@@ -274,7 +366,6 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
                 w->all_trees = next;
             }
 
-            /* Shorter wind-stunted pines near treeline, tall alpine spruces in lower valleys */
             float stunt = 0.62f + 0.38f * elev_t;
             float scale = (8.0f + wrng_f(&rng) * 11.0f) * stunt;
 
@@ -292,7 +383,6 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
     }
 }
 
-/* Scatter frost-shattered snow-capped alpine boulders along steep rock/snow borders & off-piste flanks (`slopeRocks.ts`). */
 static void populate_boulders(hm_world *w, const hm_slice *slice) {
     const hm_grid *ng = &slice->near_grid;
     uint32_t rng = 0xB01D3871u;
@@ -316,20 +406,17 @@ static void populate_boulders(hm_world *w, const hm_slice *slice) {
             float y = hm_grid_sample(&slice->near_grid, wx, wz);
             if (isnan(y)) continue;
 
-            /* Keep off groomed pistes & village/lake */
             if (sample_piste(slice, wx, wz) > 10) continue;
             if (sample_piste(slice, wx + 5.0f, wz) > 40 || sample_piste(slice, wx - 5.0f, wz) > 40 ||
                 sample_piste(slice, wx, wz + 5.0f) > 40 || sample_piste(slice, wx, wz - 5.0f) > 40) continue;
-            if (near_village_or_lake(w, wx, wz)) continue;
+            if (near_village_or_lake(w, wx, wz, 2.0f)) continue;
 
-            /* Compute unsquashed world steepness (matching `worldSlope(y)` in `slopeLand.ts`) */
             hm_vec3 n = hm_slice_normal(slice, wx, wz);
             float k = (y > sq_above && sq_keep > 0.05f) ? (1.0f / sq_keep) : 1.0f;
             float gx_s = (-n.x / fmaxf(n.y, 0.05f)) * k;
             float gz_s = (-n.z / fmaxf(n.y, 0.05f)) * k;
             float real_up = 1.0f / sqrtf(gx_s * gx_s + 1.0f + gz_s * gz_s);
 
-            /* Cluster boulders near steep rock/snow transitions and rocky outcrops */
             float rocky = hm_clampf((0.86f - real_up) / 0.30f, 0.0f, 1.0f);
             float prob = 0.025f + rocky * 0.24f;
             if (wrng_f(&rng) > prob) continue;
@@ -357,19 +444,33 @@ static void populate_boulders(hm_world *w, const hm_slice *slice) {
     }
 }
 
+static bool kicker_near_s(const hm_world *w, int run_idx, float s, float clearance) {
+    for (int i = 0; i < w->kicker_count; i++) {
+        if (w->kickers[i].run_idx == run_idx && fabsf(w->kickers[i].s - s) < clearance) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void populate_pistes_and_kickers(hm_world *w, const hm_slice *slice) {
     w->pole_count = 0;
+    w->gate_count = 0;
     w->kicker_count = 0;
+    uint32_t rng = 0x51A10311u;
 
     for (int ri = 0; ri < slice->run_count; ri++) {
         const hm_run *r = &slice->runs[ri];
-        float last_pole_s = -100.0f;
-        float last_gate_s = 70.0f;
-        float last_kick_s = 120.0f;
-        bool gate_red = true;
+        float cave_s = (float)(r->count / 2) * r->step;
 
-        for (int k = 4; k < r->count - 6; k++) {
+        /* 1. Sculpted Snow Kickers first (every ~155 m on suitable downhill pitches, clear of village & cave) */
+        float last_kick_s = -40.0f;
+        for (int k = 18; k < r->count - 22; k++) {
             float s = (float)k * r->step;
+            if (s < 80.0f || s - last_kick_s < 145.0f) continue;
+            if (fabsf(s - cave_s) < 42.0f) continue;
+            if (w->kicker_count >= HM_MAX_KICKERS) break;
+
             hm_vec2 p0 = r->points[k];
             hm_vec2 p1 = r->points[k + 1];
             float dx = p1.x - p0.x, dz = p1.y - p0.y;
@@ -378,85 +479,223 @@ static void populate_pistes_and_kickers(hm_world *w, const hm_slice *slice) {
             float tx = dx / seg, tz = dz / seg;
             float lx = tz, lz = -tx;
 
-            /* Piste edge marker poles every ~36 m on both edges */
-            if (s - last_pole_s >= 36.0f && w->pole_count + 2 < HM_MAX_POLES) {
-                last_pole_s = s;
-                float w_right = fabsf(r->piste[k].x);
-                float w_left  = fabsf(r->piste[k].y);
-                if (w_right > 4.0f && w_left > 4.0f) {
-                    /* Right border pole (warm crimson) */
-                    float rx = p0.x - lx * (w_right - 0.8f);
-                    float rz = p0.y - lz * (w_right - 0.8f);
+            /* Check slope drop ahead (landing zone 16..36 m past lip) to size kicker safely */
+            int k_land = k + 6 < r->count ? k + 6 : r->count - 1;
+            float slope_drop = (r->heights[k] - r->heights[k_land]) / fmaxf((float)(k_land - k) * r->step, 1.0f);
+            if (slope_drop < 0.11f || slope_drop > 0.58f) continue;
+            if (near_village_or_lake(w, p0.x, p0.y, 14.0f)) continue;
+
+            /* Don't duplicate kickers where a branch has merged onto an earlier run */
+            bool dup = false;
+            for (int e = 0; e < w->kicker_count; e++) {
+                float ddx = p0.x - w->kickers[e].x, ddz = p0.y - w->kickers[e].z;
+                if (ddx * ddx + ddz * ddz < 55.0f * 55.0f) { dup = true; break; }
+            }
+            if (dup) continue;
+
+            float w_right = fabsf(r->piste[k].x);
+            float w_left  = fabsf(r->piste[k].y);
+            if (w_right < 6.0f || w_left < 6.0f) continue;
+
+            /* Size kicker to landing steepness (matching KICK_SIZES in slope.ts) */
+            float sz = hm_clampf(0.85f + (slope_drop - 0.11f) * 2.4f, 0.85f, 1.48f);
+            float max_lat = fminf(fminf(w_right, w_left) - 6.0f, 7.0f);
+            float lat = (wrng_f(&rng) * 2.0f - 1.0f) * fmaxf(0.0f, max_lat);
+            float kx = p0.x + lx * lat;
+            float kz = p0.y + lz * lat;
+
+            last_kick_s = s;
+            w->kickers[w->kicker_count++] = (hm_kicker){
+                .run_idx = ri,
+                .s = s,
+                .x = kx,
+                .y = hm_slice_height(slice, kx, kz),
+                .z = kz,
+                .dir_x = tx,
+                .dir_z = tz,
+                .width  = 5.4f * (0.8f + 0.2f * sz),
+                .length = 7.0f * sz,
+                .back   = 2.6f * sz,
+                .height = 1.5f * powf(sz, 1.35f)
+            };
+        }
+
+        /* 2. Piste Edge Marker Poles (skip poles that fall inside another merged piste!) */
+        float last_pole_s = -100.0f;
+        for (int k = 4; k < r->count - 6; k++) {
+            float s = (float)k * r->step;
+            if (s - last_pole_s < 38.0f || w->pole_count + 2 >= HM_MAX_POLES) continue;
+            last_pole_s = s;
+
+            hm_vec2 p0 = r->points[k];
+            hm_vec2 p1 = r->points[k + 1];
+            float dx = p1.x - p0.x, dz = p1.y - p0.y;
+            float seg = sqrtf(dx * dx + dz * dz);
+            if (seg < 1e-4f) continue;
+            float tx = dx / seg, tz = dz / seg;
+            float lx = tz, lz = -tx;
+
+            float w_right = fabsf(r->piste[k].x);
+            float w_left  = fabsf(r->piste[k].y);
+            if (w_right > 4.5f) {
+                float rx = p0.x - lx * (w_right - 0.6f);
+                float rz = p0.y - lz * (w_right - 0.6f);
+                /* Only place edge pole if it does NOT sit inside another run's piste! */
+                if (hm_slice_outside_pistes(slice, ri, rx, rz) > 1.5f && !near_village_or_lake(w, rx, rz, 0.0f)) {
                     w->poles[w->pole_count++] = (hm_pole_instance){
-                        rx, hm_slice_height(slice, rx, rz), rz, 2.3f,
+                        rx, hm_slice_height(slice, rx, rz), rz, 2.2f,
                         0.88f, 0.16f, 0.14f, -1.0f
                     };
-                    /* Left border pole (alpine cobalt) */
-                    float lpx = p0.x + lx * (w_left - 0.8f);
-                    float lpz = p0.y + lz * (w_left - 0.8f);
+                }
+            }
+            if (w_left > 4.5f && w->pole_count < HM_MAX_POLES) {
+                float lpx = p0.x + lx * (w_left - 0.6f);
+                float lpz = p0.y + lz * (w_left - 0.6f);
+                if (hm_slice_outside_pistes(slice, ri, lpx, lpz) > 1.5f && !near_village_or_lake(w, lpx, lpz, 0.0f)) {
                     w->poles[w->pole_count++] = (hm_pole_instance){
-                        lpx, hm_slice_height(slice, lpx, lpz), lpz, 2.3f,
+                        lpx, hm_slice_height(slice, lpx, lpz), lpz, 2.2f,
                         0.14f, 0.44f, 0.88f, -1.0f
                     };
                 }
             }
+        }
 
-            /* Slalom gates every ~115 m alternating red/blue */
-            if (s - last_gate_s >= 115.0f && w->pole_count + 2 < HM_MAX_POLES) {
-                last_gate_s = s;
-                float side_bias = gate_red ? -2.8f : 2.8f;
-                float gx0 = p0.x + lx * (side_bias - 3.6f);
-                float gz0 = p0.y + lz * (side_bias - 3.6f);
-                float gx1 = p0.x + lx * (side_bias + 3.6f);
-                float gz1 = p0.y + lz * (side_bias + 3.6f);
-                float cr = gate_red ? 0.92f : 0.14f;
-                float cg = gate_red ? 0.18f : 0.48f;
-                float cb = gate_red ? 0.16f : 0.92f;
-                float yaw = atan2f(lx, lz);
-                w->poles[w->pole_count++] = (hm_pole_instance){
-                    gx0, hm_slice_height(slice, gx0, gz0), gz0, 3.0f, cr, cg, cb, yaw
-                };
-                w->poles[w->pole_count++] = (hm_pole_instance){
-                    gx1, hm_slice_height(slice, gx1, gz1), gz1, 3.0f, cr, cg, cb, yaw
-                };
-                gate_red = !gate_red;
-            }
+        /* 3. Per-Run Slalom Gates in stretches between kickers (`slopeGates.ts`: 6.5 m wide, red/blue) */
+        float last_gate_s = 50.0f;
+        bool gate_red = true;
+        for (int k = 16; k < r->count - 20; k++) {
+            float s = (float)k * r->step;
+            if (s - last_gate_s < 115.0f) continue;
+            if (kicker_near_s(w, ri, s, 32.0f)) continue;
+            if (w->gate_count >= HM_MAX_GATES || w->pole_count + 2 >= HM_MAX_POLES) break;
 
-            /* Sculpted snow kickers every ~290 m on steeper skiable pitches */
-            if (s - last_kick_s >= 290.0f && w->kicker_count < HM_MAX_KICKERS) {
-                float h_here = r->heights[k];
-                float h_down = r->heights[k + 4 < r->count ? k + 4 : r->count - 1];
-                float slope_drop = (h_here - h_down) / (4.0f * r->step);
-                if (slope_drop > 0.10f && !near_village_or_lake(w, p0.x, p0.y)) {
-                    last_kick_s = s;
-                    float kx = p0.x + lx * ((ri % 2 == 0) ? 1.5f : -1.5f);
-                    float kz = p0.y + lz * ((ri % 2 == 0) ? 1.5f : -1.5f);
-                    w->kickers[w->kicker_count++] = (hm_kicker){
-                        .x = kx,
-                        .y = hm_slice_height(slice, kx, kz),
-                        .z = kz,
-                        .dir_x = tx,
-                        .dir_z = tz,
-                        .width = 7.5f,
-                        .length = 11.0f,
-                        .height = 2.1f
-                    };
-                }
+            hm_vec2 p0 = r->points[k];
+            hm_vec2 p1 = r->points[k + 1];
+            float dx = p1.x - p0.x, dz = p1.y - p0.y;
+            float seg = sqrtf(dx * dx + dz * dz);
+            if (seg < 1e-4f) continue;
+            float tx = dx / seg, tz = dz / seg;
+            float lx = tz, lz = -tx;
+            if (near_village_or_lake(w, p0.x, p0.y, 12.0f)) continue;
+
+            /* Avoid spawning overlapping gates on merged stretches already gated by an earlier run */
+            bool dup_gate = false;
+            for (int e = 0; e < w->gate_count; e++) {
+                float mx = 0.5f * (w->gates[e].x0 + w->gates[e].x1);
+                float mz = 0.5f * (w->gates[e].z0 + w->gates[e].z1);
+                float ddx = p0.x - mx, ddz = p0.y - mz;
+                if (ddx * ddx + ddz * ddz < 36.0f * 36.0f) { dup_gate = true; break; }
             }
+            if (dup_gate) continue;
+
+            float lo = r->piste[k].x, hi = r->piste[k].y;
+            float wide = 6.5f; /* exact GATE.wide from slopeGates.ts */
+            float half_g = wide * 0.5f;
+            float margin = half_g + 2.5f;
+            if (hi - lo < wide + 5.0f) continue;
+
+            float mid = 0.5f * (lo + hi);
+            float avail = fminf(hi - mid - margin, mid - lo - margin);
+            float swing = fminf(fmaxf(avail, 0.0f), 4.8f);
+            float left_off = mid + (gate_red ? -swing : swing);
+
+            float gx0 = p0.x + lx * (left_off - half_g);
+            float gz0 = p0.y + lz * (left_off - half_g);
+            float gx1 = p0.x + lx * (left_off + half_g);
+            float gz1 = p0.y + lz * (left_off + half_g);
+            float gy0 = hm_slice_height(slice, gx0, gz0);
+            float gy1 = hm_slice_height(slice, gx1, gz1);
+
+            float cr = gate_red ? 0.85f : 0.11f;
+            float cg = gate_red ? 0.15f : 0.39f;
+            float cb = gate_red ? 0.17f : 0.85f;
+            /* Pole 0 flag points inward (+lx, +lz); Pole 1 flag points inward (-lx, -lz) */
+            float yaw0 = atan2f(-lz, lx);
+            float yaw1 = atan2f( lz, -lx);
+
+            int idx0 = w->pole_count++;
+            w->poles[idx0] = (hm_pole_instance){ gx0, gy0, gz0, 2.35f, cr, cg, cb, yaw0 };
+            int idx1 = w->pole_count++;
+            w->poles[idx1] = (hm_pole_instance){ gx1, gy1, gz1, 2.35f, cr, cg, cb, yaw1 };
+
+            w->gates[w->gate_count++] = (hm_gate){
+                .run_idx = ri,
+                .s = s,
+                .left = left_off,
+                .wide = wide,
+                .pole0 = idx0,
+                .pole1 = idx1,
+                .is_red = gate_red,
+                .state = HM_GATE_AHEAD,
+                .x0 = gx0, .y0 = gy0, .z0 = gz0,
+                .x1 = gx1, .y1 = gy1, .z1 = gz1
+            };
+
+            last_gate_s = s;
+            gate_red = !gate_red;
+        }
+    }
+    w->poles_dirty = true;
+}
+
+void hm_world_set_gate_state(hm_world *w, int gate_idx, hm_gate_state state) {
+    if (gate_idx < 0 || gate_idx >= w->gate_count) return;
+    hm_gate *g = &w->gates[gate_idx];
+    if (g->state == state) return;
+    g->state = state;
+
+    float cr, cg, cb;
+    if (state == HM_GATE_PASSED) {
+        cr = 1.00f; cg = 0.76f; cb = 0.20f; /* Gold (`0xffc233`) */
+    } else if (state == HM_GATE_MISSED) {
+        cr = 0.49f; cg = 0.52f; cb = 0.56f; /* Grey (`0x7d8490`) */
+    } else {
+        cr = g->is_red ? 0.85f : 0.11f;
+        cg = g->is_red ? 0.15f : 0.39f;
+        cb = g->is_red ? 0.17f : 0.85f;
+    }
+    if (g->pole0 >= 0 && g->pole0 < w->pole_count) {
+        w->poles[g->pole0].r = cr; w->poles[g->pole0].g = cg; w->poles[g->pole0].b = cb;
+    }
+    if (g->pole1 >= 0 && g->pole1 < w->pole_count) {
+        w->poles[g->pole1].r = cr; w->poles[g->pole1].g = cg; w->poles[g->pole1].b = cb;
+    }
+    w->poles_dirty = true;
+}
+
+void hm_world_reset_gates(hm_world *w, int run_idx) {
+    for (int i = 0; i < w->gate_count; i++) {
+        if (run_idx < 0 || w->gates[i].run_idx == run_idx) {
+            hm_world_set_gate_state(w, i, HM_GATE_AHEAD);
         }
     }
 }
 
-void hm_world_build(hm_world *w, const hm_slice *slice, const char *village_path) {
+void hm_world_build(hm_world *w, hm_slice *slice, const char *village_path) {
     memset(w, 0, sizeof(*w));
     w->rng_state = 0xC0FFEE19u;
 
+    /* 1. Load village JSON first */
     load_village(w, slice, village_path);
+
+    /* 2. Narrow pistes through Threewaters & level every house pad + square in `slice` BEFORE CDLOD! */
+    if (w->house_count > 0) {
+        hm_slice_narrow_pistes(slice);
+        hm_level_pad pads[HM_MAX_HOUSES];
+        for (int i = 0; i < w->house_count; i++) {
+            pads[i] = (hm_level_pad){
+                w->houses[i].x, w->houses[i].y, w->houses[i].z,
+                w->houses[i].w, w->houses[i].d, w->houses[i].turn
+            };
+        }
+        hm_slice_level_village(slice, pads, w->house_count, &w->square);
+    }
+
+    /* 3. Populate forest, boulders, pistes, gates & kickers against final leveled terrain */
     populate_forest(w, slice);
     populate_boulders(w, slice);
     populate_pistes_and_kickers(w, slice);
 
-    /* Initialize wrapping 3D falling snow flake field */
     for (int i = 0; i < HM_MAX_SNOW_FLAKES; i++) {
         w->snow_offsets[i * 4 + 0] = wrng_f(&w->rng_state) * 140.0f;
         w->snow_offsets[i * 4 + 1] = wrng_f(&w->rng_state) * 60.0f;
@@ -487,7 +726,6 @@ void hm_world_cull_trees(hm_world *w,
     for (int i = 0; i < w->total_trees; i++) {
         const hm_tree_instance *t = &w->all_trees[i];
 
-        /* Shadow casters near skier/focus */
         float fx = t->x - focus_pos.x, fz = t->z - focus_pos.z;
         if (fx * fx + fz * fz < shadow_d2 && w->shadow_tree_count < HM_MAX_SHADOW_TREES) {
             w->shadow_trees[w->shadow_tree_count++] = *t;
@@ -509,7 +747,6 @@ void hm_world_cull_trees(hm_world *w,
         }
     }
 
-    /* Frustum-cull alpine boulders */
     w->visible_boulder_count = 0;
     w->shadow_boulder_count = 0;
     float bmax_d2 = fminf(max_d2, 900.0f * 900.0f);
@@ -561,7 +798,6 @@ void hm_world_update_fx(hm_world *w,
                         float land_impulse,
                         float dt,
                         float time_sec) {
-    /* 1. Age and append carved twin ski tracks */
     for (int i = 0; i < w->track_count; i++) {
         w->track_ring[i].age += dt * 0.025f;
     }
@@ -573,8 +809,8 @@ void hm_world_update_fx(hm_world *w,
         float ddz = skier_pos.z - w->last_track_z;
         if (!w->track_active || ddx * ddx + ddz * ddz > 0.85f * 0.85f) {
             float rx = cosf(skier_heading), rz = -sinf(skier_heading);
-            float lx = skier_pos.x - rx * 0.24f, lz = skier_pos.z - rz * 0.24f;
-            float rpx = skier_pos.x + rx * 0.24f, rpz = skier_pos.z + rz * 0.24f;
+            float lx = skier_pos.x - rx * 0.22f, lz = skier_pos.z - rz * 0.22f;
+            float rpx = skier_pos.x + rx * 0.22f, rpz = skier_pos.z + rz * 0.22f;
 
             hm_track_node node;
             node.lx = lx; node.lz = lz; node.ly = hm_slice_height(slice, lx, lz) + 0.055f;
@@ -593,7 +829,6 @@ void hm_world_update_fx(hm_world *w,
         }
     }
 
-    /* Rebuild twin ski-track ribbon mesh from ring buffer */
     w->track_vert_count = 0;
     int start = (w->track_count == HM_TRACK_MAX_SEGMENTS) ? w->track_head : 0;
     for (int k = 1; k < w->track_count; k++) {
@@ -606,14 +841,12 @@ void hm_world_update_fx(hm_world *w,
         float r0x = cosf(n0->heading) * 0.11f, r0z = -sinf(n0->heading) * 0.11f;
         float r1x = cosf(n1->heading) * 0.11f, r1z = -sinf(n1->heading) * 0.11f;
 
-        /* Left ski groove */
         push_track_quad(w,
             hm_v3(n0->lx - r0x, n0->ly, n0->lz - r0z),
             hm_v3(n0->lx + r0x, n0->ly, n0->lz + r0z),
             hm_v3(n1->lx - r1x, n1->ly, n1->lz - r1z),
             hm_v3(n1->lx + r1x, n1->ly, n1->lz + r1z),
             hm_clampf(n0->age, 0.0f, 1.0f), hm_clampf(n1->age, 0.0f, 1.0f));
-        /* Right ski groove */
         push_track_quad(w,
             hm_v3(n0->rx - r0x, n0->ry, n0->rz - r0z),
             hm_v3(n0->rx + r0x, n0->ry, n0->rz + r0z),
@@ -622,7 +855,6 @@ void hm_world_update_fx(hm_world *w,
             hm_clampf(n0->age, 0.0f, 1.0f), hm_clampf(n1->age, 0.0f, 1.0f));
     }
 
-    /* 2. Spawn dynamic ski powder spray rooster-tail */
     int spawn = 0;
     if (!skier_airborne && skier_speed > 5.0f) {
         spawn = (int)((skier_speed * 0.18f + skier_skid * 8.0f) * (dt * 60.0f));
@@ -649,10 +881,7 @@ void hm_world_update_fx(hm_world *w,
         p->size = 0.32f + wrng_f(&w->rng_state) * 0.45f;
     }
 
-    /* 3. Assemble combined GPU particle array (snow flakes + spray puffs) */
     w->gpu_particle_count = 0;
-
-    /* Wrapping 3D alpine snowfall box around the camera */
     const float bx = 140.0f, by = 60.0f, bz = 140.0f;
     float wx_drift = time_sec * 2.4f;
     float wy_fall  = -time_sec * 4.2f;
@@ -676,15 +905,10 @@ void hm_world_update_fx(hm_world *w,
         float pz = cam_pos.z + lz - bz * 0.5f;
 
         w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
-            px, py, pz,
-            0.09f + 0.06f * sinf(ph),
-            0.72f,
-            0.0f,
-            0.0f, 0.0f
+            px, py, pz, 0.09f + 0.06f * sinf(ph), 0.72f, 0.0f, 0.0f, 0.0f
         };
     }
 
-    /* Active ski spray puffs */
     for (int i = 0; i < HM_MAX_SPRAY_PARTS; i++) {
         hm_spray_part *p = &w->spray[i];
         if (p->max_life <= 0.0f || p->life >= p->max_life) continue;
@@ -699,33 +923,126 @@ void hm_world_update_fx(hm_world *w,
         float t = p->life / p->max_life;
         float alpha = (1.0f - t) * (1.0f - t) * 0.65f;
         w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
-            p->x, p->y, p->z,
-            p->size * (1.0f + t * 2.2f),
-            alpha,
-            1.0f,
-            0.0f, 0.0f
+            p->x, p->y, p->z, p->size * (1.0f + t * 2.2f), alpha, 1.0f, 0.0f, 0.0f
         };
     }
 }
 
-float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_launch_vy) {
-    if (out_launch_vy) *out_launch_vy = 0.0f;
+float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_lip_slope) {
+    if (out_lip_slope) *out_lip_slope = 0.0f;
     for (int i = 0; i < w->kicker_count; i++) {
         const hm_kicker *k = &w->kickers[i];
         float rx = x - k->x, rz = z - k->z;
         float along = rx * k->dir_x + rz * k->dir_z;
-        if (along < -k->length * 0.5f || along > k->length * 0.5f) continue;
+        float half_l = k->length * 0.5f;
+        if (along < -half_l || along > half_l + k->back) continue;
         float lx = k->dir_z, lz = -k->dir_x;
         float lat = fabsf(rx * lx + rz * lz);
-        if (lat > k->width * 0.5f) continue;
+        float half_w = k->width * 0.5f;
+        if (lat > half_w + 1.2f) continue;
 
-        float u = (along + k->length * 0.5f) / k->length; /* 0 at base, 1 at lip */
-        float edge = 1.0f - hm_clampf((lat - k->width * 0.35f) / (k->width * 0.15f), 0.0f, 1.0f);
-        float lift = u * u * k->height * edge;
-        if (out_launch_vy && u > 0.85f) {
-            *out_launch_vy = 8.5f * edge;
+        float edge = 1.0f - hm_clampf((lat - half_w * 0.78f) / (half_w * 0.22f + 1.2f), 0.0f, 1.0f);
+        if (along <= half_l) {
+            float u = (along + half_l) / k->length; /* 0 at entry, 1 at lip */
+            float lift = u * u * k->height * edge;
+            if (out_lip_slope && u > 0.84f) {
+                /* True parabolic tangent slope dy/ds = 2*H/L at lip */
+                *out_lip_slope = (2.0f * k->height / fmaxf(k->length, 1.0f)) * edge;
+            }
+            return lift;
+        } else {
+            /* Smooth sloping back down to terrain behind the lip (no vertical cliff!) */
+            float b = 1.0f - (along - half_l) / fmaxf(k->back, 0.5f);
+            return b * b * k->height * edge;
         }
-        return lift;
     }
     return 0.0f;
+}
+
+/* ---------------- Exact World Collisions (`intoTree`, `intoHouse`, Boulders) ---------------- */
+
+hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float body_r) {
+    hm_hit_info res = { false, 0, 0, 0, NULL };
+    for (int i = 0; i < w->total_trees; i++) {
+        const hm_tree_instance *t = &w->all_trees[i];
+        float dx = x - t->x;
+        if (fabsf(dx) > 3.5f) continue;
+        float dz = z - t->z;
+        if (fabsf(dz) > 3.5f) continue;
+        float trunk_r = hm_clampf(t->scale * 0.048f, 0.28f, 0.75f);
+        float lim = trunk_r + body_r;
+        float d2 = dx * dx + dz * dz;
+        if (d2 < lim * lim) {
+            float d = sqrtf(d2);
+            res.hit = true;
+            if (d > 1e-4f) { res.nx = dx / d; res.nz = dz / d; }
+            else { res.nx = 1.0f; res.nz = 0.0f; }
+            res.into = lim - d;
+            res.what = "ran into a tree";
+            return res;
+        }
+    }
+    return res;
+}
+
+hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float y, float body_r) {
+    hm_hit_info res = { false, 0, 0, 0, NULL };
+    for (int i = 0; i < w->total_boulders; i++) {
+        const hm_boulder_instance *b = &w->all_boulders[i];
+        float rad = fmaxf(b->sx, b->sz) * 0.78f;
+        float lim = rad + body_r;
+        float dx = x - b->x;
+        if (fabsf(dx) > lim) continue;
+        float dz = z - b->z;
+        if (fabsf(dz) > lim) continue;
+        if (y > b->y + b->sy * 1.1f) continue;
+        float d2 = dx * dx + dz * dz;
+        if (d2 < lim * lim) {
+            float d = sqrtf(d2);
+            res.hit = true;
+            if (d > 1e-4f) { res.nx = dx / d; res.nz = dz / d; }
+            else { res.nx = 1.0f; res.nz = 0.0f; }
+            res.into = lim - d;
+            res.what = "ran into a boulder";
+            return res;
+        }
+    }
+    return res;
+}
+
+hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r) {
+    /* Exact port of `VillageLook.wall` in `game/slopeVillage.ts` (L954-971) using `ownPoint` */
+    hm_hit_info res = { false, 0, 0, 0, NULL };
+    for (int i = 0; i < w->house_count; i++) {
+        const hm_house *b = &w->houses[i];
+        float reach = fmaxf(b->w, b->d) + 4.0f;
+        if (fabsf(x - b->x) > reach || fabsf(z - b->z) > reach) continue;
+        float top = b->y + b->h + fminf(b->w, b->d) * 0.55f + (b->is_chapel ? 10.0f : 0.0f);
+        if (y > top) continue;
+
+        float fx = cosf(b->turn), fz = sinf(b->turn);
+        float dx = x - b->x, dz = z - b->z;
+        /* `u` across width (-w/2 .. +w/2), `v` from front (0 .. d) */
+        float u = dx * fz - dz * fx;
+        float v = b->d * 0.5f - (dx * fx + dz * fz);
+        float p0 = u - (-b->w * 0.5f - body_r);
+        float p1 = (b->w * 0.5f + body_r) - u;
+        float p2 = v - (-body_r);
+        float p3 = (b->d + body_r) - v;
+        if (p0 <= 0.0f || p1 <= 0.0f || p2 <= 0.0f || p3 <= 0.0f) continue;
+
+        float pens[4] = { p0, p1, p2, p3 };
+        static const float nu[4] = { -1.0f, 1.0f,  0.0f, 0.0f };
+        static const float nv[4] = {  0.0f, 0.0f, -1.0f, 1.0f };
+        int k = 0;
+        for (int m = 1; m < 4; m++) if (pens[m] < pens[k]) k = m;
+
+        res.hit  = true;
+        res.nx   =  nu[k] * fz - nv[k] * fx;
+        res.nz   = -nu[k] * fx - nv[k] * fz;
+        res.into = pens[k];
+        res.what = b->is_chapel ? "ran into the church" : "ran into a house";
+        return res;
+    }
+    return res;
 }

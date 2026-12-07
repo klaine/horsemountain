@@ -1301,6 +1301,15 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
 }
 
 static inline float3 skierLocalTransform(float3 lp, SkierUniforms su, thread float3 &rn, float3 ln) {
+    float speed = su.sunDirSpeed.w;
+    /* Subtle living motion: knee pump & horse tail/mane flutter in alpine wind */
+    float t = su.posHeading.x * 0.1f + su.posHeading.z * 0.1f;
+    if (lp.z < -0.78f && lp.y > 0.30f) {
+        /* Flowing horse tail flutter scaled by skiing speed */
+        float flutter = sin(t * 2.4f + lp.y * 4.0f) * saturate(speed / 18.0f) * 0.08f * saturate(-lp.z - 0.78f);
+        lp.x += flutter;
+    }
+
     /* Athletic tuck crouch + landing knee compression */
     float crouch = saturate(su.poseParams.y + su.groundNAbsorb.w * 0.65f);
     if (lp.y > 0.35f) {
@@ -1308,16 +1317,16 @@ static inline float3 skierLocalTransform(float3 lp, SkierUniforms su, thread flo
         lp.y -= crouch * 0.22f * w;
         lp.z += crouch * 0.16f * w;
     }
-    /* Aerial Frontflip / Backflip around local X */
+    /* Aerial Frontflip / Backflip (or crash tumble) around local X */
     float cf = cos(su.poseParams.w), sf = sin(su.poseParams.w);
     float3 piv = lp - float3(0.0f, 1.0f, 0.0f);
     lp = float3(piv.x, piv.y * cf - piv.z * sf, piv.y * sf + piv.z * cf) + float3(0.0f, 1.0f, 0.0f);
     ln = float3(ln.x, ln.y * cf - ln.z * sf, ln.y * sf + ln.z * cf);
 
-    /* Centripetal carving lean around local Z (leaning into the inside of turns) */
+    /* Centripetal carving lean around local Z: +lean_angle tilts head toward +R (screen LEFT on left turn!) */
     float cl = cos(su.poseParams.x), sl = sin(su.poseParams.x);
-    float3 leaned = float3(lp.x * cl - lp.y * sl, lp.x * sl + lp.y * cl, lp.z);
-    float3 lnorm  = float3(ln.x * cl - ln.y * sl, ln.x * sl + ln.y * cl, ln.z);
+    float3 leaned = float3(lp.x * cl + lp.y * sl, -lp.x * sl + lp.y * cl, lp.z);
+    float3 lnorm  = float3(ln.x * cl + ln.y * sl, -ln.x * sl + ln.y * cl, ln.z);
 
     /* True 3D snow-surface slope alignment (`standAt` in `game/slope.ts`): skis & horse sit flush on every pitch & bank! */
     float ang = su.posHeading.w + su.poseParams.z;

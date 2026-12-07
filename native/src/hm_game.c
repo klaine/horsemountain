@@ -45,22 +45,29 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
         return false;
     }
 
+    /*
+     * Build world BEFORE ridge shadows & CDLOD so `narrowPistes` and `levelVillage`
+     * bake leveled house pads, village square & narrowed village pistes directly into
+     * the terrain grids and quadtree!
+     */
+    hm_world_build(&g->world, &g->slice, village_path);
+
     g->sun_dir = hm_v3_norm((hm_vec3){ 0.64f, 0.36f, -0.68f });
     hm_slice_build_ridge_shade(&g->slice, g->sun_dir);
 
     if (!hm_cdlod_build(&g->cdlod, &g->slice)) {
         if (err_buf) snprintf(err_buf, (size_t)err_cap, "Failed building CDLOD quadtree");
+        hm_world_free(&g->world);
         hm_slice_free(&g->slice);
         return false;
     }
 
-    hm_world_build(&g->world, &g->slice, village_path);
     hm_score_init(&g->score);
     hm_combat_init(&g->combat);
     hm_dungeon_init(&g->dungeon, &g->slice);
     hm_village_init(&g->village, &g->world, &g->slice);
 
-    g->fovy_deg = 56.0f;
+    g->fovy_deg = 54.0f;
     g->lod_preset = 2;
     g->lod_scale = LOD_PRESET_SCALES[2];
     g->micro_detail = true;
@@ -68,6 +75,8 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
     g->shadows_on = true;
     g->weather_on = true;
     g->minimap_on = true;
+    g->mouse_steer = false;
+    g->show_debug_hud = false;
     g->rider_kind = HM_RIDER_MOUNTED;
     g->weather = HM_WX_SNOW;
     g->cam_mode = HM_CAM_BEHIND;
@@ -126,45 +135,66 @@ void hm_game_reset_run(hm_game *g, int run_index) {
     g->cam_yaw = heading;
     g->cam_pitch = -0.18f;
     g->fovy_deg = 54.0f;
+
+    float gt = 0.0f;
+    hm_score_medal_times(r, &gt, NULL, NULL);
+    char sub[128];
+    snprintf(sub, sizeof(sub), "%.1f km · %.0f m drop · %d gates · Gold %.0fs",
+             r->length / 1000.0f, r->drop, g->score.gates_total, gt);
+    hm_score_banner(&g->score, hm_run_label(r), sub, 3.0f);
 }
 
 void hm_game_goto_village(hm_game *g) {
     if (g->world.house_count <= 0) return;
     g->dungeon.mode = HM_CAVE_NONE;
-    const hm_run *r = &g->slice.runs[g->active_run];
-    int idx = r->count > 38 ? r->count - 38 : 0;
-    hm_vec2 p0 = r->points[idx];
-    hm_vec2 p1 = r->points[idx + 1 < r->count ? idx + 1 : idx];
-    float heading = atan2f(p1.x - p0.x, p1.y - p0.y);
 
-    g->skier.x = p0.x;
-    g->skier.z = p0.y;
-    g->skier.y = hm_slice_height(&g->slice, p0.x, p0.y);
+    float vx, vz, heading;
+    if (g->world.square.valid) {
+        /* Place cleanly in Threewaters Square facing the Inn, Smithy, Chapel & Frozen Tarn */
+        vx = g->world.square.x;
+        vz = g->world.square.z;
+        heading = atan2f(g->world.square.ax, g->world.square.az);
+    } else {
+        const hm_run *r = &g->slice.runs[g->active_run];
+        int idx = r->count > 38 ? r->count - 38 : 0;
+        hm_vec2 p0 = r->points[idx];
+        hm_vec2 p1 = r->points[idx + 1 < r->count ? idx + 1 : idx];
+        vx = p0.x; vz = p0.y;
+        heading = atan2f(p1.x - p0.x, p1.y - p0.y);
+    }
+
+    g->skier.x = vx;
+    g->skier.z = vz;
+    g->skier.y = hm_slice_height(&g->slice, vx, vz);
     g->skier.heading = heading;
     g->skier.ski_yaw = heading;
-    g->skier.ground_n = hm_slice_normal(&g->slice, p0.x, p0.y);
-    g->skier.speed = 7.0f;
-    g->skier.vx = sinf(heading) * g->skier.speed;
-    g->skier.vz = cosf(heading) * g->skier.speed;
+    g->skier.ground_n = hm_slice_normal(&g->slice, vx, vz);
+    g->skier.speed = 0.0f;
+    g->skier.vx = 0.0f;
+    g->skier.vz = 0.0f;
     g->skier.airborne = false;
+    g->skier.fallen = false;
+    g->skier.on_foot = true; /* Arrive on foot in Threewaters Square (press T for skis/horse!) */
     g->skier.vy = 0.0f;
     hm_world_reset_tracks(&g->world);
 
     hm_vec3 fwd0 = hm_v3(sinf(heading), 0.0f, cosf(heading));
     g->cam_ahead = fwd0;
     g->cam_follow = hm_v3(g->skier.x, g->skier.y, g->skier.z);
-    g->cam_pos = hm_v3(g->skier.x - fwd0.x * 9.5f, g->skier.y + 3.8f, g->skier.z - fwd0.z * 9.5f);
-    g->cam_target = hm_v3(g->skier.x + fwd0.x * 7.0f, g->skier.y + 1.2f, g->skier.z + fwd0.z * 7.0f);
+    g->cam_pos = hm_v3(g->skier.x - fwd0.x * 7.2f, g->skier.y + 3.2f, g->skier.z - fwd0.z * 7.2f);
+    g->cam_target = hm_v3(g->skier.x + fwd0.x * 6.0f, g->skier.y + 1.2f, g->skier.z + fwd0.z * 6.0f);
     g->cam_yaw = heading;
-    hm_score_banner(&g->score, "THREEWATERS VILLAGE", "Explore the Inn, Smithy, Church, Lake Lodge & Lift ([E] interact, [T] walk)", 4.0f);
+    hm_score_banner(&g->score, "THREEWATERS VILLAGE", "Explore Inn, Smithy, Trader, Church & Lake Lodge ([E] interact · [T] skis/walk)", 4.2f);
 }
 
 void hm_game_enter_cave(hm_game *g) {
     if (g->dungeon.mode != HM_CAVE_NONE) {
-        /* Leave cave back onto the piste */
         hm_dungeon_exit_to_slope(&g->dungeon, &g->slice,
                                  &g->skier.x, &g->skier.y, &g->skier.z,
                                  &g->skier.heading, &g->skier.speed, &g->skier.vy, &g->skier.airborne);
+        g->skier.on_foot = false;
+        g->skier.fallen = false;
+        g->skier.ski_yaw = g->skier.heading;
         return;
     }
     hm_dungeon_enter(&g->dungeon, g->active_run, &g->score);
@@ -178,7 +208,17 @@ void hm_game_summon_king(hm_game *g) {
         g->skier.z + cosf(g->skier.heading) * 65.0f
     );
     hm_combat_spawn_boss(&g->combat, &g->slice, ahead, HM_FOE_FROST_KING);
-    hm_score_banner(&g->score, "THE FROST KING DESCENDS!", "Lock on ([Tab]) and unleash your arsenal ([Z]/Click)!", 4.0f);
+    hm_score_banner(&g->score, "THE FROST KING DESCENDS!", "Orc Hunt ON · Lock ([Tab]) & unleash weapons ([Z]/Click)!", 4.0f);
+}
+
+void hm_game_toggle_orcs(hm_game *g) {
+    g->combat.enabled = !g->combat.enabled;
+    if (g->combat.enabled) {
+        hm_combat_populate_run(&g->combat, &g->slice, g->active_run, g->king_due);
+        hm_score_banner(&g->score, "ORC HUNT: ON", "Foes prowling the mountain · [Z]/Click to fire · [B] switch arms · [Tab] lock", 3.2f);
+    } else {
+        hm_score_banner(&g->score, "ORC HUNT: OFF", "Pure alpine skiing & horse riding mode", 2.2f);
+    }
 }
 
 void hm_game_cycle_rider(hm_game *g) {
@@ -213,6 +253,48 @@ const char *hm_game_lod_name(const hm_game *g) {
     return "Custom";
 }
 
+static void trigger_crash(hm_game *g, const char *reason) {
+    hm_skier *sk = &g->skier;
+    if (sk->fallen) return;
+    sk->fallen = true;
+    sk->fall_timer = 0.0f;
+    sk->fall_roll = (sk->lean_angle >= 0.0f ? 1.0f : -1.0f) * 1.45f;
+    sk->airborne = false;
+    sk->vy = 0.0f;
+    sk->land_impulse = 1.0f;
+    snprintf(sk->fall_reason, sizeof(sk->fall_reason), "%s", reason ? reason : "hard fall");
+    hm_score_reset_flow(&g->score);
+    g->sfx.boom = true;
+    char sub[128];
+    snprintf(sub, sizeof(sub), "You %s!  Press [Space] to get back up or [R] to restart run", sk->fall_reason);
+    hm_score_banner(&g->score, "WIPEOUT!", sub, 3.8f);
+}
+
+/* Resolve obstacle hit (`intoTree` / `intoHouse` / boulders from `game/slope.ts` L2262-2312) */
+static bool resolve_obstacle(hm_game *g, hm_hit_info h, hm_vec3 go) {
+    if (!h.hit) return false;
+    hm_skier *sk = &g->skier;
+    sk->x += h.nx * h.into;
+    sk->z += h.nz * h.into;
+    float into = -(go.x * h.nx + go.z * h.nz);
+    if (into <= 0.0f) return false;
+
+    if (sk->grace_timer <= 0.0f && sk->speed * into > 5.0f) {
+        trigger_crash(g, h.what);
+        return true;
+    }
+    /* Glancing blow: slide along obstacle tangent & scrub normal velocity component */
+    float sx = go.x + h.nx * into;
+    float sz = go.z + h.nz * into;
+    float share = sqrtf(sx * sx + sz * sz);
+    sk->speed *= share;
+    if (share > 1e-3f) {
+        sk->heading = atan2f(sx / share, sz / share);
+        sk->ski_yaw = sk->heading;
+    }
+    return false;
+}
+
 void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, float viewport_h) {
     if (dt > 0.05f) dt = 0.05f;
     if (dt < 1e-4f) dt = 1.0f / 60.0f;
@@ -224,7 +306,6 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
     memset(&g->sfx, 0, sizeof(g->sfx));
     g->context_prompt[0] = '\0';
 
-    /* Smooth weather / hour transitions */
     float want_night    = (g->weather == HM_WX_NIGHT) ? 1.0f : 0.0f;
     float want_whiteout = (g->weather == HM_WX_WHITEOUT) ? 1.0f : 0.0f;
     g->night_amt    = hm_lerpf(g->night_amt, want_night, 1.0f - expf(-2.4f * dt));
@@ -246,9 +327,11 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             hm_dungeon_exit_to_slope(&g->dungeon, &g->slice,
                                      &g->skier.x, &g->skier.y, &g->skier.z,
                                      &g->skier.heading, &g->skier.speed, &g->skier.vy, &g->skier.airborne);
+            g->skier.on_foot = false;
+            g->skier.fallen = false;
+            g->skier.ski_yaw = g->skier.heading;
             g->sfx.trick_chime = true;
         } else {
-            /* Dungeon camera tracks player inside chambers or racing down the ice chute */
             float sh = g->dungeon.shake * 0.14f;
             float jx = sinf(g->time_sec * 47.0f) * sh;
             float jy = cosf(g->time_sec * 53.0f) * sh;
@@ -276,14 +359,45 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
     /* ==================== MODE B: OUTDOOR ALPINE MOUNTAIN & VILLAGE ==================== */
     hm_skier *sk = &g->skier;
     sk->land_impulse = 0.0f;
+    if (sk->grace_timer > 0.0f) sk->grace_timer = fmaxf(0.0f, sk->grace_timer - dt);
     bool landed_this_frame = false;
+    float landing_blow = 0.0f;
+    float prev_down_s = sk->down_s;
 
     if (!g->paused && g->cam_mode != HM_CAM_FREE) {
-        float steer_raw = ((in->left ? 1.0f : 0.0f) - (in->right ? 1.0f : 0.0f)) - in->steer_axis;
+        /* Combine keyboard WASD/Arrows, gamepad stick, and optional mouse steering */
+        float key_steer = (in->left ? 1.0f : 0.0f) - (in->right ? 1.0f : 0.0f);
+        float steer_raw = key_steer - in->steer_axis;
+        if (g->mouse_steer && fabsf(key_steer) < 0.01f && fabsf(in->steer_axis) < 0.05f) {
+            steer_raw = -in->mouse_steer_x; /* cursor left = -1 -> steer left (+1) */
+        }
         steer_raw = hm_clampf(steer_raw, -1.0f, 1.0f);
+        bool want_tuck = in->forward || (g->mouse_steer && in->mouse_steer_y > 0.22f && !in->brake);
 
-        if (sk->on_foot) {
-            /* On-foot exploration around Threewaters village */
+        if (sk->fallen) {
+            /* Tumble & slide down snow until stopping; [Space] stands back up! */
+            sk->fall_timer += dt;
+            sk->speed = fmaxf(0.0f, sk->speed - 5.2f * dt);
+            sk->x += sinf(sk->heading) * sk->speed * dt;
+            sk->z += cosf(sk->heading) * sk->speed * dt;
+            sk->y = hm_slice_height(&g->slice, sk->x, sk->z);
+            sk->ground_n = hm_slice_normal(&g->slice, sk->x, sk->z);
+            sk->lean_angle = hm_lerpf(sk->lean_angle, sk->fall_roll, 1.0f - expf(-6.0f * dt));
+            sk->tuck_amt = 0.0f;
+            sk->skid = 0.0f;
+
+            snprintf(g->context_prompt, sizeof(g->context_prompt),
+                     "Crashed (%s) — Press [Space] to stand up or [R] to restart run", sk->fall_reason);
+
+            if ((in->jump && sk->fall_timer > 0.45f) || sk->fall_timer > 4.5f) {
+                sk->fallen = false;
+                sk->lean_angle = 0.0f;
+                sk->speed = fmaxf(sk->speed, 4.0f);
+                sk->grace_timer = 1.4f;
+                sk->ski_yaw = sk->heading;
+            }
+        } else if (sk->on_foot) {
+            /* On-foot exploration around Threewaters village (with house wall collision!) */
             sk->heading += steer_raw * 2.2f * dt;
             sk->ski_yaw = sk->heading;
             float walk = ((in->forward ? 1.0f : 0.0f) - (in->brake ? 1.0f : 0.0f)) * 7.2f;
@@ -293,6 +407,15 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             sk->x += sk->vx * dt;
             sk->z += sk->vz * dt;
             sk->y = hm_slice_height(&g->slice, sk->x, sk->z);
+
+            /* Keep walker outside closed village house walls */
+            hm_hit_info hh = hm_world_collide_house(&g->world, sk->x, sk->z, sk->y, 0.45f);
+            if (hh.hit) {
+                sk->x += hh.nx * hh.into;
+                sk->z += hh.nz * hh.into;
+                sk->y = hm_slice_height(&g->slice, sk->x, sk->z);
+            }
+
             sk->ground_n = hm_v3(0.0f, 1.0f, 0.0f);
             sk->lean_angle = 0.0f;
             sk->tuck_amt = 0.0f;
@@ -300,15 +423,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             sk->skid = 0.0f;
             sk->airborne = false;
         } else {
-            /*
-             * Exact port of `stepRide` from `game/slope.ts` (L5257-L5415):
-             *   - Eased steering input (`ask_x`) with progressive carve curve + skidded extreme turns
-             *   - True gravity along slope (`-G * rise * level`), snow friction (`0.04 * into`),
-             *     aerodynamic drag (`0.0065` upright, `0.0037` tucked), turn drag, and hockey-stop braking (78 deg)
-             *   - Centripetal carving lean (`atan(speed * turning / G)`)
-             *   - True ballistic takeoff when snow drops faster than `y + vy*dt - 0.5*G*dt^2`
-             *   - 3D snow normal alignment (`ground_n`) so skis & horse sit flush on every pitch and roll!
-             */
+            /* Exact port of `stepRide` from `game/slope.ts` (L5257-L5415) */
             const float G = 9.81f;
             float ease5  = 1.0f - expf(-5.0f * dt);
             float ease6  = 1.0f - expf(-6.0f * dt);
@@ -316,14 +431,13 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             float ease10 = 1.0f - expf(-10.0f * dt);
 
             sk->ask_x += (steer_raw - sk->ask_x) * ease8;
-            sk->tuck_amt += ((in->forward ? 1.0f : 0.0f) - sk->tuck_amt) * ease6;
+            sk->tuck_amt += ((want_tuck ? 1.0f : 0.0f) - sk->tuck_amt) * ease6;
             bool braking = in->brake && !sk->airborne;
             if (braking && sk->brake_amt < 0.05f) {
                 sk->brake_side = (fabsf(sk->lean_angle) > 0.05f) ? (sk->lean_angle >= 0.0f ? 1.0f : -1.0f) : 1.0f;
             }
             sk->brake_amt += ((braking ? 1.0f : 0.0f) - sk->brake_amt) * ease6;
 
-            /* Progressive carve curve: gentle precision near center, sharp carving + tail skid at full deflection */
             float ax = fabsf(sk->ask_x);
             float carve_mag = (ax * 0.55f + ax * ax * 1.15f) * (sk->ask_x >= 0.0f ? 1.0f : -1.0f);
             float skid_target = hm_clampf((ax - 0.72f) / 0.25f, 0.0f, 1.0f);
@@ -337,23 +451,21 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             sk->steer_rate = turning;
             sk->heading += turning * dt;
 
-            /* Visual ski pivot: skidded tail swing + 78-degree hockey-stop brake angle */
             float skid_pivot = (turning >= 0.0f ? 1.0f : -1.0f) * 0.42f * sk->skid;
             float brake_pivot = sk->brake_side * (78.0f * (float)M_PI / 180.0f) * sk->brake_amt;
             sk->ski_yaw = sk->heading + skid_pivot + brake_pivot;
 
             hm_vec3 go = hm_v3(sinf(sk->heading), 0.0f, cosf(sk->heading));
 
-            /* Exact ground height (terrain + kicker ramp) and slope gradient over 0.5 m */
-            float launch_now = 0.0f;
-            float h_here = hm_slice_height(&g->slice, sk->x, sk->z) + hm_world_kicker_lift(&g->world, sk->x, sk->z, &launch_now);
+            float lip_here = 0.0f;
+            float h_here = hm_slice_height(&g->slice, sk->x, sk->z) + hm_world_kicker_lift(&g->world, sk->x, sk->z, &lip_here);
             float h_xp = hm_slice_height(&g->slice, sk->x + 0.5f, sk->z) + hm_world_kicker_lift(&g->world, sk->x + 0.5f, sk->z, NULL);
             float h_xm = hm_slice_height(&g->slice, sk->x - 0.5f, sk->z) + hm_world_kicker_lift(&g->world, sk->x - 0.5f, sk->z, NULL);
             float h_zp = hm_slice_height(&g->slice, sk->x, sk->z + 0.5f) + hm_world_kicker_lift(&g->world, sk->x, sk->z + 0.5f, NULL);
             float h_zm = hm_slice_height(&g->slice, sk->x, sk->z - 0.5f) + hm_world_kicker_lift(&g->world, sk->x, sk->z - 0.5f, NULL);
             float gx = (h_xp - h_xm);
             float gz = (h_zp - h_zm);
-            float rise = gx * go.x + gz * go.z;          /* positive uphill, negative downhill */
+            float rise = gx * go.x + gz * go.z;
             float level = 1.0f / sqrtf(1.0f + rise * rise);
             float into = G / sqrtf(1.0f + gx * gx + gz * gz);
 
@@ -367,10 +479,8 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             ));
 
             if (!sk->airborne) {
-                /* Exact `slope.ts` drag & pull balance (no artificial arcade thrust!) */
                 float top_mult = g->combat.speed_mult;
                 float drag = (0.0065f + (0.0037f - 0.0065f) * sk->tuck_amt) / (top_mult * top_mult);
-                /* Gentle ski-pole skate push only when moving slowly and pressing W */
                 float skate = (in->forward && sk->speed < 8.5f && !braking) ? (3.2f * (1.0f - sk->speed / 8.5f)) : 0.0f;
                 float pull = skate
                            - G * rise * level
@@ -383,11 +493,10 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                 sk->vx = go.x * sk->speed * level;
                 sk->vz = go.z * sk->speed * level;
 
-                /* Manual hop / pop off terrain or kicker */
                 if (in->jump && sk->speed > 3.5f) {
                     sk->airborne = true;
                     sk->air_time = 0.0f;
-                    sk->vy = fmaxf(sk->vy, 0.0f) + 5.8f * g->combat.jump_mult;
+                    sk->vy = fmaxf(sk->vy, 0.0f) + 5.6f * g->combat.jump_mult;
                 }
             } else {
                 sk->air_time += dt;
@@ -399,18 +508,31 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             sk->x = hm_clampf(sk->x, g->cdlod.world_x0 + 64.0f, g->cdlod.world_x1 - 64.0f);
             sk->z = hm_clampf(sk->z, g->cdlod.world_z0 + 64.0f, g->cdlod.world_z1 - 64.0f);
 
-            float launch_vy = 0.0f;
-            float g1 = hm_slice_height(&g->slice, sk->x, sk->z) + hm_world_kicker_lift(&g->world, sk->x, sk->z, &launch_vy);
+            /* Real obstacle collisions: trees, boulders & Threewaters houses (`intoTree`, `intoHouse`) */
+            if (!sk->airborne) {
+                float body_r = (g->rider_kind == HM_RIDER_SKIER) ? 0.35f : 0.60f;
+                if (resolve_obstacle(g, hm_world_collide_tree(&g->world, sk->x, sk->z, body_r), go) ||
+                    resolve_obstacle(g, hm_world_collide_boulder(&g->world, sk->x, sk->z, sk->y, body_r), go) ||
+                    resolve_obstacle(g, hm_world_collide_house(&g->world, sk->x, sk->z, sk->y, body_r), go)) {
+                    goto post_physics;
+                }
+            }
+
+            float lip_slope = 0.0f;
+            float g1 = hm_slice_height(&g->slice, sk->x, sk->z) + hm_world_kicker_lift(&g->world, sk->x, sk->z, &lip_slope);
 
             if (!sk->airborne) {
-                /* Natural ballistic launch when snow falls away faster than gravity (kicker lips & sharp crests!) */
                 float thrown = sk->y + sk->vy * dt - 0.5f * G * dt * dt;
-                if (launch_vy > 1.0f && sk->speed > 9.0f) {
-                    sk->y = g1 + 0.04f;
+                if (lip_slope > 0.08f && sk->speed > 8.5f) {
+                    /* Launch cleanly off kicker lip with true ramp tangent + trick intent (`slope.ts` L22-25) */
+                    sk->y = g1 + 0.05f;
                     sk->airborne = true;
                     sk->air_time = 0.0f;
-                    sk->vy = fmaxf(sk->vy, 0.0f) + (launch_vy * 0.65f + sk->speed * 0.14f) * g->combat.jump_mult;
-                } else if (g1 < thrown - 0.06f && sk->speed > 13.0f) {
+                    sk->vy = fmaxf(sk->vy, 0.0f) + (sk->speed * lip_slope * 1.15f + 2.2f) * g->combat.jump_mult;
+                    /* Set automatic trick intent based on takeoff stance! */
+                    g->score.auto_spin_rate = (fabsf(sk->ask_x) > 0.35f) ? (sk->ask_x * 4.8f) : 0.0f;
+                    g->score.auto_flip_rate = (in->brake || (g->mouse_steer && in->mouse_steer_y < -0.35f)) ? -4.2f : 0.0f;
+                } else if (g1 < thrown - 0.08f && sk->speed > 13.5f) {
                     sk->y = thrown;
                     sk->airborne = true;
                     sk->air_time = 0.0f;
@@ -422,22 +544,25 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             } else {
                 sk->y += sk->vy * dt;
                 if (sk->y <= g1) {
+                    hm_vec3 land_n = hm_slice_normal(&g->slice, sk->x, sk->z);
+                    /* True velocity component perpendicular into the landing slope (`FALL_BLOW = 14 m/s`) */
+                    landing_blow = -(sk->vx * land_n.x + sk->vy * land_n.y + sk->vz * land_n.z);
                     sk->y = g1;
                     sk->airborne = false;
                     landed_this_frame = true;
-                    sk->land_impulse = hm_clampf(sk->air_time * 0.85f, 0.1f, 1.0f);
-                    sk->absorb = hm_clampf(sk->air_time * 0.7f, 0.15f, 0.9f);
+                    sk->land_impulse = hm_clampf(landing_blow / 11.0f, 0.12f, 1.0f);
+                    sk->absorb = hm_clampf(landing_blow / 12.0f, 0.15f, 0.92f);
                     sk->vy = 0.0f;
                 }
             }
 
-            /* Centripetal carving lean (`atan(speed * turning / G) / 48 deg`) — exact `slope.ts` L5362! */
             float lean_target = hm_clampf(atanf((sk->speed * turning) / G) / (48.0f * (float)M_PI / 180.0f), -1.25f, 1.25f)
                               * (1.0f - sk->brake_amt) * (1.0f - 0.4f * sk->skid);
             sk->lean_angle += (lean_target * 0.68f - sk->lean_angle) * ease10;
             sk->absorb = fmaxf(0.0f, sk->absorb - dt * 2.2f);
         }
 
+post_physics:;
         const hm_run *r = &g->slice.runs[g->active_run];
         hm_vec2 dir_tmp;
         hm_run_frame(r, sk->x, sk->z, sk->down_s, &sk->down_s, &sk->left_off, &dir_tmp);
@@ -445,30 +570,41 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
 
     /* Interactive Village Stations & Mid-Run Cave Mouth */
     hm_vec3 ppos = hm_v3(sk->x, sk->y, sk->z);
-    hm_village_update(&g->village, ppos, &g->score, &g->combat);
-    if (g->village.prompt[0]) {
-        snprintf(g->context_prompt, sizeof(g->context_prompt), "%s", g->village.prompt);
-        if (in->interact) {
-            bool lift = false, king = false;
-            if (hm_village_interact(&g->village, &g->score, &g->combat, &lift, &king)) {
-                g->sfx.loot = true;
-                if (king) g->king_due = true;
-                if (lift) hm_game_reset_run(g, g->active_run + 1);
+    if (!sk->fallen) {
+        hm_village_update(&g->village, ppos, &g->score, &g->combat);
+        if (g->village.prompt[0]) {
+            snprintf(g->context_prompt, sizeof(g->context_prompt), "%s", g->village.prompt);
+            if (in->interact) {
+                bool lift = false, king = false;
+                if (hm_village_interact(&g->village, &g->score, &g->combat, &lift, &king)) {
+                    g->sfx.loot = true;
+                    if (king) g->king_due = true;
+                    if (lift) hm_game_reset_run(g, g->active_run + 1);
+                }
             }
-        }
-    } else if (hm_dungeon_near_mouth(&g->dungeon, g->active_run, ppos)) {
-        snprintf(g->context_prompt, sizeof(g->context_prompt), "[E] Enter Mountain Cave Dungeon (Boss, Treasure & Ice Escape Tunnel!)");
-        if (in->interact) {
-            hm_game_enter_cave(g);
+        } else if (hm_dungeon_near_mouth(&g->dungeon, g->active_run, ppos)) {
+            snprintf(g->context_prompt, sizeof(g->context_prompt), "[E] Enter Mountain Cave Dungeon (Crypt, Barrow-King & Ice Escape Tunnel!)");
+            if (in->interact) {
+                hm_game_enter_cave(g);
+            }
         }
     }
 
-    /* Score, Tricks, Slalom Gates, Ghost & Medals */
+    /* Score, Tricks, Active-Run Slalom Gates, Ghost & Medals */
+    bool bad_landing = false;
     hm_score_step(&g->score, &g->slice, &g->world, g->active_run,
-                  ppos, sk->heading, sk->speed, sk->down_s,
+                  ppos, sk->heading, sk->speed, prev_down_s, sk->down_s, sk->left_off,
                   sk->airborne, landed_this_frame,
                   in->left, in->right, in->forward, in->brake, in->grab,
-                  dt, &g->sfx.gate_chime, &g->sfx.trick_chime);
+                  dt, &g->sfx.gate_chime, &g->sfx.trick_chime, &bad_landing);
+
+    if (landed_this_frame && !sk->fallen && sk->grace_timer <= 0.0f) {
+        if (bad_landing) {
+            trigger_crash(g, "landed mid-flip");
+        } else if (landing_blow > 14.5f) {
+            trigger_crash(g, "landed too hard");
+        }
+    }
 
     /* Orc Hunt Combat, Weapons, Projectiles, Frost King & Loot */
     hm_combat_step(&g->combat, &g->slice, &g->score, ppos, sk->heading, sk->speed,
@@ -490,12 +626,6 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
         if (g->cam_pos.y < min_h) g->cam_pos.y = min_h;
         g->cam_target = hm_v3_add(g->cam_pos, hm_v3_scale(fwd, 40.0f));
     } else {
-        /*
-         * Exact port of `placeView` from `game/slope.ts` (L10440-L10500):
-         *   - Blends run downhill direction with skier travel direction (0.65) so the camera flows smoothly down the piste
-         *   - Dynamic speed FOV widening (+9 deg at high speed) for exhilarating speed sense
-         *   - Keeps camera cleanly above terrain behind & beside the skier
-         */
         const hm_run *r = &g->slice.runs[g->active_run];
         hm_vec2 run_dir2 = { sinf(sk->heading), cosf(sk->heading) };
         float dummy_s = sk->down_s, dummy_l = 0.0f;
@@ -505,12 +635,10 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
         hm_vec3 want_ahead = sk->on_foot ? sdir : hm_v3_norm(hm_v3_add(hm_v3_scale(rdir, 0.35f), hm_v3_scale(sdir, 0.65f)));
         g->cam_ahead = hm_v3_norm(hm_v3_add(g->cam_ahead, hm_v3_scale(hm_v3_sub(want_ahead, g->cam_ahead), 1.0f - expf(-2.6f * dt))));
 
-        /* Lateral follow easing */
         g->cam_follow.x = hm_lerpf(g->cam_follow.x, sk->x, 1.0f - expf(-7.0f * dt));
         g->cam_follow.y = sk->y;
         g->cam_follow.z = hm_lerpf(g->cam_follow.z, sk->z, 1.0f - expf(-7.0f * dt));
 
-        /* Dynamic speed FOV (+9 deg between 14 and 30 m/s) */
         float spd_t = hm_clampf((sk->speed - 14.0f) / 16.0f, 0.0f, 1.0f);
         spd_t = spd_t * spd_t * (3.0f - 2.0f * spd_t);
         float want_fov = 54.0f + (sk->on_foot ? 0.0f : 9.0f * spd_t);
@@ -544,7 +672,6 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
     g->view_proj = hm_mat4_mul(proj, view);
     hm_frustum fr = hm_frustum_from_vp(g->view_proj);
 
-    /* Orthographic Directional Shadow Frustum */
     hm_vec3 focus = (g->cam_mode == HM_CAM_FREE)
         ? hm_v3_add(g->cam_pos, hm_v3_scale(hm_v3_norm(hm_v3_sub(g->cam_target, g->cam_pos)), 45.0f))
         : hm_v3(sk->x + sinf(sk->heading) * 28.0f, sk->y, sk->z + cosf(sk->heading) * 28.0f);
@@ -556,5 +683,5 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
     hm_cdlod_select(&g->cdlod, g->cam_pos, &fr, fovy_rad, viewport_h, g->lod_scale);
     hm_world_cull_trees(&g->world, g->cam_pos, focus, &fr, g->lod_scale);
     hm_world_update_fx(&g->world, &g->slice, g->cam_pos, ppos, sk->heading, sk->speed, sk->skid,
-                       sk->airborne || sk->on_foot, sk->land_impulse, dt, g->time_sec);
+                       sk->airborne || sk->on_foot || sk->fallen, sk->land_impulse, dt, g->time_sec);
 }

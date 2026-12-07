@@ -28,7 +28,7 @@ const char *hm_weapon_name(hm_weapon_kind w) {
 
 void hm_combat_init(hm_combat *c) {
     memset(c, 0, sizeof(*c));
-    c->enabled = true; /* Ready for Orc Hunt right away (toggle with O) */
+    c->enabled = false; /* Matches browser `orcsOn = false` default (toggle anytime with O!) */
     c->weapon = HM_WEAP_TOMMY;
     c->locked_idx = -1;
     c->player_hp = 100.0f;
@@ -58,15 +58,15 @@ static void spawn_foe_at(hm_combat *c, const hm_slice *slice, hm_foe_kind kind, 
 
     switch (kind) {
         case HM_FOE_ORC:
-            f.max_hp = 45.0f; f.scale = 1.25f; break;
+            f.max_hp = 45.0f; f.scale = 1.12f; break;
         case HM_FOE_GOBLIN_SLED:
-            f.max_hp = 30.0f; f.scale = 0.85f; break;
+            f.max_hp = 30.0f; f.scale = 0.88f; break;
         case HM_FOE_WOLF:
-            f.max_hp = 35.0f; f.scale = 0.95f; break;
+            f.max_hp = 35.0f; f.scale = 1.08f; break;
         case HM_FOE_YETI:
-            f.max_hp = 165.0f; f.scale = 2.45f; break;
+            f.max_hp = 165.0f; f.scale = 1.95f; break;
         case HM_FOE_FROST_KING:
-            f.max_hp = 520.0f; f.scale = 3.80f; break;
+            f.max_hp = 520.0f; f.scale = 2.45f; break;
     }
     f.hp = f.max_hp;
     c->foes[slot] = f;
@@ -391,18 +391,12 @@ void hm_combat_step(hm_combat *c,
             }
         }
 
-        /* Emit to GPU if within render range */
+        /* Emit to GPU if within render range (each archetype uses its own multi-color sculpted 3D mesh!) */
         float cdx = f->x - player_pos.x, cdz = f->z - player_pos.z;
         if (cdx * cdx + cdz * cdz < 420.0f * 420.0f && c->gpu_foe_count < HM_MAX_FOES) {
-            float r = 0.25f, g = 0.56f, b = 0.22f; /* Orc green */
-            if (f->kind == HM_FOE_GOBLIN_SLED) { r = 0.58f; g = 0.72f; b = 0.18f; }
-            else if (f->kind == HM_FOE_WOLF)   { r = 0.52f; g = 0.56f; b = 0.62f; }
-            else if (f->kind == HM_FOE_YETI)   { r = 0.86f; g = 0.90f; b = 0.96f; }
-            else if (f->kind == HM_FOE_FROST_KING) { r = 0.24f; g = 0.72f; b = 0.98f; }
-
             c->gpu_foes[c->gpu_foe_count++] = (hm_gpu_foe){
                 f->x, f->y, f->z, f->scale, f->heading,
-                r, g, b, hm_clampf(f->hp / fmaxf(f->max_hp, 1.0f), 0.0f, 1.0f),
+                1.0f, 1.0f, 1.0f, hm_clampf(f->hp / fmaxf(f->max_hp, 1.0f), 0.0f, 1.0f),
                 f->hit_flash, (i == c->locked_idx) ? 1.0f : 0.0f, (float)f->kind
             };
         }

@@ -216,21 +216,55 @@ static void build_pole_mesh(mesh_buf *mb) {
     }
 }
 
-/* Batched Threewaters village buildings, frozen alpine tarn, and sculpted snow kickers. */
+/* Exact `turnedPoint` basis from `game/slopeVillage.ts` (L281): u across width along (sin, -cos), out toward front (+d/2) along (cos, sin). */
+static inline hm_vec3 house_pt(hm_vec3 origin, float turn, float lx, float ly, float lz) {
+    float fx = cosf(turn), fz = sinf(turn);
+    return hm_v3(origin.x + fz * lx + fx * lz, origin.y + ly, origin.z - fx * lx + fz * lz);
+}
+
+static void mb_box_house(mesh_buf *mb,
+                         hm_vec3 origin, float turn,
+                         float cx, float cy, float cz,
+                         float sx, float sy, float sz,
+                         float r, float g, float bl, float emissive) {
+    float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
+    static const float faces[6][4][3] = {
+        { { -1, -1,  1 }, {  1, -1,  1 }, {  1,  1,  1 }, { -1,  1,  1 } },
+        { {  1, -1, -1 }, { -1, -1, -1 }, { -1,  1, -1 }, {  1,  1, -1 } },
+        { {  1, -1,  1 }, {  1, -1, -1 }, {  1,  1, -1 }, {  1,  1,  1 } },
+        { { -1, -1, -1 }, { -1, -1,  1 }, { -1,  1,  1 }, { -1,  1, -1 } },
+        { { -1,  1,  1 }, {  1,  1,  1 }, {  1,  1, -1 }, { -1,  1, -1 } },
+        { { -1, -1, -1 }, {  1, -1, -1 }, {  1, -1,  1 }, { -1, -1,  1 } }
+    };
+    for (int f = 0; f < 6; f++) {
+        hm_vec3 pts[4];
+        for (int k = 0; k < 4; k++) {
+            float lx = cx + faces[f][k][0] * hx;
+            float ly = cy + faces[f][k][1] * hy;
+            float lz = cz + faces[f][k][2] * hz;
+            pts[k] = house_pt(origin, turn, lx, ly, lz);
+        }
+        mb_quad(mb, pts[0], pts[1], pts[2], pts[3], r, g, bl, emissive);
+    }
+}
+
+/* Batched Threewaters village buildings, lakeside bridge/jetty/rink/huts, gate snow dye & sculpted snow kickers. */
 static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_slice *slice) {
-    /* 1. Threewaters Village Houses & Chapel */
+    /* 1. Threewaters Village Houses & Chapel (exact `turnedPoint` orientation!) */
     for (int i = 0; i < w->house_count; i++) {
         const hm_house *h = &w->houses[i];
-        hm_vec3 orig = hm_v3(h->x, h->y - 1.2f, h->z); /* sink 1.2m into slope */
-        float wall_h = h->h + 1.2f;
-        float co = cosf(h->turn), si = sinf(h->turn);
+        hm_vec3 orig = hm_v3(h->x, h->y - 1.5f, h->z); /* stone footing extends into slope */
+        float wall_h = h->h + 1.5f;
 
         /* Stone plinth foundation */
-        mb_box_xform(mb, orig, h->turn, 0.0f, 0.9f, 0.0f, h->w + 0.35f, 1.8f, h->d + 0.35f,
+        mb_box_house(mb, orig, h->turn, 0.0f, 0.9f, 0.0f, h->w + 0.35f, 1.8f, h->d + 0.35f,
                      0.36f, 0.36f, 0.38f, 0.0f);
         /* Timber / plaster main walls */
-        mb_box_xform(mb, orig, h->turn, 0.0f, 1.2f + h->h * 0.5f, 0.0f, h->w, h->h, h->d,
+        mb_box_house(mb, orig, h->turn, 0.0f, 1.5f + h->h * 0.5f, 0.0f, h->w, h->h, h->d,
                      h->r, h->g, h->b, 0.0f);
+        /* Carved oak front door facing street (+d/2) */
+        mb_box_house(mb, orig, h->turn, 0.0f, 1.5f + 1.15f, h->d * 0.5f + 0.05f,
+                     1.15f, 2.3f, 0.12f, 0.24f, 0.15f, 0.09f, 0.0f);
 
         /* Warm glowing amber windows on front & back facades */
         int rows = h->storeys > 0 ? h->storeys : 2;
@@ -238,12 +272,12 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
         int cols = (int)fmaxf(2.0f, floorf(h->w / 3.0f));
         if (cols > 4) cols = 4;
         for (int r = 0; r < rows; r++) {
-            float wy = 2.4f + (float)r * (h->h / (float)rows);
+            float wy = 2.7f + (float)r * (h->h / (float)rows);
             for (int c = 0; c < cols; c++) {
                 float wx = -h->w * 0.36f + (cols > 1 ? ((float)c / (float)(cols - 1)) * (h->w * 0.72f) : 0.0f);
-                /* Warm lit window panes on both +/-Z sides */
-                mb_box_xform(mb, orig, h->turn, wx, wy,  h->d * 0.5f + 0.04f, 0.85f, 1.05f, 0.08f, 1.0f, 0.78f, 0.38f, 0.85f);
-                mb_box_xform(mb, orig, h->turn, wx, wy, -h->d * 0.5f - 0.04f, 0.85f, 1.05f, 0.08f, 1.0f, 0.78f, 0.38f, 0.85f);
+                if (r == 0 && fabsf(wx) < 0.85f) continue; /* leave front door clear */
+                mb_box_house(mb, orig, h->turn, wx, wy,  h->d * 0.5f + 0.04f, 0.85f, 1.05f, 0.08f, 1.0f, 0.78f, 0.38f, 0.85f);
+                mb_box_house(mb, orig, h->turn, wx, wy, -h->d * 0.5f - 0.04f, 0.85f, 1.05f, 0.08f, 1.0f, 0.78f, 0.38f, 0.85f);
             }
         }
 
@@ -254,42 +288,34 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
         float ridge_y = roof_y + fmaxf(2.4f, h->d * 0.44f);
         if (h->is_chapel) ridge_y += 2.2f;
 
-        hm_vec3 fl = hm_v3(-eave_x, roof_y,  eave_z);
-        hm_vec3 fr = hm_v3( eave_x, roof_y,  eave_z);
-        hm_vec3 bl = hm_v3(-eave_x, roof_y, -eave_z);
-        hm_vec3 br = hm_v3( eave_x, roof_y, -eave_z);
-        hm_vec3 rl = hm_v3(-eave_x, ridge_y, 0.0f);
-        hm_vec3 rr = hm_v3( eave_x, ridge_y, 0.0f);
-
-        hm_vec3 pts[6] = { fl, fr, bl, br, rl, rr };
-        for (int k = 0; k < 6; k++) {
-            float lx = pts[k].x, ly = pts[k].y, lz = pts[k].z;
-            pts[k] = hm_v3(orig.x + lx * co + lz * si, orig.y + ly, orig.z - lx * si + lz * co);
-        }
-        /* Thick sunlit winter snow roof slopes */
+        hm_vec3 pts[6] = {
+            house_pt(orig, h->turn, -eave_x, roof_y,  eave_z),
+            house_pt(orig, h->turn,  eave_x, roof_y,  eave_z),
+            house_pt(orig, h->turn, -eave_x, roof_y, -eave_z),
+            house_pt(orig, h->turn,  eave_x, roof_y, -eave_z),
+            house_pt(orig, h->turn, -eave_x, ridge_y, 0.0f),
+            house_pt(orig, h->turn,  eave_x, ridge_y, 0.0f)
+        };
         mb_quad(mb, pts[0], pts[1], pts[5], pts[4], 0.90f, 0.93f, 0.97f, 0.0f);
         mb_quad(mb, pts[3], pts[2], pts[4], pts[5], 0.90f, 0.93f, 0.97f, 0.0f);
-        /* Gable end triangles (dark weathered timber) */
         mb_tri(mb, pts[2], pts[0], pts[4], h->r * 0.78f, h->g * 0.75f, h->b * 0.72f, 0.0f);
         mb_tri(mb, pts[1], pts[3], pts[5], h->r * 0.78f, h->g * 0.75f, h->b * 0.72f, 0.0f);
 
         /* Stone chimney */
-        mb_box_xform(mb, orig, h->turn, h->w * 0.25f, ridge_y - 0.3f, -h->d * 0.18f,
+        mb_box_house(mb, orig, h->turn, h->w * 0.25f, ridge_y - 0.3f, -h->d * 0.18f,
                      0.85f, 2.6f, 0.85f, 0.34f, 0.32f, 0.33f, 0.0f);
 
         /* Chapel bell tower & alpine spire */
         if (h->is_chapel) {
             float tw = 3.2f, th = wall_h + 7.5f;
-            mb_box_xform(mb, orig, h->turn, -h->w * 0.38f, th * 0.5f, 0.0f, tw, th, tw,
+            mb_box_house(mb, orig, h->turn, -h->w * 0.38f, th * 0.5f, 0.0f, tw, th, tw,
                          0.62f, 0.60f, 0.58f, 0.0f);
-            hm_vec3 apex = hm_v3(orig.x + (-h->w * 0.38f) * co, orig.y + th + 6.5f, orig.z - (-h->w * 0.38f) * si);
+            hm_vec3 apex = house_pt(orig, h->turn, -h->w * 0.38f, th + 6.5f, 0.0f);
             float sr = tw * 0.62f;
             hm_vec3 sb[4];
             static const float offs[4][2] = { {-1,-1}, {1,-1}, {1,1}, {-1,1} };
             for (int k = 0; k < 4; k++) {
-                float lx = -h->w * 0.38f + offs[k][0] * sr;
-                float lz = offs[k][1] * sr;
-                sb[k] = hm_v3(orig.x + lx * co + lz * si, orig.y + th, orig.z - lx * si + lz * co);
+                sb[k] = house_pt(orig, h->turn, -h->w * 0.38f + offs[k][0] * sr, th, offs[k][1] * sr);
             }
             for (int k = 0; k < 4; k++) {
                 mb_tri(mb, sb[k], sb[(k + 1) & 3], apex, 0.22f, 0.26f, 0.32f, 0.0f);
@@ -297,27 +323,128 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
         }
     }
 
-    /* 2. Frozen Alpine Tarn (Threewaters lake) */
-    if (w->lake.valid) {
-        const int segs = 36;
-        float co = cosf(w->lake.turn), si = sinf(w->lake.turn);
-        hm_vec3 center = hm_v3(w->lake.cx, w->lake.level + 0.18f, w->lake.cz);
-        for (int i = 0; i < segs; i++) {
-            float a0 = (float)i * 6.2831853f / (float)segs;
-            float a1 = (float)(i + 1) * 6.2831853f / (float)segs;
-            float lx0 = cosf(a0) * w->lake.rx, lz0 = sinf(a0) * w->lake.rz;
-            float lx1 = cosf(a1) * w->lake.rx, lz1 = sinf(a1) * w->lake.rz;
-            hm_vec3 p0 = hm_v3(w->lake.cx + lx0 * co + lz0 * si, center.y, w->lake.cz - lx0 * si + lz0 * co);
-            hm_vec3 p1 = hm_v3(w->lake.cx + lx1 * co + lz1 * si, center.y, w->lake.cz - lx1 * si + lz1 * co);
-            mb_tri(mb, center, p1, p0, 0.64f, 0.79f, 0.90f, 0.0f);
+    /* 1b. Village Square trodden stone/snow floor + 4 glowing corner lanterns */
+    if (w->square.valid) {
+        const hm_level_square *sq = &w->square;
+        float sy = sq->y + 0.06f;
+        float al = sq->along, ac = sq->across;
+        hm_vec3 c0 = hm_v3(sq->x + sq->ax * (-al) - sq->az * (-ac), sy, sq->z + sq->az * (-al) + sq->ax * (-ac));
+        hm_vec3 c1 = hm_v3(sq->x + sq->ax * ( al) - sq->az * (-ac), sy, sq->z + sq->az * ( al) + sq->ax * (-ac));
+        hm_vec3 c2 = hm_v3(sq->x + sq->ax * ( al) - sq->az * ( ac), sy, sq->z + sq->az * ( al) + sq->ax * ( ac));
+        hm_vec3 c3 = hm_v3(sq->x + sq->ax * (-al) - sq->az * ( ac), sy, sq->z + sq->az * (-al) + sq->ax * ( ac));
+        mb_quad(mb, c0, c1, c2, c3, 0.56f, 0.58f, 0.62f, 0.0f);
+        hm_vec3 lc[4] = { c0, c1, c2, c3 };
+        for (int i = 0; i < 4; i++) {
+            mb_box_xform(mb, lc[i], 0.0f, 0, 1.6f, 0, 0.16f, 3.2f, 0.16f, 0.22f, 0.18f, 0.14f, 0.0f);
+            mb_box_xform(mb, lc[i], 0.0f, 0, 3.35f, 0, 0.34f, 0.42f, 0.34f, 1.0f, 0.80f, 0.40f, 1.6f);
         }
     }
 
-    /* 3. Sculpted 3D Snow Kickers (Jumps) along all pistes */
+    /* 2. Frozen Alpine Tarn (exact semi-axes rx=long/2, rz=broad/2 & inverse `offTarn` turn!) */
+    if (w->lake.valid) {
+        const int segs = 40;
+        float co = cosf(w->lake.turn), si = sinf(w->lake.turn);
+        hm_vec3 center = hm_v3(w->lake.cx, w->lake.level + 0.08f, w->lake.cz);
+        for (int i = 0; i < segs; i++) {
+            float a0 = (float)i * 6.2831853f / (float)segs;
+            float a1 = (float)(i + 1) * 6.2831853f / (float)segs;
+            float u0 = cosf(a0) * w->lake.rx, v0 = sinf(a0) * w->lake.rz;
+            float u1 = cosf(a1) * w->lake.rx, v1 = sinf(a1) * w->lake.rz;
+            /* Inverse of `offTarn`: x = cx + u*c - v*s, z = cz + u*s + v*c */
+            hm_vec3 p0 = hm_v3(w->lake.cx + u0 * co - v0 * si, center.y, w->lake.cz + u0 * si + v0 * co);
+            hm_vec3 p1 = hm_v3(w->lake.cx + u1 * co - v1 * si, center.y, w->lake.cz + u1 * si + v1 * co);
+            mb_tri(mb, center, p0, p1, 0.62f, 0.78f, 0.90f, 0.0f);
+        }
+
+        /* 2b. Swept Ice Rink on the frozen tarn */
+        if (w->lake.has_rink) {
+            hm_vec3 rc = hm_v3(w->lake.rink_x, w->lake.level + 0.14f, w->lake.rink_z);
+            for (int i = 0; i < 24; i++) {
+                float a0 = (float)i * 6.2831853f / 24.0f;
+                float a1 = (float)(i + 1) * 6.2831853f / 24.0f;
+                hm_vec3 q0 = hm_v3(rc.x + cosf(a0) * w->lake.rink_r, rc.y, rc.z + sinf(a0) * w->lake.rink_r);
+                hm_vec3 q1 = hm_v3(rc.x + cosf(a1) * w->lake.rink_r, rc.y, rc.z + sinf(a1) * w->lake.rink_r);
+                mb_tri(mb, rc, q0, q1, 0.76f, 0.89f, 0.97f, 0.08f);
+            }
+        }
+
+        /* 2c. Timber Footbridge across the tarn bay (`lake.bridge`) */
+        if (w->lake.has_bridge) {
+            hm_vec2 a = w->lake.bridge[0], b = w->lake.bridge[1];
+            float dx = b.x - a.x, dz = b.y - a.y;
+            float len = sqrtf(dx * dx + dz * dz);
+            if (len > 1.0f) {
+                float yaw = atan2f(dx, dz);
+                const int bsegs = 10;
+                for (int s = 0; s < bsegs; s++) {
+                    float t = ((float)s + 0.5f) / (float)bsegs;
+                    float arch = sinf(t * (float)M_PI) * 1.35f;
+                    hm_vec3 o = hm_v3(hm_lerpf(a.x, b.x, t), w->lake.level + 0.65f + arch, hm_lerpf(a.y, b.y, t));
+                    float slen = len / (float)bsegs + 0.15f;
+                    /* Plank deck */
+                    mb_box_xform(mb, o, yaw, 0.0f, 0.0f, 0.0f, 2.8f, 0.22f, slen, 0.42f, 0.28f, 0.17f, 0.0f);
+                    /* Side timber handrails */
+                    mb_box_xform(mb, o, yaw, -1.32f, 0.85f, 0.0f, 0.12f, 0.12f, slen, 0.36f, 0.24f, 0.14f, 0.0f);
+                    mb_box_xform(mb, o, yaw,  1.32f, 0.85f, 0.0f, 0.12f, 0.12f, slen, 0.36f, 0.24f, 0.14f, 0.0f);
+                    if (s % 2 == 0) {
+                        /* Support pilings into ice + rail posts */
+                        mb_box_xform(mb, o, yaw, -1.28f, -0.35f, 0.0f, 0.20f, 2.4f, 0.20f, 0.30f, 0.20f, 0.12f, 0.0f);
+                        mb_box_xform(mb, o, yaw,  1.28f, -0.35f, 0.0f, 0.20f, 2.4f, 0.20f, 0.30f, 0.20f, 0.12f, 0.0f);
+                    }
+                }
+            }
+        }
+
+        /* 2d. Wooden Jetty out onto the ice (`lake.jetty`) */
+        if (w->lake.has_jetty) {
+            hm_vec2 a = w->lake.jetty[0], b = w->lake.jetty[1];
+            float dx = b.x - a.x, dz = b.y - a.y;
+            float len = sqrtf(dx * dx + dz * dz);
+            if (len > 1.0f) {
+                float yaw = atan2f(dx, dz);
+                hm_vec3 mid = hm_v3(0.5f * (a.x + b.x), w->lake.level + 0.38f, 0.5f * (a.y + b.y));
+                mb_box_xform(mb, mid, yaw, 0, 0, 0, 2.2f, 0.18f, len, 0.40f, 0.27f, 0.17f, 0.0f);
+                mb_box_xform(mb, hm_v3(b.x, w->lake.level + 1.0f, b.y), yaw, 0.9f, 0.0f, 0.0f, 0.18f, 2.0f, 0.18f, 0.28f, 0.19f, 0.12f, 0.0f);
+                mb_box_xform(mb, hm_v3(b.x, w->lake.level + 2.1f, b.y), yaw, 0.9f, 0.0f, 0.0f, 0.30f, 0.34f, 0.30f, 1.0f, 0.80f, 0.40f, 1.5f);
+            }
+        }
+
+        /* 2e. Cozy Ice-Fishers' Huts on the tarn (`lake.huts`) */
+        for (int i = 0; i < w->lake.hut_count; i++) {
+            hm_vec3 o = hm_v3(w->lake.huts[i].x, w->lake.level + 0.08f, w->lake.huts[i].y);
+            float yaw = (float)i * 1.15f;
+            mb_box_xform(mb, o, yaw, 0, 1.1f, 0, 2.5f, 2.2f, 2.5f, 0.48f, 0.32f, 0.20f, 0.0f);
+            mb_box_xform(mb, o, yaw, 0, 2.35f, 0, 2.9f, 0.55f, 2.9f, 0.90f, 0.93f, 0.97f, 0.0f); /* snow roof */
+            mb_box_xform(mb, o, yaw, 0, 1.25f, 1.28f, 0.65f, 0.65f, 0.08f, 1.0f, 0.78f, 0.35f, 1.1f); /* warm window */
+            mb_box_xform(mb, o, yaw, 0.7f, 2.9f, -0.4f, 0.20f, 1.1f, 0.20f, 0.20f, 0.20f, 0.22f, 0.0f); /* stovepipe */
+        }
+    }
+
+    /* 2f. Colored Snow Dye Lines between every Slalom Gate's poles (`Gates.dye` in `slopeGates.ts`) */
+    for (int i = 0; i < w->gate_count; i++) {
+        const hm_gate *g = &w->gates[i];
+        float dx = g->x1 - g->x0, dz = g->z1 - g->z0;
+        float len = sqrtf(dx * dx + dz * dz);
+        if (len < 0.5f) continue;
+        /* Perpendicular strip width along piste (~0.45 m) */
+        float px = -dz / len * 0.24f, pz = dx / len * 0.24f;
+        float cr = g->is_red ? 0.85f : 0.14f;
+        float cg = g->is_red ? 0.18f : 0.42f;
+        float cb = g->is_red ? 0.20f : 0.88f;
+        hm_vec3 a = hm_v3(g->x0 - px, g->y0 + 0.06f, g->z0 - pz);
+        hm_vec3 b = hm_v3(g->x0 + px, g->y0 + 0.06f, g->z0 + pz);
+        hm_vec3 c = hm_v3(g->x1 + px, g->y1 + 0.06f, g->z1 + pz);
+        hm_vec3 d = hm_v3(g->x1 - px, g->y1 + 0.06f, g->z1 - pz);
+        mb_quad(mb, a, b, c, d, cr, cg, cb, 0.0f);
+    }
+
+    /* 3. Sculpted 3D Snow Kickers with smooth sloped backs (matching `hm_world_kicker_lift`) */
     for (int i = 0; i < w->kicker_count; i++) {
         const hm_kicker *k = &w->kickers[i];
         float lx = k->dir_z, lz = -k->dir_x;
         const int steps = 6;
+        float hw = k->width * 0.44f;
+        float ow = k->width * 0.58f;
         for (int s = 0; s < steps; s++) {
             float u0 = (float)s / (float)steps;
             float u1 = (float)(s + 1) / (float)steps;
@@ -325,8 +452,6 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
             float a1 = (u1 - 0.5f) * k->length;
             float lift0 = u0 * u0 * k->height;
             float lift1 = u1 * u1 * k->height;
-            float hw = k->width * 0.42f;
-            float ow = k->width * 0.55f;
 
             float x0l = k->x + k->dir_x * a0 + lx * hw, z0l = k->z + k->dir_z * a0 + lz * hw;
             float x0r = k->x + k->dir_x * a0 - lx * hw, z0r = k->z + k->dir_z * a0 - lz * hw;
@@ -338,10 +463,8 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
             hm_vec3 p1l = hm_v3(x1l, hm_slice_height(slice, x1l, z1l) + lift1, z1l);
             hm_vec3 p1r = hm_v3(x1r, hm_slice_height(slice, x1r, z1r) + lift1, z1r);
 
-            /* Ramp deck */
             mb_quad(mb, p0l, p0r, p1r, p1l, 0.90f, 0.94f, 0.99f, 0.0f);
 
-            /* Sloped snow side skirts down to terrain */
             float ox0l = k->x + k->dir_x * a0 + lx * ow, oz0l = k->z + k->dir_z * a0 + lz * ow;
             float ox1l = k->x + k->dir_x * a1 + lx * ow, oz1l = k->z + k->dir_z * a1 + lz * ow;
             float ox0r = k->x + k->dir_x * a0 - lx * ow, oz0r = k->z + k->dir_z * a0 - lz * ow;
@@ -353,11 +476,14 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
             mb_quad(mb, g0l, p0l, p1l, g1l, 0.84f, 0.89f, 0.96f, 0.0f);
             mb_quad(mb, p0r, g0r, g1r, p1r, 0.84f, 0.89f, 0.96f, 0.0f);
 
-            /* Lip front face */
+            /* Sloped back behind lip down to snow (`k->back`) */
             if (s == steps - 1) {
-                hm_vec3 f1l = hm_v3(x1l, hm_slice_height(slice, x1l, z1l) - 0.25f, z1l);
-                hm_vec3 f1r = hm_v3(x1r, hm_slice_height(slice, x1r, z1r) - 0.25f, z1r);
-                mb_quad(mb, p1l, p1r, f1r, f1l, 0.78f, 0.85f, 0.94f, 0.0f);
+                float ab = k->length * 0.5f + k->back;
+                float blx = k->x + k->dir_x * ab + lx * hw, blz = k->z + k->dir_z * ab + lz * hw;
+                float brx = k->x + k->dir_x * ab - lx * hw, brz = k->z + k->dir_z * ab - lz * hw;
+                hm_vec3 f1l = hm_v3(blx, hm_slice_height(slice, blx, blz) - 0.2f, blz);
+                hm_vec3 f1r = hm_v3(brx, hm_slice_height(slice, brx, brz) - 0.2f, brz);
+                mb_quad(mb, p1l, p1r, f1r, f1l, 0.80f, 0.86f, 0.95f, 0.0f);
             }
         }
     }
@@ -561,12 +687,14 @@ static void build_boulder_mesh(mesh_buf *mb) {
 
 @property (nonatomic, strong) id<MTLBuffer> skierVB;
 @property (nonatomic, assign) NSUInteger skierVertCount;
+@property (nonatomic, strong) id<MTLBuffer> walkerVB;
+@property (nonatomic, assign) NSUInteger walkerVertCount;
 @property (nonatomic, strong) id<MTLBuffer> horseVB;
 @property (nonatomic, assign) NSUInteger horseVertCount;
 @property (nonatomic, strong) id<MTLBuffer> mountedVB;
 @property (nonatomic, assign) NSUInteger mountedVertCount;
-@property (nonatomic, strong) id<MTLBuffer> foeVB;
-@property (nonatomic, assign) NSUInteger foeVertCount;
+@property (nonatomic, strong) NSArray<id<MTLBuffer>> *foeVBs;
+@property (nonatomic, strong) NSArray<NSNumber *> *foeVertCounts;
 @property (nonatomic, strong) id<MTLBuffer> foeInstanceBuf;
 @property (nonatomic, strong) id<MTLBuffer> orbInstanceBuf;
 @property (nonatomic, strong) id<MTLBuffer> dungeonVB;
@@ -1003,6 +1131,11 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.skierVertCount = (NSUInteger)m.count;
         hm_mesh_free(&m);
 
+        hm_models_build_walker(&m, glb);
+        self.walkerVB = [device newBufferWithBytes:m.data length:(NSUInteger)m.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
+        self.walkerVertCount = (NSUInteger)m.count;
+        hm_mesh_free(&m);
+
         hm_models_build_horse(&m, glb, false);
         self.horseVB = [device newBufferWithBytes:m.data length:(NSUInteger)m.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
         self.horseVertCount = (NSUInteger)m.count;
@@ -1013,10 +1146,17 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.mountedVertCount = (NSUInteger)m.count;
         hm_mesh_free(&m);
 
-        hm_models_build_foe(&m);
-        self.foeVB = [device newBufferWithBytes:m.data length:(NSUInteger)m.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
-        self.foeVertCount = (NSUInteger)m.count;
-        hm_mesh_free(&m);
+        NSMutableArray<id<MTLBuffer>> *fVBs = [NSMutableArray arrayWithCapacity:5];
+        NSMutableArray<NSNumber *> *fCnts = [NSMutableArray arrayWithCapacity:5];
+        for (int fk = 0; fk < 5; fk++) {
+            hm_models_build_foe_kind(&m, fk);
+            id<MTLBuffer> vb = [device newBufferWithBytes:m.data length:(NSUInteger)m.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
+            [fVBs addObject:vb];
+            [fCnts addObject:@((NSUInteger)m.count)];
+            hm_mesh_free(&m);
+        }
+        self.foeVBs = fVBs;
+        self.foeVertCounts = fCnts;
 
         self.foeInstanceBuf = [device newBufferWithLength:HM_MAX_FOES * sizeof(hm_gpu_foe) options:MTLResourceStorageModeShared];
         self.orbInstanceBuf = [device newBufferWithLength:(HM_MAX_PROJS + HM_MAX_LOOT) * sizeof(hm_gpu_orb) options:MTLResourceStorageModeShared];
@@ -1085,12 +1225,18 @@ static void build_boulder_mesh(mesh_buf *mb) {
     su.sun_dir_speed = (hm_vec4){ g->sun_dir.x, g->sun_dir.y, g->sun_dir.z, g->skier.speed };
     su.tint_alpha    = (hm_vec4){ 1.0f, 1.0f, 1.0f, 1.0f };
 
-    id<MTLBuffer> activeRiderVB = (g->rider_kind == HM_RIDER_MOUNTED && !g->skier.on_foot && !inDungeon) ? self.mountedVB
-                                : (g->rider_kind == HM_RIDER_HORSE   && !g->skier.on_foot && !inDungeon) ? self.horseVB : self.skierVB;
-    NSUInteger activeRiderCount = (activeRiderVB == self.mountedVB) ? self.mountedVertCount
+    id<MTLBuffer> activeRiderVB = (g->skier.on_foot || inDungeon) ? self.walkerVB
+                                : (g->rider_kind == HM_RIDER_MOUNTED) ? self.mountedVB
+                                : (g->rider_kind == HM_RIDER_HORSE)   ? self.horseVB : self.skierVB;
+    NSUInteger activeRiderCount = (activeRiderVB == self.walkerVB)  ? self.walkerVertCount
+                                : (activeRiderVB == self.mountedVB) ? self.mountedVertCount
                                 : (activeRiderVB == self.horseVB)   ? self.horseVertCount : self.skierVertCount;
 
     /* Copy per-frame dynamic GPU instance buffers (unified memory memcpy) */
+    if (g->world.poles_dirty && g->world.pole_count > 0 && self.poleInstanceBuf) {
+        memcpy(self.poleInstanceBuf.contents, g->world.poles, (size_t)g->world.pole_count * sizeof(hm_pole_instance));
+        g->world.poles_dirty = false;
+    }
     if (g->cdlod.visible_count > 0) {
         memcpy(self.patchInstanceBuf.contents, g->cdlod.visible, (size_t)g->cdlod.visible_count * sizeof(hm_cdlod_patch));
     }
@@ -1191,18 +1337,40 @@ static void build_boulder_mesh(mesh_buf *mb) {
         [enc setFragmentTexture:self.shadowMapTex atIndex:7];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.dungeonVertCount];
 
-        /* Tomb Guardian Boss inside dungeon */
-        if (g->dungeon.boss_alive && g->dungeon.mode == HM_CAVE_INSIDE) {
-            hm_gpu_foe boss = {
-                g->dungeon.boss_x, g->dungeon.boss_y, g->dungeon.boss_z, 2.3f, 3.14159f,
-                0.78f, 0.25f, 0.88f, g->dungeon.boss_hp / g->dungeon.boss_max_hp, g->dungeon.boss_hit_flash, 1.0f, 4.0f
-            };
-            memcpy(self.foeInstanceBuf.contents, &boss, sizeof(boss));
-            [enc setRenderPipelineState:self.foePipe];
-            [enc setVertexBuffer:self.foeVB offset:0 atIndex:0];
-            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
-            [enc setVertexBuffer:self.foeInstanceBuf offset:0 atIndex:2];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.foeVertCount instanceCount:1];
+        /* Crypt Orc Guards (Room 2) + Crowned Barrow-King (Room 3) inside dungeon */
+        if (g->dungeon.mode == HM_CAVE_INSIDE) {
+            hm_gpu_foe dguards[HM_DUNGEON_MAX_GUARDS];
+            int dgc = 0;
+            for (int gi = 0; gi < g->dungeon.guard_count; gi++) {
+                const hm_dguard *gd = &g->dungeon.guards[gi];
+                if (!gd->alive) continue;
+                dguards[dgc++] = (hm_gpu_foe){
+                    gd->x, gd->y, gd->z, 1.18f, gd->yaw,
+                    1.0f, 1.0f, 1.0f, gd->hp / fmaxf(gd->max_hp, 1.0f), gd->hit_flash, 0.0f, 0.0f
+                };
+            }
+            if (dgc > 0) {
+                memcpy(self.foeInstanceBuf.contents, dguards, (size_t)dgc * sizeof(hm_gpu_foe));
+                [enc setRenderPipelineState:self.foePipe];
+                [enc setVertexBuffer:self.foeVBs[0] offset:0 atIndex:0];
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+                [enc setVertexBuffer:self.foeInstanceBuf offset:0 atIndex:2];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
+                        vertexCount:self.foeVertCounts[0].unsignedIntegerValue instanceCount:(NSUInteger)dgc];
+            }
+            if (g->dungeon.boss_alive) {
+                hm_gpu_foe boss = {
+                    g->dungeon.boss_x, g->dungeon.boss_y, g->dungeon.boss_z, 1.85f, g->dungeon.boss_yaw,
+                    1.0f, 1.0f, 1.0f, g->dungeon.boss_hp / fmaxf(g->dungeon.boss_max_hp, 1.0f), g->dungeon.boss_hit_flash, 1.0f, 4.0f
+                };
+                memcpy((uint8_t *)self.foeInstanceBuf.contents + (size_t)dgc * sizeof(hm_gpu_foe), &boss, sizeof(boss));
+                [enc setRenderPipelineState:self.foePipe];
+                [enc setVertexBuffer:self.foeVBs[4] offset:0 atIndex:0];
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+                [enc setVertexBuffer:self.foeInstanceBuf offset:(NSUInteger)dgc * sizeof(hm_gpu_foe) atIndex:2];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
+                        vertexCount:self.foeVertCounts[4].unsignedIntegerValue instanceCount:1];
+            }
         }
 
         /* Player inside dungeon / ice tunnel */
@@ -1316,17 +1484,37 @@ static void build_boulder_mesh(mesh_buf *mb) {
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:activeRiderCount];
     }
 
-    /* 6b. Orc Hunt Foes (Orcs, Goblin Sleds, Frost Wolves, Yetis, Frost King!) */
+    /* 6b. Orc Hunt Foes — each of the 5 archetypes drawn with its own distinct sculpted 3D mesh! */
     if (g->combat.enabled && g->combat.gpu_foe_count > 0) {
+        hm_gpu_foe sorted[HM_MAX_FOES];
+        int offsets[5] = { 0 }, counts[5] = { 0 };
+        int cursor = 0;
+        for (int fk = 0; fk < 5; fk++) {
+            offsets[fk] = cursor;
+            for (int i = 0; i < g->combat.gpu_foe_count; i++) {
+                int k = (int)(g->combat.gpu_foes[i].kind_f + 0.5f);
+                if (k < 0) k = 0;
+                if (k > 4) k = 4;
+                if (k == fk && cursor < HM_MAX_FOES) {
+                    sorted[cursor++] = g->combat.gpu_foes[i];
+                    counts[fk]++;
+                }
+            }
+        }
+        memcpy(self.foeInstanceBuf.contents, sorted, (size_t)cursor * sizeof(hm_gpu_foe));
         [enc setRenderPipelineState:self.foePipe];
         [enc setCullMode:MTLCullModeNone];
-        [enc setVertexBuffer:self.foeVB offset:0 atIndex:0];
         [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
-        [enc setVertexBuffer:self.foeInstanceBuf offset:0 atIndex:2];
         [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
         [enc setFragmentTexture:self.shadowMapTex atIndex:7];
-        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.foeVertCount
-              instanceCount:(NSUInteger)g->combat.gpu_foe_count];
+        for (int fk = 0; fk < 5; fk++) {
+            if (counts[fk] <= 0) continue;
+            [enc setVertexBuffer:self.foeVBs[(NSUInteger)fk] offset:0 atIndex:0];
+            [enc setVertexBuffer:self.foeInstanceBuf offset:(NSUInteger)offsets[fk] * sizeof(hm_gpu_foe) atIndex:2];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
+                    vertexCount:self.foeVertCounts[(NSUInteger)fk].unsignedIntegerValue
+                  instanceCount:(NSUInteger)counts[fk]];
+        }
     }
 
     /* 6c. Translucent Best-Run Ghost Rider */
@@ -1441,23 +1629,51 @@ static void build_boulder_mesh(mesh_buf *mb) {
         const hm_run *r = &g->slice.runs[g->active_run];
         int terrain_tris = g->cdlod.visible_count * HM_CDLOD_PATCH_RES * HM_CDLOD_PATCH_RES * 2;
         float drop_m = fmaxf(0.0f, g->skier.start_y - g->skier.y);
+        float gold_t = 0.0f;
+        hm_score_medal_times(r, &gold_t, NULL, NULL);
         const char *camName = g->cam_mode == HM_CAM_BEHIND ? "Behind" : (g->cam_mode == HM_CAM_HIGH ? "High" : "Free-Fly");
-        NSString *hud = [NSString stringWithFormat:
-            @"GRAND HORSE MOUNTAIN  (Native C11 + Metal · %s · %s · %s)\n"
-             "Run: %s (%d/%d)  Time: %.1fs  Drop: %.0fm  Speed: %.0f km/h  Score: %d (%.1fx Flow)  Gold: %d  Shards: %d/3  HP: %.0f\n"
-             "Arms: %s (%s)  Slain: %d  LOD: %s (%.2fx, 0.25m<=%.0fm)  Mat: %s  Perf: %.0f FPS (%.2f ms, %.2fM tris)\n"
-             "[WASD] Steer/Tuck [Space] Jump [Z/Click] Fire [B] Weapon [Tab] Lock [K] Mount [X] Weather/Night [O] Orcs\n"
-             "[E] Interact [T] Walk [Y] Cave/Dungeon [V] Village [J] Frost King [P] Piste [1-7] LOD [U] Ultra+ [I] Map",
-            hm_game_rider_name(g->rider_kind),
-            hm_game_weather_name(g->weather),
-            g->skier.on_foot ? "On Foot" : (g->dungeon.mode != HM_CAVE_NONE ? "Dungeon" : camName),
-            r->id, g->active_run + 1, g->slice.run_count,
-            g->score.run_time, drop_m, g->skier.speed * 3.6f,
-            g->score.score, g->score.flow, g->score.gold, g->score.shards, g->combat.player_hp,
-            hm_weapon_name(g->combat.weapon), g->combat.enabled ? "ON" : "OFF", g->score.foes_slain,
-            hm_game_lod_name(g), g->lod_scale, g->cdlod.ranges[0],
-            g->ultra_materials ? "Ultra+" : "Standard",
-            g->fps_smooth, g->frame_ms, (float)terrain_tris / 1000000.0f];
+
+        NSString *hud;
+        if (!g->show_debug_hud) {
+            /* Clean, sleek alpine game HUD (press ` for full GPU telemetry & keybind reference) */
+            hud = [NSString stringWithFormat:
+                @"  %s (%d/%d)  ·  %.0f km/h  ·  Drop %.0fm  ·  %.1fs (Gold %.0fs)  ·  %s  ·  %s\n"
+                 "  Score %d (%.1fx)  ·  Gates %d/%d  ·  Gold %d  ·  Shards %d/3  ·  Orcs: %s  ·  [`] Help/Perf",
+                hm_run_label(r), g->active_run + 1, g->slice.run_count,
+                g->skier.speed * 3.6f, drop_m, g->score.run_time, gold_t,
+                g->skier.on_foot ? "On Foot" : hm_game_rider_name(g->rider_kind),
+                hm_game_weather_name(g->weather),
+                g->score.score, g->score.flow, g->score.gates_hit, g->score.gates_total,
+                g->score.gold, g->score.shards,
+                g->combat.enabled ? hm_weapon_name(g->combat.weapon) : "OFF"];
+            NSRect f = self.hudLabel.frame;
+            if (fabs(f.size.height - 46.0) > 1.0) {
+                self.hudLabel.frame = NSMakeRect(16, self.hudLabel.superview.bounds.size.height - 62, 820, 46);
+            }
+        } else {
+            hud = [NSString stringWithFormat:
+                @"GRAND HORSE MOUNTAIN  (Native C11 + Metal · %s · %s · %s · MouseSteer: %s)\n"
+                 "Run: %s (%d/%d)  Time: %.1fs (Gold %.0fs)  Drop: %.0fm  Speed: %.0f km/h  Gates: %d/%d  Score: %d (%.1fx)  Gold: %d  Shards: %d/3  HP: %.0f\n"
+                 "Arms: %s (%s)  Slain: %d  LOD: %s (%.2fx, 0.25m<=%.0fm)  Mat: %s  Perf: %.0f FPS (%.2f ms, %.2fM tris)\n"
+                 "[WASD/Arrows] Steer/Tuck  [Shift] Brake  [Space] Jump  [,] MouseSteer  [K] Mount  [X] Weather/Night  [O] Orcs  [Z/Click] Fire  [B] Arms  [Tab] Lock\n"
+                 "[E] Interact  [T] Walk/Skis  [V] Threewaters  [Y] Cave  [J] Frost King  [P] Next Piste  [R/Enter] Restart  [1-7] LOD  [U] Ultra+  [I] Map  [`] Compact HUD",
+                hm_game_rider_name(g->rider_kind),
+                hm_game_weather_name(g->weather),
+                g->skier.on_foot ? "On Foot" : (g->dungeon.mode != HM_CAVE_NONE ? "Dungeon" : camName),
+                g->mouse_steer ? "ON" : "OFF",
+                hm_run_label(r), g->active_run + 1, g->slice.run_count,
+                g->score.run_time, gold_t, drop_m, g->skier.speed * 3.6f,
+                g->score.gates_hit, g->score.gates_total,
+                g->score.score, g->score.flow, g->score.gold, g->score.shards, g->combat.player_hp,
+                hm_weapon_name(g->combat.weapon), g->combat.enabled ? "ON" : "OFF", g->score.foes_slain,
+                hm_game_lod_name(g), g->lod_scale, g->cdlod.ranges[0],
+                g->ultra_materials ? "Ultra+" : "Standard",
+                g->fps_smooth, g->frame_ms, (float)terrain_tris / 1000000.0f];
+            NSRect f = self.hudLabel.frame;
+            if (fabs(f.size.height - 104.0) > 1.0) {
+                self.hudLabel.frame = NSMakeRect(16, self.hudLabel.superview.bounds.size.height - 120, 1080, 104);
+            }
+        }
         self.hudLabel.stringValue = hud;
 
         if (self.bannerLabel) {
@@ -1502,7 +1718,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
     [[NSColor colorWithCalibratedWhite:0.85 alpha:0.25] setStroke];
     [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1) xRadius:9 yRadius:9] stroke];
 
-    /* Map near_grid bounds into minimap rectangle */
+    /* Map near_grid bounds into North-Up minimap rectangle (-Z = North = Top of NSView!) */
     float x0 = g->slice.near_grid.x0, z0 = g->slice.near_grid.z0;
     float w  = (float)g->slice.near_grid.nx * g->slice.near_grid.cell;
     float h  = (float)g->slice.near_grid.nz * g->slice.near_grid.cell;
@@ -1511,7 +1727,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
     float ox = pad + (mw - w * scale) * 0.5f;
     float oy = pad + (mh - h * scale) * 0.5f;
     NSPoint (^toPt)(float, float) = ^NSPoint(float wx, float wz) {
-        return NSMakePoint(ox + (wx - x0) * scale, oy + (wz - z0) * scale);
+        return NSMakePoint(ox + (wx - x0) * scale, oy + (h - (wz - z0)) * scale);
     };
 
     /* Draw all 6 pistes */
@@ -1528,11 +1744,18 @@ static void build_boulder_mesh(mesh_buf *mb) {
         [path stroke];
     }
 
-    /* Village marker (warm gold square) */
-    if (g->world.house_count > 0) {
-        NSPoint vp = toPt(g->world.houses[0].x, g->world.houses[0].z);
+    /* Threewaters Frozen Tarn & Village Square markers */
+    if (g->world.lake.valid) {
+        NSPoint lp = toPt(g->world.lake.cx, g->world.lake.cz);
+        [[NSColor colorWithCalibratedRed:0.45 green:0.78 blue:0.98 alpha:0.9] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(lp.x - 4, lp.y - 3, 8, 6)] fill];
+    }
+    if (g->world.square.valid || g->world.house_count > 0) {
+        float vx = g->world.square.valid ? g->world.square.x : g->world.houses[0].x;
+        float vz = g->world.square.valid ? g->world.square.z : g->world.houses[0].z;
+        NSPoint vp = toPt(vx, vz);
         [[NSColor colorWithCalibratedRed:1.0 green:0.82 blue:0.25 alpha:0.95] setFill];
-        NSRectFill(NSMakeRect(vp.x - 4, vp.y - 4, 8, 8));
+        NSRectFill(NSMakeRect(vp.x - 3.5, vp.y - 3.5, 7, 7));
     }
 
     /* Active run cave mouth (orange dot) */
@@ -1552,14 +1775,14 @@ static void build_boulder_mesh(mesh_buf *mb) {
         }
     }
 
-    /* Live player dot + heading line */
+    /* Live player dot + North-Up heading arrow */
     NSPoint pp = toPt(g->skier.x, g->skier.z);
     [[NSColor whiteColor] setFill];
     [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(pp.x - 4, pp.y - 4, 8, 8)] fill];
     NSBezierPath *hd = [NSBezierPath bezierPath];
     hd.lineWidth = 2.0;
     [hd moveToPoint:pp];
-    [hd lineToPoint:NSMakePoint(pp.x + sinf(g->skier.heading) * 10.0, pp.y + cosf(g->skier.heading) * 10.0)];
+    [hd lineToPoint:NSMakePoint(pp.x + sinf(g->skier.heading) * 10.0, pp.y - cosf(g->skier.heading) * 10.0)];
     [[NSColor colorWithCalibratedRed:0.2 green:1.0 blue:0.6 alpha:1.0] setStroke];
     [hd stroke];
 }
@@ -1612,7 +1835,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
         case 45: g->weather_on   = !g->weather_on;   break;       /* N */
         case 7:  hm_game_cycle_weather(g); break;                 /* X = Weather / Aurora Night */
         case 40: hm_game_cycle_rider(g); break;                   /* K = Horse & Rider / Skier / Horse */
-        case 31: g->combat.enabled = !g->combat.enabled; break;   /* O = Orc Hunt toggle */
+        case 31: hm_game_toggle_orcs(g); break;                   /* O = Orc Hunt toggle */
         case 11: hm_combat_cycle_weapon(&g->combat); break;       /* B = Next weapon */
         case 48: hm_combat_cycle_target(&g->combat, hm_v3(g->skier.x, g->skier.y, g->skier.z)); break; /* Tab = Lock foe */
         case 14: self.input->interact = true; break;              /* E = Interact (Village / Cave / Chest) */
@@ -1621,6 +1844,16 @@ static void build_boulder_mesh(mesh_buf *mb) {
         case 16: hm_game_enter_cave(g); break;                    /* Y = Enter/Exit Mountain Cave */
         case 38: hm_game_summon_king(g); break;                   /* J = Summon Frost King Finale! */
         case 34: g->minimap_on = !g->minimap_on; break;           /* I = Minimap toggle */
+        case 43: /* , = Toggle Mouse Steering (matching browser pointer steer!) */
+            g->mouse_steer = !g->mouse_steer;
+            hm_score_banner(&g->score, g->mouse_steer ? "MOUSE STEERING: ON" : "MOUSE STEERING: OFF",
+                            g->mouse_steer ? "Move cursor left/right to carve, up to tuck" : "Using keyboard WASD / Arrow keys", 2.4f);
+            break;
+        case 50: g->show_debug_hud = !g->show_debug_hud; break;   /* ` = Toggle Full Telemetry & Help Overlay */
+        case 36: /* Enter/Return = Restart run (or stand up after crash) */
+            if (g->skier.fallen) { g->skier.fallen = false; g->skier.lean_angle = 0.0f; g->skier.grace_timer = 1.4f; }
+            else hm_game_reset_run(g, g->active_run);
+            break;
         case 37: g->lod_heatmap  = !g->lod_heatmap;  break;       /* L */
         case 3:  g->wireframe    = !g->wireframe;    break;       /* F */
         case 8:  g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % 3); break; /* C */
@@ -1641,10 +1874,27 @@ static void build_boulder_mesh(mesh_buf *mb) {
     self.input->brake = (ev.modifierFlags & NSEventModifierFlagShift) != 0;
 }
 
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *ta in self.trackingAreas) [self removeTrackingArea:ta];
+    NSTrackingArea *area = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                        options:(NSTrackingActiveInKeyWindow | NSTrackingMouseMoved | NSTrackingInVisibleRect)
+                                                          owner:self userInfo:nil];
+    [self addTrackingArea:area];
+}
+
+- (void)mouseMoved:(NSEvent *)ev {
+    NSPoint p = [self convertPoint:ev.locationInWindow fromView:nil];
+    float w = fmaxf((float)self.bounds.size.width, 1.0f);
+    float h = fmaxf((float)self.bounds.size.height, 1.0f);
+    self.input->mouse_steer_x = hm_clampf((float)(p.x / w) * 2.0f - 1.0f, -1.0f, 1.0f);
+    self.input->mouse_steer_y = hm_clampf((float)(p.y / h) * 2.0f - 1.0f, -1.0f, 1.0f);
+}
+
 - (void)mouseDown:(NSEvent *)ev {
     (void)ev;
     self.input->mouse_look = true;
-    if (self.game->cam_mode != HM_CAM_FREE) self.input->fire = true;
+    if (self.game->cam_mode != HM_CAM_FREE && self.game->combat.enabled) self.input->fire = true;
 }
 - (void)mouseUp:(NSEvent *)ev {
     (void)ev;
@@ -1703,9 +1953,49 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
     }
     double bake_ms = (double)((mach_absolute_time() - b0) * tb.numer / tb.denom) * 1e-6;
     printf("GPU Pipeline Compile + 1024x1024 Crag/Turf Compute Bake: %.1f ms\n", bake_ms);
-    printf("  Models loaded: Skier=%lu tris (GLB), Horse=%lu tris, Mounted=%lu tris, Foe=%lu tris\n",
-           (unsigned long)(ren.skierVertCount / 3), (unsigned long)(ren.horseVertCount / 3),
-           (unsigned long)(ren.mountedVertCount / 3), (unsigned long)(ren.foeVertCount / 3));
+    printf("  Models loaded: Skier=%lu, Walker=%lu, Horse=%lu, Mounted=%lu tris | Foes: Orc=%lu, Goblin=%lu, Wolf=%lu, Yeti=%lu, King=%lu tris\n",
+           (unsigned long)(ren.skierVertCount / 3), (unsigned long)(ren.walkerVertCount / 3),
+           (unsigned long)(ren.horseVertCount / 3), (unsigned long)(ren.mountedVertCount / 3),
+           (unsigned long)(ren.foeVertCounts[0].unsignedIntegerValue / 3),
+           (unsigned long)(ren.foeVertCounts[1].unsignedIntegerValue / 3),
+           (unsigned long)(ren.foeVertCounts[2].unsignedIntegerValue / 3),
+           (unsigned long)(ren.foeVertCounts[3].unsignedIntegerValue / 3),
+           (unsigned long)(ren.foeVertCounts[4].unsignedIntegerValue / 3));
+
+    /* Gameplay & Content Parity Assertions */
+    printf("  Parity Checks: Run0='%s' (gates=%d), Tarn=(%.0fx%.0fm, bridge=%s, jetty=%s, rink=%s, huts=%d), OrcsDefault=%s\n",
+           hm_run_label(&game.slice.runs[0]), game.score.gates_total,
+           game.world.lake.rx * 2.0f, game.world.lake.rz * 2.0f,
+           game.world.lake.has_bridge ? "YES" : "NO", game.world.lake.has_jetty ? "YES" : "NO",
+           game.world.lake.has_rink ? "YES" : "NO", game.world.lake.hut_count,
+           game.combat.enabled ? "ON" : "OFF");
+    if (game.world.lake.valid && (game.world.lake.rx > 40.0f || !game.world.lake.has_bridge)) {
+        fprintf(stderr, "FAIL: Threewaters lake geometry mismatch (rx=%.1f)\n", game.world.lake.rx);
+        hm_game_free(&game); return 1;
+    }
+    if (game.score.gates_total <= 0 || game.score.gates_total > 40) {
+        fprintf(stderr, "FAIL: Per-run gate count out of expected bounds (%d)\n", game.score.gates_total);
+        hm_game_free(&game); return 1;
+    }
+    /* Verify carving left increases heading & lean_angle positively, and downhill gravity accelerates skier */
+    float hdg0 = game.skier.heading, spd0 = game.skier.speed;
+    hm_input steer_l = { 0 }; steer_l.left = true; steer_l.forward = true;
+    for (int f = 0; f < 30; f++) hm_game_step(&game, &steer_l, 1.0f / 60.0f, 1440.0f, 900.0f);
+    if (game.skier.heading <= hdg0 || game.skier.lean_angle <= 0.0f || game.skier.speed <= spd0) {
+        fprintf(stderr, "FAIL: Physics sanity check failed (dh=%.3f, lean=%.3f, spd=%.2f->%.2f)\n",
+                game.skier.heading - hdg0, game.skier.lean_angle, spd0, game.skier.speed);
+        hm_game_free(&game); return 1;
+    }
+    /* Verify Threewaters house collision works */
+    if (game.world.house_count > 0) {
+        const hm_house *h0 = &game.world.houses[0];
+        hm_hit_info hh = hm_world_collide_house(&game.world, h0->x, h0->z, h0->y + 1.0f, 0.5f);
+        if (!hh.hit) {
+            fprintf(stderr, "FAIL: House collision query missed building center!\n");
+            hm_game_free(&game); return 1;
+        }
+    }
+    hm_game_reset_run(&game, 0);
 
     MTLTextureDescriptor *cd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:1440 height:900 mipmapped:NO];
     cd.usage = MTLTextureUsageRenderTarget;
@@ -1873,11 +2163,11 @@ int main(int argc, const char *argv[]) {
         ren.audio = &audio;
         mtkView.delegate = ren;
 
-        NSTextField *hud = [[NSTextField alloc] initWithFrame:NSMakeRect(16, rect.size.height - 118, 980, 102)];
+        NSTextField *hud = [[NSTextField alloc] initWithFrame:NSMakeRect(16, rect.size.height - 62, 820, 46)];
         hud.editable = NO; hud.selectable = NO; hud.bezeled = NO; hud.drawsBackground = YES;
         hud.backgroundColor = [NSColor colorWithCalibratedRed:0.04 green:0.07 blue:0.12 alpha:0.68];
         hud.textColor = [NSColor colorWithCalibratedWhite:0.96 alpha:1.0];
-        hud.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightMedium];
+        hud.font = [NSFont monospacedSystemFontOfSize:12.0 weight:NSFontWeightMedium];
         hud.autoresizingMask = NSViewMinYMargin | NSViewMaxXMargin;
         hud.wantsLayer = YES; hud.layer.cornerRadius = 8.0;
         [mtkView addSubview:hud];

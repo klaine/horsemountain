@@ -21,6 +21,15 @@ typedef enum {
 
 #define HM_DUNGEON_MAX_ROOMS   6
 #define HM_DUNGEON_MAX_TORCHES 16
+#define HM_DUNGEON_MAX_GUARDS  4
+
+typedef struct {
+    bool  alive;
+    float x, y, z, yaw;
+    float hp, max_hp;
+    float hit_flash;
+    float attack_cd;
+} hm_dguard;
 
 typedef struct {
     float x0, z0, x1, z1;
@@ -42,12 +51,15 @@ typedef struct {
     hm_vec3 torches[HM_DUNGEON_MAX_TORCHES];
     int   torch_count;
 
-    /* Dungeon puzzles, boss & treasure chest */
+    /* Dungeon puzzles, crypt guards, Barrow-King boss & treasure chest */
     int   braziers_lit;    /* 0..3 braziers along the hall */
+    hm_dguard guards[HM_DUNGEON_MAX_GUARDS];
+    int   guard_count;
     bool  boss_alive;
-    float boss_x, boss_y, boss_z;
+    float boss_x, boss_y, boss_z, boss_yaw;
     float boss_hp, boss_max_hp;
     float boss_hit_flash;
+    float boss_attack_cd;
     bool  chest_opened;
     float chest_x, chest_y, chest_z;
 

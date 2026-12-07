@@ -8,12 +8,14 @@
 
 /*
  * Living Alpine World Props & Atmosphere in pure C11 (shared across macOS & iOS):
- *   - Instanced winter conifer forest populated from `slice.cover` (20,000+ trees)
- *   - Red/blue piste marker poles & slalom gates along every piste
- *   - Rideable sculpted snow kickers (launch the skier into big air!)
- *   - Threewaters village loader (`slopes/g2-threewaters.json`: 64 timber/wooden buildings + chapel + frozen tarn)
- *   - Continuous carved twin ski tracks in the snow
- *   - Falling alpine snow & dynamic ski powder spray particles
+ *   - Instanced winter conifer forest populated from `slice.cover`
+ *   - Frost-shattered snow-capped alpine boulders (`slopeRocks.ts`)
+ *   - Piste marker poles (culled at merged junctions) & per-run slalom gates (`slopeGates.ts`)
+ *   - Rideable sculpted snow kickers with parabolic ramps + sloped backs (`KICK` in `slope.ts`)
+ *   - Threewaters village (`g2-threewaters.json`: houses with exact roles/orientations, square,
+ *     accurately sized frozen tarn, bridge, jetty, ice rink, and ice-fishers' huts)
+ *   - Exact tree, boulder, and village house collision queries (`intoTree`, `intoHouse`)
+ *   - Continuous carved twin ski tracks & falling snow / ski powder spray particles
  */
 
 #define HM_MAX_VISIBLE_TREES    16384
@@ -21,24 +23,23 @@
 #define HM_MAX_VISIBLE_BOULDERS  6144
 #define HM_MAX_SHADOW_BOULDERS   1024
 #define HM_MAX_POLES             4096
-#define HM_MAX_KICKERS          256
-#define HM_MAX_HOUSES           128
-#define HM_TRACK_MAX_SEGMENTS   384
-#define HM_MAX_SNOW_FLAKES     2400
-#define HM_MAX_SPRAY_PARTS      768
+#define HM_MAX_GATES              512
+#define HM_MAX_KICKERS            256
+#define HM_MAX_HOUSES             128
+#define HM_TRACK_MAX_SEGMENTS     384
+#define HM_MAX_SNOW_FLAKES       2400
+#define HM_MAX_SPRAY_PARTS        768
 #define HM_MAX_TOTAL_PARTS     (HM_MAX_SNOW_FLAKES + HM_MAX_SPRAY_PARTS)
 
-/* GPU instance layout matching `TreeInstance` in `terrain.metal`. */
 typedef struct {
     float x, y, z;
-    float scale;      /* height / overall scale (6..19 m) */
-    float yaw;        /* radians */
-    float tint;       /* 0..1 spruce vs pine hue + snow load variation */
-    float lean;       /* subtle slope lean */
+    float scale;
+    float yaw;
+    float tint;
+    float lean;
     float pad;
 } hm_tree_instance;
 
-/* GPU instance layout matching `BoulderInstance` in `terrain.metal`. */
 typedef struct {
     float x, y, z;
     float sx, sy, sz;
@@ -46,7 +47,6 @@ typedef struct {
     float pitch;
 } hm_boulder_instance;
 
-/* GPU instance layout for piste poles & gate banners. */
 typedef struct {
     float x, y, z;
     float height;
@@ -54,39 +54,75 @@ typedef struct {
     float flag_yaw;   /* >= 0 draws a fluttering slalom banner; < 0 plain piste pole */
 } hm_pole_instance;
 
-/* Rideable snow kicker ramp along a piste. */
+typedef enum {
+    HM_GATE_AHEAD  = 0,
+    HM_GATE_PASSED = 1,
+    HM_GATE_MISSED = 2
+} hm_gate_state;
+
 typedef struct {
+    int   run_idx;
+    float s;          /* arc-length down its run */
+    float left;       /* lateral offset left of centerline */
+    float wide;       /* pole-to-pole width (6.5 m) */
+    int   pole0, pole1;
+    bool  is_red;
+    hm_gate_state state;
+    float x0, y0, z0; /* left/right pole ground coordinates for snow dye line */
+    float x1, y1, z1;
+} hm_gate;
+
+typedef struct {
+    int   run_idx;
+    float s;          /* arc-length down its run */
     float x, y, z;
-    float dir_x, dir_z; /* downhill unit vector */
+    float dir_x, dir_z;
     float width;
-    float length;
-    float height;
+    float length;     /* ramp length up to lip */
+    float back;       /* sloped back behind lip */
+    float height;     /* lip height over terrain */
 } hm_kicker;
 
-/* Village building loaded from `slopes/g2-threewaters.json`. */
+typedef enum {
+    HM_HOUSE_PLAIN     = 0,
+    HM_HOUSE_INN       = 1,
+    HM_HOUSE_SMITHY    = 2,
+    HM_HOUSE_SHOP      = 3,
+    HM_HOUSE_LODGE     = 4,
+    HM_HOUSE_BOATHOUSE = 5,
+    HM_HOUSE_CHAPEL    = 6
+} hm_house_role;
+
 typedef struct {
     float x, y, z;
     float w, d, h;
-    float turn;
+    float turn;       /* exact `Building.turn` bearing from `slopeVillage.ts` */
     float r, g, b;
-    int storeys;
-    bool is_chapel;
-    bool is_inn;
+    int   storeys;
+    hm_house_role role;
+    bool  is_chapel;
+    bool  is_inn;
 } hm_house;
 
-/* Frozen alpine tarn from `g2-threewaters.json`. */
 typedef struct {
-    bool valid;
+    bool  valid;
     float cx, cz, level;
     float turn;
-    float rx, rz;
+    float rx, rz;     /* semi-axes: long/2 and broad/2! */
+    bool  has_bridge;
+    hm_vec2 bridge[2];
+    bool  has_jetty;
+    hm_vec2 jetty[2];
+    bool  has_rink;
+    float rink_x, rink_z, rink_r;
+    int   hut_count;
+    hm_vec2 huts[8];
 } hm_lake;
 
-/* Carved ski track vertex (twin left/right grooves). */
 typedef struct {
     float x, y, z;
-    float age;        /* 0 = fresh, 1 = old faded */
-    float side;       /* 0 = outer edge, 1 = groove center */
+    float age;
+    float side;
     float pad0, pad1, pad2;
 } hm_track_vert;
 
@@ -98,12 +134,11 @@ typedef struct {
     bool connected;
 } hm_track_node;
 
-/* GPU particle (falling snow flake or ski powder spray puff). */
 typedef struct {
     float x, y, z;
     float size;
     float alpha;
-    float kind;       /* 0 = crisp snow flake, 1 = billowing powder puff */
+    float kind;
     float pad0, pad1;
 } hm_gpu_particle;
 
@@ -115,17 +150,21 @@ typedef struct {
 } hm_spray_part;
 
 typedef struct {
-    /* All generated forest trees */
+    bool  hit;
+    float nx, nz;     /* outward push normal */
+    float into;       /* penetration depth (m) */
+    const char *what; /* "ran into a tree", "ran into a house", etc. */
+} hm_hit_info;
+
+typedef struct {
     hm_tree_instance *all_trees;
     int total_trees;
 
-    /* Per-frame culled GPU buffers */
     hm_tree_instance visible_trees[HM_MAX_VISIBLE_TREES];
     int visible_tree_count;
     hm_tree_instance shadow_trees[HM_MAX_SHADOW_TREES];
     int shadow_tree_count;
 
-    /* Frost-shattered snow-capped alpine boulders (port of `game/slopeRocks.ts`) */
     hm_boulder_instance *all_boulders;
     int total_boulders;
     hm_boulder_instance visible_boulders[HM_MAX_VISIBLE_BOULDERS];
@@ -133,30 +172,32 @@ typedef struct {
     hm_boulder_instance shadow_boulders[HM_MAX_SHADOW_BOULDERS];
     int shadow_boulder_count;
 
-    /* Piste markers & slalom gates */
     hm_pole_instance poles[HM_MAX_POLES];
     int pole_count;
+    bool poles_dirty;
 
-    /* Rideable snow kickers */
+    hm_gate gates[HM_MAX_GATES];
+    int gate_count;
+
     hm_kicker kickers[HM_MAX_KICKERS];
     int kicker_count;
 
-    /* Threewaters village */
     hm_house houses[HM_MAX_HOUSES];
     int house_count;
+    hm_level_square square;
+    hm_vec2 village_foot;
+    bool has_village_foot;
     hm_lake lake;
 
-    /* Continuous carved ski tracks */
     hm_track_node track_ring[HM_TRACK_MAX_SEGMENTS];
     int track_head;
     int track_count;
     float last_track_x, last_track_z;
     bool track_active;
-    hm_track_vert track_verts[HM_TRACK_MAX_SEGMENTS * 24]; /* 2 skis * 2 tris * 6 verts = 24 */
+    hm_track_vert track_verts[HM_TRACK_MAX_SEGMENTS * 24];
     int track_vert_count;
 
-    /* Particles: falling snow + dynamic ski spray */
-    float snow_offsets[HM_MAX_SNOW_FLAKES * 4]; /* local box x,y,z + phase */
+    float snow_offsets[HM_MAX_SNOW_FLAKES * 4];
     hm_spray_part spray[HM_MAX_SPRAY_PARTS];
     int spray_cursor;
     hm_gpu_particle gpu_particles[HM_MAX_TOTAL_PARTS];
@@ -164,20 +205,25 @@ typedef struct {
     uint32_t rng_state;
 } hm_world;
 
-void hm_world_build(hm_world *w, const hm_slice *slice, const char *village_path);
+/* Build the entire world; narrows pistes & levels village pads on `slice` in-place BEFORE CDLOD build! */
+void hm_world_build(hm_world *w, hm_slice *slice, const char *village_path);
 void hm_world_free(hm_world *w);
 
-/* Frustum-cull trees for main view and shadow pass. */
+/* Reset all slalom gates on `run_idx` to fresh red/blue and mark GPU pole buffer dirty. */
+void hm_world_reset_gates(hm_world *w, int run_idx);
+
+/* Update a gate's visual state (Gold on pass, Grey on miss) and flag GPU sync. */
+void hm_world_set_gate_state(hm_world *w, int gate_idx, hm_gate_state state);
+
+/* Frustum-cull trees & boulders for main view and shadow pass. */
 void hm_world_cull_trees(hm_world *w,
                          hm_vec3 cam_pos,
                          hm_vec3 focus_pos,
                          const hm_frustum *frustum,
                          float lod_scale);
 
-/* Reset carved ski tracks (e.g., on restart/piste switch). */
 void hm_world_reset_tracks(hm_world *w);
 
-/* Update carved ski tracks & particles for the current frame. */
 void hm_world_update_fx(hm_world *w,
                         const hm_slice *slice,
                         hm_vec3 cam_pos,
@@ -190,7 +236,12 @@ void hm_world_update_fx(hm_world *w,
                         float dt,
                         float time_sec);
 
-/* Query kicker ramp elevation lift + launch impulse at world (x, z). */
-float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_launch_vy);
+/* Query kicker ramp elevation lift + ramp lip launch slope (`dy/ds`) at world (x, z). */
+float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_lip_slope);
+
+/* Exact collision queries (`intoTree`, `intoHouse`, boulders). */
+hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float body_r);
+hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float y, float body_r);
+hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r);
 
 #endif /* HM_WORLD_H */

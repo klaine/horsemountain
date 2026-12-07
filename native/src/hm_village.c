@@ -22,27 +22,33 @@ void hm_village_init(hm_village_sys *v, const hm_world *world, const hm_slice *s
     v->fish_casts_left = 3;
     v->rng = 0x517A710Cu;
 
-    bool has_inn = false, has_church = false;
+    bool has_inn = false, has_church = false, has_smith = false, has_shop = false, has_lodge = false;
     for (int i = 0; i < world->house_count; i++) {
         const hm_house *h = &world->houses[i];
-        if (h->is_inn && !has_inn) {
+        if (h->role == HM_HOUSE_INN && !has_inn) {
             add_station(v, HM_STATION_INN, hm_v3(h->x, h->y, h->z), "Threewaters Inn");
             has_inn = true;
-        } else if (h->is_chapel && !has_church) {
+        } else if (h->role == HM_HOUSE_CHAPEL && !has_church) {
             add_station(v, HM_STATION_CHURCH, hm_v3(h->x, h->y, h->z), "Mountain Church");
             has_church = true;
+        } else if (h->role == HM_HOUSE_SMITHY && !has_smith) {
+            add_station(v, HM_STATION_SMITH, hm_v3(h->x, h->y, h->z), "Village Smithy");
+            has_smith = true;
+        } else if (h->role == HM_HOUSE_SHOP && !has_shop) {
+            add_station(v, HM_STATION_TRADER, hm_v3(h->x, h->y, h->z), "Ylva's Alpine Stall");
+            has_shop = true;
+        } else if (h->role == HM_HOUSE_LODGE && !has_lodge) {
+            add_station(v, HM_STATION_LODGE, hm_v3(h->x, h->y, h->z), "Lake Lodge & Ice Fishing");
+            has_lodge = true;
         }
     }
-    if (world->house_count > 3) {
-        const hm_house *s = &world->houses[1];
-        const hm_house *t = &world->houses[2];
-        add_station(v, HM_STATION_SMITH, hm_v3(s->x, s->y, s->z), "Village Smithy");
-        add_station(v, HM_STATION_TRADER, hm_v3(t->x, t->y, t->z), "Alpine Trader");
-    }
-    if (world->lake.valid) {
+    if (!has_lodge && world->lake.valid) {
         add_station(v, HM_STATION_LODGE, hm_v3(world->lake.cx, world->lake.level, world->lake.cz), "Lake Lodge & Ice Fishing");
     }
-    if (slice->run_count > 0) {
+    if (world->has_village_foot) {
+        hm_vec2 foot = world->village_foot;
+        add_station(v, HM_STATION_LIFT, hm_v3(foot.x, hm_slice_height(slice, foot.x, foot.y), foot.y), "Summit Ski Lift");
+    } else if (slice->run_count > 0) {
         const hm_run *r = &slice->runs[0];
         hm_vec2 foot = r->points[r->count - 1];
         add_station(v, HM_STATION_LIFT, hm_v3(foot.x, hm_slice_height(slice, foot.x, foot.y), foot.y), "Summit Ski Lift");

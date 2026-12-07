@@ -463,7 +463,7 @@ bool hm_slice_load(const char *path, hm_slice *out, char *err_buf, int err_cap) 
         return false;
     }
 
-    snprintf(main_run.id, sizeof(main_run.id), "%s-1", out->world[0] ? out->world : "run");
+    snprintf(main_run.id, sizeof(main_run.id), "%s", out->world[0] ? out->world : "run");
     out->run_count = 1 + branch_count;
     out->runs = (hm_run *)calloc((size_t)out->run_count, sizeof(hm_run));
     out->runs[0] = main_run;
@@ -544,6 +544,7 @@ hm_vec3 hm_slice_normal(const hm_slice *s, float x, float z) {
 void hm_slice_build_piste_mask(hm_slice *s) {
     const hm_grid *ng = &s->near_grid;
     size_t total = (size_t)ng->nx * (size_t)ng->nz;
+    free(s->piste_rgba);
     s->piste_rgba = (uint8_t *)malloc(total * 4);
     if (!s->piste_rgba) return;
     /* Default: groom=0, dir=(0,1) encoded as (128, 255) */
@@ -710,4 +711,209 @@ void hm_slice_build_ridge_shade(hm_slice *s, hm_vec3 sun_dir) {
     free(s->ridge_near); s->ridge_near = NULL;
     compute_ridge_grid(s, &s->far_grid, sun_dir, &s->ridge_far);
     compute_ridge_grid(s, &s->near_grid, sun_dir, &s->ridge_near);
+}
+
+void hm_run_edges(const hm_run *r, float s, float *out_lo, float *out_hi) {
+    if (!r || r->count < 2) {
+        if (out_lo) *out_lo = -12.0f;
+        if (out_hi) *out_hi =  12.0f;
+        return;
+    }
+    float f = hm_clampf(s / fmaxf(r->step, 1e-4f), 0.0f, (float)(r->count - 1));
+    int k = (int)floorf(f);
+    if (k > r->count - 2) k = r->count - 2;
+    float t = f - (float)k;
+    float lo = hm_lerpf(r->piste[k].x, r->piste[k + 1].x, t);
+    float hi = hm_lerpf(r->piste[k].y, r->piste[k + 1].y, t);
+    if (out_lo) *out_lo = lo;
+    if (out_hi) *out_hi = hi;
+}
+
+const char *hm_run_label(const hm_run *r) {
+    if (!r || !r->id[0]) return "Alpine Run";
+    if (strcmp(r->id, "g2") == 0 || strcmp(r->id, "g2-1") == 0) return "The Spire";
+    if (strcmp(r->id, "g2-2") == 0) return "The Long Blue";
+    if (strcmp(r->id, "g2-3") == 0) return "Black Tooth";
+    if (strcmp(r->id, "g2-4") == 0) return "Ridgeway";
+    if (strcmp(r->id, "g2-5") == 0) return "South Face";
+    if (strcmp(r->id, "g2-6") == 0) return "South Wall";
+    if (strcmp(r->id, "w2") == 0 || strcmp(r->id, "w2-1") == 0) return "Silent Warden";
+    if (strcmp(r->id, "w2-3") == 0) return "Pale Crown";
+    if (strcmp(r->id, "w2-10") == 0) return "Carndale";
+    if (strcmp(r->id, "w2-2") == 0) return "Warden's Spur";
+    if (strcmp(r->id, "w2-17") == 0) return "Balestead";
+    if (strcmp(r->id, "w2-41") == 0) return "Warden's Fall";
+    return r->id;
+}
+
+static inline float smooth01f(float t) {
+    float c = hm_clampf(t, 0.0f, 1.0f);
+    return c * c * (3.0f - 2.0f * c);
+}
+
+static float outside_single_run(const hm_run *r, float x, float z) {
+    float s = 0.0f, left = 0.0f;
+    hm_run_frame(r, x, z, -1.0f, &s, &left, NULL);
+    float lo = 0.0f, hi = 0.0f;
+    hm_run_edges(r, s, &lo, &hi);
+    float len = (float)(r->count - 1) * r->step;
+    float d_lat = fmaxf(lo - left, left - hi);
+    float d_end = fmaxf(-4.0f - s, s - len - 4.0f);
+    return fmaxf(d_lat, d_end);
+}
+
+float hm_slice_outside_pistes(const hm_slice *s, int skip_run, float x, float z) {
+    float best = 1e9f;
+    for (int ri = 0; ri < s->run_count; ri++) {
+        if (ri == skip_run) continue;
+        float d = outside_single_run(&s->runs[ri], x, z);
+        if (d < best) best = d;
+    }
+    return best;
+}
+
+void hm_slice_narrow_pistes(hm_slice *s) {
+    /* Exact port of `narrowFoot` for hub pistes in `game/slopeVillage.ts` (L333, L357-362) */
+    const float v_foot = 80.0f;
+    const float narrow_outer = 22.0f;
+    for (int ri = 0; ri < s->run_count; ri++) {
+        hm_run *r = &s->runs[ri];
+        if (r->count < 2) continue;
+        hm_vec2 foot = r->points[r->count - 1];
+        for (int k = 0; k < r->count; k++) {
+            float dx = r->points[k].x - foot.x;
+            float dz = r->points[k].y - foot.y;
+            float dist = sqrtf(dx * dx + dz * dz);
+            float w = 1.0f - smooth01f((dist - v_foot) / 30.0f);
+            if (w <= 0.0f) continue;
+            float ax = fabsf(r->piste[k].x);
+            float ay = fabsf(r->piste[k].y);
+            float sx = r->piste[k].x < 0.0f ? -1.0f : 1.0f;
+            float sy = r->piste[k].y < 0.0f ? -1.0f : 1.0f;
+            r->piste[k].x = sx * (ax + (fminf(ax, narrow_outer) - ax) * w);
+            r->piste[k].y = sy * (ay + (fminf(ay, narrow_outer) - ay) * w);
+        }
+    }
+    hm_slice_build_piste_mask(s);
+}
+
+void hm_slice_level_village(hm_slice *s, const hm_level_pad *pads, int pad_count, const hm_level_square *sq) {
+    if ((!pads || pad_count <= 0) && (!sq || !sq->valid)) return;
+
+    float bx0 = 1e9f, bz0 = 1e9f, bx1 = -1e9f, bz1 = -1e9f;
+    float *reaches = (float *)malloc((size_t)(pad_count > 0 ? pad_count : 1) * sizeof(float));
+    if (!reaches) return;
+
+    for (int p = 0; p < pad_count; p++) {
+        const hm_level_pad *b = &pads[p];
+        float fx = cosf(b->turn), fz = sinf(b->turn);
+        float hw = b->w * 0.5f, hd = b->d * 0.5f;
+        float most = 0.0f;
+        for (int cu = -1; cu <= 1; cu += 2) {
+            for (int cv = -1; cv <= 1; cv += 2) {
+                float u = (float)cu * hw;
+                float out = (float)cv * hd;
+                float wx = b->x + fx * out + fz * u;
+                float wz = b->z + fz * out - fx * u;
+                float gh = hm_slice_height(s, wx, wz);
+                float diff = fabsf(gh - b->y);
+                if (diff > most) most = diff;
+            }
+        }
+        reaches[p] = hm_clampf(most * 1.4f, 3.0f, 9.0f);
+        float r = reaches[p] + fmaxf(b->w, b->d) + 4.0f;
+        if (b->x - r < bx0) bx0 = b->x - r;
+        if (b->z - r < bz0) bz0 = b->z - r;
+        if (b->x + r > bx1) bx1 = b->x + r;
+        if (b->z + r > bz1) bz1 = b->z + r;
+    }
+    if (sq && sq->valid) {
+        if (sq->x - 32.0f < bx0) bx0 = sq->x - 32.0f;
+        if (sq->z - 32.0f < bz0) bz0 = sq->z - 32.0f;
+        if (sq->x + 32.0f > bx1) bx1 = sq->x + 32.0f;
+        if (sq->z + 32.0f > bz1) bz1 = sq->z + 32.0f;
+    }
+
+    /* Cache off-piste distances on a 2 m lattice covering the village bounding box (fast!) */
+    int ox0 = (int)floorf(bx0 * 0.5f) - 2, oz0 = (int)floorf(bz0 * 0.5f) - 2;
+    int ox1 = (int)ceilf(bx1 * 0.5f) + 2,  oz1 = (int)ceilf(bz1 * 0.5f) + 2;
+    int ow = ox1 - ox0 + 1, oh = oz1 - oz0 + 1;
+    float *off_cache = (float *)malloc((size_t)ow * (size_t)oh * sizeof(float));
+    if (!off_cache) { free(reaches); return; }
+    for (int j = 0; j < oh; j++) {
+        float wz = (float)(oz0 + j) * 2.0f;
+        for (int i = 0; i < ow; i++) {
+            float wx = (float)(ox0 + i) * 2.0f;
+            off_cache[(size_t)j * (size_t)ow + (size_t)i] = hm_slice_outside_pistes(s, -1, wx, wz);
+        }
+    }
+
+    hm_grid *grids[2] = { &s->snow, &s->near_grid };
+    for (int gi = 0; gi < 2; gi++) {
+        hm_grid *g = grids[gi];
+        int i0 = (int)floorf((bx0 - g->x0) / g->cell);
+        int i1 = (int)ceilf((bx1 - g->x0) / g->cell);
+        int j0 = (int)floorf((bz0 - g->z0) / g->cell);
+        int j1 = (int)ceilf((bz1 - g->z0) / g->cell);
+        if (i0 < 0) i0 = 0;
+        if (j0 < 0) j0 = 0;
+        if (i1 >= g->nx) i1 = g->nx - 1;
+        if (j1 >= g->nz) j1 = g->nz - 1;
+
+        for (int j = j0; j <= j1; j++) {
+            float wz = g->z0 + (float)j * g->cell;
+            int cj = (int)floorf(wz * 0.5f + 0.5f) - oz0;
+            if (cj < 0) cj = 0;
+            if (cj >= oh) cj = oh - 1;
+            for (int i = i0; i <= i1; i++) {
+                size_t idx = (size_t)j * (size_t)g->nx + (size_t)i;
+                float orig = g->data[idx];
+                if (isnan(orig)) continue;
+                float wx = g->x0 + (float)i * g->cell;
+                float h = orig;
+                bool touched = false;
+
+                /* House pads (exact `ownPoint` footprint + 1 m collar + smooth bank) */
+                for (int p = 0; p < pad_count; p++) {
+                    const hm_level_pad *b = &pads[p];
+                    float reach = reaches[p];
+                    float maxr = reach + fmaxf(b->w, b->d) + 2.0f;
+                    if (fabsf(wx - b->x) > maxr || fabsf(wz - b->z) > maxr) continue;
+                    float fx = cosf(b->turn), fz = sinf(b->turn);
+                    float dx = wx - b->x, dz = wz - b->z;
+                    float u = dx * fz - dz * fx;
+                    float v = b->d * 0.5f - (dx * fx + dz * fz);
+                    float o = fmaxf(fmaxf(-b->w * 0.5f - 1.0f - u, u - b->w * 0.5f - 1.0f),
+                                    fmaxf(-1.0f - v, v - b->d - 1.0f));
+                    if (o > reach) continue;
+                    h = (o <= 0.0f) ? b->y : h + (b->y - h) * (1.0f - smooth01f(o / reach));
+                    touched = true;
+                }
+
+                /* Village square floor */
+                if (sq && sq->valid) {
+                    float dx = wx - sq->x, dz = wz - sq->z;
+                    float o = fmaxf(fabsf(dx * sq->ax + dz * sq->az) - sq->along,
+                                    fabsf(-dx * sq->az + dz * sq->ax) - sq->across) - 1.0f;
+                    if (o < 5.0f) {
+                        h = (o <= 0.0f) ? sq->y : h + (sq->y - h) * (1.0f - smooth01f(o / 5.0f));
+                        touched = true;
+                    }
+                }
+
+                if (!touched) continue;
+                int ci = (int)floorf(wx * 0.5f + 0.5f) - ox0;
+                if (ci < 0) ci = 0;
+                if (ci >= ow) ci = ow - 1;
+                float off = off_cache[(size_t)cj * (size_t)ow + (size_t)ci];
+                float keep = smooth01f((off - 1.0f) / 2.0f);
+                if (keep > 0.0f) {
+                    g->data[idx] = orig + (h - orig) * keep;
+                }
+            }
+        }
+    }
+
+    free(off_cache);
+    free(reaches);
 }

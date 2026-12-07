@@ -74,4 +74,31 @@ void hm_slice_build_ridge_shade(hm_slice *s, hm_vec3 sun_dir);
 void hm_run_frame(const hm_run *r, float x, float z, float hint_s,
                   float *out_s, float *out_left, hm_vec2 *out_dir);
 
+/* Interpolated piste (right <= 0, left >= 0) half-widths at arc-length s along a run. */
+void hm_run_edges(const hm_run *r, float s, float *out_lo, float *out_hi);
+
+/* Human-readable alpine run name matching `RESORT` / `OLD_RUNS` in `game/slope.ts`. */
+const char *hm_run_label(const hm_run *r);
+
+/* Distance outside all pistes (< 0 means on a groomed piste); skip_run >= 0 excludes one run. */
+float hm_slice_outside_pistes(const hm_slice *s, int skip_run, float x, float z);
+
+/* Narrow pistes around their ends near Threewaters village (`narrowPistes` in `slopeVillage.ts`). */
+void hm_slice_narrow_pistes(hm_slice *s);
+
+/* Level house pads and village square in both `snow` and `near_grid` (`levelVillage` in `slopeVillage.ts`). */
+typedef struct {
+    float x, y, z;
+    float w, d, turn;
+} hm_level_pad;
+
+typedef struct {
+    bool valid;
+    float x, y, z;
+    float ax, az;
+    float along, across;
+} hm_level_square;
+
+void hm_slice_level_village(hm_slice *s, const hm_level_pad *pads, int pad_count, const hm_level_square *sq);
+
 #endif /* HM_SLICE_H */

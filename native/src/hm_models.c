@@ -47,7 +47,6 @@ static void add_loft_tube(hm_mesh *m, const loft_ring *rings, int n_rings, int s
         hm_vec3 ref = (fabsf(tang.x) < 0.85f) ? hm_v3(1.0f, 0.0f, 0.0f) : hm_v3(0.0f, 1.0f, 0.0f);
         hm_vec3 side = hm_v3_norm(hm_v3_cross(hm_v3_cross(tang, ref), tang));
         if (hm_v3_len(side) < 0.01f) side = hm_v3(1.0f, 0.0f, 0.0f);
-        /* Keep `side` pointing consistently +X when possible */
         if (fabsf(tang.x) < 0.85f && side.x < 0.0f) side = hm_v3_scale(side, -1.0f);
         hm_vec3 up = hm_v3_norm(hm_v3_cross(tang, side));
 
@@ -129,18 +128,16 @@ static void add_ellipsoid(hm_mesh *m, hm_vec3 center, hm_vec3 rad, int stacks, i
     }
 }
 
-/* Sculpted curved alpine ski with upturned rocker tip, camber arch & binding block */
 static void add_curved_ski(hm_mesh *m, float x_off, float z_center, float length, float width,
                            float r, float g, float b) {
     const int steps = 16;
     loft_ring rings[17];
     for (int i = 0; i <= steps; i++) {
-        float u = (float)i / (float)steps; /* 0 = tail, 1 = upturned tip */
+        float u = (float)i / (float)steps;
         float z = z_center + (u - 0.5f) * length;
         float tip_up = (u > 0.80f) ? powf((u - 0.80f) / 0.20f, 2.0f) * 0.16f : 0.0f;
         float tail_up = (u < 0.08f) ? powf((0.08f - u) / 0.08f, 2.0f) * 0.04f : 0.0f;
         float y = 0.016f + tip_up + tail_up;
-        /* Tapered waist & pointed tip */
         float w_scale = (u > 0.90f) ? (1.0f - (u - 0.90f) / 0.11f) : (0.86f + 0.14f * cosf((u - 0.5f) * 6.0f));
         float cr = (u > 0.78f || u < 0.12f) ? r : r * 0.82f;
         float cg = (u > 0.78f || u < 0.12f) ? g : g * 0.82f;
@@ -148,7 +145,6 @@ static void add_curved_ski(hm_mesh *m, float x_off, float z_center, float length
         rings[i] = (loft_ring){ hm_v3(x_off, y, z), width * 0.5f * fmaxf(w_scale, 0.12f), 0.014f, cr, cg, cb };
     }
     add_loft_tube(m, rings, steps + 1, 8, true);
-    /* Sleek ski binding */
     add_ellipsoid(m, hm_v3(x_off, 0.055f, z_center - 0.05f), hm_v3(width * 0.48f, 0.038f, 0.18f), 6, 8, 0.14f, 0.15f, 0.18f, 0.0f);
 }
 
@@ -184,7 +180,13 @@ static bool parse_int_val(const char *p, const char *end, int *out) {
 typedef struct { int buffer_view, byte_offset, count, comp_type; } glb_accessor;
 typedef struct { int byte_offset, byte_length, byte_stride; } glb_view;
 
-static bool load_glb_human_posed(hm_mesh *out, const char *glb_path, bool mounted_on_horse) {
+typedef enum {
+    GLB_POSE_SKIER   = 0,
+    GLB_POSE_MOUNTED = 1,
+    GLB_POSE_WALKER  = 2
+} glb_pose_mode;
+
+static bool load_glb_human_posed(hm_mesh *out, const char *glb_path, glb_pose_mode mode) {
     if (!glb_path || !glb_path[0]) return false;
     FILE *f = fopen(glb_path, "rb");
     if (!f) return false;
@@ -218,7 +220,6 @@ static bool load_glb_human_posed(hm_mesh *out, const char *glb_path, bool mounte
     if (bin_type != 0x004E4942u) { free(buf); return false; }
     const uint8_t *bin = buf + 28 + json_len;
 
-    /* Parse bufferViews array */
     glb_view views[128];
     int view_count = 0;
     const char *bvp = find_json_key(json, jend, "bufferViews");
@@ -237,7 +238,6 @@ static bool load_glb_human_posed(hm_mesh *out, const char *glb_path, bool mounte
         }
     }
 
-    /* Parse accessors array */
     glb_accessor accs[128];
     int acc_count = 0;
     const char *acp = find_json_key(json, jend, "accessors");
@@ -257,7 +257,6 @@ static bool load_glb_human_posed(hm_mesh *out, const char *glb_path, bool mounte
         }
     }
 
-    /* Find every primitive in `meshes` and emit posed triangles */
     const char *mp = find_json_key(json, jend, "meshes");
     if (!mp || *mp != '[') { free(buf); return false; }
     const char *p = mp;
@@ -269,10 +268,8 @@ static bool load_glb_human_posed(hm_mesh *out, const char *glb_path, bool mounte
         const char *ao_end = ap; int d = 0;
         while (ao_end < jend) { if (*ao_end == '{') d++; else if (*ao_end == '}') { d--; ao_end++; if (d == 0) break; continue; } ao_end++; }
 
-        int pos_acc = -1, nrm_acc = -1, idx_acc = -1;
+        int pos_acc = -1, idx_acc = -1;
         parse_int_val(find_json_key(ap, ao_end, "POSITION"), ao_end, &pos_acc);
-        parse_int_val(find_json_key(ap, ao_end, "NORMAL"),   ao_end, &nrm_acc);
-        /* `indices` sits just after `attributes` in the primitive object */
         const char *prim_end = ao_end;
         while (prim_end < jend && *prim_end != '}') prim_end++;
         parse_int_val(find_json_key(ao_end, prim_end, "indices"), prim_end, &idx_acc);
@@ -284,203 +281,218 @@ static bool load_glb_human_posed(hm_mesh *out, const char *glb_path, bool mounte
 
         const uint8_t *p_ptr = bin + views[pa.buffer_view].byte_offset + pa.byte_offset;
         int p_stride = views[pa.buffer_view].byte_stride ? views[pa.buffer_view].byte_stride : 12;
-        const uint8_t *n_ptr = NULL;
-        int n_stride = 12;
-        if (nrm_acc >= 0 && nrm_acc < acc_count && accs[nrm_acc].buffer_view >= 0) {
-            n_ptr = bin + views[accs[nrm_acc].buffer_view].byte_offset + accs[nrm_acc].byte_offset;
-            n_stride = views[accs[nrm_acc].buffer_view].byte_stride ? views[accs[nrm_acc].buffer_view].byte_stride : 12;
-        }
         const uint8_t *i_ptr = bin + views[ia.buffer_view].byte_offset + ia.byte_offset;
 
-        /* Pose each vertex from T-pose into an athletic alpine skiing or horseback-riding posture! */
         hm_mesh_vert *vtmp = (hm_mesh_vert *)malloc((size_t)pa.count * sizeof(hm_mesh_vert));
-        if (!vtmp) continue;
+        hm_vec3 *naccum = (hm_vec3 *)calloc((size_t)pa.count, sizeof(hm_vec3));
+        if (!vtmp || !naccum) { free(vtmp); free(naccum); continue; }
 
         for (int vi = 0; vi < pa.count; vi++) {
-            float fp[3], fn[3] = { 0, 1, 0 };
+            float fp[3];
             memcpy(fp, p_ptr + (size_t)vi * (size_t)p_stride, 12);
-            if (n_ptr) memcpy(fn, n_ptr + (size_t)vi * (size_t)n_stride, 12);
-
             float x = fp[0], y = fp[1], z = fp[2];
-            float nx = fn[0], ny = fn[1], nz = fn[2];
 
-            /* Outfit coloration by body region (alpine ski boots, ski pants, jacket, gloves, helmet) */
-            float cr = 0.14f, cg = 0.42f, cb = 0.72f; /* glacier blue alpine jacket */
-            if (y < 0.24f)      { cr = 0.15f; cg = 0.16f; cb = 0.20f; } /* ski boots */
-            else if (y < 0.94f) { cr = 0.13f; cg = 0.16f; cb = 0.24f; } /* dark alpine ski pants */
+            /* Adventurer winter alpine outfit (tunic, leather belt, dark trousers, boots, helmet/hood) */
+            float cr = 0.16f, cg = 0.42f, cb = 0.68f;
+            if (y < 0.26f)      { cr = 0.16f; cg = 0.13f; cb = 0.11f; } /* winter boots */
+            else if (y < 0.92f) { cr = 0.14f; cg = 0.17f; cb = 0.24f; } /* alpine trousers */
+            else if (y < 1.00f) { cr = 0.28f; cg = 0.19f; cb = 0.12f; } /* leather belt */
             else if (y > 1.56f) {
-                /* Glossy white alpine helmet + dark tinted ski goggles + warm skin lower face */
-                if (y > 1.65f && z > 0.04f && y < 1.74f && fabsf(x) < 0.075f) {
-                    cr = 0.10f; cg = 0.12f; cb = 0.18f; /* ski goggles */
-                } else if (y < 1.66f && z > 0.02f) {
-                    cr = 0.82f; cg = 0.64f; cb = 0.54f; /* face */
+                if (mode != GLB_POSE_WALKER && y > 1.65f && z > 0.04f && y < 1.74f && fabsf(x) < 0.075f) {
+                    cr = 0.10f; cg = 0.12f; cb = 0.18f; /* tinted ski goggles */
+                } else if (y < 1.67f && z > 0.02f) {
+                    cr = 0.83f; cg = 0.65f; cb = 0.54f; /* face */
                 } else {
-                    cr = 0.92f; cg = 0.94f; cb = 0.97f; /* white ski helmet */
+                    cr = (mode == GLB_POSE_WALKER) ? 0.24f : 0.92f;
+                    cg = (mode == GLB_POSE_WALKER) ? 0.30f : 0.94f;
+                    cb = (mode == GLB_POSE_WALKER) ? 0.38f : 0.97f; /* hood on foot / helmet on skis */
                 }
             } else if (fabsf(x) > 0.68f) {
-                cr = 0.14f; cg = 0.14f; cb = 0.17f; /* alpine gloves */
+                cr = 0.15f; cg = 0.14f; cb = 0.16f; /* winter gloves */
             }
 
-            /* 1. Lower T-pose arms (`|x| > 0.19, y in 1.15..1.58`) smoothly down & forward! */
+            /* 1. Lower T-pose arms smoothly down & forward */
             if (fabsf(x) > 0.19f && y > 1.15f && y < 1.60f) {
                 float sgn = x >= 0.0f ? 1.0f : -1.0f;
                 float sh_x = sgn * 0.20f, sh_y = 1.44f, sh_z = -0.02f;
-                float ax = fabsf(x) - 0.20f; /* distance out from shoulder along T-pose arm */
+                float ax = fabsf(x) - 0.20f;
                 float ay = y - sh_y;
                 float az = z - sh_z;
-                /* Smoothly blend shoulder transition over first 8 cm */
                 float w = hm_clampf(ax / 0.10f, 0.0f, 1.0f);
-                /* Rotate arm ~62 deg downward and ~38 deg forward around shoulder */
-                float ang_dn = (mounted_on_horse ? 0.98f : 1.06f) * w;
-                float ang_fw = (mounted_on_horse ? 0.72f : 0.64f) * w;
-                /* First drop arm down in XY */
+                float ang_dn = (mode == GLB_POSE_WALKER ? 1.32f : (mode == GLB_POSE_MOUNTED ? 0.96f : 1.04f)) * w;
+                float ang_fw = (mode == GLB_POSE_WALKER ? 0.22f : (mode == GLB_POSE_MOUNTED ? 0.78f : 0.62f)) * w;
                 float rx = ax * cosf(ang_dn) + ay * sinf(ang_dn);
                 float ry = -ax * sinf(ang_dn) + ay * cosf(ang_dn);
-                /* Then swing arm forward in XZ */
                 float fx = rx * cosf(ang_fw) - az * sinf(ang_fw);
                 float fz = rx * sinf(ang_fw) + az * cosf(ang_fw);
-                /* Bend forearm slightly forward past elbow (ax > 0.30) */
-                if (ax > 0.30f) {
+                if (ax > 0.30f && mode != GLB_POSE_WALKER) {
                     float ef = hm_clampf((ax - 0.30f) / 0.25f, 0.0f, 1.0f);
-                    fz += ef * 0.18f;
-                    ry += ef * 0.12f;
+                    fz += ef * 0.20f;
+                    ry += ef * 0.13f;
                 }
                 x = sh_x + sgn * fx;
                 y = sh_y + ry;
                 z = sh_z + fz;
             }
 
-            if (mounted_on_horse) {
-                /* 2a. Mounted Rider astride the horse's saddle (saddle top at y ~ 1.48, z ~ -0.04) */
+            if (mode == GLB_POSE_MOUNTED) {
                 if (y < 0.96f) {
                     float leg_t = hm_clampf((0.96f - y) / 0.96f, 0.0f, 1.0f);
                     float sgn = x >= 0.0f ? 1.0f : -1.0f;
-                    /* Straddle around horse barrel (half-width ~0.30) + bend knees forward into stirrups */
                     x += sgn * (0.21f * sinf(leg_t * 2.1f) + 0.08f * leg_t);
                     float knee = sinf(leg_t * (float)M_PI);
                     z += knee * 0.28f - leg_t * 0.06f;
                     y = 0.96f - leg_t * 0.74f;
                 } else {
-                    /* Lean rider torso forward into an athletic gallop/ski crouch */
                     float dy = y - 0.96f;
-                    z += dy * 0.24f;
+                    z += dy * 0.22f;
                     y = 0.96f + dy * 0.96f;
                 }
-                /* Seat pelvis cleanly onto the horse's saddle */
                 y += 0.52f;
                 z -= 0.04f;
-            } else {
-                /* 2b. Athletic Alpine Skier stance: bent knees, forward shin/torso lean, feet over twin skis */
+            } else if (mode == GLB_POSE_SKIER) {
                 if (y < 0.94f) {
                     float t = hm_clampf(y / 0.94f, 0.0f, 1.0f);
                     float knee_fwd = sinf(t * (float)M_PI) * 0.17f;
                     z += knee_fwd;
-                    y = y * 0.86f + 0.045f; /* stand cleanly in ski bindings! */
-                    /* Widen stance slightly to match twin ski spacing (x = +-0.19) */
+                    y = y * 0.86f + 0.045f;
                     x += (x >= 0.0f ? 0.055f : -0.055f) * (1.0f - t * 0.5f);
                 } else {
                     float dy = y - 0.94f;
-                    float lean_ang = 0.28f; /* athletic forward alpine stance */
+                    float lean_ang = 0.26f;
                     float ny_p = dy * cosf(lean_ang) - z * sinf(lean_ang);
                     float nz_p = dy * sinf(lean_ang) + z * cosf(lean_ang);
                     y = 0.855f + ny_p;
                     z = nz_p;
                 }
+            } else {
+                /* Upright natural walking stance on ground */
+                y += 0.01f;
             }
 
-            vtmp[vi] = (hm_mesh_vert){ x, y, z, nx, ny, nz, cr, cg, cb, 0.0f };
+            vtmp[vi] = (hm_mesh_vert){ x, y, z, 0, 1, 0, cr, cg, cb, 0.0f };
         }
 
-        /* Emit indexed triangles (and recompute crisp smooth normals if needed) */
+        /* Pass 1: Accumulate area-weighted smooth vertex normals so the posed GLB renders silky smooth! */
         for (int ii = 0; ii + 2 < ia.count; ii += 3) {
             uint32_t i0, i1, i2;
-            if (ia.comp_type == 5123) { /* UNSIGNED_SHORT */
+            if (ia.comp_type == 5123) {
                 uint16_t a, b, c;
                 memcpy(&a, i_ptr + (size_t)(ii + 0) * 2, 2);
                 memcpy(&b, i_ptr + (size_t)(ii + 1) * 2, 2);
                 memcpy(&c, i_ptr + (size_t)(ii + 2) * 2, 2);
                 i0 = a; i1 = b; i2 = c;
-            } else { /* UNSIGNED_INT */
+            } else {
                 memcpy(&i0, i_ptr + (size_t)(ii + 0) * 4, 4);
                 memcpy(&i1, i_ptr + (size_t)(ii + 1) * 4, 4);
                 memcpy(&i2, i_ptr + (size_t)(ii + 2) * 4, 4);
             }
             if ((int)i0 < pa.count && (int)i1 < pa.count && (int)i2 < pa.count) {
-                hm_mesh_vert a = vtmp[i0], b = vtmp[i1], c = vtmp[i2];
-                /* Recompute face-aligned normal after pose deformation so lighting stays accurate */
-                hm_vec3 ab = hm_v3(b.px - a.px, b.py - a.py, b.pz - a.pz);
-                hm_vec3 ac = hm_v3(c.px - a.px, c.py - a.py, c.pz - a.pz);
-                hm_vec3 fn = hm_v3_norm(hm_v3_cross(ab, ac));
-                a.nx = fn.x; a.ny = fn.y; a.nz = fn.z;
-                b.nx = fn.x; b.ny = fn.y; b.nz = fn.z;
-                c.nx = fn.x; c.ny = fn.y; c.nz = fn.z;
-                m_push(out, a); m_push(out, b); m_push(out, c);
+                hm_vec3 ab = hm_v3(vtmp[i1].px - vtmp[i0].px, vtmp[i1].py - vtmp[i0].py, vtmp[i1].pz - vtmp[i0].pz);
+                hm_vec3 ac = hm_v3(vtmp[i2].px - vtmp[i0].px, vtmp[i2].py - vtmp[i0].py, vtmp[i2].pz - vtmp[i0].pz);
+                hm_vec3 fn = hm_v3_cross(ab, ac); /* unnormalized = area-weighted! */
+                naccum[i0] = hm_v3_add(naccum[i0], fn);
+                naccum[i1] = hm_v3_add(naccum[i1], fn);
+                naccum[i2] = hm_v3_add(naccum[i2], fn);
+            }
+        }
+        for (int vi = 0; vi < pa.count; vi++) {
+            hm_vec3 n = hm_v3_norm(naccum[vi]);
+            vtmp[vi].nx = n.x; vtmp[vi].ny = n.y; vtmp[vi].nz = n.z;
+        }
+
+        /* Pass 2: Emit smooth-shaded triangles */
+        for (int ii = 0; ii + 2 < ia.count; ii += 3) {
+            uint32_t i0, i1, i2;
+            if (ia.comp_type == 5123) {
+                uint16_t a, b, c;
+                memcpy(&a, i_ptr + (size_t)(ii + 0) * 2, 2);
+                memcpy(&b, i_ptr + (size_t)(ii + 1) * 2, 2);
+                memcpy(&c, i_ptr + (size_t)(ii + 2) * 2, 2);
+                i0 = a; i1 = b; i2 = c;
+            } else {
+                memcpy(&i0, i_ptr + (size_t)(ii + 0) * 4, 4);
+                memcpy(&i1, i_ptr + (size_t)(ii + 1) * 4, 4);
+                memcpy(&i2, i_ptr + (size_t)(ii + 2) * 4, 4);
+            }
+            if ((int)i0 < pa.count && (int)i1 < pa.count && (int)i2 < pa.count) {
+                m_push(out, vtmp[i0]);
+                m_push(out, vtmp[i1]);
+                m_push(out, vtmp[i2]);
                 tris_loaded++;
             }
         }
+
         free(vtmp);
+        free(naccum);
     }
 
     free(buf);
     return tris_loaded > 500;
 }
 
-/* ---------------- Public Character & Creature Builders ---------------- */
+/* ---------------- Public Character & Mount Builders ---------------- */
 
 void hm_models_build_skier(hm_mesh *out, const char *glb_path) {
     memset(out, 0, sizeof(*out));
-    /* Twin curved alpine skis */
     add_curved_ski(out, -0.19f, 0.05f, 1.88f, 0.11f, 0.86f, 0.16f, 0.14f);
     add_curved_ski(out,  0.19f, 0.05f, 1.88f, 0.11f, 0.86f, 0.16f, 0.14f);
 
-    /* Tapered alpine ski poles with baskets */
+    /* Tapered alpine ski poles gripped directly in the posed hands (x ~ +-0.44, y ~ 0.84, z ~ 0.36) */
     for (int s = -1; s <= 1; s += 2) {
-        float sx = (float)s * 0.42f;
+        float sx = (float)s * 0.44f;
         loft_ring pr[2] = {
-            { hm_v3(sx, 0.96f, 0.24f), 0.014f, 0.014f, 0.18f, 0.20f, 0.24f },
-            { hm_v3(sx * 1.15f, 0.42f, -0.82f), 0.008f, 0.008f, 0.18f, 0.20f, 0.24f }
+            { hm_v3(sx, 0.84f, 0.36f), 0.015f, 0.015f, 0.18f, 0.20f, 0.24f },
+            { hm_v3(sx * 1.18f, 0.32f, -0.78f), 0.008f, 0.008f, 0.18f, 0.20f, 0.24f }
         };
         add_loft_tube(out, pr, 2, 6, true);
-        add_ellipsoid(out, hm_v3(sx * 1.13f, 0.46f, -0.75f), hm_v3(0.05f, 0.05f, 0.015f), 5, 8, 0.12f, 0.12f, 0.14f, 0.0f);
+        add_ellipsoid(out, hm_v3(sx * 1.15f, 0.38f, -0.68f), hm_v3(0.05f, 0.05f, 0.015f), 5, 8, 0.12f, 0.12f, 0.14f, 0.0f);
     }
 
-    if (!load_glb_human_posed(out, glb_path, false)) {
-        /* Smooth organic fallback skier if GLB file not found */
-        add_ellipsoid(out, hm_v3(0, 1.12f, 0.05f), hm_v3(0.24f, 0.36f, 0.18f), 10, 14, 0.14f, 0.42f, 0.72f, 0);
+    if (!load_glb_human_posed(out, glb_path, GLB_POSE_SKIER)) {
+        add_ellipsoid(out, hm_v3(0, 1.12f, 0.05f), hm_v3(0.24f, 0.36f, 0.18f), 10, 14, 0.16f, 0.42f, 0.68f, 0);
         add_ellipsoid(out, hm_v3(0, 1.62f, 0.12f), hm_v3(0.14f, 0.15f, 0.15f), 10, 14, 0.93f, 0.94f, 0.97f, 0);
     }
 }
 
+void hm_models_build_walker(hm_mesh *out, const char *glb_path) {
+    memset(out, 0, sizeof(*out));
+    if (!load_glb_human_posed(out, glb_path, GLB_POSE_WALKER)) {
+        add_ellipsoid(out, hm_v3(0, 1.12f, 0.0f), hm_v3(0.24f, 0.38f, 0.17f), 10, 14, 0.16f, 0.42f, 0.68f, 0);
+        add_ellipsoid(out, hm_v3(0, 1.66f, 0.02f), hm_v3(0.13f, 0.15f, 0.14f), 10, 14, 0.83f, 0.65f, 0.54f, 0);
+    }
+    /* Belted adventurer sword scabbard at left hip */
+    loft_ring scabbard[2] = {
+        { hm_v3(-0.22f, 0.92f,  0.04f), 0.028f, 0.016f, 0.24f, 0.16f, 0.10f },
+        { hm_v3(-0.26f, 0.46f, -0.52f), 0.020f, 0.012f, 0.22f, 0.15f, 0.10f }
+    };
+    add_loft_tube(out, scabbard, 2, 6, true);
+    add_ellipsoid(out, hm_v3(-0.21f, 0.98f, 0.12f), hm_v3(0.06f, 0.018f, 0.02f), 5, 6, 0.72f, 0.62f, 0.36f, 0);
+}
+
 void hm_models_build_horse(hm_mesh *out, const char *glb_path, bool with_rider) {
     memset(out, 0, sizeof(*out));
-
-    /* Bay chestnut coat palette matching `src/figures/horseBody.ts` */
     const float br = 0.45f, bg = 0.23f, bb = 0.12f;
-    const float dr = 0.18f, dg = 0.10f, db = 0.06f; /* dark points (lower legs, mane, tail) */
+    const float dr = 0.18f, dg = 0.10f, db = 0.06f;
 
-    /* 1. Twin long curved alpine skis under the horse's hooves (`SKIS.pair` in `horse.ts`) */
     add_curved_ski(out, -0.22f, 0.06f, 2.45f, 0.15f, 0.84f, 0.18f, 0.14f);
     add_curved_ski(out,  0.22f, 0.06f, 2.45f, 0.15f, 0.84f, 0.18f, 0.14f);
 
-    /* 2. Smooth lofted anatomical horse trunk: buttocks -> croup -> loin -> barrel -> ribcage -> withers -> breast */
     const loft_ring trunk[10] = {
         { hm_v3(0, 1.24f, -0.86f), 0.08f, 0.09f, br * 0.85f, bg * 0.85f, bb * 0.85f },
         { hm_v3(0, 1.29f, -0.76f), 0.22f, 0.22f, br * 0.92f, bg * 0.92f, bb * 0.92f },
-        { hm_v3(0, 1.34f, -0.56f), 0.28f, 0.27f, br,         bg,         bb         }, /* muscular croup */
-        { hm_v3(0, 1.31f, -0.26f), 0.25f, 0.26f, br,         bg,         bb         }, /* loin */
-        { hm_v3(0, 1.23f,  0.02f), 0.28f, 0.32f, br * 1.04f, bg * 1.04f, bb * 1.04f }, /* deep barrel */
-        { hm_v3(0, 1.27f,  0.34f), 0.27f, 0.34f, br,         bg,         bb         }, /* ribcage & withers */
-        { hm_v3(0, 1.25f,  0.56f), 0.24f, 0.29f, br * 0.96f, bg * 0.96f, bb * 0.96f }, /* shoulders */
-        { hm_v3(0, 1.19f,  0.72f), 0.19f, 0.22f, br * 0.92f, bg * 0.92f, bb * 0.92f }, /* breast */
+        { hm_v3(0, 1.34f, -0.56f), 0.28f, 0.27f, br,         bg,         bb         },
+        { hm_v3(0, 1.31f, -0.26f), 0.25f, 0.26f, br,         bg,         bb         },
+        { hm_v3(0, 1.23f,  0.02f), 0.28f, 0.32f, br * 1.04f, bg * 1.04f, bb * 1.04f },
+        { hm_v3(0, 1.27f,  0.34f), 0.27f, 0.34f, br,         bg,         bb         },
+        { hm_v3(0, 1.25f,  0.56f), 0.24f, 0.29f, br * 0.96f, bg * 0.96f, bb * 0.96f },
+        { hm_v3(0, 1.19f,  0.72f), 0.19f, 0.22f, br * 0.92f, bg * 0.92f, bb * 0.92f },
         { hm_v3(0, 1.16f,  0.80f), 0.12f, 0.14f, br * 0.88f, bg * 0.88f, bb * 0.88f },
         { hm_v3(0, 1.16f,  0.84f), 0.04f, 0.05f, br * 0.85f, bg * 0.85f, bb * 0.85f }
     };
     add_loft_tube(out, trunk, 10, 18, true);
-
-    /* Sculpted rounded withers crest & muscular hindquarters caps */
     add_ellipsoid(out, hm_v3(0, 1.47f, 0.38f), hm_v3(0.11f, 0.11f, 0.24f), 8, 12, br, bg, bb, 0);
 
-    /* 3. Smooth arched crested neck from chest/withers up to poll (`horseSculpt.ts` L60) */
     const loft_ring neck[7] = {
         { hm_v3(0, 1.26f, 0.48f), 0.21f, 0.26f, br,         bg,         bb         },
         { hm_v3(0, 1.38f, 0.64f), 0.18f, 0.24f, br,         bg,         bb         },
@@ -492,18 +504,16 @@ void hm_models_build_horse(hm_mesh *out, const char *glb_path, bool with_rider) 
     };
     add_loft_tube(out, neck, 7, 14, true);
 
-    /* 4. Sculpted equine head: poll -> jaw/cheeks -> bridge of nose -> soft dark velvety muzzle */
     const loft_ring head[6] = {
-        { hm_v3(0, 2.05f, 1.10f), 0.09f, 0.11f, br,         bg,         bb         }, /* poll */
-        { hm_v3(0, 1.98f, 1.20f), 0.12f, 0.15f, br,         bg,         bb         }, /* cheek/jowl */
-        { hm_v3(0, 1.89f, 1.35f), 0.09f, 0.11f, br * 0.95f, bg * 0.95f, bb * 0.95f }, /* bridge */
-        { hm_v3(0, 1.80f, 1.50f), 0.075f,0.085f,br * 0.80f, bg * 0.80f, bb * 0.80f }, /* nose */
-        { hm_v3(0, 1.74f, 1.60f), 0.072f,0.078f,dr * 1.15f, dg * 1.15f, db * 1.15f }, /* velvety muzzle */
+        { hm_v3(0, 2.05f, 1.10f), 0.09f, 0.11f, br,         bg,         bb         },
+        { hm_v3(0, 1.98f, 1.20f), 0.12f, 0.15f, br,         bg,         bb         },
+        { hm_v3(0, 1.89f, 1.35f), 0.09f, 0.11f, br * 0.95f, bg * 0.95f, bb * 0.95f },
+        { hm_v3(0, 1.80f, 1.50f), 0.075f,0.085f,br * 0.80f, bg * 0.80f, bb * 0.80f },
+        { hm_v3(0, 1.74f, 1.60f), 0.072f,0.078f,dr * 1.15f, dg * 1.15f, db * 1.15f },
         { hm_v3(0, 1.72f, 1.64f), 0.045f,0.050f,dr,         dg,         db         }
     };
     add_loft_tube(out, head, 6, 12, true);
 
-    /* Pointed equine ears & dark glossy eyes */
     for (int s = -1; s <= 1; s += 2) {
         float sx = (float)s;
         loft_ring ear[3] = {
@@ -513,39 +523,32 @@ void hm_models_build_horse(hm_mesh *out, const char *glb_path, bool with_rider) 
         };
         add_loft_tube(out, ear, 3, 8, true);
         add_ellipsoid(out, hm_v3(sx * 0.098f, 1.98f, 1.27f), hm_v3(0.022f, 0.022f, 0.026f), 6, 8, 0.05f, 0.04f, 0.04f, 0);
-    }
 
-    /* 5. Four Anatomical Articulated Horse Legs (muscular haunch/shoulder -> knee/hock -> slender cannon -> hoof) */
-    for (int s = -1; s <= 1; s += 2) {
-        float sx = (float)s;
-        /* Foreleg: shoulder -> elbow -> forearm -> knee -> cannon -> fetlock -> pastern -> hoof (on front ski binding) */
         loft_ring fore[8] = {
-            { hm_v3(sx * 0.19f, 1.24f, 0.54f), 0.11f,  0.13f,  br,         bg,         bb         }, /* shoulder */
-            { hm_v3(sx * 0.21f, 0.98f, 0.56f), 0.082f, 0.095f, br * 0.95f, bg * 0.95f, bb * 0.95f }, /* elbow */
-            { hm_v3(sx * 0.21f, 0.74f, 0.62f), 0.062f, 0.068f, br * 0.85f, bg * 0.85f, bb * 0.85f }, /* forearm */
-            { hm_v3(sx * 0.21f, 0.52f, 0.65f), 0.052f, 0.054f, dr * 1.4f,  dg * 1.4f,  db * 1.4f  }, /* knee */
-            { hm_v3(sx * 0.21f, 0.27f, 0.65f), 0.038f, 0.042f, dr,         dg,         db         }, /* cannon */
-            { hm_v3(sx * 0.21f, 0.16f, 0.65f), 0.044f, 0.046f, dr,         dg,         db         }, /* fetlock */
-            { hm_v3(sx * 0.21f, 0.08f, 0.70f), 0.048f, 0.052f, 0.10f,      0.09f,      0.08f      }, /* pastern */
-            { hm_v3(sx * 0.21f, 0.025f,0.72f), 0.058f, 0.062f, 0.08f,      0.08f,      0.08f      }  /* hoof */
+            { hm_v3(sx * 0.19f, 1.24f, 0.54f), 0.11f,  0.13f,  br,         bg,         bb         },
+            { hm_v3(sx * 0.21f, 0.98f, 0.56f), 0.082f, 0.095f, br * 0.95f, bg * 0.95f, bb * 0.95f },
+            { hm_v3(sx * 0.21f, 0.74f, 0.62f), 0.062f, 0.068f, br * 0.85f, bg * 0.85f, bb * 0.85f },
+            { hm_v3(sx * 0.21f, 0.52f, 0.65f), 0.052f, 0.054f, dr * 1.4f,  dg * 1.4f,  db * 1.4f  },
+            { hm_v3(sx * 0.21f, 0.27f, 0.65f), 0.038f, 0.042f, dr,         dg,         db         },
+            { hm_v3(sx * 0.21f, 0.16f, 0.65f), 0.044f, 0.046f, dr,         dg,         db         },
+            { hm_v3(sx * 0.21f, 0.08f, 0.70f), 0.048f, 0.052f, 0.10f,      0.09f,      0.08f      },
+            { hm_v3(sx * 0.21f, 0.025f,0.72f), 0.058f, 0.062f, 0.08f,      0.08f,      0.08f      }
         };
         add_loft_tube(out, fore, 8, 12, true);
 
-        /* Hindleg: muscular haunch -> stifle -> gaskin -> hock -> cannon -> fetlock -> pastern -> hoof */
         loft_ring hind[8] = {
-            { hm_v3(sx * 0.19f, 1.24f, -0.56f), 0.135f, 0.17f,  br,         bg,         bb         }, /* haunch */
-            { hm_v3(sx * 0.21f, 0.96f, -0.50f), 0.095f, 0.115f, br * 0.96f, bg * 0.96f, bb * 0.96f }, /* stifle */
-            { hm_v3(sx * 0.21f, 0.74f, -0.62f), 0.070f, 0.084f, br * 0.85f, bg * 0.85f, bb * 0.85f }, /* gaskin */
-            { hm_v3(sx * 0.21f, 0.54f, -0.68f), 0.054f, 0.062f, dr * 1.4f,  dg * 1.4f,  db * 1.4f  }, /* hock */
-            { hm_v3(sx * 0.21f, 0.27f, -0.63f), 0.040f, 0.044f, dr,         dg,         db         }, /* cannon */
-            { hm_v3(sx * 0.21f, 0.16f, -0.62f), 0.045f, 0.048f, dr,         dg,         db         }, /* fetlock */
-            { hm_v3(sx * 0.21f, 0.08f, -0.57f), 0.050f, 0.054f, 0.10f,      0.09f,      0.08f      }, /* pastern */
-            { hm_v3(sx * 0.21f, 0.025f,-0.55f), 0.058f, 0.062f, 0.08f,      0.08f,      0.08f      }  /* hoof */
+            { hm_v3(sx * 0.19f, 1.24f, -0.56f), 0.135f, 0.17f,  br,         bg,         bb         },
+            { hm_v3(sx * 0.21f, 0.96f, -0.50f), 0.095f, 0.115f, br * 0.96f, bg * 0.96f, bb * 0.96f },
+            { hm_v3(sx * 0.21f, 0.74f, -0.62f), 0.070f, 0.084f, br * 0.85f, bg * 0.85f, bb * 0.85f },
+            { hm_v3(sx * 0.21f, 0.54f, -0.68f), 0.054f, 0.062f, dr * 1.4f,  dg * 1.4f,  db * 1.4f  },
+            { hm_v3(sx * 0.21f, 0.27f, -0.63f), 0.040f, 0.044f, dr,         dg,         db         },
+            { hm_v3(sx * 0.21f, 0.16f, -0.62f), 0.045f, 0.048f, dr,         dg,         db         },
+            { hm_v3(sx * 0.21f, 0.08f, -0.57f), 0.050f, 0.054f, 0.10f,      0.09f,      0.08f      },
+            { hm_v3(sx * 0.21f, 0.025f,-0.55f), 0.058f, 0.062f, 0.08f,      0.08f,      0.08f      }
         };
         add_loft_tube(out, hind, 8, 12, true);
     }
 
-    /* 6. Flowing dark mane along neck crest & full streaming tail */
     const loft_ring mane[6] = {
         { hm_v3(0.03f, 2.08f, 1.08f), 0.035f, 0.06f, 0.09f, 0.06f, 0.05f },
         { hm_v3(0.05f, 1.94f, 0.94f), 0.045f, 0.09f, 0.09f, 0.06f, 0.05f },
@@ -567,63 +570,311 @@ void hm_models_build_horse(hm_mesh *out, const char *glb_path, bool with_rider) 
     add_loft_tube(out, tail, 6, 10, true);
 
     if (with_rider) {
-        /* Saddle blanket + contoured leather saddle */
         add_ellipsoid(out, hm_v3(0, 1.46f, -0.04f), hm_v3(0.32f, 0.12f, 0.36f), 8, 14, 0.56f, 0.14f, 0.14f, 0);
         add_ellipsoid(out, hm_v3(0, 1.54f, -0.05f), hm_v3(0.26f, 0.09f, 0.28f), 8, 14, 0.22f, 0.12f, 0.07f, 0);
-        /* Real `.glb` human rider mounted astride the saddle! */
-        if (!load_glb_human_posed(out, glb_path, true)) {
-            add_ellipsoid(out, hm_v3(0, 1.98f, 0.02f), hm_v3(0.24f, 0.34f, 0.18f), 10, 14, 0.14f, 0.42f, 0.72f, 0);
+
+        /* Leather bridle & twin reins from horse's bit to rider's gloved hands */
+        for (int s = -1; s <= 1; s += 2) {
+            float sx = (float)s;
+            loft_ring rein[3] = {
+                { hm_v3(sx * 0.08f, 1.76f, 1.52f), 0.010f, 0.010f, 0.18f, 0.11f, 0.07f },
+                { hm_v3(sx * 0.24f, 1.62f, 0.92f), 0.010f, 0.010f, 0.18f, 0.11f, 0.07f },
+                { hm_v3(sx * 0.38f, 1.62f, 0.42f), 0.010f, 0.010f, 0.18f, 0.11f, 0.07f }
+            };
+            add_loft_tube(out, rein, 3, 6, true);
+        }
+
+        if (!load_glb_human_posed(out, glb_path, GLB_POSE_MOUNTED)) {
+            add_ellipsoid(out, hm_v3(0, 1.98f, 0.02f), hm_v3(0.24f, 0.34f, 0.18f), 10, 14, 0.16f, 0.42f, 0.68f, 0);
             add_ellipsoid(out, hm_v3(0, 2.46f, 0.10f), hm_v3(0.14f, 0.15f, 0.15f), 10, 14, 0.93f, 0.94f, 0.97f, 0);
         }
     }
 }
 
-void hm_models_build_foe(hm_mesh *out) {
-    memset(out, 0, sizeof(*out));
-    /* Smooth muscular alpine monster/raider silhouette (tinted & scaled per Orc / Wolf / Yeti / Frost King) */
-    const loft_ring torso[5] = {
-        { hm_v3(0, 0.78f, -0.04f), 0.26f, 0.22f, 0.72f, 0.72f, 0.75f },
-        { hm_v3(0, 1.05f,  0.00f), 0.36f, 0.26f, 0.92f, 0.92f, 0.94f },
-        { hm_v3(0, 1.38f,  0.04f), 0.44f, 0.30f, 1.00f, 1.00f, 1.00f }, /* broad hunched chest */
-        { hm_v3(0, 1.60f,  0.06f), 0.34f, 0.24f, 0.95f, 0.95f, 0.96f },
-        { hm_v3(0, 1.70f,  0.06f), 0.18f, 0.16f, 0.88f, 0.88f, 0.90f }
-    };
-    add_loft_tube(out, torso, 5, 14, true);
+/* ---------------- 5 Distinct Sculpted 3D Foe Archetypes (`game/slopeFoes.ts`) ---------------- */
 
-    /* Sculpted head + horned alpine helm/crown */
-    add_ellipsoid(out, hm_v3(0, 1.90f, 0.10f), hm_v3(0.22f, 0.24f, 0.23f), 10, 14, 0.98f, 0.98f, 1.00f, 0.0f);
+static void build_orc(hm_mesh *out) {
+    /* Hunched broad green Orc Raider with leather armor, pauldrons, pointed ears, ivory tusks & cleaver */
+    const loft_ring torso[5] = {
+        { hm_v3(0, 0.72f, -0.04f), 0.25f, 0.22f, 0.32f, 0.26f, 0.20f },
+        { hm_v3(0, 1.00f,  0.02f), 0.34f, 0.26f, 0.36f, 0.31f, 0.25f },
+        { hm_v3(0, 1.32f,  0.10f), 0.40f, 0.29f, 0.40f, 0.35f, 0.29f },
+        { hm_v3(0, 1.54f,  0.16f), 0.32f, 0.24f, 0.48f, 0.60f, 0.32f },
+        { hm_v3(0, 1.62f,  0.20f), 0.16f, 0.15f, 0.48f, 0.60f, 0.32f }
+    };
+    add_loft_tube(out, torso, 5, 12, true);
+    add_ellipsoid(out, hm_v3(0, 1.76f, 0.26f), hm_v3(0.20f, 0.21f, 0.21f), 8, 12, 0.48f, 0.60f, 0.32f, 0);
+
     for (int s = -1; s <= 1; s += 2) {
         float sx = (float)s;
-        /* Curved horns */
-        loft_ring horn[4] = {
-            { hm_v3(sx * 0.16f, 2.02f, 0.08f), 0.055f, 0.055f, 0.85f, 0.80f, 0.65f },
-            { hm_v3(sx * 0.30f, 2.16f, 0.12f), 0.042f, 0.042f, 0.92f, 0.88f, 0.74f },
-            { hm_v3(sx * 0.38f, 2.34f, 0.18f), 0.025f, 0.025f, 0.98f, 0.95f, 0.85f },
-            { hm_v3(sx * 0.35f, 2.48f, 0.24f), 0.008f, 0.008f, 1.00f, 0.98f, 0.92f }
-        };
-        add_loft_tube(out, horn, 4, 8, true);
+        /* Pointed orc ears & lower ivory tusks */
+        loft_ring ear[2] = { { hm_v3(sx * 0.18f, 1.78f, 0.24f), 0.045f, 0.035f, 0.48f, 0.60f, 0.32f },
+                             { hm_v3(sx * 0.34f, 1.84f, 0.20f), 0.010f, 0.010f, 0.44f, 0.56f, 0.28f } };
+        add_loft_tube(out, ear, 2, 6, true);
+        loft_ring tusk[2] = { { hm_v3(sx * 0.06f, 1.66f, 0.42f), 0.022f, 0.022f, 0.94f, 0.91f, 0.80f },
+                              { hm_v3(sx * 0.08f, 1.76f, 0.46f), 0.006f, 0.006f, 0.98f, 0.96f, 0.88f } };
+        add_loft_tube(out, tusk, 2, 6, true);
+        add_ellipsoid(out, hm_v3(sx * 0.07f, 1.80f, 0.45f), hm_v3(0.025f, 0.018f, 0.018f), 5, 6, 1.0f, 0.70f, 0.15f, 1.4f);
 
-        /* Muscular legs */
+        /* Muscular legs + iron pauldrons + arms */
         loft_ring leg[4] = {
-            { hm_v3(sx * 0.22f, 0.86f, 0.00f), 0.15f, 0.16f, 0.78f, 0.78f, 0.80f },
-            { hm_v3(sx * 0.24f, 0.48f, 0.06f), 0.12f, 0.13f, 0.72f, 0.72f, 0.75f },
-            { hm_v3(sx * 0.24f, 0.14f, 0.00f), 0.10f, 0.11f, 0.55f, 0.55f, 0.58f },
-            { hm_v3(sx * 0.24f, 0.02f, 0.08f), 0.12f, 0.08f, 0.45f, 0.45f, 0.48f }
+            { hm_v3(sx * 0.20f, 0.78f, 0.00f), 0.14f, 0.15f, 0.26f, 0.23f, 0.20f },
+            { hm_v3(sx * 0.23f, 0.44f, 0.09f), 0.11f, 0.12f, 0.26f, 0.23f, 0.20f },
+            { hm_v3(sx * 0.22f, 0.12f, 0.00f), 0.09f, 0.10f, 0.17f, 0.14f, 0.11f },
+            { hm_v3(sx * 0.22f, 0.02f, 0.08f), 0.11f, 0.07f, 0.15f, 0.12f, 0.10f }
+        };
+        add_loft_tube(out, leg, 4, 8, true);
+        add_ellipsoid(out, hm_v3(sx * 0.44f, 1.44f, 0.12f), hm_v3(0.16f, 0.14f, 0.16f), 6, 8, 0.34f, 0.32f, 0.30f, 0);
+        loft_ring arm[3] = {
+            { hm_v3(sx * 0.45f, 1.38f, 0.14f), 0.11f, 0.11f, 0.48f, 0.60f, 0.32f },
+            { hm_v3(sx * 0.50f, 1.04f, 0.26f), 0.095f, 0.095f, 0.46f, 0.58f, 0.30f },
+            { hm_v3(sx * 0.44f, 0.80f, 0.46f), 0.09f, 0.09f, 0.44f, 0.55f, 0.28f }
+        };
+        add_loft_tube(out, arm, 3, 8, true);
+    }
+    /* Jagged orc cleaver in right hand */
+    loft_ring blade[3] = {
+        { hm_v3(0.44f, 0.80f, 0.50f), 0.025f, 0.04f, 0.25f, 0.18f, 0.12f },
+        { hm_v3(0.44f, 0.92f, 0.96f), 0.020f, 0.11f, 0.52f, 0.54f, 0.56f },
+        { hm_v3(0.44f, 0.96f, 1.24f), 0.008f, 0.07f, 0.60f, 0.62f, 0.65f }
+    };
+    add_loft_tube(out, blade, 3, 6, true);
+}
+
+static void build_goblin_sled(hm_mesh *out) {
+    /* Curved metallic tea-tray sled (`slopeOrcs.ts` sleds!) */
+    const loft_ring tray[5] = {
+        { hm_v3(0, 0.18f, -0.78f), 0.46f, 0.045f, 0.68f, 0.70f, 0.74f },
+        { hm_v3(0, 0.06f, -0.42f), 0.58f, 0.040f, 0.74f, 0.76f, 0.80f },
+        { hm_v3(0, 0.05f,  0.00f), 0.62f, 0.040f, 0.78f, 0.80f, 0.84f },
+        { hm_v3(0, 0.07f,  0.46f), 0.56f, 0.040f, 0.74f, 0.76f, 0.80f },
+        { hm_v3(0, 0.26f,  0.86f), 0.42f, 0.045f, 0.68f, 0.70f, 0.74f }
+    };
+    add_loft_tube(out, tray, 5, 12, true);
+
+    /* Crouched goblin body in ochre hood & patched leather */
+    add_ellipsoid(out, hm_v3(0, 0.56f, -0.06f), hm_v3(0.28f, 0.34f, 0.26f), 8, 10, 0.48f, 0.34f, 0.18f, 0);
+    add_ellipsoid(out, hm_v3(0, 1.00f,  0.14f), hm_v3(0.22f, 0.22f, 0.23f), 8, 10, 0.56f, 0.74f, 0.24f, 0);
+    /* Ochre pointed hood */
+    loft_ring hood[3] = {
+        { hm_v3(0, 1.06f,  0.04f), 0.24f, 0.22f, 0.62f, 0.46f, 0.16f },
+        { hm_v3(0, 1.18f, -0.18f), 0.16f, 0.15f, 0.62f, 0.46f, 0.16f },
+        { hm_v3(0, 1.16f, -0.46f), 0.03f, 0.03f, 0.56f, 0.40f, 0.14f }
+    };
+    add_loft_tube(out, hood, 3, 8, true);
+    /* Long pointed goblin nose */
+    loft_ring nose[2] = { { hm_v3(0, 0.98f, 0.34f), 0.045f, 0.045f, 0.56f, 0.74f, 0.24f },
+                          { hm_v3(0, 0.94f, 0.58f), 0.010f, 0.010f, 0.50f, 0.68f, 0.20f } };
+    add_loft_tube(out, nose, 2, 6, true);
+    /* Long sideways ears + fiery red eyes + gripping arms */
+    for (int s = -1; s <= 1; s += 2) {
+        float sx = (float)s;
+        loft_ring ear[2] = { { hm_v3(sx * 0.20f, 1.04f, 0.10f), 0.05f, 0.04f, 0.56f, 0.74f, 0.24f },
+                             { hm_v3(sx * 0.56f, 1.12f, 0.02f), 0.01f, 0.01f, 0.50f, 0.68f, 0.20f } };
+        add_loft_tube(out, ear, 2, 6, true);
+        add_ellipsoid(out, hm_v3(sx * 0.08f, 1.04f, 0.34f), hm_v3(0.032f, 0.026f, 0.022f), 5, 6, 1.0f, 0.24f, 0.10f, 1.6f);
+        loft_ring arm[2] = { { hm_v3(sx * 0.26f, 0.74f, 0.06f), 0.07f, 0.07f, 0.56f, 0.74f, 0.24f },
+                             { hm_v3(sx * 0.36f, 0.26f, 0.58f), 0.06f, 0.06f, 0.52f, 0.68f, 0.22f } };
+        add_loft_tube(out, arm, 2, 6, true);
+    }
+}
+
+static void build_wolf(hm_mesh *out) {
+    /* True Quadruped Galloping Alpine Frost Wolf (`Wolf` in `game/slopeFoes.ts`) */
+    const float gr = 0.46f, gg = 0.49f, gb = 0.54f;
+    const float lt = 0.74f; /* pale winter belly / ruff */
+
+    const loft_ring body[7] = {
+        { hm_v3(0, 0.72f, -0.74f), 0.10f, 0.11f, gr * 0.88f, gg * 0.88f, gb * 0.88f },
+        { hm_v3(0, 0.75f, -0.54f), 0.19f, 0.21f, gr,         gg,         gb         }, /* haunch */
+        { hm_v3(0, 0.70f, -0.22f), 0.16f, 0.18f, gr * 0.96f, gg * 0.96f, gb * 0.96f }, /* tucked waist */
+        { hm_v3(0, 0.73f,  0.14f), 0.21f, 0.25f, gr * 1.05f, gg * 1.05f, gb * 1.05f }, /* deep chest */
+        { hm_v3(0, 0.78f,  0.44f), 0.22f, 0.24f, lt * 0.85f, lt * 0.88f, lt * 0.92f }, /* shaggy winter ruff */
+        { hm_v3(0, 0.86f,  0.64f), 0.15f, 0.17f, gr,         gg,         gb         }, /* neck */
+        { hm_v3(0, 0.92f,  0.76f), 0.12f, 0.13f, gr,         gg,         gb         }
+    };
+    add_loft_tube(out, body, 7, 12, true);
+
+    /* Lupine head & tapered muzzle */
+    const loft_ring head[4] = {
+        { hm_v3(0, 0.95f, 0.72f), 0.14f, 0.14f, gr,         gg,         gb         },
+        { hm_v3(0, 0.94f, 0.88f), 0.11f, 0.10f, gr * 1.05f, gg * 1.05f, gb * 1.05f },
+        { hm_v3(0, 0.89f, 1.08f), 0.065f,0.060f,lt * 0.9f,  lt * 0.92f, lt * 0.95f },
+        { hm_v3(0, 0.88f, 1.18f), 0.032f,0.030f,0.12f,      0.12f,      0.14f      }  /* black nose */
+    };
+    add_loft_tube(out, head, 4, 10, true);
+
+    /* Bushy streaming wolf tail */
+    const loft_ring tail[5] = {
+        { hm_v3(0, 0.74f, -0.72f), 0.06f, 0.06f, gr, gg, gb },
+        { hm_v3(0, 0.70f, -0.94f), 0.10f, 0.10f, gr * 0.9f, gg * 0.9f, gb * 0.92f },
+        { hm_v3(0, 0.62f, -1.16f), 0.11f, 0.11f, gr * 0.8f, gg * 0.8f, gb * 0.84f },
+        { hm_v3(0, 0.56f, -1.36f), 0.08f, 0.08f, 0.85f, 0.88f, 0.92f },
+        { hm_v3(0, 0.54f, -1.48f), 0.02f, 0.02f, 0.90f, 0.92f, 0.96f }
+    };
+    add_loft_tube(out, tail, 5, 8, true);
+
+    /* Pointed ears, glowing amber eyes & 4 galloping legs */
+    for (int s = -1; s <= 1; s += 2) {
+        float sx = (float)s;
+        loft_ring ear[2] = { { hm_v3(sx * 0.09f, 1.04f, 0.78f), 0.042f, 0.038f, gr, gg, gb },
+                             { hm_v3(sx * 0.12f, 1.22f, 0.80f), 0.008f, 0.008f, 0.24f, 0.25f, 0.28f } };
+        add_loft_tube(out, ear, 2, 6, true);
+        add_ellipsoid(out, hm_v3(sx * 0.075f, 0.97f, 0.94f), hm_v3(0.024f, 0.020f, 0.022f), 5, 6, 1.0f, 0.76f, 0.18f, 1.5f);
+
+        /* Foreleg extended in gallop */
+        loft_ring fl[4] = {
+            { hm_v3(sx * 0.16f, 0.68f, 0.36f), 0.085f, 0.095f, gr, gg, gb },
+            { hm_v3(sx * 0.17f, 0.42f, 0.48f), 0.058f, 0.062f, gr * 0.92f, gg * 0.92f, gb * 0.94f },
+            { hm_v3(sx * 0.17f, 0.18f, 0.62f), 0.042f, 0.044f, lt * 0.9f, lt * 0.92f, lt * 0.95f },
+            { hm_v3(sx * 0.17f, 0.04f, 0.68f), 0.055f, 0.040f, 0.84f, 0.86f, 0.90f }
+        };
+        add_loft_tube(out, fl, 4, 8, true);
+        /* Hindleg driving back in gallop */
+        loft_ring hl[4] = {
+            { hm_v3(sx * 0.16f, 0.68f, -0.48f), 0.105f, 0.125f, gr, gg, gb },
+            { hm_v3(sx * 0.17f, 0.44f, -0.62f), 0.068f, 0.078f, gr * 0.92f, gg * 0.92f, gb * 0.94f },
+            { hm_v3(sx * 0.17f, 0.18f, -0.72f), 0.045f, 0.048f, lt * 0.9f, lt * 0.92f, lt * 0.95f },
+            { hm_v3(sx * 0.17f, 0.04f, -0.68f), 0.055f, 0.040f, 0.84f, 0.86f, 0.90f }
+        };
+        add_loft_tube(out, hl, 4, 8, true);
+    }
+}
+
+static void build_yeti(hm_mesh *out) {
+    /* Massive hunched shaggy white Alpine Yeti with slate face, huge forearms & icy eyes (`yetiBody`) */
+    const float wr = 0.88f, wg = 0.91f, wb = 0.95f;
+    const float sr = 0.72f, sg = 0.77f, sb = 0.84f; /* cool shadowed fur roots */
+    const loft_ring torso[6] = {
+        { hm_v3(0, 0.68f, -0.06f), 0.34f, 0.30f, sr, sg, sb },
+        { hm_v3(0, 0.98f,  0.00f), 0.46f, 0.36f, wr, wg, wb },
+        { hm_v3(0, 1.32f,  0.10f), 0.56f, 0.42f, wr, wg, wb },
+        { hm_v3(0, 1.62f,  0.22f), 0.50f, 0.38f, wr, wg, wb }, /* huge hunched shoulder hump */
+        { hm_v3(0, 1.80f,  0.24f), 0.34f, 0.28f, wr, wg, wb },
+        { hm_v3(0, 1.86f,  0.26f), 0.18f, 0.16f, wr, wg, wb }
+    };
+    add_loft_tube(out, torso, 6, 14, true);
+
+    /* Shaggy fur hood + dark slate face + glowing icy eyes + upper fangs */
+    add_ellipsoid(out, hm_v3(0, 1.78f, 0.38f), hm_v3(0.24f, 0.25f, 0.24f), 8, 12, wr, wg, wb, 0);
+    add_ellipsoid(out, hm_v3(0, 1.75f, 0.52f), hm_v3(0.16f, 0.17f, 0.12f), 8, 10, 0.30f, 0.34f, 0.40f, 0);
+
+    for (int s = -1; s <= 1; s += 2) {
+        float sx = (float)s;
+        add_ellipsoid(out, hm_v3(sx * 0.07f, 1.80f, 0.62f), hm_v3(0.032f, 0.022f, 0.020f), 5, 6, 0.65f, 0.94f, 1.0f, 1.8f);
+        loft_ring fang[2] = { { hm_v3(sx * 0.055f, 1.68f, 0.62f), 0.018f, 0.018f, 0.96f, 0.95f, 0.90f },
+                              { hm_v3(sx * 0.060f, 1.60f, 0.63f), 0.004f, 0.004f, 0.98f, 0.98f, 0.95f } };
+        add_loft_tube(out, fang, 2, 6, true);
+
+        /* Thick shaggy yeti legs */
+        loft_ring leg[4] = {
+            { hm_v3(sx * 0.26f, 0.74f, -0.02f), 0.20f, 0.21f, wr, wg, wb },
+            { hm_v3(sx * 0.28f, 0.42f,  0.06f), 0.17f, 0.18f, sr, sg, sb },
+            { hm_v3(sx * 0.28f, 0.14f,  0.00f), 0.15f, 0.16f, wr, wg, wb },
+            { hm_v3(sx * 0.28f, 0.03f,  0.10f), 0.17f, 0.10f, 0.28f, 0.31f, 0.36f }
         };
         add_loft_tube(out, leg, 4, 10, true);
 
-        /* Muscular arms + shoulder pauldrons */
-        add_ellipsoid(out, hm_v3(sx * 0.48f, 1.50f, 0.04f), hm_v3(0.18f, 0.16f, 0.18f), 8, 10, 0.60f, 0.62f, 0.68f, 0.0f);
+        /* Huge ape-like shaggy forearms sweeping down */
         loft_ring arm[4] = {
-            { hm_v3(sx * 0.50f, 1.44f, 0.04f), 0.13f, 0.13f, 0.92f, 0.92f, 0.94f },
-            { hm_v3(sx * 0.58f, 1.08f, 0.14f), 0.11f, 0.11f, 0.88f, 0.88f, 0.90f },
-            { hm_v3(sx * 0.54f, 0.78f, 0.34f), 0.10f, 0.10f, 0.85f, 0.85f, 0.88f },
-            { hm_v3(sx * 0.52f, 0.72f, 0.40f), 0.11f, 0.11f, 0.80f, 0.80f, 0.82f }
+            { hm_v3(sx * 0.56f, 1.56f, 0.14f), 0.21f, 0.21f, wr, wg, wb },
+            { hm_v3(sx * 0.68f, 1.12f, 0.22f), 0.18f, 0.18f, sr, sg, sb },
+            { hm_v3(sx * 0.64f, 0.68f, 0.38f), 0.17f, 0.17f, wr, wg, wb },
+            { hm_v3(sx * 0.58f, 0.52f, 0.46f), 0.15f, 0.14f, 0.30f, 0.34f, 0.40f }
         };
         add_loft_tube(out, arm, 4, 10, true);
     }
+}
 
-    /* Glowing ember eyes */
-    add_ellipsoid(out, hm_v3(-0.08f, 1.92f, 0.30f), hm_v3(0.032f, 0.022f, 0.022f), 5, 6, 1.0f, 0.32f, 0.12f, 1.8f);
-    add_ellipsoid(out, hm_v3( 0.08f, 1.92f, 0.30f), hm_v3(0.032f, 0.022f, 0.022f), 5, 6, 1.0f, 0.32f, 0.12f, 1.8f);
+static void build_frost_king(hm_mesh *out) {
+    /* Towering Ancient Barrow-King / Frost King (`kingBody` in `slopeFoes.ts`): dark armor, glacial cloak, spiked gold crown, icicle beard & greatsword */
+    const loft_ring torso[5] = {
+        { hm_v3(0, 0.78f, -0.02f), 0.26f, 0.22f, 0.18f, 0.22f, 0.28f },
+        { hm_v3(0, 1.10f,  0.00f), 0.34f, 0.25f, 0.22f, 0.28f, 0.36f },
+        { hm_v3(0, 1.44f,  0.02f), 0.42f, 0.28f, 0.24f, 0.30f, 0.38f },
+        { hm_v3(0, 1.66f,  0.02f), 0.32f, 0.22f, 0.20f, 0.38f, 0.54f },
+        { hm_v3(0, 1.76f,  0.02f), 0.16f, 0.15f, 0.72f, 0.86f, 0.94f }
+    };
+    add_loft_tube(out, torso, 5, 12, true);
+
+    /* Flowing deep-ice royal cape down the back */
+    const loft_ring cape[5] = {
+        { hm_v3(0, 1.66f, -0.18f), 0.44f, 0.06f, 0.16f, 0.38f, 0.58f },
+        { hm_v3(0, 1.32f, -0.28f), 0.52f, 0.06f, 0.14f, 0.34f, 0.54f },
+        { hm_v3(0, 0.90f, -0.38f), 0.60f, 0.06f, 0.12f, 0.30f, 0.50f },
+        { hm_v3(0, 0.46f, -0.48f), 0.66f, 0.06f, 0.10f, 0.26f, 0.46f },
+        { hm_v3(0, 0.12f, -0.56f), 0.70f, 0.05f, 0.12f, 0.30f, 0.52f }
+    };
+    add_loft_tube(out, cape, 5, 10, true);
+
+    /* Pale frost-rimmed skull/face + glowing cyan eyes */
+    add_ellipsoid(out, hm_v3(0, 1.94f, 0.05f), hm_v3(0.18f, 0.21f, 0.19f), 8, 12, 0.76f, 0.88f, 0.96f, 0.15f);
+    add_ellipsoid(out, hm_v3(-0.07f, 1.96f, 0.22f), hm_v3(0.030f, 0.022f, 0.020f), 5, 6, 0.45f, 0.96f, 1.0f, 2.2f);
+    add_ellipsoid(out, hm_v3( 0.07f, 1.96f, 0.22f), hm_v3(0.030f, 0.022f, 0.020f), 5, 6, 0.45f, 0.96f, 1.0f, 2.2f);
+
+    /* Spiked Golden Crown (`GILT` in `slopeFoes.ts`) */
+    const loft_ring band[2] = {
+        { hm_v3(0, 2.08f, 0.04f), 0.20f, 0.20f, 0.86f, 0.68f, 0.22f },
+        { hm_v3(0, 2.18f, 0.04f), 0.21f, 0.21f, 0.92f, 0.74f, 0.26f }
+    };
+    add_loft_tube(out, band, 2, 12, false);
+    for (int i = 0; i < 8; i++) {
+        float a = (float)i * (6.2831853f / 8.0f);
+        float sh = (i % 2 == 0) ? 0.26f : 0.16f;
+        float sx = sinf(a) * 0.19f, sz = cosf(a) * 0.19f + 0.04f;
+        loft_ring sp[2] = {
+            { hm_v3(sx, 2.16f, sz), 0.032f, 0.032f, 0.92f, 0.74f, 0.26f },
+            { hm_v3(sx * 1.12f, 2.16f + sh, sz), 0.005f, 0.005f, 1.0f, 0.86f, 0.40f }
+        };
+        add_loft_tube(out, sp, 2, 5, true);
+    }
+
+    /* Icicle beard hanging from jaw */
+    for (int i = -2; i <= 2; i++) {
+        float bx = (float)i * 0.045f;
+        float bl = 0.24f - fabsf((float)i) * 0.04f;
+        loft_ring ic[2] = {
+            { hm_v3(bx, 1.80f, 0.18f), 0.022f, 0.022f, 0.78f, 0.94f, 1.0f },
+            { hm_v3(bx, 1.80f - bl, 0.19f), 0.004f, 0.004f, 0.90f, 0.98f, 1.0f }
+        };
+        add_loft_tube(out, ic, 2, 5, true);
+    }
+
+    /* Armored legs & arms + Runed Ice Greatsword */
+    for (int s = -1; s <= 1; s += 2) {
+        float sx = (float)s;
+        loft_ring leg[3] = {
+            { hm_v3(sx * 0.20f, 0.82f, 0.0f), 0.14f, 0.15f, 0.20f, 0.24f, 0.30f },
+            { hm_v3(sx * 0.22f, 0.40f, 0.04f), 0.11f, 0.12f, 0.18f, 0.22f, 0.28f },
+            { hm_v3(sx * 0.22f, 0.04f, 0.04f), 0.11f, 0.09f, 0.14f, 0.16f, 0.20f }
+        };
+        add_loft_tube(out, leg, 3, 8, true);
+        add_ellipsoid(out, hm_v3(sx * 0.46f, 1.58f, 0.02f), hm_v3(0.18f, 0.14f, 0.18f), 6, 8, 0.82f, 0.65f, 0.24f, 0);
+        loft_ring arm[3] = {
+            { hm_v3(sx * 0.48f, 1.50f, 0.04f), 0.11f, 0.11f, 0.22f, 0.28f, 0.36f },
+            { hm_v3(sx * 0.54f, 1.12f, 0.18f), 0.10f, 0.10f, 0.20f, 0.26f, 0.34f },
+            { hm_v3(sx * 0.48f, 0.86f, 0.38f), 0.09f, 0.09f, 0.72f, 0.86f, 0.94f }
+        };
+        add_loft_tube(out, arm, 3, 8, true);
+    }
+
+    /* Runed Ice Greatsword held forward in right hand */
+    loft_ring sword[4] = {
+        { hm_v3(0.48f, 0.86f, 0.38f), 0.025f, 0.025f, 0.86f, 0.68f, 0.22f },
+        { hm_v3(0.48f, 0.94f, 0.58f), 0.16f,  0.030f, 0.86f, 0.68f, 0.22f }, /* crossguard */
+        { hm_v3(0.48f, 1.28f, 1.48f), 0.055f, 0.020f, 0.55f, 0.90f, 1.00f },
+        { hm_v3(0.48f, 1.44f, 1.88f), 0.008f, 0.008f, 0.80f, 0.98f, 1.00f }
+    };
+    add_loft_tube(out, sword, 4, 6, true);
+}
+
+void hm_models_build_foe_kind(hm_mesh *out, int kind) {
+    memset(out, 0, sizeof(*out));
+    switch (kind) {
+        case 0: build_orc(out); break;
+        case 1: build_goblin_sled(out); break;
+        case 2: build_wolf(out); break;
+        case 3: build_yeti(out); break;
+        default: build_frost_king(out); break;
+    }
 }

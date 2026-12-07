@@ -57,17 +57,25 @@ void hm_dungeon_enter(hm_dungeon *d, int run_idx, hm_score_sys *sc) {
 
     d->px = 0.0f; d->py = 0.0f; d->pz = 2.0f; d->pyaw = 0.0f;
     d->braziers_lit = 0;
+
+    /* 3 Crypt Orc Guards patrolling the Flooded Crypt Hall (Room 2) */
+    d->guard_count = 3;
+    d->guards[0] = (hm_dguard){ true, -4.5f, 0.0f, 54.0f, 3.14159f, 55.0f, 55.0f, 0.0f, 0.0f };
+    d->guards[1] = (hm_dguard){ true,  4.5f, 0.0f, 57.0f, 3.14159f, 55.0f, 55.0f, 0.0f, 0.0f };
+    d->guards[2] = (hm_dguard){ true,  0.0f, 0.0f, 64.0f, 3.14159f, 65.0f, 65.0f, 0.0f, 0.0f };
+
     d->boss_alive = true;
-    d->boss_x = 0.0f; d->boss_y = 0.0f; d->boss_z = 82.0f;
-    d->boss_max_hp = 180.0f;
+    d->boss_x = 0.0f; d->boss_y = 0.0f; d->boss_z = 82.0f; d->boss_yaw = 3.14159f;
+    d->boss_max_hp = 190.0f;
     d->boss_hp = d->boss_max_hp;
     d->boss_hit_flash = 0.0f;
+    d->boss_attack_cd = 0.0f;
     d->chest_opened = false;
     d->chest_x = 0.0f; d->chest_y = 0.0f; d->chest_z = 93.0f;
     d->shake = 0.0f;
     d->prompt[0] = '\0';
 
-    hm_score_banner(sc, "UNDER THE MOUNTAIN", "Walk forward (WASD), slay the Tomb Guardian (Space), open the Chest (E)!", 4.5f);
+    hm_score_banner(sc, "UNDER THE MOUNTAIN", "Explore the Crypt (WASD), slay the Barrow-King (Space), open the Chest (E)!", 4.5f);
 }
 
 static bool point_in_dungeon(const hm_dungeon *d, float x, float z) {
@@ -111,26 +119,68 @@ bool hm_dungeon_step(hm_dungeon *d,
             if (out_loot_snd) *out_loot_snd = true;
         }
 
-        /* Tomb Great One Guardian AI & Combat */
+        /* Crypt Orc Guards AI & Combat in Room 2 */
+        for (int gi = 0; gi < d->guard_count; gi++) {
+            hm_dguard *gd = &d->guards[gi];
+            if (!gd->alive) continue;
+            if (gd->hit_flash > 0.0f) gd->hit_flash = fmaxf(0.0f, gd->hit_flash - dt * 5.0f);
+            if (gd->attack_cd > 0.0f) gd->attack_cd -= dt;
+            float dx = d->px - gd->x, dz = d->pz - gd->z;
+            float dist = sqrtf(dx * dx + dz * dz);
+            if (dist < 22.0f && dist > 1.8f) {
+                gd->yaw = atan2f(dx, dz);
+                float nx_g = gd->x + (dx / dist) * 3.8f * dt;
+                float nz_g = gd->z + (dz / dist) * 3.8f * dt;
+                if (point_in_dungeon(d, nx_g, nz_g)) { gd->x = nx_g; gd->z = nz_g; }
+            }
+            if (dist < 2.3f && gd->attack_cd <= 0.0f) {
+                gd->attack_cd = 1.4f;
+                cb->player_hp = fmaxf(5.0f, cb->player_hp - 8.0f);
+                cb->hurt_flash = 0.8f;
+            }
+            if (dist < 10.0f) {
+                snprintf(d->prompt, sizeof(d->prompt), "Crypt Guard HP: %.0f/%.0f  —  Press [Space] to strike!", gd->hp, gd->max_hp);
+            }
+            if (attack && dist < 8.5f) {
+                gd->hp -= 36.0f * cb->damage_mult * dt * 4.5f;
+                gd->hit_flash = 1.0f;
+                if (gd->hp <= 0.0f) {
+                    gd->alive = false;
+                    sc->foes_slain++;
+                    sc->gold += 14;
+                    hm_score_add_points(sc, 250, 0.4f, "Crypt Guard Slain");
+                    if (out_loot_snd) *out_loot_snd = true;
+                }
+            }
+        }
+
+        /* Barrow-King Tomb Guardian AI & Combat in Room 3 */
         if (d->boss_hit_flash > 0.0f) d->boss_hit_flash = fmaxf(0.0f, d->boss_hit_flash - dt * 5.0f);
+        if (d->boss_attack_cd > 0.0f) d->boss_attack_cd -= dt;
         if (d->boss_alive) {
             float dx = d->px - d->boss_x, dz = d->pz - d->boss_z;
             float dist = sqrtf(dx * dx + dz * dz);
             if (dist < 28.0f && dist > 2.6f) {
-                d->boss_x += (dx / dist) * 4.2f * dt;
-                d->boss_z += (dz / dist) * 4.2f * dt;
+                d->boss_yaw = atan2f(dx, dz);
+                d->boss_x += (dx / dist) * 4.0f * dt;
+                d->boss_z += (dz / dist) * 4.0f * dt;
             }
-            if (dist < 14.0f) {
-                snprintf(d->prompt, sizeof(d->prompt), "Tomb Guardian HP: %.0f/%.0f  —  Press [Space] to strike!", d->boss_hp, d->boss_max_hp);
+            if (dist < 3.2f && d->boss_attack_cd <= 0.0f) {
+                d->boss_attack_cd = 1.6f;
+                cb->player_hp = fmaxf(5.0f, cb->player_hp - 14.0f);
+                cb->hurt_flash = 1.0f;
             }
-            if (attack && dist < 16.0f) {
-                d->boss_hp -= 28.0f * cb->damage_mult * dt * 5.0f;
+            if (dist < 16.0f) {
+                snprintf(d->prompt, sizeof(d->prompt), "Barrow-King HP: %.0f/%.0f  —  Press [Space] to strike!", d->boss_hp, d->boss_max_hp);
+            }
+            if (attack && dist < 14.0f) {
+                d->boss_hp -= 30.0f * cb->damage_mult * dt * 5.0f;
                 d->boss_hit_flash = 1.0f;
                 if (d->boss_hp <= 0.0f) {
                     d->boss_alive = false;
                     sc->foes_slain++;
                     sc->gold += 60;
-                    hm_score_banner(sc, "TOMB GUARDIAN VANQUISHED!", "Approach the Golden Chest ahead and press [E]!", 4.0f);
+                    hm_score_banner(sc, "BARROW-KING VANQUISHED!", "Approach the Golden Chest ahead and press [E]!", 4.0f);
                     if (out_boom_snd) *out_boom_snd = true;
                 }
             }

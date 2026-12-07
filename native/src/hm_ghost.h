@@ -44,15 +44,17 @@ typedef struct {
     /* Aerial trick state */
     float spin_rad;      /* accumulated Y spin in current jump */
     float flip_rad;      /* accumulated X flip in current jump */
+    float auto_spin_rate;/* initial spin rate from kicker takeoff */
+    float auto_flip_rate;/* initial flip rate from kicker takeoff */
     bool  grab_held;
     float trick_meter;   /* 0..1 charges up special weapons / boosts */
     char  banner_title[64];
     char  banner_sub[128];
     float banner_timer;
 
-    /* Gate passage tracking (pairs of poles with flag_yaw >= 0) */
-    uint8_t gate_passed[HM_MAX_POLES / 2];
+    /* Near-miss cooldown */
     float near_miss_cd;
+    int   gates_missed;
 
     /* Ghost recording & playback */
     hm_ghost_sample rec_buf[HM_GHOST_MAX_SAMPLES];
@@ -76,27 +78,31 @@ void hm_score_init(hm_score_sys *sc);
 void hm_score_load_save(hm_score_sys *sc);
 void hm_score_write_save(const hm_score_sys *sc);
 
-void hm_score_begin_run(hm_score_sys *sc, const hm_world *world, int run_idx);
+void hm_score_begin_run(hm_score_sys *sc, hm_world *world, int run_idx);
+void hm_score_reset_flow(hm_score_sys *sc);
 void hm_score_banner(hm_score_sys *sc, const char *title, const char *sub, float duration);
 void hm_score_add_points(hm_score_sys *sc, int base_pts, float flow_boost, const char *label);
 
-/* Compute medal target times (gold, silver, bronze) for a piste from its length & drop. */
+/* Compute medal target times (gold, silver, bronze) matching `MEDAL` in `game/slope.ts`. */
 void hm_score_medal_times(const hm_run *r, float *gold_s, float *silver_s, float *bronze_s);
 
-/* Per-frame update: checks slalom gates, near-miss trees, aerial tricks, ghost playback & finish. */
+/* Per-frame update: checks active-run slalom gates, near-miss trees, aerial tricks, ghost playback & finish. */
 void hm_score_step(hm_score_sys *sc,
                    const hm_slice *slice,
-                   const hm_world *world,
+                   hm_world *world,
                    int active_run,
                    hm_vec3 skier_pos,
                    float skier_heading,
                    float skier_speed,
+                   float prev_down_s,
                    float skier_down_s,
+                   float skier_left_off,
                    bool airborne,
                    bool landed_this_frame,
                    bool steer_l, bool steer_r, bool fwd, bool brake, bool grab,
                    float dt,
                    bool *out_gate_chime,
-                   bool *out_trick_chime);
+                   bool *out_trick_chime,
+                   bool *out_bad_landing);
 
 #endif /* HM_GHOST_H */

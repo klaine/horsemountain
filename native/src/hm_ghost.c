@@ -14,7 +14,7 @@ static void save_path(char *dst, size_t cap) {
 void hm_score_init(hm_score_sys *sc) {
     memset(sc, 0, sizeof(*sc));
     sc->flow = 1.0f;
-    sc->gold = 25; /* pocket coin for the Inn */
+    sc->gold = 25;
     hm_score_load_save(sc);
 }
 
@@ -78,6 +78,17 @@ void hm_score_banner(hm_score_sys *sc, const char *title, const char *sub, float
     sc->banner_timer = duration;
 }
 
+void hm_score_reset_flow(hm_score_sys *sc) {
+    sc->flow = 1.0f;
+    sc->flow_timer = 0.0f;
+    sc->gate_streak = 0;
+    sc->spin_rad = 0.0f;
+    sc->flip_rad = 0.0f;
+    sc->auto_spin_rate = 0.0f;
+    sc->auto_flip_rate = 0.0f;
+    sc->grab_held = false;
+}
+
 void hm_score_add_points(hm_score_sys *sc, int base_pts, float flow_boost, const char *label) {
     int mult = (int)floorf(sc->flow + 0.01f);
     if (mult < 1) mult = 1;
@@ -94,33 +105,48 @@ void hm_score_add_points(hm_score_sys *sc, int base_pts, float flow_boost, const
 }
 
 void hm_score_medal_times(const hm_run *r, float *gold_s, float *silver_s, float *bronze_s) {
-    /* Roughly 26 m/s average tucked speed for Gold, 20 m/s Silver, 14 m/s Bronze */
-    float len = r->length > 200.0f ? r->length : 1500.0f;
-    float g = len / 25.0f;
-    if (gold_s)   *gold_s   = g;
-    if (silver_s) *silver_s = g * 1.28f;
-    if (bronze_s) *bronze_s = g * 1.65f;
+    /* Exact `MEDAL` formula from `game/slope.ts` L2730-2741 */
+    float len = (r && r->length > 200.0f) ? r->length : 1500.0f;
+    float fall = (r && r->drop > 10.0f) ? r->drop : (len * 0.18f);
+    float slow = 1.0f;
+    if (r && r->id[0]) {
+        if (strcmp(r->id, "g2") == 0 || strcmp(r->id, "g2-1") == 0) slow = 1.18f;
+        else if (strcmp(r->id, "g2-2") == 0) slow = 1.33f;
+        else if (strcmp(r->id, "g2-3") == 0) slow = 1.15f;
+        else if (strcmp(r->id, "g2-4") == 0) slow = 1.39f;
+        else if (strcmp(r->id, "g2-5") == 0) slow = 1.10f;
+        else if (strcmp(r->id, "g2-6") == 0) slow = 1.08f;
+        else if (strcmp(r->id, "w2-17") == 0) slow = 1.08f;
+    }
+    float finish_before = 35.0f;
+    float par = ((len - finish_before) / (16.2f + 8.6f * (fall / len))) * slow;
+    if (gold_s)   *gold_s   = roundf(par * 1.10f);
+    if (silver_s) *silver_s = roundf(par * 1.28f);
+    if (bronze_s) *bronze_s = roundf(par * 1.55f);
 }
 
-void hm_score_begin_run(hm_score_sys *sc, const hm_world *world, int run_idx) {
+void hm_score_begin_run(hm_score_sys *sc, hm_world *world, int run_idx) {
     sc->score = 0;
     sc->flow = 1.0f;
     sc->flow_timer = 0.0f;
     sc->gate_streak = 0;
     sc->gates_hit = 0;
+    sc->gates_missed = 0;
     sc->run_time = 0.0f;
     sc->run_finished = false;
     sc->spin_rad = 0.0f;
     sc->flip_rad = 0.0f;
+    sc->auto_spin_rate = 0.0f;
+    sc->auto_flip_rate = 0.0f;
     sc->grab_held = false;
     sc->rec_count = 0;
     sc->rec_accum = 0.0f;
     sc->near_miss_cd = 0.0f;
-    memset(sc->gate_passed, 0, sizeof(sc->gate_passed));
 
+    hm_world_reset_gates(world, run_idx);
     int gates = 0;
-    for (int i = 0; i + 1 < world->pole_count; i += 2) {
-        if (world->poles[i].flag_yaw >= 0.0f) gates++;
+    for (int i = 0; i < world->gate_count; i++) {
+        if (world->gates[i].run_idx == run_idx) gates++;
     }
     sc->gates_total = gates;
     sc->ghost_active = (run_idx >= 0 && run_idx < HM_MAX_RUNS_SAVED && sc->best_runs[run_idx].sample_count > 2);
@@ -128,20 +154,24 @@ void hm_score_begin_run(hm_score_sys *sc, const hm_world *world, int run_idx) {
 
 void hm_score_step(hm_score_sys *sc,
                    const hm_slice *slice,
-                   const hm_world *world,
+                   hm_world *world,
                    int active_run,
                    hm_vec3 skier_pos,
                    float skier_heading,
                    float skier_speed,
+                   float prev_down_s,
                    float skier_down_s,
+                   float skier_left_off,
                    bool airborne,
                    bool landed_this_frame,
                    bool steer_l, bool steer_r, bool fwd, bool brake, bool grab,
                    float dt,
                    bool *out_gate_chime,
-                   bool *out_trick_chime) {
+                   bool *out_trick_chime,
+                   bool *out_bad_landing) {
     if (out_gate_chime) *out_gate_chime = false;
     if (out_trick_chime) *out_trick_chime = false;
+    if (out_bad_landing) *out_bad_landing = false;
 
     if (sc->banner_timer > 0.0f) {
         sc->banner_timer -= dt;
@@ -153,7 +183,6 @@ void hm_score_step(hm_score_sys *sc,
         sc->run_time += dt;
     }
 
-    /* Flow decay when idle */
     if (sc->flow_timer > 0.0f) {
         sc->flow_timer -= dt;
     } else if (sc->flow > 1.0f) {
@@ -164,64 +193,83 @@ void hm_score_step(hm_score_sys *sc,
     if (airborne) {
         float spin_in = (steer_l ? 1.0f : 0.0f) - (steer_r ? 1.0f : 0.0f);
         float flip_in = (fwd ? 1.0f : 0.0f) - (brake ? 1.0f : 0.0f);
-        sc->spin_rad += spin_in * 7.2f * dt;
-        sc->flip_rad += flip_in * 6.4f * dt;
+        float spin_v = sc->auto_spin_rate + spin_in * 6.8f;
+        float flip_v = sc->auto_flip_rate + flip_in * 5.8f;
+        sc->spin_rad += spin_v * dt;
+        sc->flip_rad += flip_v * dt;
         if (grab) sc->grab_held = true;
     } else if (landed_this_frame) {
-        int spins = (int)floorf((fabsf(sc->spin_rad) + 0.55f) / 3.14159265f); /* half-turns (180s) */
-        int flips = (int)floorf((fabsf(sc->flip_rad) + 0.65f) / 5.2f);
-        if (spins > 0 || flips > 0 || sc->grab_held) {
-            int pts = spins * 180 + flips * 450 + (sc->grab_held ? 140 : 0);
-            char name[64];
-            if (flips > 0 && spins > 0) {
-                snprintf(name, sizeof(name), "%s %d°%s",
-                         sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip",
-                         spins * 180, sc->grab_held ? " Grab" : "");
-            } else if (flips > 0) {
-                snprintf(name, sizeof(name), "%s%s%s",
-                         flips >= 2 ? "Double " : "",
-                         sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip",
-                         sc->grab_held ? " Indy" : "");
-            } else if (spins > 0) {
-                snprintf(name, sizeof(name), "%d°%s", spins * 180, sc->grab_held ? " Tail Grab" : " Spin");
-            } else {
-                snprintf(name, sizeof(name), "Spread Eagle Grab");
+        /* Check if the skier landed upside-down mid-flip! */
+        float two_pi = 6.2831853f;
+        float flip_mod = fmodf(fabsf(sc->flip_rad), two_pi);
+        if (flip_mod > 3.14159265f) flip_mod = two_pi - flip_mod;
+        bool bad_flip = (fabsf(sc->flip_rad) > 0.9f && flip_mod > 1.05f);
+
+        if (bad_flip) {
+            if (out_bad_landing) *out_bad_landing = true;
+        } else {
+            int spins = (int)floorf((fabsf(sc->spin_rad) + 0.65f) / 3.14159265f);
+            int flips = (int)floorf((fabsf(sc->flip_rad) + 1.05f) / two_pi);
+            if (spins > 0 || flips > 0 || sc->grab_held) {
+                int pts = spins * 180 + flips * 450 + (sc->grab_held ? 140 : 0);
+                char name[64];
+                if (flips > 0 && spins > 0) {
+                    snprintf(name, sizeof(name), "%s %d°%s",
+                             sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip",
+                             spins * 180, sc->grab_held ? " Grab" : "");
+                } else if (flips > 0) {
+                    snprintf(name, sizeof(name), "%s%s%s",
+                             flips >= 2 ? "Double " : "",
+                             sc->flip_rad >= 0.0f ? "Frontflip" : "Backflip",
+                             sc->grab_held ? " Indy" : "");
+                } else if (spins > 0) {
+                    snprintf(name, sizeof(name), "%d°%s", spins * 180, sc->grab_held ? " Tail Grab" : " Spin");
+                } else {
+                    snprintf(name, sizeof(name), "Spread Eagle Grab");
+                }
+                hm_score_add_points(sc, pts, 0.55f + 0.25f * (float)(spins + flips), name);
+                sc->gold += 2 + spins + flips * 3;
+                if (out_trick_chime) *out_trick_chime = true;
             }
-            hm_score_add_points(sc, pts, 0.55f + 0.25f * (float)(spins + flips), name);
-            sc->gold += 2 + spins + flips * 3;
-            if (out_trick_chime) *out_trick_chime = true;
         }
         sc->spin_rad = 0.0f;
         sc->flip_rad = 0.0f;
+        sc->auto_spin_rate = 0.0f;
+        sc->auto_flip_rate = 0.0f;
         sc->grab_held = false;
     } else {
         sc->spin_rad = 0.0f;
         sc->flip_rad = 0.0f;
+        sc->auto_spin_rate = 0.0f;
+        sc->auto_flip_rate = 0.0f;
         sc->grab_held = false;
     }
 
-    /* 2. Slalom Gate Detection (paired flagged poles) */
-    int gate_idx = 0;
-    for (int i = 0; i + 1 < world->pole_count && gate_idx < HM_MAX_POLES / 2; i += 2) {
-        const hm_pole_instance *p0 = &world->poles[i];
-        const hm_pole_instance *p1 = &world->poles[i + 1];
-        if (p0->flag_yaw < 0.0f) continue;
-        if (!sc->gate_passed[gate_idx]) {
-            float mx = 0.5f * (p0->x + p1->x);
-            float mz = 0.5f * (p0->z + p1->z);
-            float dx = skier_pos.x - mx, dz = skier_pos.z - mz;
-            if (dx * dx + dz * dz < 4.5f * 4.5f) {
-                sc->gate_passed[gate_idx] = 1;
-                sc->gates_hit++;
-                sc->gate_streak++;
-                char title[64];
-                snprintf(title, sizeof(title), "Gate %d  (%d Streak)", sc->gates_hit, sc->gate_streak);
-                hm_score_add_points(sc, 150 + sc->gate_streak * 25, 0.45f, title);
-                sc->gold += 1;
-                if (out_gate_chime) *out_gate_chime = true;
+    /* 2. Active-Run Slalom Gate Line-Crossing Check (`Gates.cross` in `slopeGates.ts`) */
+    if (skier_down_s > prev_down_s) {
+        for (int i = 0; i < world->gate_count; i++) {
+            hm_gate *g = &world->gates[i];
+            if (g->run_idx != active_run || g->state == HM_GATE_PASSED) continue;
+            if (prev_down_s < g->s && skier_down_s >= g->s) {
+                bool passed = fabsf(skier_left_off - g->left) <= (g->wide * 0.5f + 0.45f);
+                if (passed) {
+                    hm_world_set_gate_state(world, i, HM_GATE_PASSED);
+                    sc->gates_hit++;
+                    sc->gate_streak++;
+                    int base = 50 + (sc->gate_streak - 1) * 10;
+                    if (base > 150) base = 150;
+                    char title[64];
+                    snprintf(title, sizeof(title), "Gate %d/%d  (%d Streak)", sc->gates_hit, sc->gates_total, sc->gate_streak);
+                    hm_score_add_points(sc, base, 0.40f, title);
+                    sc->gold += 1;
+                    if (out_gate_chime) *out_gate_chime = true;
+                } else if (g->state == HM_GATE_AHEAD) {
+                    hm_world_set_gate_state(world, i, HM_GATE_MISSED);
+                    sc->gates_missed++;
+                    sc->gate_streak = 0;
+                }
             }
         }
-        gate_idx++;
     }
 
     /* 3. High-Speed Tree Near-Miss Bonus */
@@ -230,7 +278,7 @@ void hm_score_step(hm_score_sys *sc,
             const hm_tree_instance *t = &world->visible_trees[i];
             float dx = skier_pos.x - t->x, dz = skier_pos.z - t->z;
             float d2 = dx * dx + dz * dz;
-            if (d2 > 1.8f * 1.8f && d2 < 4.4f * 4.4f) {
+            if (d2 > 1.4f * 1.4f && d2 < 4.0f * 4.0f) {
                 hm_score_add_points(sc, 100, 0.35f, "Tree Near-Miss!");
                 sc->near_miss_cd = 1.6f;
                 if (out_gate_chime) *out_gate_chime = true;
@@ -273,19 +321,22 @@ void hm_score_step(hm_score_sys *sc,
         }
     }
 
-    /* 6. Finish Line & Medal Evaluation */
+    /* 6. Finish Line, Clean Sweep Bonus & Medal Evaluation */
     if (!sc->run_finished && active_run >= 0 && active_run < slice->run_count) {
         const hm_run *r = &slice->runs[active_run];
         if (skier_down_s >= r->length - 35.0f) {
             sc->run_finished = true;
+            bool sweep = (sc->gates_total > 0 && sc->gates_hit == sc->gates_total);
+            if (sweep) sc->score += 1000;
             float gt, st, bt;
             hm_score_medal_times(r, &gt, &st, &bt);
             int medal = sc->run_time <= gt ? 3 : (sc->run_time <= st ? 2 : (sc->run_time <= bt ? 1 : 0));
             sc->last_medal = medal;
             const char *mname = medal == 3 ? "GOLD MEDAL!" : (medal == 2 ? "SILVER MEDAL!" : (medal == 1 ? "BRONZE MEDAL" : "RUN COMPLETE"));
             char sub[128];
-            snprintf(sub, sizeof(sub), "Time %.1fs  (Gold %.0fs)  ·  Score %d  ·  +%d Gold",
-                     sc->run_time, gt, sc->score, 15 + medal * 15);
+            snprintf(sub, sizeof(sub), "%s · %.1fs (Gold %.0fs) · Gates %d/%d%s · +%d Gold",
+                     hm_run_label(r), sc->run_time, gt, sc->gates_hit, sc->gates_total,
+                     sweep ? " SWEEP!" : "", 15 + medal * 15);
             sc->gold += 15 + medal * 15;
             hm_score_banner(sc, mname, sub, 5.5f);
 

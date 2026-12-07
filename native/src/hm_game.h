@@ -37,6 +37,8 @@ typedef struct {
     bool fire, interact, grab;
     bool free_up, free_down;
     float steer_axis;     /* -1..+1 analog gamepad steering */
+    float mouse_steer_x;  /* -1..+1 normalized cursor X when mouse steering is active */
+    float mouse_steer_y;  /* -1..+1 normalized cursor Y (up=tuck, down=tall) */
     float mouse_dx, mouse_dy;
     bool mouse_look;
 } hm_input;
@@ -63,6 +65,11 @@ typedef struct {
     float air_time;
     float land_impulse;
     bool  on_foot;        /* strolling Threewaters village on foot */
+    bool  fallen;         /* crashed / tumbling in the snow (`stepFallen` in slope.ts) */
+    float fall_timer;
+    float fall_roll;
+    float grace_timer;    /* brief post-recovery collision grace */
+    char  fall_reason[64];
 } hm_skier;
 
 typedef struct {
@@ -102,6 +109,8 @@ typedef struct {
     bool  shadows_on;
     bool  weather_on;
     bool  minimap_on;
+    bool  mouse_steer;
+    bool  show_debug_hud;
     bool  wireframe;
     bool  lod_heatmap;
     bool  paused;
@@ -128,6 +137,7 @@ void hm_game_reset_run(hm_game *g, int run_index);
 void hm_game_goto_village(hm_game *g);
 void hm_game_enter_cave(hm_game *g);
 void hm_game_summon_king(hm_game *g);
+void hm_game_toggle_orcs(hm_game *g);
 void hm_game_cycle_rider(hm_game *g);
 void hm_game_cycle_weather(hm_game *g);
 void hm_game_set_lod_preset(hm_game *g, int preset_0_to_6);
