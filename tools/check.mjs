@@ -263,16 +263,16 @@ const finaleOf = async (land) => {
     __slope.steer(a && dd > 0.05 ? Math.max(-1, Math.min(1, 0.15 * (r.left - a.mid) + (3 * (r.left - prev.left)) / dd)) : 0, 1);
     prev = r;
   }, 100);
-  const t0 = performance.now();
-  let f = __slope.finale(), seen = null, part = 0, wolves = 0, storm = false, moved = t0, was = __slope.ride().down;
+  const t0 = performance.now(), at = __slope.ride();
+  let f = __slope.finale(), seen = null, part = 0, wolves = 0, storm = false, moved = t0, was = [at.x, at.y, at.z];
   // (Given up on as soon as the rider has not moved for half a minute: nothing more would come of waiting.)
   while (performance.now() - t0 < 300000 && !f.won && performance.now() - moved < 30000) {
     await wait(500);
     f = __slope.finale();
     if (f.fight) { seen = f.fight; part = Math.max(part, f.fight.part); wolves = Math.max(wolves, f.fight.wolves); }
     storm ||= f.storm;
-    const down = __slope.ride().down;
-    if (Math.abs(down - was) > 0.5) { moved = performance.now(); was = down; }
+    const q = __slope.ride();
+    if (Math.hypot(q.x - was[0], q.y - was[1], q.z - was[2]) > 0.5) { moved = performance.now(); was = [q.x, q.y, q.z]; }
   }
   __slope.trigger(false);
   clearInterval(pilot);
@@ -280,10 +280,19 @@ const finaleOf = async (land) => {
   const secs = Math.round((performance.now() - t0) / 1000), r = __slope.ride();
   // (Said where it did not end in the season won: where the rider was, and the one it fought.)
   const rider = { down: Math.round(r.down), left: Math.round(r.left), speed: +r.speed.toFixed(1), body: document.body.className, focus: document.hasFocus(), hidden: document.hidden, fight: seen && { hp: seen.hp, at: seen.at, state: seen.state } };
-  // (Sent off, it is some seconds gone, and its arena some more going down into the snow.)
-  for (let k = 0; k < 40 && (__slope.finale().spires.n || __slope.finale().arena); k++) await wait(500);
+  // (Sent off, it is some seconds gone, and its arena some more going down into the snow: measured in the ride's own seconds, as
+  // drawn by the processor each frame is capped at a tenth of a second and ten of the ride's seconds take a minute and more.)
+  if (f.won) {
+    let w0 = performance.now(), tPrev = r.time, gameSecs = 0;
+    while (gameSecs < 20 && performance.now() - w0 < 180000 && (__slope.finale().spires.n || __slope.finale().arena)) {
+      await wait(500);
+      const tNow = __slope.ride().time;
+      if (tNow > tPrev) gameSecs += tNow - tPrev;
+      tPrev = tNow;
+    }
+  }
   const after = __slope.finale();
-  return { won: f.won, secs, thrown: seen?.thrown ?? 0, struck: seen?.struck ?? 0, part, wolves, storm, rider, after: { storm: after.storm, weather: after.weather, spires: after.spires.n } };
+  return { won: f.won, secs, thrown: seen?.thrown ?? 0, struck: seen?.struck ?? 0, part, wolves, storm, rider, after: { storm: after.storm, weather: after.weather, spires: after.spires.n, up: after.spires.up, arena: after.arena } };
 };
 
 const failed = [];
