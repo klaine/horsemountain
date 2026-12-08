@@ -144,6 +144,46 @@ typedef struct {
     bool gate_chime, trick_chime, shot, boom, hit, loot;
 } hm_sfx_events;
 
+typedef enum {
+    HM_RET_NONE            = 0,
+    HM_RET_ICE_JUMP        = 1, /* 60m Crystalline Ice Ski-Jump Tower & Mäkihyppy In-Run (`slopeIce.ts`) */
+    HM_RET_WHIRLWIND_CHUTE = 2, /* Rising 90m Hurricane Snow Tornado + Steerable Parachute (`slopeStorm.ts` + `slopeArm.ts`) */
+    HM_RET_INVERT_FOLD     = 3  /* Live GPU Earth-Inverting World Fold (`slopeInvert.ts`) */
+} hm_return_mode;
+
+typedef struct {
+    hm_return_mode mode;
+    int   next_cycle;      /* cycles 1 -> 2 -> 3 when triggered with mode=0 */
+    int   phase;           /* mode-specific sub-phase (0=rise/spin/invert, 1=inrun/chute/ski, 2=flight/unfold) */
+    float timer;
+
+    /* Ice Ski-Jump Tower (`slopeIce.ts`) */
+    bool  ice_visible;
+    float ice_x, ice_y, ice_z;
+    float ice_yaw;
+    float ice_rise;        /* 0..1 emergence from underground */
+    float ice_track_s;     /* 0..81 m along curved in-run track */
+    float ice_speed;
+
+    /* Whirlwind Tornado + Parachute (`slopeStorm.ts` + `slopeArm.ts`) */
+    bool  tornado_active;
+    float tornado_x, tornado_y, tornado_z;
+    float tornado_strength;
+    bool  chute_open;
+    float chute_sway;
+
+    /* Live GPU World-Inversion Fold (`slopeInvert.ts`) */
+    bool  fold_active;
+    float fold_from_k, fold_from_c;
+    float fold_to_k,   fold_to_c;
+    float fold_cx, fold_cz;
+    float fold_front;
+    float fold_width;
+    float fold_glow;
+    float fold_tinge;
+    float fold_pivot_y;
+} hm_return_sys;
+
 typedef struct {
     hm_slice         slice;
     hm_cdlod         cdlod;
@@ -155,6 +195,7 @@ typedef struct {
     hm_anim_state    anim;
     hm_spectacle_sys spectacle;
     hm_peers         peers;
+    hm_return_sys    ret;
 
     int active_run;
     hm_skier skier;
@@ -221,6 +262,8 @@ void hm_game_summon_king(hm_game *g);
 void hm_game_toggle_orcs(hm_game *g);
 void hm_game_toggle_demo(hm_game *g);
 void hm_game_ground_180(hm_game *g);
+void hm_game_trigger_return(hm_game *g, int mode_0_cycle_1_ice_2_storm_3_invert);
+float hm_game_surface_height(const hm_game *g, float x, float z);
 void hm_game_cycle_rider(hm_game *g);
 void hm_game_cycle_weather(hm_game *g);
 void hm_game_set_lod_preset(hm_game *g, int preset_0_to_6);

@@ -917,9 +917,56 @@ static void build_procedural_dungeon_mesh(mesh_buf *mb, const hm_dungeon *d) {
             mb_box_xform(mb, o, 0, r->x1 - 2.4f, 0.5f * (fy + cy), cz + 4.0f, 1.2f, cy - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
         }
         if (r->tag == HM_ROOM_CAMP) {
-            /* Campfire + supply crates */
-            mb_box_xform(mb, o, 0, 2.2f, 0.35f, 4.5f, 1.2f, 0.6f, 1.2f, 1.0f, 0.55f, 0.12f, 2.1f);
-            mb_box_xform(mb, o, 0.3f, -3.8f, 0.55f, 3.0f, 1.1f, 1.1f, 1.1f, 0.42f, 0.28f, 0.16f, 0.0f);
+            /* Rich `slopeProps.ts` Camp furnishings: stone-ringed campfire, cauldron, iron-hooped barrels, crates & workbench! */
+            for (int st = 0; st < 8; st++) {
+                float a = (float)st * (6.2831853f / 8.0f);
+                mb_box_xform(mb, o, a, 2.2f + cosf(a) * 0.85f, 0.16f, 4.5f + sinf(a) * 0.85f, 0.34f, 0.30f, 0.32f, 0.36f, 0.35f, 0.34f, 0.0f);
+            }
+            mb_box_xform(mb, o, 0.4f, 2.2f, 0.32f, 4.5f, 0.95f, 0.45f, 0.95f, 1.0f, 0.56f, 0.12f, 2.4f);
+            mb_box_xform(mb, o, 0.0f, 2.2f, 0.95f, 4.5f, 0.58f, 0.46f, 0.58f, 0.16f, 0.17f, 0.19f, 0.0f); /* iron cauldron */
+            /* Stacked crates & iron-hooped supply barrels */
+            mb_box_xform(mb, o, 0.25f, -3.9f, 0.42f, 2.8f, 0.85f, 0.84f, 0.85f, 0.44f, 0.30f, 0.17f, 0.0f);
+            mb_box_xform(mb, o, -0.15f, -3.8f, 1.18f, 2.9f, 0.68f, 0.68f, 0.68f, 0.48f, 0.33f, 0.19f, 0.0f);
+            for (int bi = 0; bi < 3; bi++) {
+                float bx = -4.8f + (float)bi * 0.82f, bz = 5.4f + (bi == 1 ? 0.45f : 0.0f);
+                mb_box_xform(mb, o, 0.2f * (float)bi, bx, 0.44f, bz, 0.62f, 0.88f, 0.62f, 0.46f, 0.31f, 0.18f, 0.0f);
+                mb_box_xform(mb, o, 0.2f * (float)bi, bx, 0.22f, bz, 0.66f, 0.07f, 0.66f, 0.20f, 0.22f, 0.25f, 0.0f);
+                mb_box_xform(mb, o, 0.2f * (float)bi, bx, 0.66f, bz, 0.66f, 0.07f, 0.66f, 0.20f, 0.22f, 0.25f, 0.0f);
+            }
+            /* Hermit's wooden bench & lantern */
+            mb_box_xform(mb, o, 0.5f, d->hermit_x, 0.22f, d->hermit_z, 1.3f, 0.44f, 0.65f, 0.38f, 0.25f, 0.14f, 0.0f);
+            mb_box_xform(mb, o, 0.0f, d->hermit_x + 0.9f, 0.35f, d->hermit_z - 0.5f, 0.26f, 0.36f, 0.26f, 1.0f, 0.78f, 0.28f, 2.0f);
+        } else if (r->tag == HM_ROOM_FLOODED || r->tag == HM_ROOM_CHASM) {
+            /* Glowing cyan cave mushroom clusters, ancient runestone & minecart on rails (`slopeProps.ts`)! */
+            for (int mi = 0; mi < 6; mi++) {
+                float mx = (mi % 2 == 0 ? r->x0 + 1.4f : r->x1 - 1.4f) + ((float)(mi % 3) - 1.0f) * 0.45f;
+                float mz = r->z0 + 4.5f + (float)mi * 3.4f;
+                mb_box_xform(mb, o, 0, mx, 0.24f, mz, 0.14f, 0.48f, 0.14f, 0.72f, 0.80f, 0.85f, 0.2f);
+                mb_box_xform(mb, o, 0, mx, 0.54f, mz, 0.46f, 0.18f, 0.46f, 0.24f, 0.86f, 1.00f, 1.8f);
+            }
+            /* Ancient carved runestone monolith */
+            mb_box_xform(mb, o, 0.2f, r->x0 + 1.8f, 1.4f, cz, 0.75f, 2.8f, 0.45f, 0.30f, 0.33f, 0.38f, 0.0f);
+            mb_box_xform(mb, o, 0.2f, r->x0 + 1.8f, 1.6f, cz + 0.24f, 0.26f, 1.4f, 0.06f, 0.32f, 0.88f, 1.00f, 2.2f);
+            /* Abandoned wooden minecart + iron rails along east flank */
+            mb_box_xform(mb, o, 0, r->x1 - 2.1f, 0.06f, cz, 1.2f, 0.08f, 7.5f, 0.24f, 0.25f, 0.28f, 0.0f);
+            mb_box_xform(mb, o, 0, r->x1 - 2.1f, 0.65f, cz + 1.2f, 1.15f, 0.85f, 1.75f, 0.40f, 0.26f, 0.15f, 0.0f);
+            mb_box_xform(mb, o, 0, r->x1 - 2.1f, 1.12f, cz + 1.2f, 0.85f, 0.32f, 1.20f, 0.94f, 0.76f, 0.22f, 0.8f);
+        } else if (r->tag == HM_ROOM_TOMB) {
+            /* Great One's Tomb: stepped stone dais, carved sarcophagus, towering obelisks, crimson banners & gold/gem heaps! */
+            mb_box_xform(mb, o, 0, 0.0f, 0.24f, cz + 4.5f, 7.2f, 0.48f, 5.2f, 0.30f, 0.31f, 0.35f, 0.0f);
+            mb_box_xform(mb, o, 0, 0.0f, 0.95f, cz + 4.5f, 2.6f, 1.05f, 4.0f, 0.38f, 0.40f, 0.44f, 0.0f); /* sarcophagus */
+            mb_box_xform(mb, o, 0, 0.0f, 1.56f, cz + 4.5f, 2.8f, 0.22f, 4.2f, 0.46f, 0.48f, 0.52f, 0.0f);
+            for (int s = -1; s <= 1; s += 2) {
+                float sx = (float)s * 6.8f;
+                mb_box_xform(mb, o, 0, sx, 2.4f, cz + 2.0f, 1.1f, 4.8f, 1.1f, 0.26f, 0.28f, 0.34f, 0.0f); /* obelisk */
+                mb_box_xform(mb, o, 0, sx, 4.9f, cz + 2.0f, 0.55f, 0.65f, 0.55f, 0.42f, 0.88f, 1.00f, 1.9f);
+                /* Royal crimson wall banners */
+                mb_box_xform(mb, o, 0, (float)s * 10.2f, 4.2f, cz - 2.0f, 0.12f, 3.8f, 1.4f, 0.76f, 0.14f, 0.14f, 0.0f);
+                mb_box_xform(mb, o, 0, (float)s * 10.2f, 4.2f, cz + 6.0f, 0.12f, 3.8f, 1.4f, 0.76f, 0.14f, 0.14f, 0.0f);
+                /* Glittering gold coin & jewel piles beside the dais */
+                mb_box_xform(mb, o, 0.4f, (float)s * 4.2f, 0.24f, cz + 6.8f, 1.5f, 0.48f, 1.4f, 0.96f, 0.78f, 0.20f, 1.1f);
+                mb_box_xform(mb, o, -0.3f, (float)s * 4.5f, 0.52f, cz + 6.5f, 0.45f, 0.35f, 0.45f, 0.28f, 0.94f, 0.52f, 1.8f);
+            }
         }
     }
     mb_box_xform(mb, o, 0, 0.0f, 3.1f, -4.5f, 16.0f, 6.4f, 1.0f, 0.26f, 0.26f, 0.28f, 0.0f);
@@ -1147,6 +1194,13 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) NSArray<id<MTLBuffer>> *specVBs;
 @property (nonatomic, strong) NSArray<NSNumber *> *specVertCounts;
 @property (nonatomic, strong) id<MTLBuffer> specInstanceBuf;
+@property (nonatomic, strong) id<MTLBuffer> iceJumpVB;
+@property (nonatomic, assign) NSUInteger iceJumpVertCount;
+@property (nonatomic, strong) id<MTLBuffer> chuteVB;
+@property (nonatomic, assign) NSUInteger chuteVertCount;
+@property (nonatomic, strong) id<MTLBuffer> returnInstanceBuf;
+@property (nonatomic, strong) NSArray<id<MTLBuffer>> *folkVBs;
+@property (nonatomic, strong) NSArray<NSNumber *> *folkVertCounts;
 @property (nonatomic, strong) id<MTLBuffer> peerInstanceBuf;
 @property (nonatomic, weak) NSView *calloutOverlay;
 
@@ -1771,6 +1825,20 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.specVBs = sVBs;
         self.specVertCounts = sCnts;
         self.specInstanceBuf = [device newBufferWithLength:sizeof(hm_dyn_prop) options:MTLResourceStorageModeShared];
+        {
+            hm_mesh ijm = { 0 };
+            hm_models_build_ice_jump(&ijm);
+            self.iceJumpVB = [device newBufferWithBytes:ijm.data length:(NSUInteger)ijm.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
+            self.iceJumpVertCount = (NSUInteger)ijm.count;
+            hm_mesh_free(&ijm);
+
+            hm_mesh chm = { 0 };
+            hm_models_build_parachute(&chm);
+            self.chuteVB = [device newBufferWithBytes:chm.data length:(NSUInteger)chm.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
+            self.chuteVertCount = (NSUInteger)chm.count;
+            hm_mesh_free(&chm);
+            self.returnInstanceBuf = [device newBufferWithLength:2 * sizeof(hm_dyn_prop) options:MTLResourceStorageModeShared];
+        }
         self.peerInstanceBuf = [device newBufferWithLength:HM_MAX_PEERS * sizeof(hm_gpu_foe) options:MTLResourceStorageModeShared];
     }
     {
@@ -1858,6 +1926,18 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.npcVertCount = (NSUInteger)sm.count;
         hm_skin_mesh_free(&sm);
 
+        /* Hooded & Robed Dungeon Folk (`slopeFolk.ts`: 0=Seated Hermit, 1=Kneeling Captive, 2=Tomb Spirit) */
+        NSMutableArray<id<MTLBuffer>> *fkVBs = [NSMutableArray arrayWithCapacity:3];
+        NSMutableArray<NSNumber *> *fkCnts = [NSMutableArray arrayWithCapacity:3];
+        for (int pk = 0; pk < 3; pk++) {
+            hm_models_build_folk(&sm, pk);
+            [fkVBs addObject:[device newBufferWithBytes:sm.data length:(NSUInteger)sm.count * sizeof(hm_skin_vert) options:MTLResourceStorageModeShared]];
+            [fkCnts addObject:@((NSUInteger)sm.count)];
+            hm_skin_mesh_free(&sm);
+        }
+        self.folkVBs = fkVBs;
+        self.folkVertCounts = fkCnts;
+
         self.foeInstanceBuf = [device newBufferWithLength:HM_MAX_FOES * sizeof(hm_gpu_foe) options:MTLResourceStorageModeShared];
         self.npcInstanceBuf = [device newBufferWithLength:(HM_MAX_NPCS + 4) * sizeof(hm_gpu_foe) options:MTLResourceStorageModeShared];
         self.orbInstanceBuf = [device newBufferWithLength:HM_MAX_GPU_ORBS * sizeof(hm_gpu_orb) options:MTLResourceStorageModeShared];
@@ -1912,6 +1992,15 @@ static void build_boulder_mesh(mesh_buf *mb) {
     }
     if (!inDungeon && g->village.in_interior) {
         u.room_cut = (hm_vec4){ g->village.room_x, g->village.room_z, g->village.room_r, g->village.room_cut_y };
+    }
+    if (!inDungeon && g->ret.fold_active) {
+        u.fold_ab   = (hm_vec4){ g->ret.fold_from_k, g->ret.fold_from_c, g->ret.fold_to_k, g->ret.fold_to_c };
+        u.fold_wave = (hm_vec4){ g->ret.fold_cx, g->ret.fold_cz, g->ret.fold_front, g->ret.fold_width };
+        u.fold_fx   = (hm_vec4){ g->ret.fold_glow, g->ret.fold_tinge, 1.0f, 0.0f };
+    } else {
+        u.fold_ab   = (hm_vec4){ 1.0f, 0.0f, 1.0f, 0.0f };
+        u.fold_wave = (hm_vec4){ 0.0f, 0.0f, 0.0f, 100.0f };
+        u.fold_fx   = (hm_vec4){ 0.0f, 0.0f, 0.0f, 0.0f };
     }
     u.post_params = (hm_vec4){ g->bloom_on ? 0.36f : 0.0f, 1.0f /* HDR linear mode */, g->combat.hurt_flash, 0.0f };
 
@@ -2178,17 +2267,26 @@ static void build_boulder_mesh(mesh_buf *mb) {
                 [enc setVertexBuffer:self.foeInstanceBuf offset:(NSUInteger)curOff * sizeof(hm_gpu_foe) atIndex:2];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.foeVertCounts[4].unsignedIntegerValue instanceCount:1];
             }
-            /* Camp Hermit & Alcove Captive NPCs */
-            hm_gpu_foe dnpcs[2];
-            int dnc = 0;
-            dnpcs[dnc++] = (hm_gpu_foe){ g->dungeon.hermit_x, 0.0f, g->dungeon.hermit_z, 1.0f, 0.6f, 0.55f, 0.42f, 0.30f, 1.0f, 0.0f, 0.0f, 6.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-            if (g->dungeon.captive_present && !g->dungeon.captive_freed) {
-                dnpcs[dnc++] = (hm_gpu_foe){ g->dungeon.captive_x, 0.0f, g->dungeon.captive_z, 0.96f, 3.14f, 0.30f, 0.62f, 0.85f, 1.0f, 0.0f, 0.25f, 6.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-            }
-            memcpy(self.npcInstanceBuf.contents, dnpcs, (size_t)dnc * sizeof(hm_gpu_foe));
-            [enc setVertexBuffer:self.npcVB offset:0 atIndex:0];
+            /* Hooded & Robed Dungeon Folk (`slopeFolk.ts`: Seated Hermit, Kneeling Captive & Hovering Tomb Spirit!) */
+            hm_gpu_foe herm = { g->dungeon.hermit_x, 0.0f, g->dungeon.hermit_z, 1.02f, 0.85f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 6.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+            memcpy(self.npcInstanceBuf.contents, &herm, sizeof(herm));
+            [enc setVertexBuffer:self.folkVBs[0] offset:0 atIndex:0];
             [enc setVertexBuffer:self.npcInstanceBuf offset:0 atIndex:2];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.npcVertCount instanceCount:(NSUInteger)dnc];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.folkVertCounts[0].unsignedIntegerValue instanceCount:1];
+
+            if (g->dungeon.captive_present && !g->dungeon.captive_freed) {
+                hm_gpu_foe capt = { g->dungeon.captive_x, 0.0f, g->dungeon.captive_z, 0.98f, 3.14f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.2f, 6.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+                memcpy((hm_gpu_foe *)self.npcInstanceBuf.contents + 1, &capt, sizeof(capt));
+                [enc setVertexBuffer:self.folkVBs[1] offset:0 atIndex:0];
+                [enc setVertexBuffer:self.npcInstanceBuf offset:sizeof(hm_gpu_foe) atIndex:2];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.folkVertCounts[1].unsignedIntegerValue instanceCount:1];
+            }
+            /* Hovering glowing Tomb Spirit above the Great One's Sarcophagus (`slopeFolk.ts`) */
+            hm_gpu_foe spir = { 0.0f, 1.95f + sinf(g->time_sec * 2.4f) * 0.22f, 104.5f, 1.15f, 3.14f, 0.72f, 0.92f, 1.0f, 1.0f, 0.0f, 0.65f, 5.0f, g->time_sec * 1.5f, 0.0f, 0.0f, 0.0f };
+            memcpy((hm_gpu_foe *)self.npcInstanceBuf.contents + 2, &spir, sizeof(spir));
+            [enc setVertexBuffer:self.folkVBs[2] offset:0 atIndex:0];
+            [enc setVertexBuffer:self.npcInstanceBuf offset:2 * sizeof(hm_gpu_foe) atIndex:2];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.folkVertCounts[2].unsignedIntegerValue instanceCount:1];
         }
 
         /* Skinned Player inside Dungeon / Deeps / Ice Escape */
@@ -2368,6 +2466,35 @@ static void build_boulder_mesh(mesh_buf *mb) {
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
                         vertexCount:self.specVertCounts[(NSUInteger)mk].unsignedIntegerValue instanceCount:1];
             }
+        }
+
+        /* 5e. Playable 60m Crystalline Ice Ski-Jump Tower (`slopeIce.ts`) & Alpine Parachute Canopy (`slopeArm.ts`) */
+        if (g->ret.ice_visible && self.iceJumpVertCount > 0) {
+            float ease = g->ret.ice_rise * g->ret.ice_rise * (3.0f - 2.0f * g->ret.ice_rise);
+            hm_dyn_prop ij = { g->ret.ice_x, g->ret.ice_y - 58.0f * (1.0f - ease), g->ret.ice_z,
+                               1.0f, 1.0f, 1.0f, g->ret.ice_yaw, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f };
+            memcpy(self.returnInstanceBuf.contents, &ij, sizeof(ij));
+            [enc setRenderPipelineState:self.dynPropPipe];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:self.iceJumpVB offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc setVertexBuffer:self.returnInstanceBuf offset:0 atIndex:2];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.iceJumpVertCount instanceCount:1];
+        }
+        if (g->ret.chute_open && self.chuteVertCount > 0) {
+            hm_dyn_prop ch = { g->skier.x, g->skier.y, g->skier.z,
+                               1.0f, 1.0f, 1.0f, g->skier.heading, -0.14f, 1.0f, 1.0f, 1.0f, 0.0f };
+            memcpy((hm_dyn_prop *)self.returnInstanceBuf.contents + 1, &ch, sizeof(ch));
+            [enc setRenderPipelineState:self.dynPropPipe];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:self.chuteVB offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc setVertexBuffer:self.returnInstanceBuf offset:sizeof(hm_dyn_prop) atIndex:2];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.chuteVertCount instanceCount:1];
         }
 
         /* 6. 32-Bone GPU-Skinned Hero / Articulated Horse / Multi-Body Ragdoll + Held 3D Weapon! */
@@ -3201,6 +3328,9 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
             else hm_peers_stop(&g->peers);
             [self rebuildMenuPanel];
             break;
+        case 20: hm_game_trigger_return(g, 1); [self hideAllOverlays]; break; /* Ice Ski-Jump Tower */
+        case 21: hm_game_trigger_return(g, 2); [self hideAllOverlays]; break; /* Whirlwind + Parachute */
+        case 22: hm_game_trigger_return(g, 3); [self hideAllOverlays]; break; /* World-Inversion Fold */
         case 99: [NSApp terminate:nil]; break;
         default: break;
     }
@@ -3352,7 +3482,11 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
             if (shift) hm_game_cycle_weather(g);
             else hm_game_ground_180(g);
             break;
-        case 40: hm_game_cycle_rider(g); break;
+        case 40: /* K = Cycle Mount; Shift+K = Cycle Summit Return (Ice Ski-Jump / Tornado+Parachute / World-Invert Fold!) */
+            if (shift) hm_game_trigger_return(g, 0);
+            else hm_game_cycle_rider(g);
+            break;
+        case 42: hm_game_trigger_return(g, 0); break; /* '\' = Instant Summit Return Spectacle cycle */
         case 31: hm_game_toggle_orcs(g); break;
         case 11: hm_combat_cycle_weapon(&g->combat); break;
         case 48: hm_combat_cycle_target_dir(&g->combat, hm_v3(g->skier.x, g->skier.y, g->skier.z), shift ? -1 : 1); break;
@@ -3546,6 +3680,11 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
            (unsigned long)(ren.specVertCounts[3].unsignedIntegerValue / 3),
            (unsigned long)(ren.specVertCounts[4].unsignedIntegerValue / 3),
            (unsigned long)(ren.specVertCounts[5].unsignedIntegerValue / 3));
+    printf("  Return-to-Summit & Dungeon Folk: IceJump=%lu, Parachute=%lu, Folk[Hermit/Captive/Spirit]=%lu/%lu/%lu tris\n",
+           (unsigned long)(ren.iceJumpVertCount / 3), (unsigned long)(ren.chuteVertCount / 3),
+           (unsigned long)(ren.folkVertCounts[0].unsignedIntegerValue / 3),
+           (unsigned long)(ren.folkVertCounts[1].unsignedIntegerValue / 3),
+           (unsigned long)(ren.folkVertCounts[2].unsignedIntegerValue / 3));
 
     /* Parity Assertions: Skiing Physics, Ballistic Kicker Launch (NO double-boost!), 7-Tier Arms, Switch 180, Demo, Ragdoll, Pack Loot */
     float hdg0 = game.skier.heading, spd0 = game.skier.speed;
@@ -3739,6 +3878,18 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
     if (cbV.error) { fprintf(stderr, "FAIL: Village/Raid GPU error\n"); hm_game_free(&game); return 1; }
     printf("  Threewaters Walkable Interiors + %d Living NPCs + Orc Raid: OK\n", game.village.gpu_npc_count);
 
+    /* Test All 3 Playable Return-to-Summit Modes (60m Ice Ski-Jump, Whirlwind+Parachute, GPU World-Inversion Fold)! */
+    hm_game_reset_run(&game, 0);
+    for (int rm = 1; rm <= 3; rm++) {
+        hm_game_trigger_return(&game, rm);
+        for (int f = 0; f < 10; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, 1440.0f, 900.0f);
+        id<MTLCommandBuffer> cbR = [ren.cmdQueue commandBuffer];
+        [ren encodeFrameToPass:pass commandBuffer:cbR viewportW:1440.0f viewportH:900.0f];
+        [cbR commit]; [cbR waitUntilCompleted];
+        if (cbR.error) { fprintf(stderr, "FAIL: Return mode %d GPU error\n", rm); hm_game_free(&game); return 1; }
+    }
+    printf("  Return-to-Summit Trio (Ice Ski-Jump + Whirlwind/Parachute + GPU World-Invert Fold): OK\n");
+
     hm_game_free(&game);
     printf("=== ALL FULL-PARITY SELF-TESTS PASSED ===\n");
     return 0;
@@ -3928,8 +4079,8 @@ int main(int argc, const char *argv[]) {
         [mtkView addSubview:mapOverlay];
         ui.mapOverlay = mapOverlay;
 
-        /* 4. Run Finish Summary Sheet */
-        NSView *finishPanel = [[NSView alloc] initWithFrame:NSMakeRect((rect.size.width - 460) * 0.5, (rect.size.height - 260) * 0.5, 460, 260)];
+        /* 4. Run Finish Summary Sheet (with Direct Return-to-Summit Spectacle Launchers!) */
+        NSView *finishPanel = [[NSView alloc] initWithFrame:NSMakeRect((rect.size.width - 480) * 0.5, (rect.size.height - 300) * 0.5, 480, 300)];
         finishPanel.wantsLayer = YES;
         finishPanel.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.05 green:0.09 blue:0.16 alpha:0.94].CGColor;
         finishPanel.layer.cornerRadius = 14.0;
@@ -3937,15 +4088,18 @@ int main(int argc, const char *argv[]) {
         finishPanel.layer.borderWidth = 1.5;
         finishPanel.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
         finishPanel.hidden = YES;
-        NSTextField *fBody = [[NSTextField alloc] initWithFrame:NSMakeRect(22, 68, 416, 170)];
+        NSTextField *fBody = [[NSTextField alloc] initWithFrame:NSMakeRect(22, 106, 436, 174)];
         fBody.editable = NO; fBody.bezeled = NO; fBody.drawsBackground = NO;
         fBody.alignment = NSTextAlignmentCenter;
         fBody.textColor = [NSColor colorWithCalibratedWhite:0.96 alpha:1.0];
         fBody.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
         [finishPanel addSubview:fBody];
-        [finishPanel addSubview:makeStyledButton(NSMakeRect(24, 18, 125, 32), @"Run Again", ui, @selector(onMenuAction:), 14)];
-        [finishPanel addSubview:makeStyledButton(NSMakeRect(166, 18, 125, 32), @"Next Piste", ui, @selector(onMenuAction:), 15)];
-        [finishPanel addSubview:makeStyledButton(NSMakeRect(308, 18, 128, 32), @"Threewaters", ui, @selector(onMenuAction:), 11)];
+        [finishPanel addSubview:makeStyledButton(NSMakeRect(20, 58, 138, 30), @"Ice Ski-Jump!", ui, @selector(onMenuAction:), 20)];
+        [finishPanel addSubview:makeStyledButton(NSMakeRect(171, 58, 138, 30), @"Tornado + Chute", ui, @selector(onMenuAction:), 21)];
+        [finishPanel addSubview:makeStyledButton(NSMakeRect(322, 58, 138, 30), @"Invert World!", ui, @selector(onMenuAction:), 22)];
+        [finishPanel addSubview:makeStyledButton(NSMakeRect(20, 18, 138, 32), @"Run Again", ui, @selector(onMenuAction:), 14)];
+        [finishPanel addSubview:makeStyledButton(NSMakeRect(171, 18, 138, 32), @"Next Piste", ui, @selector(onMenuAction:), 15)];
+        [finishPanel addSubview:makeStyledButton(NSMakeRect(322, 18, 138, 32), @"Threewaters", ui, @selector(onMenuAction:), 11)];
         [mtkView addSubview:finishPanel];
         ui.finishPanel = finishPanel;
         ui.finishBody = fBody;

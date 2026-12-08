@@ -29,6 +29,9 @@ typedef struct {
     hm_vec4 torch_pos;        /* xyz = headlamp / torch world pos, w = torch_radius */
     hm_vec4 room_cut;         /* x = room_x, y = room_z, z = room_r (0 = off), w = room_cut_y */
     hm_vec4 post_params;      /* x = bloom_strength, y = agx_on, z = hurt_flash, w = pad */
+    hm_vec4 fold_ab;          /* World-Inversion Fold (`slopeInvert.ts`): x=from_k, y=from_c, z=to_k, w=to_c */
+    hm_vec4 fold_wave;        /* x=center_x, y=center_z, z=front_radius, w=width */
+    hm_vec4 fold_fx;          /* x=seam_glow, y=invert_tinge, z=active(0/1), w=pad */
 } hm_gpu_frame_uniforms;
 
 typedef struct {

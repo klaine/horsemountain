@@ -1978,3 +1978,189 @@ void hm_models_build_spectacle(hm_mesh *out, int kind) {
         add_ellipsoid(out, hm_v3(-0.7f, 1.1f, -0.5f), hm_v3(0.90f, 0.80f, 0.88f), 8, 10, 0.90f, 0.94f, 0.98f, 0.0f);
     }
 }
+
+/* ---------------- 60 m Crystalline Ice Ski-Jump Tower & In-Run (`game/slopeIce.ts`) ---------------- */
+
+static void add_mesh_quad(hm_mesh *m, hm_vec3 a, hm_vec3 b, hm_vec3 c, hm_vec3 d,
+                          float r, float g, float bl, float em) {
+    hm_vec3 n = hm_v3_norm(hm_v3_cross(hm_v3_sub(b, a), hm_v3_sub(c, a)));
+    hm_mesh_vert va = { a.x, a.y, a.z, n.x, n.y, n.z, r, g, bl, em };
+    hm_mesh_vert vb = { b.x, b.y, b.z, n.x, n.y, n.z, r, g, bl, em };
+    hm_mesh_vert vc = { c.x, c.y, c.z, n.x, n.y, n.z, r, g, bl, em };
+    hm_mesh_vert vd = { d.x, d.y, d.z, n.x, n.y, n.z, r, g, bl, em };
+    m_push(m, va); m_push(m, vb); m_push(m, vc);
+    m_push(m, va); m_push(m, vc); m_push(m, vd);
+}
+
+void hm_models_build_ice_jump(hm_mesh *out) {
+    memset(out, 0, sizeof(*out));
+    const float tall = 58.0f;
+    const float steep = 33.0f * (float)M_PI / 180.0f;
+    const float table = -14.0f * (float)M_PI / 180.0f;
+    const float half_deck = 2.8f;
+
+    /* 1. Towering faceted crystalline blue ice main column (-26m underground up to +58m launch deck!) */
+    loft_ring col[5] = {
+        { hm_v3(0, -26.0f, 0.0f), 4.6f, 4.6f, 0.42f, 0.72f, 0.92f },
+        { hm_v3(0,   0.0f, 0.0f), 4.2f, 4.2f, 0.56f, 0.84f, 0.98f },
+        { hm_v3(0,  28.0f, 0.0f), 3.6f, 3.6f, 0.66f, 0.88f, 1.00f },
+        { hm_v3(0,  54.0f, 0.0f), 3.2f, 3.2f, 0.74f, 0.92f, 1.00f },
+        { hm_v3(0,  tall,  0.0f), 3.4f, 3.4f, 0.84f, 0.95f, 1.00f }
+    };
+    add_loft_tube(out, col, 5, 10, true);
+    /* Start platform deck */
+    add_mesh_box(out, hm_v3(0, tall - 0.35f, -0.4f), hm_v3(3.4f, 0.45f, 3.4f), 0.90f, 0.95f, 1.00f, 0.15f);
+
+    /* 2. Exact curved in-run track (`inrun=55m` @ 33 deg -> `curve=20m` -> `flat=6m` @ -14 deg upturned lip!) */
+    const int N_PTS = 82;
+    hm_vec3 pts[82];
+    hm_vec3 cur = hm_v3(0.0f, tall, 0.4f);
+    pts[0] = cur;
+    for (int i = 1; i < N_PTS; i++) {
+        float a;
+        if (i <= 55) a = steep;
+        else if (i <= 75) {
+            float u = (float)(i - 55) / 20.0f;
+            float s = u * u * (3.0f - 2.0f * u);
+            a = steep + (table - steep) * s;
+        } else a = table;
+        cur.y -= sinf(a);
+        cur.z += cosf(a);
+        pts[i] = cur;
+    }
+
+    for (int i = 0; i < N_PTS - 1; i++) {
+        hm_vec3 p0 = pts[i], p1 = pts[i + 1];
+        /* Snow deck with twin carved tracks */
+        add_mesh_quad(out,
+            hm_v3(-half_deck, p0.y, p0.z), hm_v3( half_deck, p0.y, p0.z),
+            hm_v3( half_deck, p1.y, p1.z), hm_v3(-half_deck, p1.y, p1.z),
+            0.94f, 0.97f, 1.00f, 0.08f);
+        /* Carved icy-blue twin ski tracks along center */
+        for (int s = -1; s <= 1; s += 2) {
+            float tx = (float)s * 0.34f;
+            add_mesh_quad(out,
+                hm_v3(tx - 0.14f, p0.y + 0.04f, p0.z), hm_v3(tx + 0.14f, p0.y + 0.04f, p0.z),
+                hm_v3(tx + 0.14f, p1.y + 0.04f, p1.z), hm_v3(tx - 0.14f, p1.y + 0.04f, p1.z),
+                0.62f, 0.78f, 0.94f, 0.12f);
+        }
+        /* Translucent crystalline blue ice rails + underside ice girder */
+        for (int s = -1; s <= 1; s += 2) {
+            float rx = (float)s * (half_deck + 0.25f);
+            add_mesh_quad(out,
+                hm_v3(rx - 0.18f, p0.y + 0.85f, p0.z), hm_v3(rx + 0.18f, p0.y + 0.85f, p0.z),
+                hm_v3(rx + 0.18f, p1.y + 0.85f, p1.z), hm_v3(rx - 0.18f, p1.y + 0.85f, p1.z),
+                0.52f, 0.86f, 1.00f, 0.45f);
+            add_mesh_quad(out,
+                hm_v3(rx, p0.y - 1.6f, p0.z), hm_v3(rx, p0.y + 0.85f, p0.z),
+                hm_v3(rx, p1.y + 0.85f, p1.z), hm_v3(rx, p1.y - 1.6f, p1.z),
+                0.42f, 0.76f, 0.98f, 0.38f);
+        }
+        /* Support ice columns descending into the mountain every 14 m */
+        if (i > 6 && (i % 14 == 0 || i == N_PTS - 2)) {
+            loft_ring pil[2] = {
+                { hm_v3(0, -28.0f, p0.z), 1.7f, 1.7f, 0.44f, 0.74f, 0.96f },
+                { hm_v3(0, p0.y - 0.4f, p0.z), 1.3f, 1.3f, 0.68f, 0.90f, 1.00f }
+            };
+            add_loft_tube(out, pil, 2, 8, false);
+        }
+    }
+}
+
+/* ---------------- Sculpted Striped Alpine Parachute Canopy (`game/slopeArm.ts`) ---------------- */
+
+void hm_models_build_parachute(hm_mesh *out) {
+    memset(out, 0, sizeof(*out));
+    const int segs = 12;
+    const int rings = 4;
+    const float rad = 3.4f;
+    const float top_y = 5.4f;
+    const float drop_h = 1.65f;
+
+    /* Striped crimson & summit-gold curved alpine dome */
+    for (int r = 0; r < rings; r++) {
+        float phi0 = ((float)r / (float)rings) * 1.15f;
+        float phi1 = ((float)(r + 1) / (float)rings) * 1.15f;
+        float rr0 = sinf(phi0) * rad, y0 = top_y - (1.0f - cosf(phi0)) * drop_h;
+        float rr1 = sinf(phi1) * rad, y1 = top_y - (1.0f - cosf(phi1)) * drop_h;
+        for (int s = 0; s < segs; s++) {
+            float a0 = (float)s * (6.2831853f / (float)segs);
+            float a1 = (float)(s + 1) * (6.2831853f / (float)segs);
+            bool alt = ((s % 2) == 0);
+            float cr = alt ? 0.92f : 0.96f;
+            float cg = alt ? 0.22f : 0.84f;
+            float cb = alt ? 0.16f : 0.24f;
+            hm_vec3 p0 = hm_v3(cosf(a0) * rr0, y0, sinf(a0) * rr0);
+            hm_vec3 p1 = hm_v3(cosf(a1) * rr0, y0, sinf(a1) * rr0);
+            hm_vec3 p2 = hm_v3(cosf(a1) * rr1, y1, sinf(a1) * rr1);
+            hm_vec3 p3 = hm_v3(cosf(a0) * rr1, y1, sinf(a0) * rr1);
+            add_mesh_quad(out, p0, p1, p2, p3, cr, cg, cb, 0.18f);
+        }
+    }
+    /* 8 taut rigging suspension cords converging from canopy skirt down to rider's shoulder harness (y=1.45) */
+    float rim_r = sinf(1.15f) * rad;
+    float rim_y = top_y - (1.0f - cosf(1.15f)) * drop_h;
+    for (int i = 0; i < 8; i++) {
+        float a = (float)i * (6.2831853f / 8.0f);
+        hm_vec3 top = hm_v3(cosf(a) * rim_r, rim_y, sinf(a) * rim_r);
+        hm_vec3 bot = hm_v3(cosf(a) * 0.24f, 1.45f, sinf(a) * 0.14f);
+        loft_ring cord[2] = {
+            { bot, 0.016f, 0.016f, 0.18f, 0.18f, 0.20f },
+            { top, 0.014f, 0.014f, 0.22f, 0.22f, 0.25f }
+        };
+        add_loft_tube(out, cord, 2, 4, false);
+    }
+}
+
+/* ---------------- Hooded & Robed Dungeon Folk (`game/slopeFolk.ts`: Hermit, Captive, Tomb Spirit) ---------------- */
+
+void hm_models_build_folk(hm_skin_mesh *out, int pose_kind) {
+    memset(out, 0, sizeof(*out));
+    /* pose_kind: 0=Seated Hermit (brown robe), 1=Kneeling Captive (slate blue robe), 2=Tomb Spirit (glowing frost robe) */
+    bool stand = (pose_kind == 2);
+    float seat = (pose_kind == 0) ? 0.42f : (pose_kind == 1 ? 0.24f : 0.0f);
+    float tall = stand ? 1.42f : 0.74f;
+    float rr = (pose_kind == 0) ? 0.44f : (pose_kind == 1 ? 0.24f : 0.68f);
+    float rg = (pose_kind == 0) ? 0.32f : (pose_kind == 1 ? 0.44f : 0.88f);
+    float rb = (pose_kind == 0) ? 0.22f : (pose_kind == 1 ? 0.64f : 0.98f);
+    float em = (pose_kind == 2) ? 0.75f : 0.0f;
+
+    loft_ring robe[6] = {
+        { hm_v3(0, seat + 0.00f, 0), 0.34f, 0.32f, rr * 0.82f, rg * 0.82f, rb * 0.82f },
+        { hm_v3(0, seat + tall * 0.28f, 0), 0.28f, 0.26f, rr * 0.92f, rg * 0.92f, rb * 0.92f },
+        { hm_v3(0, seat + tall * 0.56f, 0), 0.22f, 0.20f, rr, rg, rb },
+        { hm_v3(0, seat + tall * 0.78f, 0), 0.25f, 0.22f, rr * 1.04f, rg * 1.04f, rb * 1.04f },
+        { hm_v3(0, seat + tall * 0.94f, 0), 0.19f, 0.18f, rr * 0.90f, rg * 0.90f, rb * 0.90f },
+        { hm_v3(0, seat + tall + 0.02f, 0), 0.09f, 0.09f, rr * 0.78f, rg * 0.78f, rb * 0.78f }
+    };
+    add_skin_loft(out, robe, 6, 12, true, HM_BONE_TORSO, HM_BONE_TORSO);
+
+    /* Seated / kneeling lap & draped knees */
+    if (!stand) {
+        add_skin_ellipsoid(out, hm_v3(0, seat + 0.08f, 0.24f), hm_v3(0.25f, 0.13f, 0.28f), 6, 10, rr, rg, rb, em, HM_BONE_PELVIS);
+        if (pose_kind == 0) {
+            loft_ring knees[2] = {
+                { hm_v3(0, 0.02f, 0.42f), 0.24f, 0.18f, rr * 0.78f, rg * 0.78f, rb * 0.78f },
+                { hm_v3(0, seat + 0.04f, 0.40f), 0.22f, 0.18f, rr * 0.92f, rg * 0.92f, rb * 0.92f }
+            };
+            add_skin_loft(out, knees, 2, 10, true, HM_BONE_PELVIS, HM_BONE_PELVIS);
+        }
+    }
+
+    /* Folded sleeves & warm hands held forward */
+    float hy = seat + tall * 0.62f;
+    for (int s = -1; s <= 1; s += 2) {
+        add_skin_ellipsoid(out, hm_v3((float)s * 0.17f, hy, 0.20f), hm_v3(0.08f, 0.09f, 0.11f), 6, 8, rr * 0.9f, rg * 0.9f, rb * 0.9f, em, HM_BONE_TORSO);
+        add_skin_ellipsoid(out, hm_v3((float)s * 0.07f, hy - 0.02f, 0.28f), hm_v3(0.045f, 0.045f, 0.045f), 5, 6, 0.78f, 0.62f, 0.52f, em, HM_BONE_TORSO);
+    }
+
+    /* Deep shadowed cowl hood + dark mysterious face oval (+ glowing eyes on Tomb Spirit!) */
+    float head_y = seat + tall + 0.14f;
+    add_skin_ellipsoid(out, hm_v3(0, head_y, -0.02f), hm_v3(0.18f, 0.20f, 0.20f), 8, 12, rr * 0.76f, rg * 0.76f, rb * 0.76f, em, HM_BONE_HEAD);
+    add_skin_ellipsoid(out, hm_v3(0, head_y - 0.02f, 0.06f), hm_v3(0.11f, 0.13f, 0.09f), 6, 8, 0.06f, 0.05f, 0.05f, 0.0f, HM_BONE_HEAD);
+    if (pose_kind == 2) {
+        for (int s = -1; s <= 1; s += 2) {
+            add_skin_ellipsoid(out, hm_v3((float)s * 0.036f, head_y + 0.01f, 0.14f), hm_v3(0.018f, 0.014f, 0.014f), 4, 6, 0.55f, 0.96f, 1.0f, 3.0f, HM_BONE_HEAD);
+        }
+    }
+}

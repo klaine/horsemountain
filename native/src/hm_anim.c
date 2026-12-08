@@ -342,16 +342,39 @@ void hm_anim_eval(hm_anim_state *a,
         }
     }
 
-    /* -------------------- CASE 3: ARTICULATED ALPINE HORSE SKELETON (BONES 16..28) -------------------- */
+    /* -------------------- CASE 3: ARTICULATED ALPINE HORSE SKELETON (`slopeFoot.ts` WALK/TROT + GALLOP) -------------------- */
     {
+        /* Exact `slopeFoot.ts` bare-hoof gaits:
+         *   - Walk (< 2.1 m/s): 4-beat sequence { h_l: 0, f_l: 0.25, h_r: 0.50, f_r: 0.75 }
+         *   - Trot (2.1..7.5 m/s): 2-beat diagonal pairs { f_l: 0, h_r: 0, f_r: 0.50, h_l: 0.50 }
+         *   - Fast Ski / Gallop (> 7.5 m/s): sweeping alpine downhill carve & gallop! */
+        float s_abs = fabsf(speed);
+        float trot_blend = hm_clampf((s_abs - 1.8f) / 1.4f, 0.0f, 1.0f);
+        float ski_blend  = hm_clampf((s_abs - 6.0f) / 4.5f, 0.0f, 1.0f);
+        float move_w = hm_clampf(s_abs / 0.45f, 0.0f, 1.0f);
+        float cadence = (s_abs < 2.1f) ? (0.75f + 0.18f * s_abs) : (s_abs < 7.5f ? 1.35f : 1.75f);
+        float g_ph = time_sec * cadence * 6.2831853f;
+
+        float walk_fl = sinf(g_ph + 0.25f * 6.2831853f) * 0.34f * move_w;
+        float walk_fr = sinf(g_ph + 0.75f * 6.2831853f) * 0.34f * move_w;
+        float walk_hl = sinf(g_ph + 0.00f * 6.2831853f) * 0.32f * move_w;
+        float walk_hr = sinf(g_ph + 0.50f * 6.2831853f) * 0.32f * move_w;
+
+        float trot_fl = sinf(g_ph + 0.00f * 6.2831853f) * 0.46f;
+        float trot_fr = sinf(g_ph + 0.50f * 6.2831853f) * 0.46f;
+        float trot_hl = sinf(g_ph + 0.50f * 6.2831853f) * 0.44f;
+        float trot_hr = sinf(g_ph + 0.00f * 6.2831853f) * 0.44f;
+
         float gallop_amp = airborne ? 0.18f : hm_clampf(speed / 16.0f, 0.0f, 1.0f) * 0.22f;
         float ph = a->stride_phase;
-        float h_drop = -absorb * 0.18f - tuck_amt * 0.06f + sinf(ph) * 0.03f * gallop_amp;
+        float h_drop = -absorb * 0.18f - tuck_amt * 0.06f + sinf(ph) * 0.03f * gallop_amp
+                     + (1.0f - ski_blend) * fabsf(sinf(g_ph)) * 0.045f * move_w;
         float h_pitch = airborne ? (-0.16f + tuck_amt * 0.25f) : (sinf(ph) * 0.05f * gallop_amp);
 
         hm_mat4 barrel = mat_pivot_rot(0.0f, 1.24f, 0.0f, h_pitch, 0.0f, 0.0f, 0.0f, h_drop, 0.0f);
-        /* Expressive arched neck & head looking into the carve! */
-        float neck_pitch = 0.06f + tuck_amt * 0.22f + sinf(ph - 0.6f) * 0.07f;
+        /* Expressive arched neck & head nodding with walk/trot & looking into the carve! */
+        float neck_pitch = 0.06f + tuck_amt * 0.22f + sinf(ph - 0.6f) * 0.07f
+                         + (1.0f - ski_blend) * sinf(g_ph * 2.0f) * 0.06f * move_w;
         float neck_yaw   = lean_angle * 0.45f;
         hm_mat4 neck = hm_mat4_mul(barrel, mat_pivot_rot(0.0f, 1.30f, 0.50f, neck_pitch, neck_yaw, 0.0f, 0, 0, 0));
         hm_mat4 head = hm_mat4_mul(neck,   mat_pivot_rot(0.0f, 2.00f, 1.12f, -neck_pitch * 0.45f, neck_yaw * 0.35f, 0.0f, 0, 0, 0));
@@ -366,17 +389,17 @@ void hm_anim_eval(hm_anim_state *a,
         a->bones[HM_BONE_H_HEAD]   = head;
         a->bones[HM_BONE_H_TAIL]   = tail;
 
-        /* 4 articulated legs flexing smoothly with landing compression & gallop rhythm */
+        /* Blend 4-beat Walk -> 2-beat Diagonal Trot -> Downhill Alpine Gallop smoothly */
         float flex = absorb * 0.45f + (airborne ? 0.35f : 0.0f);
-        float fl = sinf(ph) * gallop_amp - flex;
-        float fr = sinf(ph + 0.8f) * gallop_amp - flex;
-        float hl = sinf(ph + 3.14f) * gallop_amp + flex;
-        float hr = sinf(ph + 3.94f) * gallop_amp + flex;
+        float fl = hm_lerpf(hm_lerpf(walk_fl, trot_fl, trot_blend), sinf(ph) * gallop_amp, ski_blend) - flex;
+        float fr = hm_lerpf(hm_lerpf(walk_fr, trot_fr, trot_blend), sinf(ph + 0.8f) * gallop_amp, ski_blend) - flex;
+        float hl = hm_lerpf(hm_lerpf(walk_hl, trot_hl, trot_blend), sinf(ph + 3.14f) * gallop_amp, ski_blend) + flex;
+        float hr = hm_lerpf(hm_lerpf(walk_hr, trot_hr, trot_blend), sinf(ph + 3.94f) * gallop_amp, ski_blend) + flex;
 
         a->bones[HM_BONE_H_FORE_UL] = hm_mat4_mul(barrel, mat_pivot_rot( 0.20f, 1.22f,  0.54f, fl, 0, 0, 0, 0, 0));
-        a->bones[HM_BONE_H_FORE_LL] = hm_mat4_mul(a->bones[HM_BONE_H_FORE_UL], mat_pivot_rot( 0.21f, 0.54f,  0.65f, -fl * 0.85f, 0, 0, 0, 0, 0));
+        a->bones[HM_BONE_H_FORE_LL] = hm_mat4_mul(a->bones[HM_BONE_H_FORE_UL], mat_pivot_rot( 0.21f, 0.54f,  0.65f, -fl * 0.85f - fmaxf(0.0f, fl) * 0.45f, 0, 0, 0, 0, 0));
         a->bones[HM_BONE_H_FORE_UR] = hm_mat4_mul(barrel, mat_pivot_rot(-0.20f, 1.22f,  0.54f, fr, 0, 0, 0, 0, 0));
-        a->bones[HM_BONE_H_FORE_LR] = hm_mat4_mul(a->bones[HM_BONE_H_FORE_UR], mat_pivot_rot(-0.21f, 0.54f,  0.65f, -fr * 0.85f, 0, 0, 0, 0, 0));
+        a->bones[HM_BONE_H_FORE_LR] = hm_mat4_mul(a->bones[HM_BONE_H_FORE_UR], mat_pivot_rot(-0.21f, 0.54f,  0.65f, -fr * 0.85f - fmaxf(0.0f, fr) * 0.45f, 0, 0, 0, 0, 0));
         a->bones[HM_BONE_H_HIND_UL] = hm_mat4_mul(barrel, mat_pivot_rot( 0.20f, 1.22f, -0.56f, hl, 0, 0, 0, 0, 0));
         a->bones[HM_BONE_H_HIND_LL] = hm_mat4_mul(a->bones[HM_BONE_H_HIND_UL], mat_pivot_rot( 0.21f, 0.54f, -0.66f, -hl * 0.85f, 0, 0, 0, 0, 0));
         a->bones[HM_BONE_H_HIND_UR] = hm_mat4_mul(barrel, mat_pivot_rot(-0.20f, 1.22f, -0.56f, hr, 0, 0, 0, 0, 0));

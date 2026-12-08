@@ -40,6 +40,9 @@ struct FrameUniforms {
     float4 torchPos;       // xyz = headlamp / torch world pos, w = torch_radius
     float4 roomCut;        // x = room_x, y = room_z, z = room_r (0 = off), w = room_cut_y
     float4 postParams;     // x = bloom_strength, y = hdr_mode (1 = linear HDR out), z = hurt_flash, w = pad
+    float4 foldAB;         // x = from_k, y = from_c, z = to_k, w = to_c (`slopeInvert.ts`)
+    float4 foldWave;       // x = center_x, y = center_z, z = front_radius, w = width
+    float4 foldFx;         // x = seam_glow, y = invert_tinge, z = active(0/1), w = pad
 };
 
 struct DynPropInstance {
@@ -660,6 +663,18 @@ vertex TerrainOut terrain_vertex(PatchVertex in [[stage_in]],
     float covCode = sampleMaskR8(coverTex, u.farMeta, u.farSize, morphedXZ, 0.0f) * 255.0f;
     float forestCov = smoothstep(5.2f, 5.8f, covCode) * (1.0f - smoothstep(6.2f, 6.8f, covCode));
 
+    /* Live GPU Earth-Inverting World Fold (`slopeInvert.ts`): peaks invert into valleys along a rolling shockwave! */
+    if (u.foldFx.z > 0.5f) {
+        float fd = length(morphedXZ - u.foldWave.xy);
+        float fw = max(u.foldWave.w, 1.0f);
+        float fk = 1.0f - smoothstep(u.foldWave.z - fw, u.foldWave.z, fd);
+        float yA = u.foldAB.x * morphedY + u.foldAB.y;
+        float yB = u.foldAB.z * morphedY + u.foldAB.w;
+        morphedY = mix(yA, yB, fk);
+        float slopeSign = mix(u.foldAB.x, u.foldAB.z, fk);
+        worldNormal = normalize(float3(worldNormal.x * slopeSign, abs(worldNormal.y), worldNormal.z * slopeSign));
+    }
+
     TerrainOut out;
     out.worldPos = float3(morphedXZ.x, morphedY, morphedXZ.y);
     out.position = u.viewProj * float4(out.worldPos, 1.0f);
@@ -1057,6 +1072,17 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
 
     float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f + sss) + torchLit)
                + sunColor * (spec + glint);
+
+    /* Earth-Inverting World Fold (`slopeInvert.ts`): glowing shockwave seam front + iridescent inverted-world tinge! */
+    if (u.foldFx.z > 0.5f) {
+        float fd = length(P.xz - u.foldWave.xy);
+        float fw = max(u.foldWave.w, 1.0f);
+        float fk = 1.0f - smoothstep(u.foldWave.z - fw, u.foldWave.z, fd);
+        float band = exp(-pow((fd - (u.foldWave.z - fw * 0.45f)) / max(fw * 0.22f, 2.0f), 2.0f));
+        float3 invertTint = mix(float3(1.0f), float3(0.86f, 0.90f, 1.18f), fk * u.foldFx.y);
+        lit *= invertTint;
+        lit += float3(0.32f, 0.88f, 1.35f) * band * u.foldFx.x * 2.8f;
+    }
 
     lit = applyAlpineFog(lit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
     return float4(maybeToneMap(lit, u), 1.0f);

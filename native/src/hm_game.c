@@ -126,6 +126,9 @@ void hm_game_reset_run(hm_game *g, int run_index) {
     hm_world_reset_tracks(&g->world);
     hm_score_begin_run(&g->score, &g->world, run_index);
     hm_spectacle_reset(&g->spectacle);
+    int keep_ret_cycle = g->ret.next_cycle;
+    memset(&g->ret, 0, sizeof(g->ret));
+    g->ret.next_cycle = keep_ret_cycle;
     hm_combat_populate_run(&g->combat, &g->slice, run_index, g->king_due);
     if (g->combat.enabled) {
         hm_spectacle_lay_arena(&g->spectacle, &g->slice, run_index, r->length * 0.35f);
@@ -313,8 +316,127 @@ static inline float ease_rate(float dt, float k) {
     return 1.0f - expf(-k * dt);
 }
 
+/* Exact `heightIn(fold, h, x, z)` from `game/slopeInvert.ts` matching GPU `terrain_vertex` 1:1! */
+float hm_game_surface_height(const hm_game *g, float x, float z) {
+    float h = hm_slice_height(&g->slice, x, z);
+    if (!g->ret.fold_active) return h;
+    float dx = x - g->ret.fold_cx, dz = z - g->ret.fold_cz;
+    float d = sqrtf(dx * dx + dz * dz);
+    float w = fmaxf(g->ret.fold_width, 1.0f);
+    float k = 1.0f - smooth01((d - (g->ret.fold_front - w)) / w);
+    float a = g->ret.fold_from_k * h + g->ret.fold_from_c;
+    float b = g->ret.fold_to_k   * h + g->ret.fold_to_c;
+    return a + (b - a) * k;
+}
+
 static inline float ground_with_kickers(const hm_game *g, float x, float z) {
-    return hm_slice_height(&g->slice, x, z) + hm_world_kicker_lift(&g->world, x, z, NULL);
+    float h = hm_game_surface_height(g, x, z);
+    return g->ret.fold_active ? h : (h + hm_world_kicker_lift(&g->world, x, z, NULL));
+}
+
+/* Evaluate exact point & tangent along the 81 m Ice Ski-Jump in-run (`slopeIce.ts` `ICE`) */
+static void eval_ice_track(float s, hm_vec3 *out_local, hm_vec3 *out_dir) {
+    const float tall = 58.0f;
+    const float steep = 33.0f * (float)M_PI / 180.0f;
+    const float table = -14.0f * (float)M_PI / 180.0f;
+    s = hm_clampf(s, 0.0f, 81.0f);
+    hm_vec3 cur = hm_v3(0.0f, tall, 0.4f);
+    float a = steep;
+    int steps = (int)floorf(s);
+    float frac = s - (float)steps;
+    for (int i = 1; i <= steps + 1; i++) {
+        float step_l = (i <= steps) ? 1.0f : frac;
+        if (i <= 55) a = steep;
+        else if (i <= 75) {
+            float u = (float)(i - 55) / 20.0f;
+            float sm = u * u * (3.0f - 2.0f * u);
+            a = steep + (table - steep) * sm;
+        } else a = table;
+        cur.y -= sinf(a) * step_l;
+        cur.z += cosf(a) * step_l;
+    }
+    if (out_local) *out_local = cur;
+    if (out_dir)   *out_dir   = hm_v3(0.0f, -sinf(a), cosf(a));
+}
+
+void hm_game_trigger_return(hm_game *g, int mode) {
+    if (g->dungeon.mode != HM_CAVE_NONE) return;
+    hm_skier *sk = &g->skier;
+    sk->fallen = false;
+    sk->on_foot = false;
+    hm_anim_stop_ragdoll(&g->anim);
+
+    /* If World-Inversion Fold is currently inverted and player triggers again, smoothly unfold back to normal! */
+    if (g->ret.mode == HM_RET_INVERT_FOLD && g->ret.phase == 1 && (mode == 0 || mode == 3)) {
+        g->ret.phase = 2;
+        g->ret.fold_from_k = -1.0f; g->ret.fold_from_c = 2.0f * g->ret.fold_pivot_y;
+        g->ret.fold_to_k   =  1.0f; g->ret.fold_to_c   = 0.0f;
+        g->ret.fold_cx = sk->x; g->ret.fold_cz = sk->z;
+        g->ret.fold_front = 0.0f; g->ret.fold_width = 120.0f; g->ret.fold_glow = 1.0f;
+        hm_score_banner(&g->score, "WORLD UNFOLDING!", "Mountain restoring right-side up", 3.2f);
+        g->sfx.boom = true;
+        return;
+    }
+
+    int chosen = mode;
+    if (chosen <= 0 || chosen > 3) {
+        chosen = (g->ret.next_cycle % 3) + 1;
+        g->ret.next_cycle = (g->ret.next_cycle + 1) % 3;
+    }
+    int keep_cycle = g->ret.next_cycle;
+    memset(&g->ret, 0, sizeof(g->ret));
+    g->ret.next_cycle = keep_cycle;
+    g->ret.mode = (hm_return_mode)chosen;
+    g->ret.phase = 0;
+    g->ret.timer = 0.0f;
+
+    /* Aim toward the summit of the active piste */
+    const hm_run *r = &g->slice.runs[g->active_run];
+    hm_vec2 top2 = r->points[r->count > 2 ? 2 : 0];
+    float to_top_yaw = atan2f(top2.x - sk->x, top2.y - sk->z);
+
+    if (chosen == HM_RET_ICE_JUMP) {
+        g->ret.ice_visible = true;
+        g->ret.ice_x = sk->x;
+        g->ret.ice_y = hm_slice_height(&g->slice, sk->x, sk->z);
+        g->ret.ice_z = sk->z;
+        g->ret.ice_yaw = to_top_yaw;
+        g->ret.ice_rise = 0.0f;
+        g->ret.ice_track_s = 0.0f;
+        g->ret.ice_speed = 6.0f;
+        sk->heading = to_top_yaw;
+        sk->ski_yaw = to_top_yaw;
+        sk->airborne = false;
+        g->sfx.boom = true;
+        hm_score_banner(&g->score, "ICE SKI-JUMP TOWER!", "60 m glacial tower rising — hold tight for the in-run!", 3.6f);
+    } else if (chosen == HM_RET_WHIRLWIND_CHUTE) {
+        g->ret.tornado_active = true;
+        g->ret.tornado_x = sk->x;
+        g->ret.tornado_y = hm_slice_height(&g->slice, sk->x, sk->z);
+        g->ret.tornado_z = sk->z;
+        g->ret.tornado_strength = 0.15f;
+        g->ret.chute_open = false;
+        sk->airborne = true;
+        g->sfx.boom = true;
+        hm_score_banner(&g->score, "ALPINE WHIRLWIND!", "Snow tornado rising — steer your parachute glide with WASD!", 4.0f);
+    } else {
+        /* Earth-Inverting World Fold (`slopeInvert.ts`)! */
+        float pivot_y = hm_slice_height(&g->slice, sk->x, sk->z) + 120.0f;
+        g->ret.fold_active = true;
+        g->ret.fold_pivot_y = pivot_y;
+        g->ret.fold_from_k =  1.0f; g->ret.fold_from_c = 0.0f;
+        g->ret.fold_to_k   = -1.0f; g->ret.fold_to_c   = 2.0f * pivot_y;
+        g->ret.fold_cx = sk->x; g->ret.fold_cz = sk->z;
+        g->ret.fold_front = 0.0f;
+        g->ret.fold_width = 115.0f;
+        g->ret.fold_glow = 1.0f;
+        g->ret.fold_tinge = 0.85f;
+        sk->heading = to_top_yaw;
+        sk->ski_yaw = to_top_yaw;
+        sk->speed = fmaxf(sk->speed, 12.0f);
+        g->sfx.boom = true;
+        hm_score_banner(&g->score, "EARTH-INVERTING SHOCKWAVE!", "Peaks invert into valleys — ski back to the summit! ([K] to unfold)", 4.4f);
+    }
 }
 
 /* Exact `timeToSnow(p, v)` from `game/slope.ts` L2436 (60 Hz ballistic lookahead up to 6 s). */
@@ -522,7 +644,130 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
     }
 
     if (!g->paused && g->cam_mode != HM_CAM_FREE) {
-        if (sk->fallen) {
+        if (g->ret.mode == HM_RET_ICE_JUMP && g->ret.phase < 2) {
+            /* ==================== PLAYABLE 60m ICE SKI-JUMP TOWER (`slopeIce.ts`) ==================== */
+            g->ret.timer += sim_dt;
+            float sy = sinf(g->ret.ice_yaw), cy = cosf(g->ret.ice_yaw);
+            if (g->ret.phase == 0) {
+                /* Phase 0: Ice column rises smoothly from underground to 58 m height! */
+                g->ret.ice_rise = hm_clampf(g->ret.timer / 2.2f, 0.0f, 1.0f);
+                float ease = smooth01(g->ret.ice_rise);
+                sk->x = g->ret.ice_x;
+                sk->z = g->ret.ice_z;
+                sk->y = g->ret.ice_y + 58.0f * ease;
+                sk->heading = g->ret.ice_yaw;
+                sk->ski_yaw = g->ret.ice_yaw;
+                sk->speed = 0.0f; sk->vy = 0.0f; sk->airborne = false;
+                sk->tuck_amt = ease * 0.4f;
+                sk->ground_n = hm_v3(0, 1, 0);
+                snprintf(g->context_prompt, sizeof(g->context_prompt), "ICE SKI-JUMP TOWER RISING (%.0f m) — Prepare for launch!", 58.0f * ease);
+                if (g->ret.ice_rise >= 1.0f) {
+                    g->ret.phase = 1;
+                    g->ret.ice_track_s = 0.0f;
+                    g->ret.ice_speed = 9.0f;
+                }
+            } else {
+                /* Phase 1: Rocket down the 33-deg snow-deck in-run & curve out to the -14-deg take-off lip! */
+                hm_vec3 loc, dir;
+                eval_ice_track(g->ret.ice_track_s, &loc, &dir);
+                float accel = -dir.y * 14.5f + 5.5f;
+                g->ret.ice_speed = fminf(46.0f, g->ret.ice_speed + accel * sim_dt);
+                g->ret.ice_track_s += g->ret.ice_speed * sim_dt;
+                eval_ice_track(g->ret.ice_track_s, &loc, &dir);
+                sk->x = g->ret.ice_x + sy * loc.z;
+                sk->y = g->ret.ice_y + loc.y;
+                sk->z = g->ret.ice_z + cy * loc.z;
+                sk->heading = g->ret.ice_yaw;
+                sk->ski_yaw = g->ret.ice_yaw;
+                sk->speed = g->ret.ice_speed;
+                sk->tuck_amt = 1.0f;
+                sk->airborne = false;
+                sk->ground_n = hm_v3_norm(hm_v3(-sy * (-dir.y), dir.z, -cy * (-dir.y)));
+                snprintf(g->context_prompt, sizeof(g->context_prompt), "MÄKIHYPPY IN-RUN: %.0f km/h — %.0f / 81 m!", sk->speed * 3.6f, g->ret.ice_track_s);
+                if (g->ret.ice_track_s >= 81.0f) {
+                    /* LAUNCH off the upturned table lip in a huge parabolic ski-jump V-flight! */
+                    g->ret.phase = 2;
+                    float launch_spd = 46.0f;
+                    sk->vx = sy * launch_spd;
+                    sk->vz = cy * launch_spd;
+                    sk->vy = 22.0f;
+                    sk->speed = launch_spd;
+                    sk->airborne = true;
+                    sk->from_kicker = true;
+                    sk->air_time = 0.0f;
+                    sk->grace_timer = 6.0f;
+                    g->sfx.trick_chime = true;
+                    hm_score_banner(&g->score, "GIANT ICE JUMP LAUNCH!", "Soaring across Horse Mountain!", 3.2f);
+                }
+            }
+            goto post_physics;
+        } else if (g->ret.mode == HM_RET_WHIRLWIND_CHUTE) {
+            /* ==================== RISING WHIRLWIND TORNADO + STEERABLE PARACHUTE (`slopeStorm.ts` + `slopeArm.ts`) ==================== */
+            g->ret.timer += sim_dt;
+            if (g->ret.phase == 0) {
+                /* Phase 0: 85 m Hurricane Snow Tornado builds & spirals skier 135 m up into the sky! */
+                float u = hm_clampf(g->ret.timer / 3.4f, 0.0f, 1.0f);
+                g->ret.tornado_strength = smooth01(u * 1.25f);
+                float ang = g->ret.timer * (4.2f + u * 5.0f);
+                float rad = 2.0f + u * 11.5f;
+                sk->x = g->ret.tornado_x + cosf(ang) * rad;
+                sk->z = g->ret.tornado_z + sinf(ang) * rad;
+                sk->y = g->ret.tornado_y + 2.0f + powf(u, 1.45f) * 135.0f;
+                sk->heading = ang + 1.57f;
+                sk->ski_yaw = sk->heading;
+                sk->vis_spin = ang * 1.5f;
+                sk->airborne = true;
+                sk->speed = 24.0f;
+                snprintf(g->context_prompt, sizeof(g->context_prompt), "SNOW TORNADO VORTEX: Altitude +%.0f m!", sk->y - g->ret.tornado_y);
+                if (u >= 1.0f) {
+                    const hm_run *r = &g->slice.runs[g->active_run];
+                    hm_vec2 top2 = r->points[r->count > 2 ? 2 : 0];
+                    float to_top = atan2f(top2.x - sk->x, top2.y - sk->z);
+                    g->ret.phase = 1;
+                    g->ret.chute_open = true;
+                    g->ret.tornado_active = false;
+                    sk->heading = to_top;
+                    sk->ski_yaw = to_top;
+                    sk->vx = sinf(to_top) * 28.0f;
+                    sk->vz = cosf(to_top) * 28.0f;
+                    sk->vy = -4.5f;
+                    sk->vis_spin = 0.0f;
+                    sk->grace_timer = 5.0f;
+                    g->sfx.trick_chime = true;
+                    hm_score_banner(&g->score, "PARACHUTE DEPLOYED!", "Steer with [A/D] & [W/S] to land anywhere on the peak!", 3.6f);
+                }
+            } else {
+                /* Phase 1: Steerable Alpine Parachute Glide (`slopeArm.ts`) */
+                sk->heading += (-target_ask_x) * 1.45f * sim_dt;
+                float glide_spd = hm_clampf(24.0f + target_ask_y * 10.0f, 12.0f, 34.0f);
+                float sink_rate = hm_clampf(-6.2f - target_ask_y * 2.2f, -9.5f, -3.5f);
+                sk->vx = hm_lerpf(sk->vx, sinf(sk->heading) * glide_spd, ease_rate(sim_dt, 3.2f));
+                sk->vz = hm_lerpf(sk->vz, cosf(sk->heading) * glide_spd, ease_rate(sim_dt, 3.2f));
+                sk->vy = hm_lerpf(sk->vy, sink_rate, ease_rate(sim_dt, 4.0f));
+                sk->x += sk->vx * sim_dt;
+                sk->y += sk->vy * sim_dt;
+                sk->z += sk->vz * sim_dt;
+                sk->speed = hypotf(sk->vx, sk->vz);
+                sk->ski_yaw = sk->heading;
+                sk->lean_angle = hm_lerpf(sk->lean_angle, -target_ask_x * 0.35f, ease_rate(sim_dt, 6.0f));
+                g->ret.chute_sway = sk->lean_angle;
+                sk->airborne = true;
+                float gh = ground_with_kickers(g, sk->x, sk->z);
+                snprintf(g->context_prompt, sizeof(g->context_prompt), "PARACHUTE GLIDE: Alt %.0f m · [A/D] Steer · [W/S] Dive/Flare", fmaxf(0.0f, sk->y - gh));
+                if (sk->y <= gh + 0.15f) {
+                    sk->y = gh;
+                    sk->vy = 0.0f;
+                    sk->airborne = false;
+                    sk->absorb = 0.7f;
+                    sk->land_impulse = 0.45f;
+                    g->ret.chute_open = false;
+                    g->ret.mode = HM_RET_NONE;
+                    hm_score_add_points(&g->score, 500, 0.8f, "Parachute Landing!");
+                    g->sfx.trick_chime = true;
+                }
+            }
+            goto post_physics;
+        } else if (sk->fallen) {
             sk->fall_timer += sim_dt;
             hm_anim_step_ragdoll(&g->anim, &g->slice, sim_dt);
             sk->x = g->anim.ragdoll.pos[0].x;
@@ -961,6 +1206,31 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
         }
 
 post_physics:;
+        /* Step active World-Inversion Fold shockwave (`slopeInvert.ts`) & Ice Jump post-flight cleanup */
+        if (g->ret.mode == HM_RET_ICE_JUMP && g->ret.phase == 2 && !sk->airborne) {
+            g->ret.mode = HM_RET_NONE;
+            g->ret.ice_visible = false;
+        }
+        if (g->ret.mode == HM_RET_INVERT_FOLD && g->ret.fold_active) {
+            g->ret.fold_front += 440.0f * sim_dt;
+            if (g->ret.phase == 0 && g->ret.fold_front > 2800.0f) {
+                g->ret.phase = 1;
+                g->ret.fold_glow = 0.0f;
+            } else if (g->ret.phase == 1) {
+                /* Auto-unfold when reaching the summit of the run! */
+                const hm_run *rr = &g->slice.runs[g->active_run];
+                hm_vec2 top2 = rr->points[rr->count > 2 ? 2 : 0];
+                float dx = sk->x - top2.x, dz = sk->z - top2.y;
+                if (dx * dx + dz * dz < 65.0f * 65.0f) {
+                    hm_game_trigger_return(g, 3);
+                }
+            } else if (g->ret.phase == 2 && g->ret.fold_front > 2800.0f) {
+                g->ret.fold_active = false;
+                g->ret.mode = HM_RET_NONE;
+                hm_score_banner(&g->score, "MOUNTAIN RESTORED!", "Ready to ski back down!", 2.8f);
+            }
+        }
+
         const hm_run *r = &g->slice.runs[g->active_run];
         hm_vec2 dir_tmp;
         hm_run_frame(r, sk->x, sk->z, sk->down_s, &sk->down_s, &sk->left_off, &dir_tmp);
@@ -1014,6 +1284,31 @@ post_physics:;
     /* Spectacles, Arena Boosters, Falling Ice Spires, Blasts & Splatters */
     bool spire_hit = false, boost_chime = false;
     hm_spectacle_step(&g->spectacle, &g->slice, ppos, &sk->speed, &spire_hit, &boost_chime, sim_dt, g->time_sec);
+    /* Emit 90 m Hurricane Snow Tornado funnel (`slopeStorm.ts`) when Whirlwind return is active! */
+    if (g->ret.tornado_active && g->ret.tornado_strength > 0.02f) {
+        float st = g->ret.tornado_strength;
+        float tx = g->ret.tornado_x, ty = g->ret.tornado_y, tz = g->ret.tornado_z;
+        for (int ri = 0; ri < 18 && g->spectacle.dyn_prop_count < HM_MAX_SPEC_PROPS; ri++) {
+            float u = (float)ri / 17.0f;
+            float ang = g->time_sec * (7.5f - u * 3.0f) + (float)ri * 0.85f;
+            float snake = (0.5f + u * 6.5f) * st;
+            float rad = (2.4f + powf(u, 1.45f) * 28.0f) * st;
+            float h = 1.5f + u * 88.0f * st;
+            float sh = 0.94f - u * 0.42f;
+            g->spectacle.dyn_props[g->spectacle.dyn_prop_count++] = (hm_dyn_prop){
+                tx + cosf(ang) * snake, ty + h, tz + sinf(ang) * snake,
+                rad, 5.2f * st + 0.8f, rad, ang, 0.08f * sinf(ang),
+                sh * 0.90f, sh * 0.94f, sh, 0.12f * (1.0f - u)
+            };
+        }
+        /* Dark rotating storm cloud canopy capping the 90 m tornado funnel */
+        if (g->spectacle.dyn_prop_count < HM_MAX_SPEC_PROPS) {
+            g->spectacle.dyn_props[g->spectacle.dyn_prop_count++] = (hm_dyn_prop){
+                tx, ty + 92.0f * st, tz, 95.0f * st, 14.0f * st, 95.0f * st, g->time_sec * 0.4f, 0.0f,
+                0.22f, 0.25f, 0.30f, 0.0f
+            };
+        }
+    }
     if (spire_hit && !sk->fallen) {
         g->combat.player_hp = fmaxf(0.0f, g->combat.player_hp - 18.0f * (1.0f - g->combat.ward_shield));
         g->combat.hurt_flash = 1.0f;

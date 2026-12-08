@@ -75,4 +75,13 @@ void hm_models_build_npc(hm_skin_mesh *out, const char *glb_path);
 /* Build sculpted 3D Yeti Launch Spectacle meshes (0=Biplane, 1=UFO Saucer, 2=Minecart, 3=Snowman, 4=Catapult, 5=Boulder). */
 void hm_models_build_spectacle(hm_mesh *out, int kind);
 
+/* Build sculpted 60 m Crystalline Blue Ice Ski-Jump Tower & Curved In-Run (`game/slopeIce.ts`). */
+void hm_models_build_ice_jump(hm_mesh *out);
+
+/* Build sculpted 3D striped Alpine Parachute Canopy & Rigging Lines (`game/slopeArm.ts`). */
+void hm_models_build_parachute(hm_mesh *out);
+
+/* Build hooded & robed dungeon folk (`game/slopeFolk.ts`: 0=Seated Hermit, 1=Kneeling Captive, 2=Tomb Spirit). */
+void hm_models_build_folk(hm_skin_mesh *out, int pose_kind);
+
 #endif /* HM_MODELS_H */
