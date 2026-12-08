@@ -148,7 +148,11 @@ typedef enum {
     HM_RET_NONE            = 0,
     HM_RET_ICE_JUMP        = 1, /* 60m Crystalline Ice Ski-Jump Tower & Mäkihyppy In-Run (`slopeIce.ts`) */
     HM_RET_WHIRLWIND_CHUTE = 2, /* Rising 90m Hurricane Snow Tornado + Steerable Parachute (`slopeStorm.ts` + `slopeArm.ts`) */
-    HM_RET_INVERT_FOLD     = 3  /* Live GPU Earth-Inverting World Fold (`slopeInvert.ts`) */
+    HM_RET_INVERT_FOLD     = 3, /* Live GPU Earth-Inverting World Fold (`slopeInvert.ts`) */
+    HM_RET_ROCKET_CART     = 4, /* Drivable Uphill Red Rocket Sled (`slopeCart.ts`) */
+    HM_RET_UFO_ABDUCT      = 5, /* Metallic UFO Tractor-Beam Summit Abduction (`slopeSaucer.ts`) */
+    HM_RET_SNOWMAN_DRIVE   = 6, /* Giant 20m Snowman Golf Drive + Parachute (`slopeSnowman.ts`) */
+    HM_RET_BIPLANE_SNAG    = 7  /* Vintage Alpine Biplane Sky-Hook Tow Ride (`slopePlane.ts`) */
 } hm_return_mode;
 
 typedef struct {
@@ -171,6 +175,16 @@ typedef struct {
     float tornado_strength;
     bool  chute_open;
     float chute_sway;
+
+    /* Drivable Rocket Sled (`slopeCart.ts`) & Vehicle/Hero Props (UFO / Snowman / Biplane) */
+    bool  cart_active;
+    float cart_thrust;
+    bool  ride_prop_active;
+    int   ride_prop_kind;  /* specVBs index: 0=Biplane, 1=UFO, 3=Snowman */
+    float ride_prop_x, ride_prop_y, ride_prop_z;
+    float ride_prop_scale, ride_prop_yaw, ride_prop_pitch;
+    hm_vec3 ret_start;
+    hm_vec3 ret_goal;
 
     /* Live GPU World-Inversion Fold (`slopeInvert.ts`) */
     bool  fold_active;

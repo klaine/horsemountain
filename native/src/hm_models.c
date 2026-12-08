@@ -2112,6 +2112,36 @@ void hm_models_build_parachute(hm_mesh *out) {
     }
 }
 
+/* ---------------- Playable Red Rocket Sled Cart (`game/slopeCart.ts`) ---------------- */
+
+void hm_models_build_rocket_cart(hm_mesh *out) {
+    memset(out, 0, sizeof(*out));
+    const float D = 0.42f;
+    /* Red-painted deck + yellow front trim + dark front bumper */
+    add_mesh_box(out, hm_v3(0.0f, D - 0.03f, 0.0f),  hm_v3(0.58f, 0.05f, 1.25f), 0.78f, 0.20f, 0.16f, 0.0f);
+    add_mesh_box(out, hm_v3(0.0f, D - 0.02f, 1.24f), hm_v3(0.60f, 0.05f, 0.06f), 0.94f, 0.72f, 0.12f, 0.0f);
+    add_mesh_box(out, hm_v3(0.0f, D - 0.14f, 1.32f), hm_v3(0.64f, 0.06f, 0.06f), 0.18f, 0.19f, 0.22f, 0.0f);
+    /* Twin curled steel ski runners & dark struts */
+    for (int s = -1; s <= 1; s += 2) {
+        float sx = (float)s * 0.46f;
+        add_mesh_box(out, hm_v3(sx, 0.03f, 0.0f),  hm_v3(0.04f, 0.03f, 1.28f), 0.62f, 0.66f, 0.70f, 0.0f);
+        add_mesh_box(out, hm_v3(sx, 0.14f, 1.36f), hm_v3(0.04f, 0.04f, 0.22f), 0.62f, 0.66f, 0.70f, 0.0f);
+        add_mesh_box(out, hm_v3(sx, D * 0.5f, -0.78f), hm_v3(0.04f, D * 0.48f, 0.04f), 0.18f, 0.19f, 0.22f, 0.0f);
+        add_mesh_box(out, hm_v3(sx, D * 0.5f,  0.78f), hm_v3(0.04f, D * 0.48f, 0.04f), 0.18f, 0.19f, 0.22f, 0.0f);
+    }
+    /* Tail rocket engine cylinder + red nose cone + 4 stabilizer fins + dark exhaust nozzle */
+    loft_ring eng[4] = {
+        { hm_v3(0.0f, D + 0.18f, -1.55f), 0.18f, 0.18f, 0.20f, 0.21f, 0.24f },
+        { hm_v3(0.0f, D + 0.18f, -1.30f), 0.24f, 0.24f, 0.64f, 0.68f, 0.74f },
+        { hm_v3(0.0f, D + 0.18f, -0.55f), 0.24f, 0.24f, 0.64f, 0.68f, 0.74f },
+        { hm_v3(0.0f, D + 0.18f, -0.22f), 0.03f, 0.03f, 0.82f, 0.18f, 0.14f }
+    };
+    add_loft_tube(out, eng, 4, 14, true);
+    /* 4 Rocket Tail Fins */
+    add_mesh_box(out, hm_v3(0.0f, D + 0.18f, -1.25f), hm_v3(0.54f, 0.025f, 0.24f), 0.82f, 0.18f, 0.14f, 0.0f);
+    add_mesh_box(out, hm_v3(0.0f, D + 0.18f, -1.25f), hm_v3(0.025f, 0.54f, 0.24f), 0.82f, 0.18f, 0.14f, 0.0f);
+}
+
 /* ---------------- Hooded & Robed Dungeon Folk (`game/slopeFolk.ts`: Hermit, Captive, Tomb Spirit) ---------------- */
 
 void hm_models_build_folk(hm_skin_mesh *out, int pose_kind) {

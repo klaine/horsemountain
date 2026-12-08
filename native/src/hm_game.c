@@ -379,9 +379,9 @@ void hm_game_trigger_return(hm_game *g, int mode) {
     }
 
     int chosen = mode;
-    if (chosen <= 0 || chosen > 3) {
-        chosen = (g->ret.next_cycle % 3) + 1;
-        g->ret.next_cycle = (g->ret.next_cycle + 1) % 3;
+    if (chosen <= 0 || chosen > 7) {
+        chosen = (g->ret.next_cycle % 7) + 1;
+        g->ret.next_cycle = (g->ret.next_cycle + 1) % 7;
     }
     int keep_cycle = g->ret.next_cycle;
     memset(&g->ret, 0, sizeof(g->ret));
@@ -393,6 +393,9 @@ void hm_game_trigger_return(hm_game *g, int mode) {
     /* Aim toward the summit of the active piste */
     const hm_run *r = &g->slice.runs[g->active_run];
     hm_vec2 top2 = r->points[r->count > 2 ? 2 : 0];
+    float top_y = hm_slice_height(&g->slice, top2.x, top2.y);
+    g->ret.ret_start = hm_v3(sk->x, hm_slice_height(&g->slice, sk->x, sk->z), sk->z);
+    g->ret.ret_goal  = hm_v3(top2.x, top_y, top2.y);
     float to_top_yaw = atan2f(top2.x - sk->x, top2.y - sk->z);
 
     if (chosen == HM_RET_ICE_JUMP) {
@@ -419,7 +422,7 @@ void hm_game_trigger_return(hm_game *g, int mode) {
         sk->airborne = true;
         g->sfx.boom = true;
         hm_score_banner(&g->score, "ALPINE WHIRLWIND!", "Snow tornado rising — steer your parachute glide with WASD!", 4.0f);
-    } else {
+    } else if (chosen == HM_RET_INVERT_FOLD) {
         /* Earth-Inverting World Fold (`slopeInvert.ts`)! */
         float pivot_y = hm_slice_height(&g->slice, sk->x, sk->z) + 120.0f;
         g->ret.fold_active = true;
@@ -435,7 +438,49 @@ void hm_game_trigger_return(hm_game *g, int mode) {
         sk->ski_yaw = to_top_yaw;
         sk->speed = fmaxf(sk->speed, 12.0f);
         g->sfx.boom = true;
-        hm_score_banner(&g->score, "EARTH-INVERTING SHOCKWAVE!", "Peaks invert into valleys — ski back to the summit! ([K] to unfold)", 4.4f);
+        hm_score_banner(&g->score, "EARTH-INVERTING SHOCKWAVE!", "Peaks invert into valleys — ski back to the summit! ([\\] to unfold)", 4.4f);
+    } else if (chosen == HM_RET_ROCKET_CART) {
+        /* Playable Uphill Red Rocket Sled Cart (`slopeCart.ts`)! */
+        g->ret.cart_active = true;
+        g->ret.cart_thrust = 0.5f;
+        sk->heading = to_top_yaw;
+        sk->ski_yaw = to_top_yaw;
+        sk->speed = 14.0f;
+        sk->airborne = false;
+        g->sfx.boom = true;
+        hm_score_banner(&g->score, "UPHILL ROCKET SLED!", "Hold [W/Up] for afterburner thrust & [A/D] to drive uphill! ([\\] to hop off)", 4.2f);
+    } else if (chosen == HM_RET_UFO_ABDUCT) {
+        /* Metallic UFO Tractor-Beam Summit Abduction (`slopeSaucer.ts`)! */
+        g->ret.ride_prop_active = true;
+        g->ret.ride_prop_kind = 1; /* UFO Saucer */
+        g->ret.ride_prop_x = sk->x; g->ret.ride_prop_y = sk->y + 24.0f; g->ret.ride_prop_z = sk->z;
+        g->ret.ride_prop_scale = 1.65f; g->ret.ride_prop_yaw = 0.0f; g->ret.ride_prop_pitch = 0.0f;
+        sk->airborne = true;
+        g->sfx.trick_chime = true;
+        hm_score_banner(&g->score, "UFO TRACTOR BEAM!", "Beaming you straight back to the summit!", 3.8f);
+    } else if (chosen == HM_RET_SNOWMAN_DRIVE) {
+        /* Giant 20 m Snowman Golf Drive (`slopeSnowman.ts`)! */
+        g->ret.ride_prop_active = true;
+        g->ret.ride_prop_kind = 3; /* Giant Snowman */
+        g->ret.ride_prop_x = sk->x - sinf(to_top_yaw) * 4.5f;
+        g->ret.ride_prop_y = hm_slice_height(&g->slice, sk->x, sk->z) - 18.0f;
+        g->ret.ride_prop_z = sk->z - cosf(to_top_yaw) * 4.5f;
+        g->ret.ride_prop_scale = 3.2f; g->ret.ride_prop_yaw = to_top_yaw; g->ret.ride_prop_pitch = 0.0f;
+        sk->heading = to_top_yaw; sk->ski_yaw = to_top_yaw;
+        sk->airborne = false;
+        g->sfx.boom = true;
+        hm_score_banner(&g->score, "GIANT SNOWMAN TEE-OFF!", "20 m Alpine Snowman winding up to drive you back up the peak!", 3.8f);
+    } else {
+        /* Vintage Alpine Biplane Sky-Hook Snag (`slopePlane.ts`)! */
+        g->ret.ride_prop_active = true;
+        g->ret.ride_prop_kind = 0; /* Vintage Biplane */
+        g->ret.ride_prop_x = sk->x - sinf(to_top_yaw) * 55.0f;
+        g->ret.ride_prop_y = sk->y + 18.0f;
+        g->ret.ride_prop_z = sk->z - cosf(to_top_yaw) * 55.0f;
+        g->ret.ride_prop_scale = 1.55f; g->ret.ride_prop_yaw = to_top_yaw; g->ret.ride_prop_pitch = -0.10f;
+        sk->heading = to_top_yaw; sk->ski_yaw = to_top_yaw;
+        g->sfx.boom = true;
+        hm_score_banner(&g->score, "BIPLANE SKY-HOOK!", "Alpine Biplane diving in to airlift you back to the summit!", 3.8f);
     }
 }
 
@@ -764,6 +809,158 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     g->ret.mode = HM_RET_NONE;
                     hm_score_add_points(&g->score, 500, 0.8f, "Parachute Landing!");
                     g->sfx.trick_chime = true;
+                }
+            }
+            goto post_physics;
+        } else if (g->ret.mode == HM_RET_ROCKET_CART) {
+            /* ==================== DRIVABLE UPHILL RED ROCKET SLED (`slopeCart.ts`) ==================== */
+            g->ret.timer += sim_dt;
+            float thrust = in->forward ? 1.0f : (in->brake ? 0.0f : 0.42f);
+            g->ret.cart_thrust = hm_lerpf(g->ret.cart_thrust, thrust, ease_rate(sim_dt, 8.0f));
+            sk->heading += (-target_ask_x) * 1.95f * sim_dt;
+            sk->ski_yaw = sk->heading;
+            float want_spd = in->brake ? 3.0f : (10.0f + g->ret.cart_thrust * 32.0f);
+            sk->speed = hm_lerpf(sk->speed, want_spd, ease_rate(sim_dt, 3.2f));
+            sk->vx = sinf(sk->heading) * sk->speed;
+            sk->vz = cosf(sk->heading) * sk->speed;
+            sk->x += sk->vx * sim_dt;
+            sk->z += sk->vz * sim_dt;
+            float gh = hm_slice_height(&g->slice, sk->x, sk->z);
+            sk->y = gh + 0.42f; /* CART_DECK = 0.42 m above runners */
+            sk->ground_n = hm_slice_normal(&g->slice, sk->x, sk->z);
+            sk->lean_angle = hm_lerpf(sk->lean_angle, -target_ask_x * 0.35f, ease_rate(sim_dt, 8.0f));
+            sk->tuck_amt = g->ret.cart_thrust * 0.65f;
+            sk->airborne = false;
+            float dtop = hypotf(sk->x - g->ret.ret_goal.x, sk->z - g->ret.ret_goal.z);
+            snprintf(g->context_prompt, sizeof(g->context_prompt), "ROCKET SLED: %.0f km/h · %.0f m to Summit · [W] Afterburner · [A/D] Steer", sk->speed * 3.6f, dtop);
+            if (dtop < 45.0f || in->jump) {
+                g->ret.cart_active = false;
+                g->ret.mode = HM_RET_NONE;
+                sk->y = gh;
+                hm_score_banner(&g->score, dtop < 45.0f ? "SUMMIT REACHED!" : "DISMOUNTED ROCKET SLED", "Ready to carve back down!", 2.5f);
+            }
+            goto post_physics;
+        } else if (g->ret.mode == HM_RET_UFO_ABDUCT) {
+            /* ==================== METALLIC UFO TRACTOR-BEAM ABDUCTION (`slopeSaucer.ts`) ==================== */
+            g->ret.timer += sim_dt;
+            g->ret.ride_prop_yaw = g->time_sec * 3.2f;
+            if (g->ret.phase == 0) {
+                float u = hm_clampf(g->ret.timer / 2.2f, 0.0f, 1.0f);
+                float e = smooth01(u);
+                g->ret.ride_prop_x = g->ret.ret_start.x;
+                g->ret.ride_prop_z = g->ret.ret_start.z;
+                g->ret.ride_prop_y = g->ret.ret_start.y + 20.0f + sinf(g->time_sec * 3.0f) * 0.6f;
+                sk->x = g->ret.ret_start.x; sk->z = g->ret.ret_start.z;
+                sk->y = g->ret.ret_start.y + e * 18.0f;
+                sk->vis_spin = g->ret.timer * 3.8f;
+                sk->airborne = true;
+                snprintf(g->context_prompt, sizeof(g->context_prompt), "UFO TRACTOR BEAM LOCKED — Rising into saucer...");
+                if (u >= 1.0f) { g->ret.phase = 1; g->ret.timer = 0.0f; g->sfx.boom = true; }
+            } else if (g->ret.phase == 1) {
+                float u = hm_clampf(g->ret.timer / 3.4f, 0.0f, 1.0f);
+                float e = smooth01(u);
+                float ux = hm_lerpf(g->ret.ret_start.x, g->ret.ret_goal.x, e);
+                float uz = hm_lerpf(g->ret.ret_start.z, g->ret.ret_goal.z, e);
+                float gh = hm_slice_height(&g->slice, ux, uz);
+                float uy = fmaxf(hm_lerpf(g->ret.ret_start.y, g->ret.ret_goal.y, e), gh) + 28.0f + sinf(u * 3.14159f) * 55.0f;
+                g->ret.ride_prop_x = ux; g->ret.ride_prop_y = uy; g->ret.ride_prop_z = uz;
+                sk->x = ux; sk->y = uy - 2.0f; sk->z = uz;
+                sk->vis_spin = 0.0f;
+                sk->heading = atan2f(g->ret.ret_goal.x - g->ret.ret_start.x, g->ret.ret_goal.z - g->ret.ret_start.z);
+                sk->ski_yaw = sk->heading;
+                snprintf(g->context_prompt, sizeof(g->context_prompt), "UFO WARP TO SUMMIT: %.0f%%", e * 100.0f);
+                if (u >= 1.0f) { g->ret.phase = 2; g->ret.timer = 0.0f; }
+            } else {
+                float u = hm_clampf(g->ret.timer / 1.8f, 0.0f, 1.0f);
+                float e = smooth01(u);
+                g->ret.ride_prop_x = g->ret.ret_goal.x;
+                g->ret.ride_prop_z = g->ret.ret_goal.z;
+                g->ret.ride_prop_y = g->ret.ret_goal.y + 22.0f + u * u * 45.0f;
+                sk->x = g->ret.ret_goal.x; sk->z = g->ret.ret_goal.z;
+                sk->y = g->ret.ret_goal.y + (1.0f - e) * 20.0f;
+                if (u >= 1.0f) {
+                    sk->y = g->ret.ret_goal.y; sk->airborne = false; sk->absorb = 0.7f;
+                    g->ret.ride_prop_active = false; g->ret.mode = HM_RET_NONE;
+                    hm_score_banner(&g->score, "BEAMED TO THE SUMMIT!", "The UFO vanishes into the clouds", 2.8f);
+                }
+            }
+            goto post_physics;
+        } else if (g->ret.mode == HM_RET_SNOWMAN_DRIVE) {
+            /* ==================== GIANT 20m SNOWMAN GOLF DRIVE + PARACHUTE (`slopeSnowman.ts`) ==================== */
+            g->ret.timer += sim_dt;
+            if (g->ret.phase == 0) {
+                float u = hm_clampf(g->ret.timer / 2.0f, 0.0f, 1.0f);
+                float e = smooth01(u);
+                g->ret.ride_prop_y = g->ret.ret_start.y - 18.0f * (1.0f - e);
+                g->ret.ride_prop_yaw = sk->heading + sinf(e * 3.14159f) * 1.15f; /* giant golf backswing! */
+                snprintf(g->context_prompt, sizeof(g->context_prompt), "GIANT SNOWMAN WINDING UP — FORE!!");
+                if (u >= 1.0f) {
+                    g->ret.phase = 1;
+                    g->ret.timer = 0.0f;
+                    float dx = g->ret.ret_goal.x - sk->x, dz = g->ret.ret_goal.z - sk->z;
+                    float d = fmaxf(hypotf(dx, dz), 1.0f);
+                    sk->vx = (dx / d) * 62.0f;
+                    sk->vz = (dz / d) * 62.0f;
+                    sk->vy = 48.0f;
+                    sk->airborne = true;
+                    sk->grace_timer = 8.0f;
+                    g->sfx.boom = true;
+                    hm_score_banner(&g->score, "SMASHED BY THE SNOWMAN!", "Flying 200 m back up Horse Mountain!", 3.2f);
+                }
+            } else {
+                /* Ballistic golf-ball flight; pop Alpine Parachute once descending! */
+                sk->vy -= 9.81f * sim_dt;
+                sk->x += sk->vx * sim_dt; sk->y += sk->vy * sim_dt; sk->z += sk->vz * sim_dt;
+                sk->vis_spin += 5.5f * sim_dt;
+                snprintf(g->context_prompt, sizeof(g->context_prompt), "SNOWMAN DRIVE FLIGHT: Alt +%.0f m!", fmaxf(0.0f, sk->y - hm_slice_height(&g->slice, sk->x, sk->z)));
+                if (sk->vy < -4.0f) {
+                    /* Transition cleanly into Steerable Parachute Glide (`HM_RET_WHIRLWIND_CHUTE` phase 1)! */
+                    g->ret.mode = HM_RET_WHIRLWIND_CHUTE;
+                    g->ret.phase = 1;
+                    g->ret.chute_open = true;
+                    g->ret.ride_prop_active = false;
+                    sk->vis_spin = 0.0f;
+                    g->sfx.trick_chime = true;
+                    hm_score_banner(&g->score, "PARACHUTE DEPLOYED!", "Steer with [A/D] & [W/S] for touchdown!", 3.0f);
+                }
+            }
+            goto post_physics;
+        } else if (g->ret.mode == HM_RET_BIPLANE_SNAG) {
+            /* ==================== VINTAGE ALPINE BIPLANE SKY-HOOK TOW (`slopePlane.ts`) ==================== */
+            g->ret.timer += sim_dt;
+            float yaw = atan2f(g->ret.ret_goal.x - g->ret.ret_start.x, g->ret.ret_goal.z - g->ret.ret_start.z);
+            float sx = sinf(yaw), sz = cosf(yaw);
+            if (g->ret.phase == 0) {
+                float u = hm_clampf(g->ret.timer / 1.5f, 0.0f, 1.0f);
+                g->ret.ride_prop_x = g->ret.ret_start.x - sx * 55.0f * (1.0f - u);
+                g->ret.ride_prop_z = g->ret.ret_start.z - sz * 55.0f * (1.0f - u);
+                g->ret.ride_prop_y = g->ret.ret_start.y + 8.0f + (1.0f - u) * 14.0f;
+                g->ret.ride_prop_yaw = yaw;
+                g->ret.ride_prop_pitch = 0.16f * (1.0f - u);
+                snprintf(g->context_prompt, sizeof(g->context_prompt), "BIPLANE INCOMING — Grabbing Sky-Hook!");
+                if (u >= 1.0f) { g->ret.phase = 1; g->ret.timer = 0.0f; g->sfx.trick_chime = true; sk->airborne = true; }
+            } else {
+                float u = hm_clampf(g->ret.timer / 4.2f, 0.0f, 1.0f);
+                float e = smooth01(u);
+                float bx = hm_lerpf(g->ret.ret_start.x, g->ret.ret_goal.x, e);
+                float bz = hm_lerpf(g->ret.ret_start.z, g->ret.ret_goal.z, e);
+                float gh = hm_slice_height(&g->slice, bx, bz);
+                float by = fmaxf(hm_lerpf(g->ret.ret_start.y, g->ret.ret_goal.y, e), gh) + 18.0f + sinf(u * 3.14159f) * 38.0f;
+                g->ret.ride_prop_x = bx; g->ret.ride_prop_y = by; g->ret.ride_prop_z = bz;
+                g->ret.ride_prop_yaw = yaw;
+                g->ret.ride_prop_pitch = -0.18f * cosf(u * 3.14159f);
+                sk->x = bx - sx * 2.2f; sk->y = by - 6.8f; sk->z = bz - sz * 2.2f;
+                sk->heading = yaw; sk->ski_yaw = yaw;
+                snprintf(g->context_prompt, sizeof(g->context_prompt), "BIPLANE AIRLIFT TO SUMMIT: %.0f%%", e * 100.0f);
+                if (u >= 1.0f) {
+                    /* Release right above the summit under Alpine Parachute! */
+                    g->ret.mode = HM_RET_WHIRLWIND_CHUTE;
+                    g->ret.phase = 1;
+                    g->ret.chute_open = true;
+                    g->ret.ride_prop_active = false;
+                    sk->vx = sx * 18.0f; sk->vz = sz * 18.0f; sk->vy = -3.0f;
+                    g->sfx.trick_chime = true;
+                    hm_score_banner(&g->score, "SKY-HOOK RELEASED!", "Steer your parachute onto the summit!", 3.0f);
                 }
             }
             goto post_physics;
@@ -1246,10 +1443,11 @@ post_physics:;
         if (g->village.prompt[0]) {
             snprintf(g->context_prompt, sizeof(g->context_prompt), "%s", g->village.prompt);
             if (in->interact) {
-                bool lift = false, king = false, crypt = false;
-                if (hm_village_interact(&g->village, &g->score, &g->combat, &lift, &king, &crypt)) {
+                bool lift = false, king = false, crypt = false, toggle_skis = false;
+                if (hm_village_interact(&g->village, &g->score, &g->combat, &lift, &king, &crypt, &toggle_skis)) {
                     g->sfx.loot = true;
                     if (king) g->king_due = true;
+                    if (toggle_skis) sk->on_foot = !sk->on_foot;
                     if (crypt) hm_dungeon_enter(&g->dungeon, g->active_run, &g->score, g->daily_dungeon, true, false);
                     else if (lift) hm_game_reset_run(g, g->active_run + 1);
                 }
@@ -1284,6 +1482,28 @@ post_physics:;
     /* Spectacles, Arena Boosters, Falling Ice Spires, Blasts & Splatters */
     bool spire_hit = false, boost_chime = false;
     hm_spectacle_step(&g->spectacle, &g->slice, ppos, &sk->speed, &spire_hit, &boost_chime, sim_dt, g->time_sec);
+    /* Emit glowing flames / UFO tractor beam / Biplane tow cable for active Return-to-Summit rides! */
+    if (g->ret.cart_active && g->spectacle.dyn_prop_count + 2 < HM_MAX_SPEC_PROPS) {
+        float fl = 0.9f + g->ret.cart_thrust * 2.4f + sinf(g->time_sec * 35.0f) * 0.25f;
+        float sx = sinf(sk->heading), sz = cosf(sk->heading);
+        g->spectacle.dyn_props[g->spectacle.dyn_prop_count++] = (hm_dyn_prop){
+            sk->x - sx * (1.65f + fl * 0.45f), sk->y + 0.18f, sk->z - sz * (1.65f + fl * 0.45f),
+            0.34f + g->ret.cart_thrust * 0.26f, 0.34f + g->ret.cart_thrust * 0.26f, fl,
+            sk->heading, 0.0f, 1.0f, 0.62f + g->ret.cart_thrust * 0.32f, 0.14f, 3.8f
+        };
+    }
+    if (g->ret.mode == HM_RET_UFO_ABDUCT && g->ret.phase != 1 && g->spectacle.dyn_prop_count < HM_MAX_SPEC_PROPS) {
+        g->spectacle.dyn_props[g->spectacle.dyn_prop_count++] = (hm_dyn_prop){
+            g->ret.ride_prop_x, g->ret.ride_prop_y - 11.0f, g->ret.ride_prop_z,
+            3.6f, 22.0f, 3.6f, g->time_sec * 3.5f, 0.0f, 0.22f, 0.96f, 0.85f, 1.4f
+        };
+    }
+    if (g->ret.mode == HM_RET_BIPLANE_SNAG && g->ret.phase == 1 && g->spectacle.dyn_prop_count < HM_MAX_SPEC_PROPS) {
+        g->spectacle.dyn_props[g->spectacle.dyn_prop_count++] = (hm_dyn_prop){
+            0.5f * (sk->x + g->ret.ride_prop_x), 0.5f * (sk->y + 1.4f + g->ret.ride_prop_y), 0.5f * (sk->z + g->ret.ride_prop_z),
+            0.06f, 6.2f, 0.06f, g->ret.ride_prop_yaw, 0.22f, 0.85f, 0.82f, 0.72f, 0.4f
+        };
+    }
     /* Emit 90 m Hurricane Snow Tornado funnel (`slopeStorm.ts`) when Whirlwind return is active! */
     if (g->ret.tornado_active && g->ret.tornado_strength > 0.02f) {
         float st = g->ret.tornado_strength;

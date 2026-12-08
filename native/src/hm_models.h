@@ -81,6 +81,9 @@ void hm_models_build_ice_jump(hm_mesh *out);
 /* Build sculpted 3D striped Alpine Parachute Canopy & Rigging Lines (`game/slopeArm.ts`). */
 void hm_models_build_parachute(hm_mesh *out);
 
+/* Build sculpted 3D Red Rocket Sled Cart (`game/slopeCart.ts`: runners, red deck, tail rocket engine). */
+void hm_models_build_rocket_cart(hm_mesh *out);
+
 /* Build hooded & robed dungeon folk (`game/slopeFolk.ts`: 0=Seated Hermit, 1=Kneeling Captive, 2=Tomb Spirit). */
 void hm_models_build_folk(hm_skin_mesh *out, int pose_kind);
 

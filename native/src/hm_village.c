@@ -12,7 +12,7 @@ static inline uint32_t vrng_next(uint32_t *s) {
 }
 
 static void add_station(hm_village_sys *v, hm_station_kind k, hm_vec3 pos, const char *label) {
-    if (v->station_count >= 8) return;
+    if (v->station_count >= 10) return;
     v->stations[v->station_count++] = (hm_station){ k, pos, label };
 }
 
@@ -74,8 +74,18 @@ void hm_village_init(hm_village_sys *v, const hm_world *world, const hm_slice *s
         add_station(v, HM_STATION_LIFT, hm_v3(foot.x, hm_slice_height(slice, foot.x, foot.y), foot.y), "Summit Ski Lift");
     }
 
-    /* Strolling Threewaters villagers around the village square & tarn bridge (`slopeFolk.ts`) */
+    /* Strolling Threewaters villagers + Notice Board (Bounties) & Ski Rack in Square (`slopeTown.ts`) */
     if (world->square.valid) {
+        float bx = world->square.x + world->square.ax * 4.2f - world->square.az * 3.5f;
+        float bz = world->square.z + world->square.az * 4.2f + world->square.ax * 3.5f;
+        v->board_pos = hm_v3(bx, hm_slice_height(slice, bx, bz), bz);
+        add_station(v, HM_STATION_BOARD, v->board_pos, "Village Bounty Board");
+
+        float rx = world->square.x - world->square.ax * 4.6f + world->square.az * 3.2f;
+        float rz = world->square.z - world->square.az * 4.6f - world->square.ax * 3.2f;
+        v->rack_pos = hm_v3(rx, hm_slice_height(slice, rx, rz), rz);
+        add_station(v, HM_STATION_RACK, v->rack_pos, "Town Ski Rack");
+
         static const float cols[5][3] = {
             { 0.68f, 0.26f, 0.24f }, { 0.26f, 0.48f, 0.62f }, { 0.58f, 0.52f, 0.28f },
             { 0.42f, 0.56f, 0.34f }, { 0.52f, 0.34f, 0.54f }
@@ -196,6 +206,21 @@ void hm_village_update(hm_village_sys *v,
         case HM_STATION_LIFT:
             snprintf(v->prompt, sizeof(v->prompt), "[E] %s — Ride ski lift back to summit (next piste)", st->label);
             break;
+        case HM_STATION_BOARD:
+            if (v->bounty.active) {
+                int cur = (v->bounty.kind == 1) ? sc->tricks_landed : sc->foes_slain;
+                int done = cur - v->bounty.start_val;
+                if (done >= v->bounty.goal)
+                    snprintf(v->prompt, sizeof(v->prompt), "[E] %s — CLAIM BOUNTY: %s (+%d Gold!)", st->label, v->bounty.title, v->bounty.reward_gold);
+                else
+                    snprintf(v->prompt, sizeof(v->prompt), "[E] %s — Active: %s (%d/%d)", st->label, v->bounty.title, done, v->bounty.goal);
+            } else {
+                snprintf(v->prompt, sizeof(v->prompt), "[E] %s — Post a Mountain Bounty for bonus Gold!", st->label);
+            }
+            break;
+        case HM_STATION_RACK:
+            snprintf(v->prompt, sizeof(v->prompt), "[E] %s — Strap skis on / off (toggle skiing vs on foot)", st->label);
+            break;
         default: break;
     }
 }
@@ -205,10 +230,12 @@ bool hm_village_interact(hm_village_sys *v,
                          hm_combat *cb,
                          bool *out_take_lift,
                          bool *out_summon_king,
-                         bool *out_enter_crypt) {
+                         bool *out_enter_crypt,
+                         bool *out_toggle_skis) {
     if (out_take_lift) *out_take_lift = false;
     if (out_summon_king) *out_summon_king = false;
     if (out_enter_crypt) *out_enter_crypt = false;
+    if (out_toggle_skis) *out_toggle_skis = false;
     if (v->near_idx < 0) return false;
 
     static const char *RUMOURS[5] = {
@@ -300,6 +327,44 @@ bool hm_village_interact(hm_village_sys *v,
 
         case HM_STATION_LIFT:
             if (out_take_lift) *out_take_lift = true;
+            return true;
+
+        case HM_STATION_BOARD:
+            if (v->bounty.active) {
+                int cur = (v->bounty.kind == 1) ? sc->tricks_landed : sc->foes_slain;
+                if (cur - v->bounty.start_val >= v->bounty.goal) {
+                    sc->gold += v->bounty.reward_gold;
+                    hm_score_write_save(sc);
+                    char sub[96];
+                    snprintf(sub, sizeof(sub), "Collected +%d Gold from Threewaters Notice Board!", v->bounty.reward_gold);
+                    hm_score_banner(sc, "BOUNTY COMPLETE!", sub, 3.6f);
+                    v->bounty.active = false;
+                    return true;
+                }
+                hm_score_banner(sc, v->bounty.title, "Complete this bounty on the slopes and return here for Gold!", 2.8f);
+                return true;
+            } else {
+                int k = v->bounty_cycle % 3;
+                v->bounty_cycle++;
+                v->bounty.active = true;
+                v->bounty.kind = k;
+                if (k == 0) {
+                    v->bounty.start_val = sc->foes_slain; v->bounty.goal = 3; v->bounty.reward_gold = 60;
+                    snprintf(v->bounty.title, sizeof(v->bounty.title), "Hunt 3 Mountain Foes");
+                } else if (k == 1) {
+                    v->bounty.start_val = sc->tricks_landed; v->bounty.goal = 3; v->bounty.reward_gold = 45;
+                    snprintf(v->bounty.title, sizeof(v->bounty.title), "Land 3 Alpine Tricks");
+                } else {
+                    v->bounty.start_val = sc->foes_slain; v->bounty.goal = 6; v->bounty.reward_gold = 120;
+                    snprintf(v->bounty.title, sizeof(v->bounty.title), "Clear 6 Raiders from the Slopes");
+                }
+                hm_score_banner(sc, "NEW BOUNTY ACCEPTED!", v->bounty.title, 3.2f);
+                return true;
+            }
+
+        case HM_STATION_RACK:
+            if (out_toggle_skis) *out_toggle_skis = true;
+            hm_score_banner(sc, "Town Ski Rack", "Switched gear between skis and boots", 2.0f);
             return true;
 
         default:

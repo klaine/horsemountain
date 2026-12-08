@@ -602,6 +602,27 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
             }
         }
 
+        /* Rich Walkable Interiors (`slopeTown.ts` / `interior.ts`) & Outdoor Smithy Forge + Anvil! */
+        if (h->role == HM_HOUSE_INN || h->role == HM_HOUSE_SHOP || h->role == HM_HOUSE_LODGE) {
+            /* Polished wooden floor, keeper counter bar, crackling stone hearth, tavern tables & warm lantern */
+            mb_box_house(mb, orig, h->turn, 0.0f, 0.08f, 0.0f, h->w - 0.4f, 0.14f, h->d - 0.4f, 0.46f, 0.30f, 0.18f, 0.0f);
+            mb_box_house(mb, orig, h->turn, 0.0f, 0.52f, -h->d * 0.22f, h->w * 0.56f, 1.02f, 0.65f, 0.38f, 0.24f, 0.14f, 0.0f);
+            /* Glowing stone fireplace hearth on the side wall */
+            mb_box_house(mb, orig, h->turn, h->w * 0.36f, 0.95f, -h->d * 0.12f, 0.95f, 1.9f, 1.35f, 0.34f, 0.33f, 0.35f, 0.0f);
+            mb_box_house(mb, orig, h->turn, h->w * 0.30f, 0.42f, -h->d * 0.12f, 0.48f, 0.48f, 0.72f, 1.0f, 0.54f, 0.14f, 2.2f);
+            /* Tavern tables & benches */
+            mb_box_house(mb, orig, h->turn, -h->w * 0.24f, 0.42f,  h->d * 0.12f, 1.45f, 0.12f, 0.85f, 0.48f, 0.32f, 0.18f, 0.0f);
+            mb_box_house(mb, orig, h->turn, -h->w * 0.24f, 0.22f,  h->d * 0.12f - 0.62f, 1.35f, 0.38f, 0.28f, 0.40f, 0.26f, 0.14f, 0.0f);
+            /* Warm interior hanging ceiling lamp */
+            mb_box_house(mb, orig, h->turn, 0.0f, 2.35f, 0.0f, 0.36f, 0.38f, 0.36f, 1.0f, 0.82f, 0.38f, 2.2f);
+        } else if (h->role == HM_HOUSE_SMITHY) {
+            /* Outdoor Smithy Stone Forge with blazing coals & Iron Anvil (`slopeTown.ts`) */
+            mb_box_house(mb, orig, h->turn,  1.2f, 0.55f, h->d * 0.5f + 1.5f, 1.25f, 1.10f, 1.15f, 0.32f, 0.32f, 0.35f, 0.0f);
+            mb_box_house(mb, orig, h->turn,  1.2f, 1.12f, h->d * 0.5f + 1.5f, 0.72f, 0.25f, 0.72f, 1.0f, 0.42f, 0.08f, 2.5f);
+            mb_box_house(mb, orig, h->turn, -0.6f, 0.44f, h->d * 0.5f + 1.7f, 0.48f, 0.88f, 0.48f, 0.36f, 0.24f, 0.14f, 0.0f);
+            mb_box_house(mb, orig, h->turn, -0.6f, 0.96f, h->d * 0.5f + 1.7f, 0.78f, 0.28f, 0.34f, 0.22f, 0.24f, 0.28f, 0.0f);
+        }
+
         /* Steep overhanging snow-covered gable roof */
         float eave_x = h->w * 0.5f + 0.65f;
         float eave_z = h->d * 0.5f + 0.75f;
@@ -659,6 +680,27 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
             mb_box_xform(mb, lc[i], 0.0f, 0, 1.6f, 0, 0.16f, 3.2f, 0.16f, 0.22f, 0.18f, 0.14f, 0.0f);
             mb_box_xform(mb, lc[i], 0.0f, 0, 3.35f, 0, 0.34f, 0.42f, 0.34f, 1.0f, 0.80f, 0.40f, 1.8f);
         }
+        /* Threewaters Bounty Notice Board + Town Ski Rack in Square (`slopeTown.ts`) */
+        float sq_yaw = atan2f(sq->ax, sq->az);
+        hm_vec3 bp = hm_v3(sq->x + sq->ax * 4.2f - sq->az * 3.5f, sy, sq->z + sq->az * 4.2f + sq->ax * 3.5f);
+        mb_box_xform(mb, bp, sq_yaw, -0.95f, 1.25f, 0, 0.14f, 2.5f, 0.14f, 0.36f, 0.24f, 0.14f, 0.0f);
+        mb_box_xform(mb, bp, sq_yaw,  0.95f, 1.25f, 0, 0.14f, 2.5f, 0.14f, 0.36f, 0.24f, 0.14f, 0.0f);
+        mb_box_xform(mb, bp, sq_yaw,  0.00f, 1.62f, 0, 1.92f, 1.15f, 0.10f, 0.44f, 0.30f, 0.17f, 0.0f);
+        mb_box_xform(mb, bp, sq_yaw,  0.00f, 2.38f, 0, 2.25f, 0.22f, 0.55f, 0.90f, 0.93f, 0.97f, 0.0f); /* snowy board cap */
+        /* Pinned cream parchment bounty notices */
+        mb_box_xform(mb, bp, sq_yaw, -0.52f, 1.72f,  0.07f, 0.42f, 0.52f, 0.03f, 0.95f, 0.90f, 0.76f, 0.25f);
+        mb_box_xform(mb, bp, sq_yaw,  0.02f, 1.56f,  0.07f, 0.44f, 0.48f, 0.03f, 0.96f, 0.88f, 0.70f, 0.25f);
+        mb_box_xform(mb, bp, sq_yaw,  0.54f, 1.68f,  0.07f, 0.38f, 0.46f, 0.03f, 0.94f, 0.91f, 0.80f, 0.25f);
+
+        /* Town Ski Rack with leaning alpine skis */
+        hm_vec3 rp = hm_v3(sq->x - sq->ax * 4.6f + sq->az * 3.2f, sy, sq->z - sq->az * 4.6f - sq->ax * 3.2f);
+        mb_box_xform(mb, rp, sq_yaw, -1.1f, 0.65f, 0, 0.12f, 1.3f, 0.12f, 0.36f, 0.24f, 0.14f, 0.0f);
+        mb_box_xform(mb, rp, sq_yaw,  1.1f, 0.65f, 0, 0.12f, 1.3f, 0.12f, 0.36f, 0.24f, 0.14f, 0.0f);
+        mb_box_xform(mb, rp, sq_yaw,  0.0f, 1.05f, 0, 2.3f, 0.10f, 0.10f, 0.40f, 0.27f, 0.16f, 0.0f);
+        mb_box_xform(mb, rp, sq_yaw, -0.55f, 0.92f, 0.12f, 0.11f, 1.85f, 0.04f, 0.86f, 0.18f, 0.16f, 0.0f);
+        mb_box_xform(mb, rp, sq_yaw, -0.35f, 0.92f, 0.12f, 0.11f, 1.85f, 0.04f, 0.86f, 0.18f, 0.16f, 0.0f);
+        mb_box_xform(mb, rp, sq_yaw,  0.35f, 0.92f, 0.12f, 0.11f, 1.85f, 0.04f, 0.16f, 0.56f, 0.88f, 0.0f);
+        mb_box_xform(mb, rp, sq_yaw,  0.55f, 0.92f, 0.12f, 0.11f, 1.85f, 0.04f, 0.16f, 0.56f, 0.88f, 0.0f);
     }
 
     /* 2. Frozen Alpine Tarn + Swept Ice Rink + Bridge + Jetty + Ice-Fishers' Huts */
@@ -788,9 +830,16 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
             float wy = hm_slice_height(slice, wx, wz);
             float syaw = atan2f(sdx, sdz);
             hm_vec3 so = hm_v3(wx, wy, wz);
-            mb_box_xform(mb, so, syaw, 0, 1.55f, 0, 0.18f, 3.2f, 0.18f, 0.36f, 0.24f, 0.14f, 0.0f);
-            mb_box_xform(mb, so, syaw + 0.35f, 0.52f, 2.75f, 0, 1.35f, 0.34f, 0.08f, 0.94f, 0.86f, 0.64f, 0.0f);
-            mb_box_xform(mb, so, syaw - 0.45f, -0.42f, 2.28f, 0, 1.15f, 0.30f, 0.08f, 0.18f, 0.44f, 0.82f, 0.0f);
+            /* Authentic Resort Trail Fork Sign (`slopeSign.ts`: timber post + #1f4a35 green boards w/ #f4f1e6 cream border & arrows!) */
+            mb_box_xform(mb, so, syaw, 0, 1.60f, 0, 0.16f, 3.25f, 0.16f, 0.36f, 0.25f, 0.18f, 0.0f);
+            /* Upper left-pointing fork board */
+            mb_box_xform(mb, so, syaw, -0.35f, 2.78f, 0.00f, 2.30f, 0.46f, 0.06f, 0.96f, 0.94f, 0.90f, 0.0f);
+            mb_box_xform(mb, so, syaw, -0.35f, 2.78f, 0.02f, 2.16f, 0.36f, 0.06f, 0.12f, 0.29f, 0.21f, 0.0f);
+            mb_box_xform(mb, so, syaw, -1.18f, 2.78f, 0.04f, 0.36f, 0.12f, 0.05f, 0.96f, 0.94f, 0.90f, 0.15f);
+            /* Lower right-pointing fork board */
+            mb_box_xform(mb, so, syaw,  0.35f, 2.22f, 0.00f, 2.30f, 0.46f, 0.06f, 0.96f, 0.94f, 0.90f, 0.0f);
+            mb_box_xform(mb, so, syaw,  0.35f, 2.22f, 0.02f, 2.16f, 0.36f, 0.06f, 0.12f, 0.29f, 0.21f, 0.0f);
+            mb_box_xform(mb, so, syaw,  1.18f, 2.22f, 0.04f, 0.36f, 0.12f, 0.05f, 0.96f, 0.94f, 0.90f, 0.15f);
         }
     }
 
@@ -1198,6 +1247,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, assign) NSUInteger iceJumpVertCount;
 @property (nonatomic, strong) id<MTLBuffer> chuteVB;
 @property (nonatomic, assign) NSUInteger chuteVertCount;
+@property (nonatomic, strong) id<MTLBuffer> cartVB;
+@property (nonatomic, assign) NSUInteger cartVertCount;
 @property (nonatomic, strong) id<MTLBuffer> returnInstanceBuf;
 @property (nonatomic, strong) NSArray<id<MTLBuffer>> *folkVBs;
 @property (nonatomic, strong) NSArray<NSNumber *> *folkVertCounts;
@@ -1837,7 +1888,13 @@ static void build_boulder_mesh(mesh_buf *mb) {
             self.chuteVB = [device newBufferWithBytes:chm.data length:(NSUInteger)chm.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
             self.chuteVertCount = (NSUInteger)chm.count;
             hm_mesh_free(&chm);
-            self.returnInstanceBuf = [device newBufferWithLength:2 * sizeof(hm_dyn_prop) options:MTLResourceStorageModeShared];
+
+            hm_mesh rcm = { 0 };
+            hm_models_build_rocket_cart(&rcm);
+            self.cartVB = [device newBufferWithBytes:rcm.data length:(NSUInteger)rcm.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
+            self.cartVertCount = (NSUInteger)rcm.count;
+            hm_mesh_free(&rcm);
+            self.returnInstanceBuf = [device newBufferWithLength:4 * sizeof(hm_dyn_prop) options:MTLResourceStorageModeShared];
         }
         self.peerInstanceBuf = [device newBufferWithLength:HM_MAX_PEERS * sizeof(hm_gpu_foe) options:MTLResourceStorageModeShared];
     }
@@ -2496,6 +2553,35 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [enc setFragmentTexture:self.shadowMapTex atIndex:7];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.chuteVertCount instanceCount:1];
         }
+        /* Playable Uphill Red Rocket Sled (`slopeCart.ts`) & Ride Vehicles (UFO / Giant Snowman / Biplane) */
+        if (g->ret.cart_active && self.cartVertCount > 0) {
+            hm_dyn_prop rc = { g->skier.x, g->skier.y - 0.42f, g->skier.z,
+                               1.0f, 1.0f, 1.0f, g->skier.heading, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f };
+            memcpy((hm_dyn_prop *)self.returnInstanceBuf.contents + 2, &rc, sizeof(rc));
+            [enc setRenderPipelineState:self.dynPropPipe];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:self.cartVB offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc setVertexBuffer:self.returnInstanceBuf offset:2 * sizeof(hm_dyn_prop) atIndex:2];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.cartVertCount instanceCount:1];
+        }
+        if (g->ret.ride_prop_active && g->ret.ride_prop_kind >= 0 && g->ret.ride_prop_kind < 6) {
+            hm_dyn_prop rp = { g->ret.ride_prop_x, g->ret.ride_prop_y, g->ret.ride_prop_z,
+                               g->ret.ride_prop_scale, g->ret.ride_prop_scale, g->ret.ride_prop_scale,
+                               g->ret.ride_prop_yaw, g->ret.ride_prop_pitch, 1.0f, 1.0f, 1.0f, 0.0f };
+            memcpy((hm_dyn_prop *)self.returnInstanceBuf.contents + 3, &rp, sizeof(rp));
+            [enc setRenderPipelineState:self.dynPropPipe];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:self.specVBs[(NSUInteger)g->ret.ride_prop_kind] offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc setVertexBuffer:self.returnInstanceBuf offset:3 * sizeof(hm_dyn_prop) atIndex:2];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
+                    vertexCount:self.specVertCounts[(NSUInteger)g->ret.ride_prop_kind].unsignedIntegerValue instanceCount:1];
+        }
 
         /* 6. 32-Bone GPU-Skinned Hero / Articulated Horse / Multi-Body Ragdoll + Held 3D Weapon! */
         if (g->cam_mode != HM_CAM_FREE) {
@@ -2931,6 +3017,50 @@ static BOOL projectWorldToView(const hm_mat4 *vp, hm_vec3 w, CGSize sz, NSPoint 
         [nm drawAtPoint:NSMakePoint(pt.x - nsz.width * 0.5, pt.y) withAttributes:na];
     }
 
+    /* 3b. Active Threewaters Mountain Bounty Pill (top-right under minimap) & Nearby Trail Fork Sign Labels (`slopeSign.ts`) */
+    if (g->village.bounty.active && g->dungeon.mode == HM_CAVE_NONE) {
+        int cur = (g->village.bounty.kind == 1) ? g->score.tricks_landed : g->score.foes_slain;
+        int done = cur - g->village.bounty.start_val;
+        if (done < 0) done = 0;
+        NSString *bs = [NSString stringWithFormat:@"BOUNTY: %s (%d/%d)  +%dg",
+                        g->village.bounty.title, done, g->village.bounty.goal, g->village.bounty.reward_gold];
+        NSRect br = NSMakeRect(sz.width - 280, sz.height - 252, 264, 26);
+        [[NSColor colorWithCalibratedRed:0.06 green:0.10 blue:0.16 alpha:0.78] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:br xRadius:7 yRadius:7] fill];
+        NSDictionary *ba = @{ NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold],
+                              NSForegroundColorAttributeName: (done >= g->village.bounty.goal
+                                  ? [NSColor colorWithCalibratedRed:0.35 green:0.96 blue:0.55 alpha:1.0]
+                                  : [NSColor colorWithCalibratedRed:1.0 green:0.86 blue:0.36 alpha:1.0]) };
+        [bs drawAtPoint:NSMakePoint(br.origin.x + 10, br.origin.y + 6) withAttributes:ba];
+    }
+    if (g->dungeon.mode == HM_CAVE_NONE && g->active_run >= 0 && g->active_run < g->slice.run_count) {
+        const hm_run *ar = &g->slice.runs[g->active_run];
+        const float sfr[2] = { 0.03f, 0.42f };
+        for (int si = 0; si < 2 && ar->count > 6; si++) {
+            int idx = (int)((float)(ar->count - 2) * sfr[si]);
+            if (idx < 1) idx = 1;
+            float sx = ar->points[idx].x, sz_p = ar->points[idx].y;
+            float dx = sx - g->skier.x, dz = sz_p - g->skier.z;
+            if (dx * dx + dz * dz < 65.0f * 65.0f) {
+                float sy = hm_slice_height(&g->slice, sx, sz_p);
+                NSPoint pt;
+                if (projectWorldToView(&g->view_proj, hm_v3(sx, sy + 3.6f, sz_p), sz, &pt)) {
+                    const hm_run *nr = &g->slice.runs[(g->active_run + 1) % g->slice.run_count];
+                    NSString *tl = [NSString stringWithFormat:@"<- %s  |  %s ->", hm_run_label(ar), hm_run_label(nr)];
+                    NSDictionary *ta = @{ NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold],
+                                          NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:0.96 green:0.95 blue:0.90 alpha:0.96] };
+                    NSSize tsz = [tl sizeWithAttributes:ta];
+                    NSRect tp = NSMakeRect(pt.x - tsz.width * 0.5 - 8, pt.y - 3, tsz.width + 16, tsz.height + 6);
+                    [[NSColor colorWithCalibratedRed:0.12 green:0.29 blue:0.21 alpha:0.86] setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:tp xRadius:4 yRadius:4] fill];
+                    [[NSColor colorWithCalibratedRed:0.96 green:0.94 blue:0.90 alpha:0.85] setStroke];
+                    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(tp, 0.5, 0.5) xRadius:4 yRadius:4] stroke];
+                    [tl drawAtPoint:NSMakePoint(pt.x - tsz.width * 0.5, pt.y) withAttributes:ta];
+                }
+            }
+        }
+    }
+
     /* 4. Sleek Alpine Weapon Kill-Ladder Progress Bar, Sword Charge & Aim Mode Pill (bottom-left when Armed) */
     if (g->combat.enabled && g->dungeon.mode == HM_CAVE_NONE) {
         int to_next = 0;
@@ -3331,6 +3461,8 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
         case 20: hm_game_trigger_return(g, 1); [self hideAllOverlays]; break; /* Ice Ski-Jump Tower */
         case 21: hm_game_trigger_return(g, 2); [self hideAllOverlays]; break; /* Whirlwind + Parachute */
         case 22: hm_game_trigger_return(g, 3); [self hideAllOverlays]; break; /* World-Inversion Fold */
+        case 23: hm_game_trigger_return(g, 4); [self hideAllOverlays]; break; /* Uphill Rocket Sled */
+        case 24: hm_game_trigger_return(g, 0); [self hideAllOverlays]; break; /* Cycle All 7 Summit Returns */
         case 99: [NSApp terminate:nil]; break;
         default: break;
     }
@@ -3680,8 +3812,9 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
            (unsigned long)(ren.specVertCounts[3].unsignedIntegerValue / 3),
            (unsigned long)(ren.specVertCounts[4].unsignedIntegerValue / 3),
            (unsigned long)(ren.specVertCounts[5].unsignedIntegerValue / 3));
-    printf("  Return-to-Summit & Dungeon Folk: IceJump=%lu, Parachute=%lu, Folk[Hermit/Captive/Spirit]=%lu/%lu/%lu tris\n",
+    printf("  Return-to-Summit & Dungeon Folk: IceJump=%lu, Parachute=%lu, RocketCart=%lu, Folk[Hermit/Captive/Spirit]=%lu/%lu/%lu tris\n",
            (unsigned long)(ren.iceJumpVertCount / 3), (unsigned long)(ren.chuteVertCount / 3),
+           (unsigned long)(ren.cartVertCount / 3),
            (unsigned long)(ren.folkVertCounts[0].unsignedIntegerValue / 3),
            (unsigned long)(ren.folkVertCounts[1].unsignedIntegerValue / 3),
            (unsigned long)(ren.folkVertCounts[2].unsignedIntegerValue / 3));
@@ -3878,9 +4011,9 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
     if (cbV.error) { fprintf(stderr, "FAIL: Village/Raid GPU error\n"); hm_game_free(&game); return 1; }
     printf("  Threewaters Walkable Interiors + %d Living NPCs + Orc Raid: OK\n", game.village.gpu_npc_count);
 
-    /* Test All 3 Playable Return-to-Summit Modes (60m Ice Ski-Jump, Whirlwind+Parachute, GPU World-Inversion Fold)! */
+    /* Test All 7 Playable Return-to-Summit Modes (Ice Jump, Tornado+Chute, World-Invert, Rocket Sled, UFO, Snowman, Biplane)! */
     hm_game_reset_run(&game, 0);
-    for (int rm = 1; rm <= 3; rm++) {
+    for (int rm = 1; rm <= 7; rm++) {
         hm_game_trigger_return(&game, rm);
         for (int f = 0; f < 10; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, 1440.0f, 900.0f);
         id<MTLCommandBuffer> cbR = [ren.cmdQueue commandBuffer];
@@ -3888,7 +4021,7 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
         [cbR commit]; [cbR waitUntilCompleted];
         if (cbR.error) { fprintf(stderr, "FAIL: Return mode %d GPU error\n", rm); hm_game_free(&game); return 1; }
     }
-    printf("  Return-to-Summit Trio (Ice Ski-Jump + Whirlwind/Parachute + GPU World-Invert Fold): OK\n");
+    printf("  All 7 Return-to-Summit Modes (IceJump/Tornado/Invert/RocketSled/UFO/Snowman/Biplane): OK\n");
 
     hm_game_free(&game);
     printf("=== ALL FULL-PARITY SELF-TESTS PASSED ===\n");
@@ -4094,9 +4227,10 @@ int main(int argc, const char *argv[]) {
         fBody.textColor = [NSColor colorWithCalibratedWhite:0.96 alpha:1.0];
         fBody.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
         [finishPanel addSubview:fBody];
-        [finishPanel addSubview:makeStyledButton(NSMakeRect(20, 58, 138, 30), @"Ice Ski-Jump!", ui, @selector(onMenuAction:), 20)];
-        [finishPanel addSubview:makeStyledButton(NSMakeRect(171, 58, 138, 30), @"Tornado + Chute", ui, @selector(onMenuAction:), 21)];
-        [finishPanel addSubview:makeStyledButton(NSMakeRect(322, 58, 138, 30), @"Invert World!", ui, @selector(onMenuAction:), 22)];
+        [finishPanel addSubview:makeStyledButton(NSMakeRect(20, 58, 104, 30), @"Ice Jump", ui, @selector(onMenuAction:), 20)];
+        [finishPanel addSubview:makeStyledButton(NSMakeRect(131, 58, 104, 30), @"Rocket Sled", ui, @selector(onMenuAction:), 23)];
+        [finishPanel addSubview:makeStyledButton(NSMakeRect(242, 58, 104, 30), @"Invert World", ui, @selector(onMenuAction:), 22)];
+        [finishPanel addSubview:makeStyledButton(NSMakeRect(353, 58, 107, 30), @"Wild Ride!", ui, @selector(onMenuAction:), 24)];
         [finishPanel addSubview:makeStyledButton(NSMakeRect(20, 18, 138, 32), @"Run Again", ui, @selector(onMenuAction:), 14)];
         [finishPanel addSubview:makeStyledButton(NSMakeRect(171, 18, 138, 32), @"Next Piste", ui, @selector(onMenuAction:), 15)];
         [finishPanel addSubview:makeStyledButton(NSMakeRect(322, 18, 138, 32), @"Threewaters", ui, @selector(onMenuAction:), 11)];

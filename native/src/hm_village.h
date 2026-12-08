@@ -24,8 +24,19 @@ typedef enum {
     HM_STATION_TRADER,
     HM_STATION_CHURCH,
     HM_STATION_LIFT,
-    HM_STATION_LODGE
+    HM_STATION_LODGE,
+    HM_STATION_BOARD,  /* Threewaters Bounty Notice Board (`slopeTown.ts`) */
+    HM_STATION_RACK    /* Threewaters Ski & Mount Rack (`slopeTown.ts`) */
 } hm_station_kind;
+
+typedef struct {
+    bool active;
+    int  kind;          /* 0=Slay Orcs, 1=Land Tricks, 2=Slay Boss/Yeti */
+    int  start_val;
+    int  goal;
+    int  reward_gold;
+    char title[64];
+} hm_bounty;
 
 typedef struct {
     hm_station_kind kind;
@@ -45,12 +56,16 @@ typedef struct {
 } hm_npc;
 
 typedef struct {
-    hm_station stations[8];
+    hm_station stations[10];
     int station_count;
     int near_idx;
     int fish_casts_left;
     int rumour_idx;
     int captives_freed;
+    hm_bounty bounty;
+    int bounty_cycle;
+    hm_vec3 board_pos;
+    hm_vec3 rack_pos;
 
     /* Living townsfolk NPCs (rendered using `npcVB` via `foePipe`!) */
     hm_npc npcs[HM_MAX_NPCS];
@@ -84,6 +99,7 @@ bool hm_village_interact(hm_village_sys *v,
                          hm_combat *cb,
                          bool *out_take_lift,
                          bool *out_summon_king,
-                         bool *out_enter_crypt);
+                         bool *out_enter_crypt,
+                         bool *out_toggle_skis);
 
 #endif /* HM_VILLAGE_H */
