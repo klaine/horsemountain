@@ -9,6 +9,7 @@
 #include "hm_dungeon.h"
 #include "hm_ghost.h"
 #include "hm_math.h"
+#include "hm_peers.h"
 #include "hm_slice.h"
 #include "hm_spectacle.h"
 #include "hm_village.h"
@@ -129,6 +130,14 @@ typedef struct {
     float fall_roll;
     float grace_timer;
     char  fall_reason[64];
+
+    /* Ground 180 butter/pop pitch & crouch + continuous rendered trick/settle angles */
+    float g180_pitch;
+    float g180_sink;
+    float vis_spin;
+    float vis_flip;
+    float vis_roll;
+    float vis_pitch;
 } hm_skier;
 
 typedef struct {
@@ -145,6 +154,7 @@ typedef struct {
     hm_village_sys   village;
     hm_anim_state    anim;
     hm_spectacle_sys spectacle;
+    hm_peers         peers;
 
     int active_run;
     hm_skier skier;

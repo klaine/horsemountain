@@ -248,6 +248,7 @@ void hm_world_update_fx(hm_world *w,
                         float skier_skid,
                         bool skier_airborne,
                         float land_impulse,
+                        float snow_intensity,
                         float dt,
                         float time_sec);
 

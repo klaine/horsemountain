@@ -51,8 +51,11 @@ typedef struct {
 void hm_mesh_free(hm_mesh *m);
 void hm_skin_mesh_free(hm_skin_mesh *m);
 
-/* Build GPU-skinned Alpine Skier (`figures/superhero-male.glb` + curved skis + poles). */
+/* Build GPU-skinned Alpine Skier (`figures/superhero-male.glb` + Ranger outfit + twin-tip skis). */
 void hm_models_build_skier(hm_skin_mesh *out, const char *glb_path);
+
+/* Build GPU-skinned Ski Poles (drawn when unarmed; hidden when holding a weapon, matching `slopeGun.ts`). */
+void hm_models_build_poles(hm_skin_mesh *out);
 
 /* Build GPU-skinned On-Foot Adventurer (boots + tunic + belted sword, no skis/poles). */
 void hm_models_build_walker(hm_skin_mesh *out, const char *glb_path);
@@ -63,10 +66,13 @@ void hm_models_build_horse(hm_skin_mesh *out, const char *glb_path, bool with_ri
 /* Build GPU-skinned Held 3D Weapon attached to `HM_BONE_FARM_R` (0=Sword..6=Bazooka). */
 void hm_models_build_weapon(hm_skin_mesh *out, int weapon_kind, bool mounted);
 
-/* Build distinct sculpted 3D mesh for each of the 6 foe archetypes (0..5). */
-void hm_models_build_foe_kind(hm_mesh *out, int kind);
+/* Build GPU-skinned articulated 3D mesh for each of the 6 foe archetypes (0..5) + held enemy weapons! */
+void hm_models_build_foe_kind(hm_skin_mesh *out, int kind, const char *glb_path);
 
-/* Build sculpted Threewaters NPC / Townsfolk / Keeper / Captive mesh. */
-void hm_models_build_npc(hm_mesh *out);
+/* Build GPU-skinned dressed Threewaters NPC / Townsfolk / Keeper / Captive mesh using `glb_path`. */
+void hm_models_build_npc(hm_skin_mesh *out, const char *glb_path);
+
+/* Build sculpted 3D Yeti Launch Spectacle meshes (0=Biplane, 1=UFO Saucer, 2=Minecart, 3=Snowman, 4=Catapult, 5=Boulder). */
+void hm_models_build_spectacle(hm_mesh *out, int kind);
 
 #endif /* HM_MODELS_H */

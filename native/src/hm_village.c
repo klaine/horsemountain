@@ -146,9 +146,11 @@ void hm_village_update(hm_village_sys *v,
         }
         float pdx = n->x - player_pos.x, pdz = n->z - player_pos.z;
         if (pdx * pdx + pdz * pdz < 260.0f * 260.0f && v->gpu_npc_count < HM_MAX_NPCS) {
+            float walk_ph = (n->patrol_r > 0.1f) ? (time_sec * 3.8f + n->phase) : 0.0f;
             v->gpu_npcs[v->gpu_npc_count++] = (hm_gpu_foe){
                 n->x, n->y, n->z, 1.0f, n->yaw,
-                n->r, n->g, n->b, 1.0f, 0.0f, 0.0f, 0.0f
+                n->r, n->g, n->b, 1.0f, 0.0f, 0.0f, 6.0f,
+                walk_ph, 0.0f, 0.0f, 0.0f
             };
         }
     }

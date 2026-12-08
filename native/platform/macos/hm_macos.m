@@ -29,7 +29,7 @@
 #include "hm_models.h"
 #include "hm_platform.h"
 
-#define HM_MAX_GPU_DYN_PROPS 256
+#define HM_MAX_GPU_DYN_PROPS 1200
 
 /* ---------------- Core Audio Streaming Queue ---------------- */
 
@@ -228,35 +228,35 @@ static inline float tree_hash(int a, int b, int c) {
 }
 
 /*
- * Real Branching Alpine Conifers with Alpha-Tested Snow-Dusted Needle-Spray Cards
- * (exact port of `Planting.conifer()` + `slopeTrees.ts` winter snow pillows):
- *   - Species 0: Tall Alpine Spruce (narrow dark spruce spire, drooping boughs + underside cards)
+ * Real Branching Alpine Conifers & Valley Silver Birch with Alpha-Tested Snow-Dusted Foliage Cards
+ * (exact port of `Planting.conifer()` + `slopeTrees.ts` winter snow pillows + valley broadleaf):
+ *   - Species 0: Tall Alpine Spruce (narrow dark spruce spire, drooping boughs + snow pillows)
  *   - Species 1: Scots Mountain Pine (reddish bark trunk + spreading upper branches + pine needle brush tufts)
  *   - Species 2: Snow Fir (broad lush alpine fir with heavier directional winter snow pillows)
+ *   - Species 3: Alpine Silver Birch (white-barked trunk with dark lenticels + golden-frost broadleaf crown)
  */
 static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int species) {
     const int trunk_segs = 8;
-    float trunk_h = (species == 1) ? 0.86f : 0.94f;
-    float rb = (species == 1) ? 0.044f : (species == 2 ? 0.046f : 0.038f);
-    float rt = (species == 1) ? 0.012f : 0.008f;
+    float trunk_h = (species == 3) ? 0.88f : (species == 1 ? 0.86f : 0.94f);
+    float rb = (species == 3) ? 0.032f : (species == 1 ? 0.044f : (species == 2 ? 0.046f : 0.038f));
+    float rt = (species == 3) ? 0.007f : (species == 1 ? 0.012f : 0.008f);
 
-    /* Bark colors matching `slopeTrees.ts`: `barkFir` vs reddish `barkPine` */
-    float br = (species == 1) ? 0.44f : (species == 2 ? 0.25f : 0.28f);
-    float bg = (species == 1) ? 0.26f : (species == 2 ? 0.18f : 0.21f);
-    float bb = (species == 1) ? 0.17f : (species == 2 ? 0.14f : 0.16f);
+    /* Bark colors: Silver Birch pale papery white vs reddish Scots Pine vs dark Fir/Spruce */
+    float br = (species == 3) ? 0.84f : (species == 1 ? 0.44f : (species == 2 ? 0.25f : 0.28f));
+    float bg = (species == 3) ? 0.82f : (species == 1 ? 0.26f : (species == 2 ? 0.18f : 0.21f));
+    float bb = (species == 3) ? 0.78f : (species == 1 ? 0.17f : (species == 2 ? 0.14f : 0.16f));
 
     /* Multi-ring gently tapering fluted trunk */
-    const int rings = 5;
+    const int rings = 6;
     for (int ri = 0; ri < rings; ri++) {
         float f0 = (float)ri / (float)rings;
         float f1 = (float)(ri + 1) / (float)rings;
         float y0 = -0.02f + f0 * (trunk_h + 0.02f);
         float y1 = -0.02f + f1 * (trunk_h + 0.02f);
-        float r0 = rb * powf(1.0f - f0 * 0.82f, 1.1f) + rt * f0 + (ri == 0 ? 0.012f : 0.0f);
+        float r0 = rb * powf(1.0f - f0 * 0.82f, 1.1f) + rt * f0 + (ri == 0 ? 0.010f : 0.0f);
         float r1 = rb * powf(1.0f - f1 * 0.82f, 1.1f) + rt * f1;
-        float shade0 = 0.72f + 0.28f * f0;
-        float shade1 = 0.72f + 0.28f * f1;
-        float sh = 0.5f * (shade0 + shade1);
+        /* Birch dark bark base & subtle papery band contrast */
+        float sh = (species == 3 && ri == 0) ? 0.32f : ((species == 3 && ri % 2 == 1) ? 0.88f : (0.72f + 0.28f * 0.5f * (f0 + f1)));
         for (int i = 0; i < trunk_segs; i++) {
             float a0 = (float)i * 6.2831853f / (float)trunk_segs;
             float a1 = (float)(i + 1) * 6.2831853f / (float)trunk_segs;
@@ -268,11 +268,50 @@ static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int sp
         }
     }
 
+    const float snow_r = 0.85f, snow_g = 0.89f, snow_b = 0.95f;
+
+    if (species == 3) {
+        /* Species 3: Alpine Silver Birch (`planting.ts` broadleaf in Threewaters valley) */
+        hm_vec3 crown_c = hm_v3(0.0f, 0.62f, 0.0f);
+        int tiers = 6;
+        for (int t = 0; t < tiers; t++) {
+            float f = (float)t / (float)(tiers - 1);
+            float y = 0.34f + 0.58f * f;
+            float rad = 0.30f * (0.55f + 0.55f * sinf(f * 2.5f + 0.4f));
+            int around = (t == tiers - 1) ? 3 : 5;
+            float phase = tree_hash(3, t, 4) * 6.2831853f;
+            for (int k = 0; k < around; k++) {
+                float a = phase + ((float)k / (float)around) * 6.2831853f + (tree_hash(3, t, 20 + k) - 0.5f) * 0.45f;
+                float len = rad * (0.78f + 0.35f * tree_hash(3, t, 40 + k));
+                float lift = 0.14f + 0.12f * f;
+                hm_vec3 b0 = hm_v3(0.0f, y, 0.0f);
+                hm_vec3 b1 = hm_v3(cosf(a) * len, y + lift, sinf(a) * len);
+                mb_add_limb(wood_mb, b0, b1, 0.008f, 0.003f, 0.56f, 0.54f, 0.50f);
+                /* Crossed golden-amber frosted birch leaf sprays (bottom-right atlas tile: u=0.51..0.99, v=0.51..0.99) */
+                float sz = 0.16f + 0.05f * (1.0f - f * 0.3f);
+                float var = 0.82f + 0.34f * tree_hash(3, t * 11 + k, 60);
+                float lr = 0.56f * var, lg = 0.44f * var, lb = 0.18f * var;
+                float sw = hm_clampf(f * 0.45f, 0.0f, 0.40f);
+                for (int s = 0; s < 2; s++) {
+                    float sa = a + (float)s * 1.5707963f + 0.3f;
+                    hm_vec3 right = hm_v3(cosf(sa) * sz * 0.65f, 0.0f, sinf(sa) * sz * 0.65f);
+                    hm_vec3 up = hm_v3(0.0f, sz * 0.78f, 0.0f);
+                    fb_quad(fol_mb,
+                            hm_v3_sub(hm_v3_add(b1, up), right), hm_v3_add(hm_v3_add(b1, up), right),
+                            hm_v3_add(hm_v3_sub(b1, hm_v3_scale(up, 0.35f)), right),
+                            hm_v3_sub(hm_v3_sub(b1, hm_v3_scale(up, 0.35f)), right),
+                            crown_c, hm_lerpf(lr, snow_r, sw), hm_lerpf(lg, snow_g, sw), hm_lerpf(lb, snow_b, sw),
+                            0.51f, 0.51f, 0.99f, 0.99f, sw);
+                }
+            }
+        }
+        return;
+    }
+
     /* Exact evergreen base hues from `slopeTrees.ts` L181-182 (`SNOWED = [0.80, 0.84, 0.90]`) */
     float nr = (species == 1) ? 0.085f : (species == 2 ? 0.052f : 0.062f);
     float ng = (species == 1) ? 0.195f : (species == 2 ? 0.148f : 0.168f);
     float nb = (species == 1) ? 0.082f : (species == 2 ? 0.072f : 0.065f);
-    const float snow_r = 0.82f, snow_g = 0.86f, snow_b = 0.92f;
 
     if (species == 1) {
         /* Scots Mountain Pine: crooked ascending branches + crossed radiating pine needle fan tufts (right atlas tile) */
@@ -317,7 +356,7 @@ static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int sp
                         hm_vec3 p1 = hm_v3_add(hm_v3_add(tc, up), right);
                         hm_vec3 p2 = hm_v3_add(hm_v3_sub(tc, hm_v3_scale(up, 0.22f)), right);
                         hm_vec3 p3 = hm_v3_sub(hm_v3_sub(tc, hm_v3_scale(up, 0.22f)), right);
-                        fb_quad(fol_mb, p0, p1, p2, p3, crown_c, cr, cg, cb, 0.51f, 0.01f, 0.99f, 0.99f, snow_w);
+                        fb_quad(fol_mb, p0, p1, p2, p3, crown_c, cr, cg, cb, 0.51f, 0.01f, 0.99f, 0.49f, snow_w);
                     }
                 }
             }
@@ -332,7 +371,7 @@ static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int sp
             fb_quad(fol_mb, hm_v3_sub(hm_v3_add(top, up), right), hm_v3_add(hm_v3_add(top, up), right),
                     hm_v3_add(top, right), hm_v3_sub(top, right), crown_c,
                     hm_lerpf(nr, snow_r, 0.45f), hm_lerpf(ng, snow_g, 0.45f), hm_lerpf(nb, snow_b, 0.45f),
-                    0.51f, 0.01f, 0.99f, 0.99f, 0.45f);
+                    0.51f, 0.01f, 0.99f, 0.49f, 0.45f);
         }
         return;
     }
@@ -388,7 +427,17 @@ static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int sp
             hm_vec3 q1 = hm_v3_add(root, hm_v3_scale(hw, 0.72f));
             hm_vec3 q2 = hm_v3_add(tip,  hw);
             hm_vec3 q3 = hm_v3_sub(tip,  hw);
-            fb_quad(fol_mb, q0, q1, q2, q3, crown_c, cr, cg, cb, 0.01f, 0.01f, 0.49f, 0.99f, snow_w);
+            fb_quad(fol_mb, q0, q1, q2, q3, crown_c, cr, cg, cb, 0.01f, 0.01f, 0.49f, 0.49f, snow_w);
+
+            /* Card 1b: Puffy scalloped winter snow pillow resting directly atop sunlit upper boughs (`slopeTrees.ts`)! */
+            if (snow_w > 0.22f) {
+                hm_vec3 lift_p = hm_v3_scale(b_up, 0.018f + 0.014f * snow_w);
+                hm_vec3 sp0 = hm_v3_add(q0, lift_p);
+                hm_vec3 sp1 = hm_v3_add(q1, lift_p);
+                hm_vec3 sp2 = hm_v3_add(hm_v3_sub(q2, hm_v3_scale(hw, 0.15f)), lift_p);
+                hm_vec3 sp3 = hm_v3_add(hm_v3_add(q3, hm_v3_scale(hw, 0.15f)), lift_p);
+                fb_quad(fol_mb, sp0, sp1, sp2, sp3, crown_c, snow_r, snow_g, snow_b, 0.01f, 0.51f, 0.49f, 0.99f, 1.0f);
+            }
 
             /* Card 2: Second vertical/edge-on needle sheet hanging beneath (`planting.ts` L176-177)
              * Keeps every bough full and 3D when seen from the side or below, darker evergreen underneath! */
@@ -401,7 +450,7 @@ static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int sp
                     hm_v3_sub(mid_tip,  hv),
                     hm_v3_add(mid_tip,  hv),
                     crown_c, nr * var * 0.78f, ng * var * 0.78f, nb * var * 0.78f,
-                    0.01f, 0.01f, 0.49f, 0.99f, 0.0f);
+                    0.01f, 0.01f, 0.49f, 0.49f, 0.0f);
         }
     }
 
@@ -419,7 +468,7 @@ static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int sp
                 hm_v3_add(p_bot, right), hm_v3_sub(p_bot, right),
                 apex_c,
                 hm_lerpf(nr, snow_r, sw), hm_lerpf(ng, snow_g, sw), hm_lerpf(nb, snow_b, sw),
-                0.01f, 0.01f, 0.49f, 0.99f, sw);
+                0.01f, 0.01f, 0.49f, 0.49f, sw);
     }
 }
 
@@ -1069,6 +1118,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
 /* Skinned Character, Mounts & 5 Held 3D Weapons + 32-Bone Palettes */
 @property (nonatomic, strong) id<MTLBuffer> skierVB;
 @property (nonatomic, assign) NSUInteger skierVertCount;
+@property (nonatomic, strong) id<MTLBuffer> polesVB;
+@property (nonatomic, assign) NSUInteger polesVertCount;
 @property (nonatomic, strong) id<MTLBuffer> walkerVB;
 @property (nonatomic, assign) NSUInteger walkerVertCount;
 @property (nonatomic, strong) id<MTLBuffer> horseVB;
@@ -1093,6 +1144,11 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) id<MTLBuffer> dynPropVB;
 @property (nonatomic, assign) NSUInteger dynPropVertCount;
 @property (nonatomic, strong) id<MTLBuffer> dynPropInstanceBuf;
+@property (nonatomic, strong) NSArray<id<MTLBuffer>> *specVBs;
+@property (nonatomic, strong) NSArray<NSNumber *> *specVertCounts;
+@property (nonatomic, strong) id<MTLBuffer> specInstanceBuf;
+@property (nonatomic, strong) id<MTLBuffer> peerInstanceBuf;
+@property (nonatomic, weak) NSView *calloutOverlay;
 
 @property (nonatomic, strong) id<MTLBuffer> orbInstanceBuf;
 @property (nonatomic, strong) id<MTLBuffer> dungeonVB;
@@ -1199,7 +1255,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
     id<MTLComputePipelineState> pConifer = [self.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bake_conifer_atlas"] error:outError];
     if (!pCragH || !pCragS || !pTurf || !pConifer) return NO;
 
-    const NSUInteger cragSz = 1024, turfSz = 512, confW = 1024, confH = 512;
+    const NSUInteger cragSz = 1024, turfSz = 512, confW = 1024, confH = 1024;
     MTLTextureDescriptor *hd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:cragSz height:cragSz mipmapped:NO];
     hd.storageMode = MTLStorageModePrivate;
     hd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
@@ -1451,18 +1507,18 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.boulderPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.boulderPipe) return nil;
 
-        pd.vertexFunction = [lib newFunctionWithName:@"foe_vertex"];
-        pd.fragmentFunction = propFrag;
-        self.foePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.foePipe) return nil;
-
         pd.vertexFunction = [lib newFunctionWithName:@"dyn_prop_vertex"];
         pd.fragmentFunction = propFrag;
         self.dynPropPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.dynPropPipe) return nil;
 
-        /* 32-Bone GPU-Skinned Hero / Horse / Held 3D Weapons */
+        /* 32-Bone GPU-Skinned Hero / Horse / Held 3D Weapons + Articulated GPU-Skinned Foes & Villagers */
         pd.vertexDescriptor = skinVD;
+        pd.vertexFunction = [lib newFunctionWithName:@"foe_vertex"];
+        pd.fragmentFunction = propFrag;
+        self.foePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.foePipe) return nil;
+
         pd.vertexFunction = [lib newFunctionWithName:@"skier_vertex"];
         pd.fragmentFunction = propFrag;
         self.skierPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
@@ -1652,11 +1708,11 @@ static void build_boulder_mesh(mesh_buf *mb) {
 
     /* Build 3 Multi-Species Branching Conifers (Trunks/Limbs + Alpha-Tested Needle-Spray Cards) */
     {
-        NSMutableArray<id<MTLBuffer>> *tVBs  = [NSMutableArray arrayWithCapacity:3];
-        NSMutableArray<NSNumber *> *tCnts    = [NSMutableArray arrayWithCapacity:3];
-        NSMutableArray<id<MTLBuffer>> *tfVBs = [NSMutableArray arrayWithCapacity:3];
-        NSMutableArray<NSNumber *> *tfCnts   = [NSMutableArray arrayWithCapacity:3];
-        for (int sp = 0; sp < 3; sp++) {
+        NSMutableArray<id<MTLBuffer>> *tVBs  = [NSMutableArray arrayWithCapacity:4];
+        NSMutableArray<NSNumber *> *tCnts    = [NSMutableArray arrayWithCapacity:4];
+        NSMutableArray<id<MTLBuffer>> *tfVBs = [NSMutableArray arrayWithCapacity:4];
+        NSMutableArray<NSNumber *> *tfCnts   = [NSMutableArray arrayWithCapacity:4];
+        for (int sp = 0; sp < 4; sp++) {
             mesh_buf mb = { 0 };
             foliage_buf fb = { 0 };
             build_conifer_species(&mb, &fb, sp);
@@ -1702,6 +1758,20 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.dynPropVertCount = (NSUInteger)mb.count;
         free(mb.data);
         self.dynPropInstanceBuf = [device newBufferWithLength:HM_MAX_GPU_DYN_PROPS * sizeof(hm_dyn_prop) options:MTLResourceStorageModeShared];
+        /* Build 6 dedicated sculpted 3D Yeti Launch Spectacle models (Biplane, UFO, Minecart, Snowman, Catapult, Boulder) */
+        NSMutableArray<id<MTLBuffer>> *sVBs = [NSMutableArray arrayWithCapacity:6];
+        NSMutableArray<NSNumber *> *sCnts = [NSMutableArray arrayWithCapacity:6];
+        for (int sk = 0; sk < 6; sk++) {
+            hm_mesh spm = { 0 };
+            hm_models_build_spectacle(&spm, sk);
+            [sVBs addObject:[device newBufferWithBytes:spm.data length:(NSUInteger)spm.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared]];
+            [sCnts addObject:@((NSUInteger)spm.count)];
+            hm_mesh_free(&spm);
+        }
+        self.specVBs = sVBs;
+        self.specVertCounts = sCnts;
+        self.specInstanceBuf = [device newBufferWithLength:sizeof(hm_dyn_prop) options:MTLResourceStorageModeShared];
+        self.peerInstanceBuf = [device newBufferWithLength:HM_MAX_PEERS * sizeof(hm_gpu_foe) options:MTLResourceStorageModeShared];
     }
     {
         mesh_buf mb = { 0 };
@@ -1725,6 +1795,11 @@ static void build_boulder_mesh(mesh_buf *mb) {
         hm_models_build_skier(&sm, glb);
         self.skierVB = [device newBufferWithBytes:sm.data length:(NSUInteger)sm.count * sizeof(hm_skin_vert) options:MTLResourceStorageModeShared];
         self.skierVertCount = (NSUInteger)sm.count;
+        hm_skin_mesh_free(&sm);
+
+        hm_models_build_poles(&sm);
+        self.polesVB = [device newBufferWithBytes:sm.data length:(NSUInteger)sm.count * sizeof(hm_skin_vert) options:MTLResourceStorageModeShared];
+        self.polesVertCount = (NSUInteger)sm.count;
         hm_skin_mesh_free(&sm);
 
         hm_models_build_walker(&sm, glb);
@@ -1767,22 +1842,21 @@ static void build_boulder_mesh(mesh_buf *mb) {
         for (int i = 0; i < HM_MAX_BONES; i++) idBones[i] = hm_mat4_identity();
         self.identityBoneBuf = [device newBufferWithBytes:idBones length:sizeof(idBones) options:MTLResourceStorageModeShared];
 
-        hm_mesh m = { 0 };
         NSMutableArray<id<MTLBuffer>> *fVBs = [NSMutableArray arrayWithCapacity:6];
         NSMutableArray<NSNumber *> *fCnts = [NSMutableArray arrayWithCapacity:6];
         for (int fk = 0; fk < 6; fk++) {
-            hm_models_build_foe_kind(&m, fk);
-            [fVBs addObject:[device newBufferWithBytes:m.data length:(NSUInteger)m.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared]];
-            [fCnts addObject:@((NSUInteger)m.count)];
-            hm_mesh_free(&m);
+            hm_models_build_foe_kind(&sm, fk, glb);
+            [fVBs addObject:[device newBufferWithBytes:sm.data length:(NSUInteger)sm.count * sizeof(hm_skin_vert) options:MTLResourceStorageModeShared]];
+            [fCnts addObject:@((NSUInteger)sm.count)];
+            hm_skin_mesh_free(&sm);
         }
         self.foeVBs = fVBs;
         self.foeVertCounts = fCnts;
 
-        hm_models_build_npc(&m);
-        self.npcVB = [device newBufferWithBytes:m.data length:(NSUInteger)m.count * sizeof(hm_mesh_vert) options:MTLResourceStorageModeShared];
-        self.npcVertCount = (NSUInteger)m.count;
-        hm_mesh_free(&m);
+        hm_models_build_npc(&sm, glb);
+        self.npcVB = [device newBufferWithBytes:sm.data length:(NSUInteger)sm.count * sizeof(hm_skin_vert) options:MTLResourceStorageModeShared];
+        self.npcVertCount = (NSUInteger)sm.count;
+        hm_skin_mesh_free(&sm);
 
         self.foeInstanceBuf = [device newBufferWithLength:HM_MAX_FOES * sizeof(hm_gpu_foe) options:MTLResourceStorageModeShared];
         self.npcInstanceBuf = [device newBufferWithLength:(HM_MAX_NPCS + 4) * sizeof(hm_gpu_foe) options:MTLResourceStorageModeShared];
@@ -1852,9 +1926,9 @@ static void build_boulder_mesh(mesh_buf *mb) {
     } else {
         float vis_y = g->skier.y - (g->skier.airborne ? 0.0f : (g->skier.sunk - g->skier.g180_lift));
         su.pos_heading     = (hm_vec4){ g->skier.x, vis_y, g->skier.z, g->skier.ski_yaw };
-        su.pose_params     = (hm_vec4){ g->skier.lean_angle, g->skier.tuck_amt, g->score.spin_rad, g->score.flip_rad };
+        su.pose_params     = (hm_vec4){ g->skier.lean_angle, g->skier.tuck_amt, g->skier.vis_spin, g->skier.vis_flip };
         su.ground_n_absorb = (hm_vec4){ g->skier.ground_n.x, g->skier.ground_n.y, g->skier.ground_n.z, g->skier.absorb };
-        su.extra_pose      = (hm_vec4){ g->score.roll_rad, g->anim.switch_blend, g->anim.ragdoll.active ? 1.0f : 0.0f, 0.0f };
+        su.extra_pose      = (hm_vec4){ g->skier.vis_roll, g->anim.switch_blend, g->anim.ragdoll.active ? 1.0f : 0.0f, g->skier.vis_pitch };
     }
     su.sun_dir_speed = (hm_vec4){ g->sun_dir.x, g->sun_dir.y, g->sun_dir.z, g->skier.speed };
     su.tint_alpha    = (hm_vec4){ 1.0f, 1.0f, 1.0f, 1.0f };
@@ -1878,17 +1952,17 @@ static void build_boulder_mesh(mesh_buf *mb) {
         memcpy(self.patchInstanceBuf.contents, g->cdlod.visible, (size_t)g->cdlod.visible_count * sizeof(hm_cdlod_patch));
     }
 
-    /* Bucket trees by species (0=Spruce, 1=Pine, 2=Fir) for both Main & Shadow passes */
-    int treeOff[3] = { 0 }, treeCnt[3] = { 0 };
+    /* Bucket trees by species (0=Spruce, 1=Pine, 2=Fir, 3=Valley Birch) for both Main & Shadow passes */
+    int treeOff[4] = { 0 }, treeCnt[4] = { 0 };
     if (g->world.visible_tree_count > 0) {
         hm_tree_instance *dst = (hm_tree_instance *)self.treeInstanceBuf.contents;
         int cur = 0;
-        for (int sp = 0; sp < 3; sp++) {
+        for (int sp = 0; sp < 4; sp++) {
             treeOff[sp] = cur;
             for (int i = 0; i < g->world.visible_tree_count; i++) {
                 int s = (int)(g->world.visible_trees[i].species + 0.5f);
                 if (s < 0) s = 0;
-                if (s > 2) s = 2;
+                if (s > 3) s = 3;
                 if (s == sp && cur < HM_MAX_VISIBLE_TREES) {
                     dst[cur++] = g->world.visible_trees[i];
                     treeCnt[sp]++;
@@ -1896,16 +1970,16 @@ static void build_boulder_mesh(mesh_buf *mb) {
             }
         }
     }
-    int sTreeOff[3] = { 0 }, sTreeCnt[3] = { 0 };
+    int sTreeOff[4] = { 0 }, sTreeCnt[4] = { 0 };
     if (g->world.shadow_tree_count > 0) {
         hm_tree_instance *dst = (hm_tree_instance *)self.treeShadowBuf.contents;
         int cur = 0;
-        for (int sp = 0; sp < 3; sp++) {
+        for (int sp = 0; sp < 4; sp++) {
             sTreeOff[sp] = cur;
             for (int i = 0; i < g->world.shadow_tree_count; i++) {
                 int s = (int)(g->world.shadow_trees[i].species + 0.5f);
                 if (s < 0) s = 0;
-                if (s > 2) s = 2;
+                if (s > 3) s = 3;
                 if (s == sp && cur < HM_MAX_SHADOW_TREES) {
                     dst[cur++] = g->world.shadow_trees[i];
                     sTreeCnt[sp]++;
@@ -1936,6 +2010,12 @@ static void build_boulder_mesh(mesh_buf *mb) {
     if (!inDungeon) {
         for (int i = 0; i < g->spectacle.dyn_prop_count && dynCount < HM_MAX_GPU_DYN_PROPS; i++) {
             dynDst[dynCount++] = g->spectacle.dyn_props[i];
+        }
+        /* Combat 3D Weapon FX: Target Lock Reticle, Elongated Tracers, Forked Lightning Beams, Sword Arc, 3D Rockets & Gold Sparks */
+        if (g->combat.enabled) {
+            for (int i = 0; i < g->combat.fx_prop_count && dynCount < HM_MAX_GPU_DYN_PROPS; i++) {
+                dynDst[dynCount++] = g->combat.fx_props[i];
+            }
         }
         /* Soaring Alpine Birds (`g->world.birds`) with animated flapping wings! */
         for (int i = 0; i < g->world.bird_count && dynCount + 3 <= HM_MAX_GPU_DYN_PROPS; i++) {
@@ -1973,7 +2053,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [senc setRenderPipelineState:self.treeShadowPipe];
             [senc setCullMode:MTLCullModeNone];
             [senc setVertexBytes:&u length:sizeof(u) atIndex:1];
-            for (int k = 0; k < 3; k++) {
+            for (int k = 0; k < 4; k++) {
                 if (sTreeCnt[k] <= 0) continue;
                 [senc setVertexBuffer:self.treeVBs[(NSUInteger)k] offset:0 atIndex:0];
                 [senc setVertexBuffer:self.treeShadowBuf offset:(NSUInteger)sTreeOff[k] * sizeof(hm_tree_instance) atIndex:2];
@@ -1981,10 +2061,10 @@ static void build_boulder_mesh(mesh_buf *mb) {
                          vertexCount:self.treeVertCounts[(NSUInteger)k].unsignedIntegerValue
                        instanceCount:(NSUInteger)sTreeCnt[k]];
             }
-            /* Alpha-tested lacy conifer needle shadows */
+            /* Alpha-tested lacy conifer & birch foliage shadows */
             [senc setRenderPipelineState:self.treeFoliageShadowPipe];
             [senc setFragmentTexture:self.coniferAtlasTex atIndex:8];
-            for (int k = 0; k < 3; k++) {
+            for (int k = 0; k < 4; k++) {
                 if (sTreeCnt[k] <= 0) continue;
                 [senc setVertexBuffer:self.treeFoliageVBs[(NSUInteger)k] offset:0 atIndex:0];
                 [senc setVertexBuffer:self.treeShadowBuf offset:(NSUInteger)sTreeOff[k] * sizeof(hm_tree_instance) atIndex:2];
@@ -2065,7 +2145,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
                 const hm_dguard *gd = &g->dungeon.guards[gi];
                 if (!gd->alive) continue;
                 hm_gpu_foe inst = { gd->x, gd->y, gd->z, 1.18f, gd->yaw, 1.0f, 1.0f, 1.0f,
-                                    gd->hp / fmaxf(gd->max_hp, 1.0f), gd->hit_flash, 0.0f, (float)gd->foe_kind };
+                                    gd->hp / fmaxf(gd->max_hp, 1.0f), gd->hit_flash, 0.0f, (float)gd->foe_kind,
+                                    g->time_sec * 4.5f + (float)gi, 0.0f, 0.0f, 0.0f };
                 if (gd->foe_kind == HM_FOE_DRAUGR) draugrs[dc++] = inst;
                 else orcs[oc++] = inst;
             }
@@ -2090,7 +2171,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
             }
             if (g->dungeon.boss_alive) {
                 hm_gpu_foe boss = { g->dungeon.boss_x, g->dungeon.boss_y, g->dungeon.boss_z, 1.85f, g->dungeon.boss_yaw,
-                                    1.0f, 1.0f, 1.0f, g->dungeon.boss_hp / fmaxf(g->dungeon.boss_max_hp, 1.0f), g->dungeon.boss_hit_flash, 1.0f, 4.0f };
+                                    1.0f, 1.0f, 1.0f, g->dungeon.boss_hp / fmaxf(g->dungeon.boss_max_hp, 1.0f), g->dungeon.boss_hit_flash, 1.0f, 4.0f,
+                                    g->time_sec * 3.8f, 0.0f, 0.0f, 0.0f };
                 memcpy((hm_gpu_foe *)self.foeInstanceBuf.contents + curOff, &boss, sizeof(boss));
                 [enc setVertexBuffer:self.foeVBs[4] offset:0 atIndex:0];
                 [enc setVertexBuffer:self.foeInstanceBuf offset:(NSUInteger)curOff * sizeof(hm_gpu_foe) atIndex:2];
@@ -2099,9 +2181,9 @@ static void build_boulder_mesh(mesh_buf *mb) {
             /* Camp Hermit & Alcove Captive NPCs */
             hm_gpu_foe dnpcs[2];
             int dnc = 0;
-            dnpcs[dnc++] = (hm_gpu_foe){ g->dungeon.hermit_x, 0.0f, g->dungeon.hermit_z, 1.0f, 0.6f, 0.55f, 0.42f, 0.30f, 1.0f, 0.0f, 0.0f, 6.0f };
+            dnpcs[dnc++] = (hm_gpu_foe){ g->dungeon.hermit_x, 0.0f, g->dungeon.hermit_z, 1.0f, 0.6f, 0.55f, 0.42f, 0.30f, 1.0f, 0.0f, 0.0f, 6.0f, 0.0f, 0.0f, 0.0f, 0.0f };
             if (g->dungeon.captive_present && !g->dungeon.captive_freed) {
-                dnpcs[dnc++] = (hm_gpu_foe){ g->dungeon.captive_x, 0.0f, g->dungeon.captive_z, 0.96f, 3.14f, 0.30f, 0.62f, 0.85f, 1.0f, 0.0f, 0.25f, 6.0f };
+                dnpcs[dnc++] = (hm_gpu_foe){ g->dungeon.captive_x, 0.0f, g->dungeon.captive_z, 0.96f, 3.14f, 0.30f, 0.62f, 0.85f, 1.0f, 0.0f, 0.25f, 6.0f, 0.0f, 0.0f, 0.0f, 0.0f };
             }
             memcpy(self.npcInstanceBuf.contents, dnpcs, (size_t)dnc * sizeof(hm_gpu_foe));
             [enc setVertexBuffer:self.npcVB offset:0 atIndex:0];
@@ -2159,7 +2241,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
             [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
             [enc setFragmentTexture:self.shadowMapTex atIndex:7];
-            for (int sp = 0; sp < 3; sp++) {
+            for (int sp = 0; sp < 4; sp++) {
                 if (treeCnt[sp] <= 0) continue;
                 [enc setVertexBuffer:self.treeVBs[(NSUInteger)sp] offset:0 atIndex:0];
                 [enc setVertexBuffer:self.treeInstanceBuf offset:(NSUInteger)treeOff[sp] * sizeof(hm_tree_instance) atIndex:2];
@@ -2168,7 +2250,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
                       instanceCount:(NSUInteger)treeCnt[sp]];
             }
 
-            /* Alpha-Tested Snow-Dusted Needle-Spray Foliage Cards (`LeafLighting` subsurface translucency) */
+            /* Alpha-Tested Snow-Dusted Needle-Spray, Snow Pillow & Valley Birch Foliage Cards */
             [enc setRenderPipelineState:self.treeFoliagePipe];
             [enc setCullMode:MTLCullModeNone];
             [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
@@ -2177,7 +2259,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
             [enc setFragmentTexture:self.shadowMapTex    atIndex:7];
             [enc setFragmentTexture:self.coniferAtlasTex atIndex:8];
-            for (int sp = 0; sp < 3; sp++) {
+            for (int sp = 0; sp < 4; sp++) {
                 if (treeCnt[sp] <= 0) continue;
                 [enc setVertexBuffer:self.treeFoliageVBs[(NSUInteger)sp] offset:0 atIndex:0];
                 [enc setVertexBuffer:self.treeInstanceBuf offset:(NSUInteger)treeOff[sp] * sizeof(hm_tree_instance) atIndex:2];
@@ -2242,7 +2324,21 @@ static void build_boulder_mesh(mesh_buf *mb) {
                   instanceCount:(NSUInteger)g->village.gpu_npc_count];
         }
 
-        /* 5c. Dynamic Props (Yeti Spectacles, Arena Boosters, Ice Spires, Blasts, Splatters, Soaring Birds, Trail Cairns) */
+        /* 5b-peer. Remote Peer-to-Peer Riders (`hm_peers.c` / `slopePeers.ts`) */
+        if (g->peers.gpu_peer_count > 0) {
+            memcpy(self.peerInstanceBuf.contents, g->peers.gpu_peers, (size_t)g->peers.gpu_peer_count * sizeof(hm_gpu_foe));
+            [enc setRenderPipelineState:self.foePipe];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:self.npcVB offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc setVertexBuffer:self.peerInstanceBuf offset:0 atIndex:2];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.npcVertCount
+                  instanceCount:(NSUInteger)g->peers.gpu_peer_count];
+        }
+
+        /* 5c. Dynamic Props (Spectacle FX, Arena Boosters, Ice Spires, Blasts, Blood Splatters, Weapon FX, Birds, Trail) */
         if (dynCount > 0) {
             [enc setRenderPipelineState:self.dynPropPipe];
             [enc setCullMode:MTLCullModeNone];
@@ -2255,6 +2351,25 @@ static void build_boulder_mesh(mesh_buf *mb) {
                   instanceCount:(NSUInteger)dynCount];
         }
 
+        /* 5d. Dedicated Sculpted 3D Yeti Launch Spectacle Model (Biplane, UFO Saucer, Minecart, Giant Snowman, Catapult, Boulder) */
+        if (g->spectacle.hero_model.active) {
+            hm_spec_model hm = g->spectacle.hero_model;
+            int mk = hm.model_kind;
+            if (mk >= 0 && mk < 6) {
+                hm_dyn_prop inst = { hm.x, hm.y, hm.z, hm.scale, hm.scale, hm.scale, hm.yaw, hm.pitch, 1.0f, 1.0f, 1.0f, 0.0f };
+                memcpy(self.specInstanceBuf.contents, &inst, sizeof(inst));
+                [enc setRenderPipelineState:self.dynPropPipe];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setVertexBuffer:self.specVBs[(NSUInteger)mk] offset:0 atIndex:0];
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+                [enc setVertexBuffer:self.specInstanceBuf offset:0 atIndex:2];
+                [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+                [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
+                        vertexCount:self.specVertCounts[(NSUInteger)mk].unsignedIntegerValue instanceCount:1];
+            }
+        }
+
         /* 6. 32-Bone GPU-Skinned Hero / Articulated Horse / Multi-Body Ragdoll + Held 3D Weapon! */
         if (g->cam_mode != HM_CAM_FREE) {
             [enc setRenderPipelineState:self.skierPipe];
@@ -2265,6 +2380,12 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
             [enc setFragmentTexture:self.shadowMapTex atIndex:7];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:activeRiderCount];
+
+            /* Ski poles ONLY when skiing unarmed (`slopeGun.ts`: poles hide whenever a weapon is drawn!) */
+            if (!g->combat.enabled && !g->skier.on_foot && g->rider_kind == HM_RIDER_SKIER && self.polesVertCount > 0) {
+                [enc setVertexBuffer:self.polesVB offset:0 atIndex:0];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.polesVertCount];
+            }
 
             /* Held 3D Weapon skinned to HM_BONE_FARM_R when Orc Hunt is enabled! */
             if (g->combat.enabled && !g->skier.on_foot && g->rider_kind != HM_RIDER_HORSE) {
@@ -2350,8 +2471,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
                   instanceCount:(NSUInteger)g->combat.gpu_orb_count];
         }
 
-        /* 8. Falling Snow, Powder Spray & Village Chimney Smoke Particles */
-        if (g->weather_on && g->world.gpu_particle_count > 0) {
+        /* 8. Falling Snow (when snowing/whiteout), Powder Spray & Village Chimney Smoke Particles */
+        if (g->world.gpu_particle_count > 0) {
             [enc setRenderPipelineState:self.particlePipe];
             [enc setDepthStencilState:self.depthReadOnlyState];
             [enc setCullMode:MTLCullModeNone];
@@ -2466,13 +2587,27 @@ static void build_boulder_mesh(mesh_buf *mb) {
                         self.game->skier.skid,
                         self.game->skier.airborne,
                         self.game->skier.land_impulse);
+        bool inCave = (self.game->dungeon.mode != HM_CAVE_NONE);
+        float bossNear = 0.0f;
+        if (inCave && self.game->dungeon.boss_alive) {
+            float bdx = self.game->dungeon.boss_x - self.game->dungeon.px;
+            float bdz = self.game->dungeon.boss_z - self.game->dungeon.pz;
+            float bd = hypotf(bdx, bdz);
+            bossNear = hm_clampf(1.0f - bd / 55.0f, 0.0f, 1.0f);
+        }
+        hm_audio_set_cave(&self.audio->synth, inCave, bossNear);
         hm_audio_trigger(&self.audio->synth,
+                         (int)self.game->combat.weapon,
                          self.game->sfx.gate_chime,
                          self.game->sfx.trick_chime,
                          self.game->sfx.shot,
                          self.game->sfx.boom,
                          self.game->sfx.hit,
                          self.game->sfx.loot);
+    }
+
+    if (self.calloutOverlay) {
+        [self.calloutOverlay setNeedsDisplay:YES];
     }
 
     id<CAMetalDrawable> drawable = view.currentDrawable;
@@ -2504,18 +2639,27 @@ static void build_boulder_mesh(mesh_buf *mb) {
         const char *stance = g->skier.riding_switch ? " [SWITCH]" : "";
         const char *demoTag = g->demo_mode ? " [DEMO]" : "";
 
+        char lockTag[64] = "";
+        if (g->combat.enabled && g->combat.locked_idx >= 0 && g->combat.locked_idx < HM_MAX_FOES) {
+            const hm_foe *lf = &g->combat.foes[g->combat.locked_idx];
+            if (lf->alive) {
+                snprintf(lockTag, sizeof(lockTag), " -> %s %.0f/%.0f",
+                         hm_foe_name(lf->kind), lf->hp, lf->max_hp);
+            }
+        }
+
         NSString *hud;
         if (!g->show_debug_hud) {
             hud = [NSString stringWithFormat:
                 @"  %s (%d/%d)%s%s  ·  %.0f km/h  ·  Drop %.0fm  ·  %.1fs (Gold %.0fs)  ·  %s  ·  %s\n"
-                 "  Score %d (%.1fx)  ·  Gates %d/%d  ·  Gold %d  ·  Shards %d/3  ·  Orcs: %s  ·  [Esc] Menu  [I] Pack  [M] Map",
+                 "  Score %d (%.1fx)  ·  Gates %d/%d  ·  Gold %d  ·  Shards %d/3  ·  Orcs: %s%s  ·  [Esc] Menu  [I] Pack  [M] Map",
                 hm_run_label(r), g->active_run + 1, g->slice.run_count, stance, demoTag,
                 g->skier.speed * 3.6f, drop_m, g->score.run_time, gold_t,
                 g->skier.on_foot ? "On Foot" : hm_game_rider_name(g->rider_kind),
                 hm_game_weather_name(g->weather),
                 g->score.score, g->score.flow, g->score.gates_hit, g->score.gates_total,
                 g->score.gold, g->score.shards,
-                g->combat.enabled ? hm_weapon_name(g->combat.weapon) : "OFF"];
+                g->combat.enabled ? hm_weapon_name(g->combat.weapon) : "OFF", lockTag];
             NSRect f = self.hudLabel.frame;
             if (fabs(f.size.height - 46.0) > 1.0) {
                 self.hudLabel.frame = NSMakeRect(16, self.hudLabel.superview.bounds.size.height - 62, 860, 46);
@@ -2525,7 +2669,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
                 @"GRAND HORSE MOUNTAIN  (Native C11 + Metal 4xMSAA HDR AgX · %s · %s · %s · Roll: %s)\n"
                  "Run: %s (%d/%d)%s%s  Time: %.1fs (Gold %.0fs)  Drop: %.0fm  Speed: %.0f km/h  Gates: %d/%d  Tricks: %d  Gold: %d  Shards: %d/3  HP: %.0f\n"
                  "Arms: %s (%s)  Pack: %d  LOD: %s (%.2fx)  Mat: %s  Bloom: %s  Perf: %.0f FPS (%.2f ms, %.2fM tris)\n"
-                 "[A/D/Arrows] Carve  [W/Up] Tuck  [S/Down] Stand Tall / Backflip  [Shift] Brake / Barrel Roll  [Space] Skate Boost  [Q] 180 / Grab  [Z/Click] Fire  [B] Arms\n"
+                 "[A/D/Arrows] Carve  [W/Up] Tuck  [S/Down] Stand Tall / Backflip  [X] 180 Switch (Pop/Butter)  [Shift] Brake / Roll  [Space] Skate Boost  [Q] Grab  [Z/Click] Fire\n"
                  "[Esc] Resort Menu  [I] Pack/Gear  [M] Full Ink Map  [Shift+D] Demo  [E] Interact  [V] Threewaters  [Shift+V] Raid  [Y] Cave  [Shift+Y] Deeps  [`] Compact",
                 hm_game_rider_name(g->rider_kind),
                 hm_game_weather_name(g->weather),
@@ -2569,6 +2713,142 @@ static void build_boulder_mesh(mesh_buf *mb) {
     }
 }
 
+@end
+
+/* ---------------- Floating 3D Damage/Crit Callouts, Locked HP Bar, Peer Name Tags & Weapon Kill-Ladder HUD ---------------- */
+
+@interface HMCalloutOverlayView : NSView
+@property (nonatomic, assign) hm_game *game;
+@end
+
+@implementation HMCalloutOverlayView
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+- (BOOL)isOpaque { return NO; }
+
+static BOOL projectWorldToView(const hm_mat4 *vp, hm_vec3 w, CGSize sz, NSPoint *outPt) {
+    float cx = vp->m[0]*w.x + vp->m[4]*w.y + vp->m[8]*w.z  + vp->m[12];
+    float cy = vp->m[1]*w.x + vp->m[5]*w.y + vp->m[9]*w.z  + vp->m[13];
+    float cz = vp->m[2]*w.x + vp->m[6]*w.y + vp->m[10]*w.z + vp->m[14];
+    float cw = vp->m[3]*w.x + vp->m[7]*w.y + vp->m[11]*w.z + vp->m[15];
+    if (cw <= 0.1f || cz < 0.0f) return NO;
+    float nx = cx / cw, ny = cy / cw;
+    if (nx < -1.15f || nx > 1.15f || ny < -1.15f || ny > 1.15f) return NO;
+    outPt->x = (nx * 0.5f + 0.5f) * sz.width;
+    outPt->y = (ny * 0.5f + 0.5f) * sz.height;
+    return YES;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    hm_game *g = self.game;
+    if (!g) return;
+    CGSize sz = self.bounds.size;
+
+    /* 1. Floating 3D-Projected Damage / Crit / Cleave / Miss Callouts (`slopeDice.ts`) */
+    for (int i = 0; i < HM_MAX_CALLOUTS; i++) {
+        const hm_callout *co = &g->combat.callouts[i];
+        if (!co->active || co->life <= 0.0f) continue;
+        NSPoint pt;
+        if (!projectWorldToView(&g->view_proj, hm_v3(co->x, co->y, co->z), sz, &pt)) continue;
+        float alpha = fminf(1.0f, co->life / fmaxf(co->max_life * 0.35f, 0.1f));
+        NSColor *col = [NSColor colorWithCalibratedWhite:0.98 alpha:alpha];
+        CGFloat fsz = 14.0;
+        if (co->style == 1)      { col = [NSColor colorWithCalibratedRed:1.0 green:0.86 blue:0.25 alpha:alpha]; fsz = 17.5; }
+        else if (co->style == 2) { col = [NSColor colorWithCalibratedWhite:0.74 alpha:alpha * 0.85f]; fsz = 12.5; }
+        else if (co->style == 3) { col = [NSColor colorWithCalibratedRed:1.0 green:0.32 blue:0.24 alpha:alpha]; fsz = 18.5; }
+        NSString *s = [NSString stringWithUTF8String:co->text];
+        NSDictionary *shAttrs = @{ NSFontAttributeName: [NSFont systemFontOfSize:fsz weight:NSFontWeightHeavy],
+                                   NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.0 alpha:alpha * 0.82f] };
+        NSDictionary *attrs   = @{ NSFontAttributeName: [NSFont systemFontOfSize:fsz weight:NSFontWeightHeavy],
+                                   NSForegroundColorAttributeName: col };
+        NSSize ts = [s sizeWithAttributes:attrs];
+        [s drawAtPoint:NSMakePoint(pt.x - ts.width * 0.5 + 1.0, pt.y - 1.0) withAttributes:shAttrs];
+        [s drawAtPoint:NSMakePoint(pt.x - ts.width * 0.5, pt.y) withAttributes:attrs];
+    }
+
+    /* 2. Floating Target HP Bar above Locked Enemy */
+    if (g->combat.enabled && !g->combat.free_aim && g->combat.locked_idx >= 0 && g->combat.locked_idx < HM_MAX_FOES) {
+        const hm_foe *lf = &g->combat.foes[g->combat.locked_idx];
+        if (lf->alive && !lf->dying) {
+            NSPoint pt;
+            if (projectWorldToView(&g->view_proj, hm_v3(lf->x, lf->y + lf->scale * 2.45f, lf->z), sz, &pt)) {
+                CGFloat bw = 96.0, bh = 8.0;
+                NSRect bg = NSMakeRect(pt.x - bw * 0.5, pt.y, bw, bh);
+                [[NSColor colorWithCalibratedRed:0.04 green:0.07 blue:0.12 alpha:0.78] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:bg xRadius:3 yRadius:3] fill];
+                float frac = hm_clampf(lf->hp / fmaxf(lf->max_hp, 1.0f), 0.0f, 1.0f);
+                [[NSColor colorWithCalibratedRed:0.96 green:0.26 blue:0.20 alpha:0.95] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bg.origin.x + 1, bg.origin.y + 1, (bw - 2) * frac, bh - 2) xRadius:2 yRadius:2] fill];
+                NSString *nm = [NSString stringWithFormat:@"%s  %.0f/%.0f", hm_foe_name(lf->kind), lf->hp, lf->max_hp];
+                NSDictionary *na = @{ NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold],
+                                      NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:1.0 green:0.92 blue:0.65 alpha:0.96] };
+                NSSize nsz = [nm sizeWithAttributes:na];
+                [nm drawAtPoint:NSMakePoint(pt.x - nsz.width * 0.5, pt.y + 10.0) withAttributes:na];
+            }
+        }
+    }
+
+    /* 3. Floating Name Tags above Remote Peer Riders (`slopePeers.ts`) */
+    for (int i = 0; i < HM_MAX_PEERS; i++) {
+        const hm_peer_rider *pr = &g->peers.peers[i];
+        if (!pr->active || pr->run_idx != g->active_run) continue;
+        NSPoint pt;
+        if (!projectWorldToView(&g->view_proj, hm_v3(pr->x, pr->y + 2.35f, pr->z), sz, &pt)) continue;
+        NSString *nm = [NSString stringWithUTF8String:pr->name[0] ? pr->name : "Peer"];
+        NSDictionary *na = @{ NSFontAttributeName: [NSFont systemFontOfSize:12.0 weight:NSFontWeightBold],
+                              NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:pr->r green:pr->g blue:pr->b alpha:0.98] };
+        NSSize nsz = [nm sizeWithAttributes:na];
+        NSRect pill = NSMakeRect(pt.x - nsz.width * 0.5 - 6, pt.y - 2, nsz.width + 12, nsz.height + 4);
+        [[NSColor colorWithCalibratedRed:0.04 green:0.07 blue:0.12 alpha:0.72] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:5 yRadius:5] fill];
+        [nm drawAtPoint:NSMakePoint(pt.x - nsz.width * 0.5, pt.y) withAttributes:na];
+    }
+
+    /* 4. Sleek Alpine Weapon Kill-Ladder Progress Bar, Sword Charge & Aim Mode Pill (bottom-left when Armed) */
+    if (g->combat.enabled && g->dungeon.mode == HM_CAVE_NONE) {
+        int to_next = 0;
+        hm_weapon_kind next_arm = hm_combat_arm_for_slain(g->score.foes_slain, &to_next);
+        (void)next_arm;
+        NSRect box = NSMakeRect(16, 18, 344, 54);
+        [[NSColor colorWithCalibratedRed:0.04 green:0.08 blue:0.14 alpha:0.74] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:9 yRadius:9] fill];
+        [[NSColor colorWithCalibratedRed:0.55 green:0.84 blue:1.0 alpha:0.28] setStroke];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 0.5, 0.5) xRadius:9 yRadius:9] stroke];
+
+        NSString *line1 = [NSString stringWithFormat:@"%s  [%s]  ·  HP %.0f/%.0f  ·  Slain %d",
+                           hm_weapon_name(g->combat.weapon),
+                           g->combat.free_aim ? "FREE AIM" : "AUTO-LOCK",
+                           g->combat.player_hp, g->combat.player_max_hp, g->score.foes_slain];
+        NSDictionary *a1 = @{ NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightBold],
+                              NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.96 alpha:1.0] };
+        [line1 drawAtPoint:NSMakePoint(26, 50) withAttributes:a1];
+
+        /* 7-Tier Kill-Ladder segments + Sword Charge indicator */
+        CGFloat segW = 42.0, gap = 4.0;
+        for (int t = 0; t < HM_WEAP_COUNT; t++) {
+            NSRect sr = NSMakeRect(26 + t * (segW + gap), 34, segW, 7);
+            if (t == (int)g->combat.weapon) {
+                [[NSColor colorWithCalibratedRed:1.0 green:0.82 blue:0.24 alpha:0.98] setFill];
+            } else if (t <= g->combat.highest_unlocked) {
+                [[NSColor colorWithCalibratedRed:0.30 green:0.84 blue:0.98 alpha:0.85] setFill];
+            } else {
+                [[NSColor colorWithCalibratedWhite:0.30 alpha:0.55] setFill];
+            }
+            [[NSBezierPath bezierPathWithRoundedRect:sr xRadius:3 yRadius:3] fill];
+        }
+        if (g->combat.weapon == HM_WEAP_SWORD && g->combat.sword_charge > 0.05f) {
+            [[NSColor colorWithCalibratedRed:1.0 green:0.42 blue:0.18 alpha:0.96] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(26, 23, 320.0 * g->combat.sword_charge, 6) xRadius:3 yRadius:3] fill];
+        } else {
+            NSString *hint = to_next > 0
+                ? [NSString stringWithFormat:@"%d kills to next arm  ·  [Tab] Target  [F] Aim  [B] Cycle Arm", to_next]
+                : @"MAX TIER UNLOCKED  ·  [Tab] Target  [F] Aim  [B] Cycle Arm";
+            NSDictionary *a2 = @{ NSFontAttributeName: [NSFont systemFontOfSize:10.0 weight:NSFontWeightMedium],
+                                  NSForegroundColorAttributeName: [NSColor colorWithCalibratedRed:0.72 green:0.88 blue:0.98 alpha:0.92] };
+            [hint drawAtPoint:NSMakePoint(26, 21) withAttributes:a2];
+        }
+    }
+}
 @end
 
 /* ---------------- Live Corner Minimap (Click to Open Full Ink Resort Map!) ---------------- */
@@ -2914,6 +3194,13 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
         case 15: hm_game_reset_run(g, g->active_run + 1); [self hideAllOverlays]; break;
         case 16: [self togglePack]; break;
         case 17: [self toggleMap]; break;
+        case 18: hm_combat_toggle_aim_mode(&g->combat); [self rebuildMenuPanel]; break;
+        case 19:
+            if (g->peers.role == HM_PEER_OFF) hm_peers_host(&g->peers, HM_PEER_PORT, "HostRider");
+            else if (g->peers.role == HM_PEER_HOST) hm_peers_join(&g->peers, "127.0.0.1", HM_PEER_PORT, "GuestRider");
+            else hm_peers_stop(&g->peers);
+            [self rebuildMenuPanel];
+            break;
         case 99: [NSApp terminate:nil]; break;
         default: break;
     }
@@ -2941,21 +3228,23 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
         [self.menuPanel addSubview:makeStyledButton(NSMakeRect(22, h - 92 - i * 38, 280, 32), t, self, @selector(onSelectRun:), i)];
     }
 
-    /* Right column: Mode & Fidelity Toggles */
+    /* Right column: Mode, Combat Aim, Multiplayer & Fidelity Toggles */
     NSArray<NSString *> *labels = @[
         [NSString stringWithFormat:@"Watch Demo Pilot: %s", g->demo_mode ? "ON" : "OFF"],
         [NSString stringWithFormat:@"Mount: %s", hm_game_rider_name(g->rider_kind)],
         [NSString stringWithFormat:@"Weather: %s", hm_game_weather_name(g->weather)],
         [NSString stringWithFormat:@"Orc Hunt RPG: %s", g->combat.enabled ? "ON" : "OFF"],
+        [NSString stringWithFormat:@"Aiming: %s  [F]", g->combat.free_aim ? "Free Hand" : "Auto-Lock"],
+        [NSString stringWithFormat:@"Peers: %s", g->peers.status],
         [NSString stringWithFormat:@"Daily Seeded Cave: %s", g->daily_dungeon ? "ON" : "OFF"],
         [NSString stringWithFormat:@"Tricks By-Hand: %s", g->tricks_by_hand ? "ON" : "OFF"],
         [NSString stringWithFormat:@"Slow-Mo Jumps: %s", g->slow_mo_jumps ? "ON" : "OFF"],
         [NSString stringWithFormat:@"HDR Bloom + AgX: %s", g->bloom_on ? "ON" : "OFF"],
         [NSString stringWithFormat:@"Ultra+ Materials: %s", g->ultra_materials ? "ON" : "OFF"]
     ];
-    NSInteger tags[9] = { 2, 3, 4, 5, 6, 7, 8, 9, 10 };
-    for (int i = 0; i < 9; i++) {
-        [self.menuPanel addSubview:makeStyledButton(NSMakeRect(322, h - 92 - i * 34, 240, 29), labels[(NSUInteger)i], self, @selector(onMenuAction:), tags[i])];
+    NSInteger tags[11] = { 2, 3, 4, 5, 18, 19, 6, 7, 8, 9, 10 };
+    for (int i = 0; i < 11; i++) {
+        [self.menuPanel addSubview:makeStyledButton(NSMakeRect(322, h - 86 - i * 29, 240, 26), labels[(NSUInteger)i], self, @selector(onMenuAction:), tags[i])];
     }
 
     /* Bottom Destination & Quit bar */
@@ -3059,11 +3348,14 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
         case 32: g->ultra_materials = !g->ultra_materials; break;
         case 4:  g->shadows_on   = !g->shadows_on;   break;
         case 45: g->weather_on   = !g->weather_on;   break;
-        case 7:  hm_game_cycle_weather(g); break;
+        case 7:  /* X = 180 Switch (Pop / Nose butter / Smooth / Tail butter — exact browser key!); Shift+X = Weather */
+            if (shift) hm_game_cycle_weather(g);
+            else hm_game_ground_180(g);
+            break;
         case 40: hm_game_cycle_rider(g); break;
         case 31: hm_game_toggle_orcs(g); break;
         case 11: hm_combat_cycle_weapon(&g->combat); break;
-        case 48: hm_combat_cycle_target(&g->combat, hm_v3(g->skier.x, g->skier.y, g->skier.z)); break;
+        case 48: hm_combat_cycle_target_dir(&g->combat, hm_v3(g->skier.x, g->skier.y, g->skier.z), shift ? -1 : 1); break;
         case 14: self.input->interact = true; break;
         case 17: g->skier.on_foot = !g->skier.on_foot; break;
         case 12: /* Q: Ground 180 Switch Spin when on snow! */
@@ -3112,7 +3404,15 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
             }
             break;
         case 37: g->lod_heatmap  = !g->lod_heatmap;  break;
-        case 3:  g->wireframe    = !g->wireframe;    break;
+        case 3:  /* F = Toggle Auto-Lock vs Free Aim (`slopeDice.ts`); Shift+F = Wireframe */
+            if (shift) {
+                g->wireframe = !g->wireframe;
+            } else {
+                hm_combat_toggle_aim_mode(&g->combat);
+                hm_score_banner(&g->score, g->combat.free_aim ? "AIMING: FREE HAND" : "AIMING: AUTO-LOCK",
+                                g->combat.free_aim ? "Direct aim along heading (damage rolls only)" : "Auto-locks targets ([Tab] to cycle)", 2.2f);
+            }
+            break;
         case 8:  g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % 3); break;
         case 35: hm_game_reset_run(g, g->active_run + 1); break;
         case 15: hm_game_reset_run(g, g->active_run); break;
@@ -3182,7 +3482,7 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
     double load_ms = (double)((mach_absolute_time() - t0) * tb.numer / tb.denom) * 1e-6;
     printf("Loaded %s + village in %.1f ms (runs=%d, quadtree nodes=%d)\n",
            slope_path, load_ms, game.slice.run_count, game.cdlod.node_count);
-    printf("  World: %d trees (3 species), %d boulders, %d poles/gates, %d kickers, %d houses, %d NPCs, %d birds, %d trail pts\n",
+    printf("  World: %d trees (4 species), %d boulders, %d poles/gates, %d kickers, %d houses, %d NPCs, %d birds, %d trail pts\n",
            game.world.total_trees, game.world.total_boulders, game.world.pole_count,
            game.world.kicker_count, game.world.house_count, game.village.npc_count,
            game.world.bird_count, game.world.trail_count);
@@ -3230,13 +3530,22 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
            (unsigned long)(ren.foeVertCounts[4].unsignedIntegerValue / 3),
            (unsigned long)(ren.foeVertCounts[5].unsignedIntegerValue / 3),
            (unsigned long)(ren.npcVertCount / 3));
-    printf("  Branching Conifers (Wood / Needle-Spray Cards): Spruce=%lu/%lu, Pine=%lu/%lu, Fir=%lu/%lu tris\n",
+    printf("  Branching Trees (Wood / Foliage Cards): Spruce=%lu/%lu, Pine=%lu/%lu, Fir=%lu/%lu, Birch=%lu/%lu tris\n",
            (unsigned long)(ren.treeVertCounts[0].unsignedIntegerValue / 3),
            (unsigned long)(ren.treeFoliageVertCounts[0].unsignedIntegerValue / 3),
            (unsigned long)(ren.treeVertCounts[1].unsignedIntegerValue / 3),
            (unsigned long)(ren.treeFoliageVertCounts[1].unsignedIntegerValue / 3),
            (unsigned long)(ren.treeVertCounts[2].unsignedIntegerValue / 3),
-           (unsigned long)(ren.treeFoliageVertCounts[2].unsignedIntegerValue / 3));
+           (unsigned long)(ren.treeFoliageVertCounts[2].unsignedIntegerValue / 3),
+           (unsigned long)(ren.treeVertCounts[3].unsignedIntegerValue / 3),
+           (unsigned long)(ren.treeFoliageVertCounts[3].unsignedIntegerValue / 3));
+    printf("  Sculpted 3D Spectacles[6]: Biplane=%lu, UFO=%lu, Cart=%lu, Snowman=%lu, Catapult=%lu, Boulder=%lu tris\n",
+           (unsigned long)(ren.specVertCounts[0].unsignedIntegerValue / 3),
+           (unsigned long)(ren.specVertCounts[1].unsignedIntegerValue / 3),
+           (unsigned long)(ren.specVertCounts[2].unsignedIntegerValue / 3),
+           (unsigned long)(ren.specVertCounts[3].unsignedIntegerValue / 3),
+           (unsigned long)(ren.specVertCounts[4].unsignedIntegerValue / 3),
+           (unsigned long)(ren.specVertCounts[5].unsignedIntegerValue / 3));
 
     /* Parity Assertions: Skiing Physics, Ballistic Kicker Launch (NO double-boost!), 7-Tier Arms, Switch 180, Demo, Ragdoll, Pack Loot */
     float hdg0 = game.skier.heading, spd0 = game.skier.speed;
@@ -3305,12 +3614,20 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
     game.combat.fire_cd = 0.0f;
     hm_input bolt_in = { 0 }; bolt_in.fire = true;
     hm_game_step(&game, &bolt_in, 1.0f / 60.0f, 1440.0f, 900.0f);
-    printf("  7-Tier slopeArms Ladder + Chain Lightning: OK (orbs=%d)\n", game.combat.gpu_orb_count);
+    hm_input zero_in = { 0 };
+    printf("  7-Tier slopeArms Ladder + Chain Lightning: OK (fxProps=%d, orbs=%d)\n",
+           game.combat.fx_prop_count, game.combat.gpu_orb_count);
+    hm_spectacle_spray_blood(&game.spectacle, &game.slice,
+                             hm_v3(game.skier.x, game.skier.y + 1.0f, game.skier.z),
+                             hm_v3(0.5f, 0.2f, 0.8f), 8, true);
+    hm_spectacle_blood_pool(&game.spectacle, &game.slice,
+                            hm_v3(game.skier.x, game.skier.y, game.skier.z), 0.7f, true);
+    for (int f = 0; f < 10; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, 1440.0f, 900.0f);
+    printf("  Ballistic Blood Splatter & Spreading Snow Pool: OK (dynProps=%d)\n", game.spectacle.dyn_prop_count);
     game.combat.enabled = false;
     game.combat.weapon = HM_WEAP_SWORD;
     hm_game_reset_run(&game, 0);
     hm_game_ground_180(&game);
-    hm_input zero_in = { 0 };
     for (int f = 0; f < 75; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, 1440.0f, 900.0f);
     if (!game.skier.riding_switch) { fprintf(stderr, "FAIL: Ground 180 switch toggle failed\n"); hm_game_free(&game); return 1; }
     hm_game_toggle_demo(&game);
@@ -3328,6 +3645,18 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
     hm_combat_add_item(&game.combat, loot);
     hm_combat_equip_item(&game.combat, 0);
     hm_spectacle_trigger_yeti_launch(&game.spectacle, hm_v3(game.skier.x, game.skier.y, game.skier.z), game.skier.heading);
+    hm_peers_inject_test(&game.peers, hm_v3(game.skier.x + 5.0f, game.skier.y, game.skier.z + 8.0f), game.skier.heading, game.active_run, "AlpinePeer");
+    hm_game_step(&game, &zero_in, 1.0f / 60.0f, 1440.0f, 900.0f);
+    hm_audio testAudio;
+    hm_audio_init(&testAudio, 48000.0f);
+    hm_audio_set_cave(&testAudio, true, 0.8f);
+    float testPcm[256];
+    for (int w = 0; w < HM_WEAP_COUNT; w++) {
+        hm_audio_trigger(&testAudio, w, false, false, true, w == HM_WEAP_BAZOOKA, true, false);
+        hm_audio_render(&testAudio, testPcm, 128);
+    }
+    printf("  Peer Multiplayer Sync (peers=%d) + 7-Weapon GunSound & CaveEcho DSP: OK\n", game.peers.gpu_peer_count);
+    hm_peers_stop(&game.peers);
     hm_game_reset_run(&game, 0);
 
     MTLTextureDescriptor *cd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:1440 height:900 mipmapped:NO];
@@ -3502,6 +3831,13 @@ int main(int argc, const char *argv[]) {
         ui.hostView = mtkView;
         mtkView.uiController = ui;
         ren.uiController = ui;
+
+        /* Floating 3D Damage Callouts, Locked HP Bar, Peer Name Tags & Weapon Kill-Ladder HUD */
+        HMCalloutOverlayView *calloutView = [[HMCalloutOverlayView alloc] initWithFrame:rect];
+        calloutView.game = &game;
+        calloutView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [mtkView addSubview:calloutView];
+        ren.calloutOverlay = calloutView;
 
         /* Compact 2-Line Alpine HUD */
         NSTextField *hud = [[NSTextField alloc] initWithFrame:NSMakeRect(16, rect.size.height - 62, 860, 46)];

@@ -14,13 +14,16 @@
  * Multi-Phase Frost King Finale (Ice Spires + Wolf Packs) & Beaten-Yeti Launch Spectacles.
  */
 
-#define HM_MAX_FOES     96
-#define HM_MAX_PROJS   256
-#define HM_MAX_LOOT     48
-#define HM_MAX_BOLTS    48
-#define HM_MAX_POOLS    26
-#define HM_MAX_GPU_ORBS (HM_MAX_PROJS + HM_MAX_LOOT + 192)
-#define HM_PACK_MAX     24
+#define HM_MAX_FOES       96
+#define HM_MAX_PROJS     256
+#define HM_MAX_LOOT       48
+#define HM_MAX_BOLTS      64
+#define HM_MAX_POOLS      26
+#define HM_MAX_SPARKS     96
+#define HM_MAX_CALLOUTS   24
+#define HM_MAX_COMBAT_FX 512
+#define HM_MAX_GPU_ORBS (HM_MAX_PROJS + HM_MAX_LOOT + 256)
+#define HM_PACK_MAX       24
 
 typedef enum {
     HM_FOE_ORC = 0,
@@ -59,6 +62,7 @@ typedef struct {
 
 typedef struct {
     bool alive;
+    bool dying;         /* true during ragdoll death tumble & corpse rest on snow */
     hm_foe_kind kind;
     float x, y, z;
     float vx, vy, vz;
@@ -70,7 +74,11 @@ typedef struct {
     float hit_flash;
     float anim_phase;
     float attack_cd;
+    float attack_anim;  /* 0..1 active weapon swing / lunge / staff cast animation */
     float spire_cd;     /* Frost King glacial spire timer */
+    float dead_timer;   /* seconds since death (ragdoll collapse -> snow rest -> fade) */
+    float fall_pitch;   /* ragdoll tumble pitch angle (rad) */
+    float fall_vel;     /* angular velocity for tumble */
     bool  launched;
 } hm_foe;
 
@@ -93,6 +101,7 @@ typedef struct {
     float age;
 } hm_loot_drop;
 
+/* 64-byte GPU-aligned articulated foe / NPC / peer instance (`foe_vertex`) */
 typedef struct {
     float x, y, z;
     float scale;
@@ -102,7 +111,22 @@ typedef struct {
     float hit_flash;
     float locked;
     float kind_f;
+    float anim_phase;   /* walk / gallop / idle phase */
+    float attack_anim;  /* 0..1 weapon swing / staff cast */
+    float dead_t;       /* 0 = alive, >0 = ragdoll collapse & limp limbs */
+    float fall_pitch;   /* pitch tumble angle (rad) */
 } hm_gpu_foe;
+
+/* Floating 3D-projected damage / crit / miss / roll callout above enemies (`slopeDice.ts`) */
+typedef struct {
+    bool  active;
+    float x, y, z;
+    float vy;
+    float life;
+    float max_life;
+    int   style;        /* 0=normal hit, 1=crit gold, 2=miss/glance grey, 3=charged cleave crimson */
+    char  text[32];
+} hm_callout;
 
 typedef struct {
     float x, y, z;
@@ -127,11 +151,36 @@ typedef struct {
 } hm_fire_pool;
 
 typedef struct {
+    bool  active;
+    float x, y, z;
+    float vx, vy, vz;
+    float life;
+    float max_life;
+} hm_spark;
+
+typedef struct {
     bool enabled;
     hm_weapon_kind weapon;
     int   highest_unlocked; /* tracks `armAfter(slain)` auto-unlocks on the 7-tier ladder */
     float fire_cd;
-    float swing_flash;      /* >0 right after a sword swing (for arm animation) */
+
+    /* Smooth targeting slew (`gunAim` in `slope.ts`) & per-weapon animation state (`alpine.ts`) */
+    bool    free_aim;       /* false = Auto-Lock + d20 roll; true = Free Aim (`slopeDice.ts`) */
+    float   recoil_penalty; /* cumulative shooting accuracy kick (`kick` / `SETTLE` in `slopeDice.ts`) */
+    float   sword_charge;   /* 0..1 charged heavy cleave when holding fire with Sword */
+    bool    fire_was_held;  /* edge detector for releasing a charged sword swing */
+    hm_vec3 aim_dir;        /* smoothed world aim vector slewing toward locked foe or forward */
+    float   aim_yaw_local;  /* local aim yaw relative to rider heading (for torso/arm/gun tracking) */
+    float   aim_pitch;      /* local aim pitch (radians) */
+    float   muzzle_flash;   /* >0 starburst flash timer at muzzle (`Gunfire.flashLeft`) */
+    hm_vec3 muzzle_pos;     /* world-space muzzle tip for flash & tracers */
+    float   swing_phase;    /* 0..1 sword slash progression (`Rider.slash` / `SLASH_MARKS`) */
+    bool    swing_active;
+    float   swing_side;     /* +1 = right flank slash, -1 = left flank slash (alternates!) */
+    bool    swing_hit;      /* turns sword Sweep arc crimson blood-red after striking a foe */
+    float   swing_flash;    /* >0 right after a sword swing */
+    float   recoil_kick;    /* weapon-specific recoil kick (0.35..2.6 matching `LADDER.kick`) */
+
     int   locked_idx;
     float player_hp;
     float player_max_hp;
@@ -158,11 +207,17 @@ typedef struct {
     hm_loot_drop loot[HM_MAX_LOOT];
     hm_bolt_seg bolts[HM_MAX_BOLTS];
     hm_fire_pool pools[HM_MAX_POOLS];
+    hm_spark sparks[HM_MAX_SPARKS];
+    hm_callout callouts[HM_MAX_CALLOUTS];
 
     hm_gpu_foe gpu_foes[HM_MAX_FOES];
     int gpu_foe_count;
     hm_gpu_orb gpu_orbs[HM_MAX_GPU_ORBS];
     int gpu_orb_count;
+    /* Oriented 3D weapon FX: golden tracer streaks, forked lightning beams, sword sweep arcs,
+       3D finned rockets, gold crit sparks & 3D glowing target-lock reticle! */
+    hm_dyn_prop fx_props[HM_MAX_COMBAT_FX];
+    int fx_prop_count;
 
     uint32_t rng;
 } hm_combat;
@@ -172,12 +227,15 @@ void hm_combat_populate_run(hm_combat *c, const hm_slice *slice, int run_idx, bo
 void hm_combat_spawn_boss(hm_combat *c, const hm_slice *slice, hm_vec3 ahead_pos, hm_foe_kind kind);
 void hm_combat_spawn_raid(hm_combat *c, const hm_slice *slice, hm_vec3 square_pos);
 void hm_combat_cycle_target(hm_combat *c, hm_vec3 player_pos);
+void hm_combat_cycle_target_dir(hm_combat *c, hm_vec3 player_pos, int dir);
+void hm_combat_toggle_aim_mode(hm_combat *c);
 void hm_combat_cycle_weapon(hm_combat *c);
 void hm_combat_recalc_gear(hm_combat *c);
 bool hm_combat_equip_item(hm_combat *c, int pack_idx);
 hm_item hm_combat_roll_item(hm_combat *c, bool is_boss);
 bool hm_combat_add_item(hm_combat *c, hm_item it);
 const char *hm_weapon_name(hm_weapon_kind w);
+const char *hm_foe_name(hm_foe_kind k);
 hm_weapon_kind hm_combat_arm_for_slain(int slain, int *out_kills_to_next);
 
 void hm_combat_step(hm_combat *c,

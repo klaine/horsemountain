@@ -80,12 +80,19 @@ void hm_anim_stop_ragdoll(hm_anim_state *a);
 /* Step multi-body ragdoll physics against the mountain heightfield. */
 void hm_anim_step_ragdoll(hm_anim_state *a, const hm_slice *slice, float dt);
 
-/* Evaluate all 32 GPU bone skinning matrices for the current frame. */
+/* Evaluate all 32 GPU bone skinning matrices for the current frame (incl. exact `alpine.ts` weapon stances & slashes). */
 void hm_anim_eval(hm_anim_state *a,
                   bool mounted,
                   bool on_foot,
                   bool airborne,
                   bool armed,
+                  int  weapon_kind,
+                  float aim_yaw_local,
+                  float aim_pitch,
+                  bool swing_active,
+                  float swing_phase,
+                  float swing_side,
+                  float recoil_kick,
                   bool riding_switch,
                   hm_grab_style grab,
                   float speed,

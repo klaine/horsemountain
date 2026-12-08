@@ -128,6 +128,13 @@ void hm_anim_eval(hm_anim_state *a,
                   bool on_foot,
                   bool airborne,
                   bool armed,
+                  int  weapon_kind,
+                  float aim_yaw_local,
+                  float aim_pitch,
+                  bool swing_active,
+                  float swing_phase,
+                  float swing_side,
+                  float recoil_kick,
                   bool riding_switch,
                   hm_grab_style grab,
                   float speed,
@@ -144,7 +151,7 @@ void hm_anim_eval(hm_anim_state *a,
     if (a->recoil > 0.0f)      a->recoil      = fmaxf(0.0f, a->recoil - dt * 8.0f);
 
     float want_sw = riding_switch ? 1.0f : 0.0f;
-    a->switch_blend += (want_sw - a->switch_blend) * (1.0f - expf(-8.0f * dt));
+    a->switch_blend += (want_sw - a->switch_blend) * (1.0f - expf(-3.5f * dt)); /* matches `ride.back` ease(dt, 3) */
 
     /* Advance locomotion cadence */
     float rate = on_foot ? (speed * 1.45f) : (mounted ? (1.8f + speed * 0.38f) : (0.8f + speed * 0.14f));
@@ -200,76 +207,133 @@ void hm_anim_eval(hm_anim_state *a,
         a->bones[HM_BONE_UARM_R]  = hm_mat4_mul(torso, mat_pivot_rot(-0.21f, 1.42f, 0, -s * 0.48f - slash * 1.45f, slash * 0.35f, 0, 0, 0, 0));
         a->bones[HM_BONE_FARM_R]  = hm_mat4_mul(a->bones[HM_BONE_UARM_R], mat_pivot_rot(-0.28f, 1.12f, 0.08f, -slash * 0.4f, 0, 0, 0, 0, 0));
     } else {
-        /* Alpine Skiing / Mounted Riding / Aerial Grabs / Switch Stance */
-        float drop_y = mounted ? (-crouch * 0.08f) : (-crouch * 0.20f);
-        float hip_z  = mounted ? 0.0f : (-crouch * 0.06f);
+        /* Alpine Skiing / Mounted Riding / Aerial Grabs / Switch Stance / Deep Landing Absorption */
+        float abs_c = hm_clampf(absorb, 0.0f, 1.0f);
+        float drop_y = mounted ? (-crouch * 0.12f - abs_c * 0.08f) : (-crouch * 0.22f - abs_c * 0.16f);
+        float hip_z  = mounted ? 0.0f : (-crouch * 0.07f - abs_c * 0.06f);
         /* Dynamic subtle snow-bump knee absorption */
         float bump = airborne ? 0.0f : (sinf(a->stride_phase * 2.1f) * 0.025f * hm_clampf(speed / 20.0f, 0.0f, 1.0f));
-        float counter_yaw = -lean_angle * 0.35f - brake_amt * 0.45f + a->switch_blend * 0.65f; /* look downhill over shoulder when riding switch! */
+        float counter_yaw = -lean_angle * 0.35f - brake_amt * 0.45f + a->switch_blend * 0.72f; /* look downhill over shoulder when riding switch! */
 
-        float torso_pitch = (mounted ? 0.14f : 0.22f) + crouch * 0.36f;
-        float arm_l_rx = 0.0f, arm_l_rz = 0.0f;
-        float arm_r_rx = 0.0f, arm_r_rz = 0.0f;
+        float torso_pitch = (mounted ? 0.14f : 0.22f) + crouch * 0.36f + abs_c * 0.26f;
+        float arm_l_rx = 0.0f, arm_l_ry = 0.0f, arm_l_rz = 0.0f;
+        float arm_r_rx = 0.0f, arm_r_ry = 0.0f, arm_r_rz = 0.0f;
+        float farm_l_rx = 0.0f, farm_r_rx = 0.0f;
+        float torso_aim_yaw = 0.0f, torso_aim_lean = 0.0f;
         float leg_l_rx = 0.0f, leg_r_rx = 0.0f;
 
         if (airborne) {
             if (grab == HM_GRAB_MUTE) {
-                /* Knees drawn up + left arm crossing to right ski */
                 drop_y += 0.14f; torso_pitch += 0.45f;
                 leg_l_rx = -0.65f; leg_r_rx = -0.65f;
                 arm_l_rx = -0.95f; arm_l_rz = -0.55f;
                 arm_r_rx = -0.25f; arm_r_rz = -0.65f;
             } else if (grab == HM_GRAB_TAIL) {
-                /* Reaching back to ski tail */
                 drop_y += 0.10f; torso_pitch += 0.20f;
                 leg_l_rx = 0.42f; leg_r_rx = 0.42f;
                 arm_r_rx = 0.75f; arm_l_rz = 0.65f;
             } else if (grab == HM_GRAB_SPREAD) {
-                /* Classic wide Spread Eagle! */
                 torso_pitch = -0.18f;
                 arm_l_rz =  1.05f; arm_r_rz = -1.05f;
                 arm_l_rx = -0.25f; arm_r_rx = -0.25f;
             } else if (grab == HM_GRAB_LAYOUT) {
-                /* Arched back Layout */
                 torso_pitch = -0.35f;
                 arm_l_rx = -1.25f; arm_r_rx = -1.25f;
             } else {
-                /* Natural ski-jump / mid-air tuck */
                 leg_l_rx = -0.28f; leg_r_rx = -0.28f;
                 arm_l_rz = 0.25f; arm_r_rz = -0.25f;
             }
         } else {
-            /* Subtle carving arm balance & pole rhythm */
-            arm_l_rz =  0.14f + fabsf(lean_angle) * 0.28f + skid * 0.25f;
-            arm_r_rz = -0.14f - fabsf(lean_angle) * 0.28f - skid * 0.25f;
+            /* Carving arm balance + wide athletic arms-out landing stabilization (`absorb`) */
+            arm_l_rz =  0.14f + fabsf(lean_angle) * 0.28f + skid * 0.25f + abs_c * 0.36f;
+            arm_r_rz = -0.14f - fabsf(lean_angle) * 0.28f - skid * 0.25f - abs_c * 0.36f;
+            arm_l_rx = -abs_c * 0.24f;
+            arm_r_rx = -abs_c * 0.24f;
         }
 
         if (armed && !airborne) {
-            /* Right arm raised to aim held weapon forward + firing recoil kick */
-            arm_r_rx = -0.78f - a->recoil * 0.22f;
-            arm_r_rz = -0.08f;
+            /* Exact `Rider.hold` / `Rider.point` / `Rider.slash` weapon stances (`src/figures/alpine.ts` L781-948)! */
+            float kick = recoil_kick * 0.14f + a->recoil * 0.10f;
+            float ay = hm_clampf(aim_yaw_local, -0.95f, 0.95f);
+            float ap = hm_clampf(aim_pitch, -0.55f, 0.50f);
+
+            if (weapon_kind == 0) {
+                /* 0 = Two-Handed Longsword: ready stance or alternating left/right diagonal slash (`SLASH_MARKS`)! */
+                if (swing_active) {
+                    float k = hm_clampf(swing_phase, 0.0f, 1.0f);
+                    /* Keyframes: 0=ready, 0.38=drawn high over shoulder, 0.52=fast cut across flank, 0.66=follow-through low, 1=return */
+                    static const float marks[5] = { 0.0f, 0.38f, 0.52f, 0.66f, 1.0f };
+                    static const float t_yaw[5] = { 0.0f, 0.36f, 0.54f, 0.64f, 0.0f };
+                    static const float t_ln[5]  = { 0.0f, 0.06f, 0.18f, 0.26f, 0.0f };
+                    static const float r_rx[5]  = { -0.52f, -2.05f, -0.82f,  0.32f, -0.52f };
+                    static const float r_ry[5]  = {  0.10f, -0.45f,  0.65f,  0.95f,  0.10f };
+                    static const float r_rz[5]  = { -0.18f, -0.62f,  0.24f,  0.48f, -0.18f };
+                    int seg = 3;
+                    for (int s = 0; s < 4; s++) if (k < marks[s + 1]) { seg = s; break; }
+                    float u = hm_clampf((k - marks[seg]) / fmaxf(marks[seg + 1] - marks[seg], 1e-4f), 0.0f, 1.0f);
+                    float e = (seg == 1) ? powf(u, 1.7f) : ((seg == 2) ? (1.0f - powf(1.0f - u, 1.7f)) : (u * u * (3.0f - 2.0f * u)));
+                    float mult = (swing_side > 0.0f) ? 1.0f : 1.32f;
+                    torso_aim_yaw  = -swing_side * hm_lerpf(t_yaw[seg], t_yaw[seg + 1], e) * mult;
+                    torso_aim_lean =  swing_side * hm_lerpf(t_ln[seg],  t_ln[seg + 1],  e);
+                    arm_r_rx = hm_lerpf(r_rx[seg], r_rx[seg + 1], e);
+                    arm_r_ry = swing_side * hm_lerpf(r_ry[seg], r_ry[seg + 1], e);
+                    arm_r_rz = swing_side * hm_lerpf(r_rz[seg], r_rz[seg + 1], e);
+                    arm_l_rx = arm_r_rx * 0.75f - 0.18f;
+                    arm_l_ry = -0.45f + arm_r_ry * 0.4f;
+                    arm_l_rz = -0.35f;
+                } else {
+                    /* Held ready low-forward in both hands */
+                    torso_aim_yaw = -0.25f + ay * 0.45f;
+                    arm_r_rx = -0.52f - ap * 0.4f; arm_r_ry = 0.12f; arm_r_rz = -0.18f;
+                    arm_l_rx = -0.48f; arm_l_ry = -0.45f; arm_l_rz = -0.32f;
+                }
+            } else if (weapon_kind == 1) {
+                /* 1 = Pistol (`Rider.point`): BOTH arms straight out in front of chest/eyes aiming along `aim_dir`! */
+                torso_aim_yaw = ay * 0.55f;
+                arm_r_rx = -1.32f - ap - kick; arm_r_ry = 0.24f + ay * 0.42f; arm_r_rz =  0.14f;
+                arm_l_rx = -1.28f - ap - kick; arm_l_ry = -0.28f + ay * 0.42f; arm_l_rz = -0.22f;
+                farm_r_rx = -0.05f; farm_l_rx = -0.08f;
+            } else if (weapon_kind == 3) {
+                /* 3 = Flamethrower (`STANCES.hip`): braced low at right hip in both hands */
+                torso_aim_yaw = -0.30f + ay * 0.50f;
+                arm_r_rx = -0.55f - ap * 0.7f - kick; arm_r_ry = 0.10f + ay * 0.45f; arm_r_rz = -0.18f;
+                arm_l_rx = -0.68f - ap * 0.7f;        arm_l_ry = -0.52f + ay * 0.45f; arm_l_rz = -0.30f;
+                farm_r_rx = -0.28f; farm_l_rx = -0.35f;
+            } else if (weapon_kind == 6) {
+                /* 6 = Bazooka (`STANCES.tube`): heavy tube raised onto right shoulder, big recoil kick! */
+                torso_aim_yaw = -0.22f + ay * 0.50f;
+                arm_r_rx = -1.48f - ap - kick * 1.4f; arm_r_ry = 0.08f + ay * 0.45f; arm_r_rz = -0.32f;
+                arm_l_rx = -1.24f - ap - kick * 1.1f; arm_l_ry = -0.48f + ay * 0.45f; arm_l_rz = -0.22f;
+                farm_r_rx = -0.35f; farm_l_rx = -0.30f;
+            } else {
+                /* 2=Shotgun, 4=Tommy gun, 5=Lightning gun (`STANCES.shoulder`): bladed chest, stock in right shoulder, left hand on foregrip! */
+                torso_aim_yaw = -0.42f + ay * 0.52f;
+                arm_r_rx = -1.04f - ap - kick; arm_r_ry = 0.16f + ay * 0.45f; arm_r_rz = -0.36f;
+                arm_l_rx = -0.96f - ap - kick * 0.7f; arm_l_ry = -0.56f + ay * 0.45f; arm_l_rz = -0.25f;
+                farm_r_rx = -0.26f; farm_l_rx = -0.22f;
+            }
         }
 
         hm_mat4 pelv = mat_pivot_rot(0.0f, 0.90f + y_base, 0.0f, 0.0f, counter_yaw * 0.35f, -lean_angle * 0.22f,
                                      0.0f, drop_y + bump, hip_z);
-        hm_mat4 torso = hm_mat4_mul(pelv, mat_pivot_rot(0.0f, 0.96f + y_base, 0.0f, torso_pitch, counter_yaw * 0.65f, -lean_angle * 0.18f, 0, 0, 0));
-        hm_mat4 head  = hm_mat4_mul(torso, mat_pivot_rot(0.0f, 1.56f + y_base, 0.0f, -torso_pitch * 0.55f, a->switch_blend * 0.55f - lean_angle * 0.25f, 0, 0, 0, 0));
+        hm_mat4 torso = hm_mat4_mul(pelv, mat_pivot_rot(0.0f, 0.96f + y_base, 0.0f, torso_pitch, counter_yaw * 0.65f + torso_aim_yaw, -lean_angle * 0.18f + torso_aim_lean, 0, 0, 0));
+        hm_mat4 head  = hm_mat4_mul(torso, mat_pivot_rot(0.0f, 1.56f + y_base, 0.0f, -torso_pitch * 0.55f + (armed ? aim_pitch * 0.5f : 0.0f), a->switch_blend * 0.55f - lean_angle * 0.25f + (armed ? -torso_aim_yaw * 0.35f : 0.0f), 0, 0, 0, 0));
 
         a->bones[HM_BONE_PELVIS] = pelv;
         a->bones[HM_BONE_TORSO]  = torso;
         a->bones[HM_BONE_HEAD]   = head;
-        a->bones[HM_BONE_UARM_L] = hm_mat4_mul(torso, mat_pivot_rot( 0.21f, 1.40f + y_base, 0.0f, arm_l_rx, 0, arm_l_rz, 0, 0, 0));
-        a->bones[HM_BONE_FARM_L] = a->bones[HM_BONE_UARM_L];
-        a->bones[HM_BONE_UARM_R] = hm_mat4_mul(torso, mat_pivot_rot(-0.21f, 1.40f + y_base, 0.0f, arm_r_rx, 0, arm_r_rz, 0, 0, 0));
-        a->bones[HM_BONE_FARM_R] = a->bones[HM_BONE_UARM_R];
+        a->bones[HM_BONE_UARM_L] = hm_mat4_mul(torso, mat_pivot_rot( 0.21f, 1.40f + y_base, 0.0f, arm_l_rx, arm_l_ry, arm_l_rz, 0, 0, 0));
+        a->bones[HM_BONE_FARM_L] = hm_mat4_mul(a->bones[HM_BONE_UARM_L], mat_pivot_rot( 0.32f, 1.12f + y_base, 0.08f, farm_l_rx, 0, 0, 0, 0, 0));
+        a->bones[HM_BONE_UARM_R] = hm_mat4_mul(torso, mat_pivot_rot(-0.21f, 1.40f + y_base, 0.0f, arm_r_rx, arm_r_ry, arm_r_rz, 0, 0, 0));
+        a->bones[HM_BONE_FARM_R] = hm_mat4_mul(a->bones[HM_BONE_UARM_R], mat_pivot_rot(-0.32f, 1.12f + y_base, 0.08f, farm_r_rx, 0, 0, 0, 0, 0));
 
         if (!mounted) {
-            /* Knees flex into carving/tuck while feet stay locked in bindings */
-            float kf = crouch * 0.35f;
+            /* Deep athletic knee flex on landing & carving while feet stay locked in bindings */
+            float kf = crouch * 0.44f + abs_c * 0.34f;
             a->bones[HM_BONE_THIGH_L] = hm_mat4_mul(pelv, mat_pivot_rot( 0.14f, 0.86f, 0.0f, leg_l_rx - kf, 0, 0, 0, 0, 0));
-            a->bones[HM_BONE_CALF_L]  = hm_mat4_mul(a->bones[HM_BONE_THIGH_L], mat_pivot_rot( 0.16f, 0.45f, 0.10f, kf * 1.15f - leg_l_rx * 0.6f, 0, 0, 0, 0, 0));
+            a->bones[HM_BONE_CALF_L]  = hm_mat4_mul(a->bones[HM_BONE_THIGH_L], mat_pivot_rot( 0.16f, 0.45f, 0.10f, kf * 1.25f - leg_l_rx * 0.6f, 0, 0, 0, 0, 0));
             a->bones[HM_BONE_THIGH_R] = hm_mat4_mul(pelv, mat_pivot_rot(-0.14f, 0.86f, 0.0f, leg_r_rx - kf, 0, 0, 0, 0, 0));
-            a->bones[HM_BONE_CALF_R]  = hm_mat4_mul(a->bones[HM_BONE_THIGH_R], mat_pivot_rot(-0.16f, 0.45f, 0.10f, kf * 1.15f - leg_r_rx * 0.6f, 0, 0, 0, 0, 0));
+            a->bones[HM_BONE_CALF_R]  = hm_mat4_mul(a->bones[HM_BONE_THIGH_R], mat_pivot_rot(-0.16f, 0.45f, 0.10f, kf * 1.25f - leg_r_rx * 0.6f, 0, 0, 0, 0, 0));
         } else {
             a->bones[HM_BONE_THIGH_L] = pelv;
             a->bones[HM_BONE_CALF_L]  = pelv;

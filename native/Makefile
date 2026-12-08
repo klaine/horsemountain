@@ -6,7 +6,7 @@ CFLAGS  := $(ARCH) -std=c11 -O3 -Wall -Wextra -Isrc
 OBJCFL  := $(ARCH) -O3 -Wall -Wextra -fobjc-arc -Isrc
 LDFLAGS := $(ARCH) -framework Cocoa -framework Metal -framework MetalKit -framework QuartzCore -framework AudioToolbox -framework GameController -lm
 
-C_SRCS  := src/hm_slice.c src/hm_cdlod.c src/hm_world.c src/hm_anim.c src/hm_spectacle.c src/hm_models.c src/hm_ghost.c src/hm_combat.c src/hm_dungeon.c src/hm_village.c src/hm_game.c src/hm_audio.c
+C_SRCS  := src/hm_slice.c src/hm_cdlod.c src/hm_world.c src/hm_anim.c src/hm_spectacle.c src/hm_models.c src/hm_ghost.c src/hm_combat.c src/hm_dungeon.c src/hm_village.c src/hm_peers.c src/hm_game.c src/hm_audio.c
 C_OBJS  := $(patsubst src/%.c,build/%.o,$(C_SRCS))
 M_OBJ   := build/hm_macos.o
 TARGET  := horsemountain

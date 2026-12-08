@@ -23,10 +23,11 @@ typedef enum {
     HM_SPEC_CART     = 6  /* Rocket sled blast-off */
 } hm_spectacle_kind;
 
-#define HM_MAX_BLASTS     16
-#define HM_MAX_ICE_SPIRES 24
-#define HM_MAX_SPLATTERS  96
-#define HM_MAX_SPEC_PROPS 48
+#define HM_MAX_BLASTS      16
+#define HM_MAX_ICE_SPIRES  24
+#define HM_MAX_SPLATTERS  384
+#define HM_MAX_BLOOD_DROPS 160
+#define HM_MAX_SPEC_PROPS 512
 
 typedef struct {
     bool  active;
@@ -48,10 +49,20 @@ typedef struct {
 typedef struct {
     bool  active;
     float x, y, z;
-    float size;
-    float age;
+    float size, stretch;
+    float yaw, pitch;
+    float age, spread_t; /* spread_t > 0 => pool growing over 1.6s */
     float r, g, b;
 } hm_splatter;
+
+typedef struct {
+    bool  active;
+    float x, y, z;
+    float vx, vy, vz;
+    float size;
+    float age;
+    bool  bloody;
+} hm_blood_drop;
 
 /* Generic instanced 3D box/prop emitted by spectacles, arena boosters, birds, etc. */
 typedef struct {
@@ -60,6 +71,15 @@ typedef struct {
     float yaw, pitch;
     float r, g, b, emissive;
 } hm_dyn_prop;
+
+/* Dedicated sculpted 3D spectacle mesh transform (`hm_models_build_spectacle` 0..5) */
+typedef struct {
+    bool  active;
+    int   model_kind; /* 0=Biplane, 1=UFO Saucer, 2=Minecart, 3=Snowman, 4=Catapult, 5=Boulder */
+    float x, y, z;
+    float scale;
+    float yaw, pitch;
+} hm_spec_model;
 
 typedef struct {
     /* Yeti Arena Half-Pipe Bowl & Boosters */
@@ -71,6 +91,7 @@ typedef struct {
 
     /* Active Beaten-Yeti Launch Spectacle */
     hm_spectacle_kind active_spec;
+    hm_spec_model     hero_model;
     int   next_spec_cycle;
     float spec_time;
     float spec_duration;
@@ -80,10 +101,13 @@ typedef struct {
     /* Frost King Falling Glacial Ice Spires */
     hm_ice_spire spires[HM_MAX_ICE_SPIRES];
 
-    /* 3D Blast Shockwaves & Snow Blood/Frost Splatters */
-    hm_blast    blasts[HM_MAX_BLASTS];
-    hm_splatter splatters[HM_MAX_SPLATTERS];
-    int         splatter_cursor;
+    /* 3D Blast Shockwaves & Exact `slopeSplatter.ts` Flying Blood Drops + Stretched Snow Splashes + Spreading Pools */
+    hm_blast      blasts[HM_MAX_BLASTS];
+    hm_splatter   splatters[HM_MAX_SPLATTERS];
+    hm_blood_drop drops[HM_MAX_BLOOD_DROPS];
+    int           splatter_cursor;
+    int           drop_cursor;
+    uint32_t      rng;
 
     /* Per-frame dynamic GPU props (UFO, Biplane, Tornado rings, Robot Arm, Snowman, Ice Spires, Arena Boosters) */
     hm_dyn_prop dyn_props[HM_MAX_SPEC_PROPS];
@@ -99,9 +123,11 @@ void hm_spectacle_lay_arena(hm_spectacle_sys *sp, const hm_slice *slice, int run
 /* Trigger the next beaten-Yeti spectacle (UFO / Biplane / Tornado / Robot Arm / Snowman / Rocket Cart). */
 const char *hm_spectacle_trigger_yeti_launch(hm_spectacle_sys *sp, hm_vec3 pos, float yaw);
 
-/* Trigger a 3D blast shockwave & snow splatter. */
+/* Trigger a 3D blast shockwave & `slopeSplatter.ts` ballistic blood spray / spreading pool. */
 void hm_spectacle_add_blast(hm_spectacle_sys *sp, hm_vec3 pos, float max_rad, float r, float g, float b);
 void hm_spectacle_add_splatter(hm_spectacle_sys *sp, hm_vec3 pos, float size, bool bloody);
+void hm_spectacle_spray_blood(hm_spectacle_sys *sp, const hm_slice *slice, hm_vec3 pos, hm_vec3 dir, int drops, bool bloody);
+void hm_spectacle_blood_pool(hm_spectacle_sys *sp, const hm_slice *slice, hm_vec3 pos, float size, bool bloody);
 
 /* Drop a Frost King glacial ice spire ahead of the skier (`LAST` in `slopeOrcs.ts`). */
 void hm_spectacle_drop_spire(hm_spectacle_sys *sp, const hm_slice *slice, float x, float z);

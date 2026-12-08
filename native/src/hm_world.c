@@ -369,6 +369,9 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
             float stunt = 0.62f + 0.38f * elev_t;
             float scale = (8.0f + wrng_f(&rng) * 11.0f) * stunt;
 
+            int sp = (int)(wrng_next(&rng) % 3);
+            if (sy < 285.0f && wrng_f(&rng) < 0.36f) sp = 3; /* Valley Silver Birch (`slopeTrees.ts` / `planting.ts`) */
+
             w->all_trees[w->total_trees++] = (hm_tree_instance){
                 .x = wx,
                 .y = sy - 0.35f,
@@ -377,7 +380,7 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
                 .yaw = wrng_f(&rng) * 6.2831853f,
                 .tint = wrng_f(&rng),
                 .lean = (wrng_f(&rng) - 0.5f) * 0.08f,
-                .species = (float)(wrng_next(&rng) % 3)
+                .species = (float)sp
             };
         }
     }
@@ -865,6 +868,7 @@ void hm_world_update_fx(hm_world *w,
                         float skier_skid,
                         bool skier_airborne,
                         float land_impulse,
+                        float snow_intensity,
                         float dt,
                         float time_sec) {
     for (int i = 0; i < w->track_count; i++) {
@@ -951,22 +955,27 @@ void hm_world_update_fx(hm_world *w,
     }
 
     w->gpu_particle_count = 0;
-    const float bx = 140.0f, by = 60.0f, bz = 140.0f;
-    float wx_drift = time_sec * 2.4f;
-    float wy_fall  = -time_sec * 4.2f;
-    float wz_drift = time_sec * 1.1f;
+    /* Snowflakes only during Snowfall (`0.55`) and furious wind-whipped Whiteout (`1.0`); Clear & Aurora Night have crisp snow-free skies! */
+    int n_flakes = (snow_intensity > 0.02f) ? (int)((float)HM_MAX_SNOW_FLAKES * hm_clampf(snow_intensity, 0.0f, 1.0f)) : 0;
+    float gale = hm_clampf((snow_intensity - 0.55f) / 0.45f, 0.0f, 1.0f);
+    float bx = hm_lerpf(140.0f, 72.0f, gale);
+    float by = hm_lerpf(60.0f,  42.0f, gale);
+    float bz = hm_lerpf(140.0f, 72.0f, gale);
+    float wx_drift = time_sec * hm_lerpf(2.8f, 18.5f, gale);
+    float wy_fall  = -time_sec * hm_lerpf(4.4f, 9.2f, gale);
+    float wz_drift = time_sec * hm_lerpf(1.2f, 8.5f, gale);
 
-    for (int i = 0; i < HM_MAX_SNOW_FLAKES; i++) {
+    for (int i = 0; i < n_flakes; i++) {
         float ox = w->snow_offsets[i * 4 + 0];
         float oy = w->snow_offsets[i * 4 + 1];
         float oz = w->snow_offsets[i * 4 + 2];
         float ph = w->snow_offsets[i * 4 + 3];
 
-        float lx = fmodf(ox + wx_drift + sinf(time_sec * 1.3f + ph) * 1.8f - cam_pos.x, bx);
+        float lx = fmodf(ox + wx_drift + sinf(time_sec * (1.3f + gale * 2.4f) + ph) * (1.8f + gale * 2.2f) - cam_pos.x, bx);
         if (lx < 0.0f) lx += bx;
         float ly = fmodf(oy + wy_fall - cam_pos.y, by);
         if (ly < 0.0f) ly += by;
-        float lz = fmodf(oz + wz_drift + cosf(time_sec * 1.1f + ph) * 1.8f - cam_pos.z, bz);
+        float lz = fmodf(oz + wz_drift + cosf(time_sec * (1.1f + gale * 2.2f) + ph) * (1.8f + gale * 2.0f) - cam_pos.z, bz);
         if (lz < 0.0f) lz += bz;
 
         float px = cam_pos.x + lx - bx * 0.5f;
@@ -974,7 +983,8 @@ void hm_world_update_fx(hm_world *w,
         float pz = cam_pos.z + lz - bz * 0.5f;
 
         w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
-            px, py, pz, 0.09f + 0.06f * sinf(ph), 0.72f, 0.0f, 0.0f, 0.0f
+            px, py, pz, (0.09f + 0.06f * sinf(ph)) * (1.0f + gale * 0.65f),
+            hm_lerpf(0.68f, 0.92f, gale), 0.0f, 0.0f, 0.0f
         };
     }
 

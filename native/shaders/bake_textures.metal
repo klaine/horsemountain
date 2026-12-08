@@ -264,31 +264,32 @@ static inline float2 evalConiferShoot(float2 p, float2 a, float2 b, float needle
 }
 
 /*
- * Bake 1024x512 Conifer Foliage Atlas (RGBA8Unorm):
- *   - Left  512x512 (u in [0, 0.5]): `needle` spruce/fir bough with central stem + 9 paired side shoots
- *   - Right 512x512 (u in [0.5, 1]): `pine` radiating fan brush of long Scots pine needles
- * Exact GPU procedural port of `paintCards('needle')` and `paintCards('pine')` in `src/render/vegetation.ts`.
+ * Bake 1024x1024 4-Quadrant Alpine Foliage Atlas (RGBA8Unorm):
+ *   - Top-Left     (u in [0, 0.5], v in [0, 0.5]): `needle` spruce/fir bough with central stem + 9 paired side shoots
+ *   - Top-Right    (u in [0.5, 1], v in [0, 0.5]): `pine` radiating fan brush of long Scots pine needles
+ *   - Bottom-Left  (u in [0, 0.5], v in [0.5, 1]): `snow_pillow` scalloped puffy winter snowdrift pillow (`slopeTrees.ts`)
+ *   - Bottom-Right (u in [0.5, 1], v in [0.5, 1]): `birch` alpine birch/larch twigs & frosted golden leaf clusters
  */
 kernel void bake_conifer_atlas(texture2d<float, access::write> outAtlas [[texture(0)]],
                                uint2 gid [[thread_position_in_grid]]) {
     uint w = outAtlas.get_width(), h = outAtlas.get_height();
     if (gid.x >= w || gid.y >= h) return;
 
-    bool isPine = (gid.x >= w / 2);
-    uint halfW = w / 2;
-    float2 p = (float2(float(gid.x - (isPine ? halfW : 0)), float(gid.y)) + 0.5f)
-             / float2(float(halfW), float(h));
+    uint halfW = w / 2, halfH = h / 2;
+    bool rightHalf  = (gid.x >= halfW);
+    bool bottomHalf = (gid.y >= halfH);
+    float2 p = (float2(float(gid.x - (rightHalf ? halfW : 0)),
+                       float(gid.y - (bottomHalf ? halfH : 0))) + 0.5f)
+             / float2(float(halfW), float(halfH));
 
     float bestA = 0.0f;
     float bestT = 0.0f;
 
-    if (!isPine) {
-        /* Left tile: Spruce / Fir bough (`needle` in `vegetation.ts` L339-343) */
-        /* Central bough stem (top y=0.03 is trunk attachment, bottom y=0.96 is outer tip) */
+    if (!bottomHalf && !rightHalf) {
+        /* Top-Left: Spruce / Fir bough (`needle` in `vegetation.ts` L339-343) */
         float2 res = evalConiferShoot(p, float2(0.50f, 0.03f), float2(0.50f, 0.96f), 0.068f, 1.0f);
         bestA = res.x; bestT = res.y;
 
-        /* 9 pairs of side shoots bristling outward and forward */
         for (int k = 0; k < 9; k++) {
             float f = 0.10f + 0.80f * (float(k) / 8.0f);
             float y0 = 0.04f + 0.90f * f;
@@ -304,21 +305,18 @@ kernel void bake_conifer_atlas(texture2d<float, access::write> outAtlas [[textur
                 if (sr.x > bestA) { bestA = sr.x; bestT = sr.y; }
             }
         }
-    } else {
-        /* Right tile: Scots Pine radiating needle brush (`pine` in `vegetation.ts` L370-387) */
-        /* Twig stub at bottom center */
+    } else if (!bottomHalf && rightHalf) {
+        /* Top-Right: Scots Pine radiating needle brush (`pine` in `vegetation.ts` L370-387) */
         float twigD = abs(p.x - 0.50f);
         if (p.y >= 0.78f && p.y <= 1.0f) {
             float ta = 1.0f - smoothstep(0.010f, 0.016f, twigD);
             if (ta > bestA) { bestA = ta; bestT = 0.24f; }
         }
-        /* Dense radial fan of long pine needles fanning upward from twig tip */
         float2 origin = float2(0.50f, 0.86f);
         float2 rel = p - origin;
         float dist = length(rel);
-        float ang = atan2(rel.x, -rel.y); /* 0 = straight up, +/-1.35 = sides */
+        float ang = atan2(rel.x, -rel.y);
         if (abs(ang) < 1.48f && dist < 0.84f) {
-            /* Layer 3 overlapping angular needle combs so the fan reads as 150+ crisp needles */
             for (int layer = 0; layer < 3; layer++) {
                 float lf = float(layer);
                 float stepA = 0.042f + lf * 0.008f;
@@ -350,6 +348,53 @@ kernel void bake_conifer_atlas(texture2d<float, access::write> outAtlas [[textur
                 }
             }
         }
+    } else if (bottomHalf && !rightHalf) {
+        /* Bottom-Left: Scalloped puffy winter snow pillow sitting atop conifer boughs (`slopeTrees.ts`) */
+        float2 c = (p - float2(0.50f, 0.48f)) * float2(1.18f, 1.05f);
+        float ang = atan2(c.y, c.x);
+        float edgeNoise = 0.065f * sin(ang * 5.0f + 0.8f) + 0.042f * cos(ang * 9.0f - 1.3f)
+                        + 0.045f * fbmTile(p, float2(6.0f), 3, 0.5f);
+        float d = length(c) + edgeNoise;
+        float puff = 1.0f - smoothstep(0.32f, 0.44f, d);
+        float dome = saturate(1.0f - d * 1.65f);
+        float sparkle = 0.90f + 0.10f * fbmTile(p * 1.4f + 2.3f, float2(12.0f), 3, 0.5f);
+        bestA = puff;
+        bestT = saturate((0.76f + 0.24f * dome) * sparkle);
+    } else {
+        /* Bottom-Right: Alpine Birch / Valley Broadleaf twigs & clustered golden-frost leaves (`planting.ts`) */
+        /* Central slender dark twig + 4 side twigs */
+        float2 stemA = float2(0.50f, 0.96f), stemB = float2(0.50f, 0.14f);
+        float stemD = abs(p.x - 0.50f);
+        if (p.y >= 0.14f && p.y <= 0.96f) {
+            float sa = 1.0f - smoothstep(0.005f, 0.011f, stemD);
+            if (sa > bestA) { bestA = sa; bestT = 0.26f; }
+        }
+        /* 22 overlapping birch leaf blades clustered along the forked twigs */
+        for (int i = 0; i < 22; i++) {
+            float fi = float(i);
+            float h1 = hash21(float2(fi * 3.17f + 1.1f, 7.3f));
+            float h2 = hash21(float2(fi * 5.41f + 2.9f, 13.7f));
+            float h3 = hash21(float2(fi * 9.13f + 4.7f, 19.1f));
+            float side = (i % 2 == 0) ? -1.0f : 1.0f;
+            float ly = 0.14f + 0.72f * (fi / 21.0f);
+            float lx = 0.50f + side * (0.07f + 0.26f * sin((ly - 0.10f) * 3.2f) * (0.55f + 0.45f * h1));
+            float rot = side * (0.45f + 0.75f * h2);
+            float2 d = p - float2(lx, ly);
+            float cr = cos(rot), sr = sin(rot);
+            float2 lp = float2(d.x * cr - d.y * sr, d.x * sr + d.y * cr);
+            float lw = 0.055f + 0.028f * h3;
+            float lh = 0.085f + 0.038f * h1;
+            /* Pointed birch-leaf oval */
+            float taper = 1.0f - 0.45f * saturate(-lp.y / max(lh, 1e-3f));
+            float ld = length(float2(lp.x / max(lw * taper, 1e-3f), lp.y / max(lh, 1e-3f)));
+            float la = 1.0f - smoothstep(0.78f, 1.02f, ld);
+            if (la > bestA) {
+                bestA = la;
+                float vein = 0.88f + 0.12f * smoothstep(0.0f, 0.35f, abs(lp.x / max(lw, 1e-3f)));
+                bestT = saturate((0.62f + 0.36f * h2) * vein);
+            }
+        }
+        (void)stemA; (void)stemB;
     }
 
     float3 rgb = float3(saturate(bestT));

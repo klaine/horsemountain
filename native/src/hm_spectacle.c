@@ -3,15 +3,25 @@
 #include <math.h>
 #include <string.h>
 
+static inline float srng_f(uint32_t *s) {
+    uint32_t x = *s ? *s : 0x51A77E53u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    *s = x;
+    return (float)(x & 0x00FFFFFFu) / 16777216.0f;
+}
+
 void hm_spectacle_init(hm_spectacle_sys *sp) {
     memset(sp, 0, sizeof(*sp));
     sp->next_spec_cycle = 0;
+    sp->rng = 0x51A77E53u;
 }
 
 void hm_spectacle_reset(hm_spectacle_sys *sp) {
     int cyc = sp->next_spec_cycle;
+    uint32_t rng = sp->rng ? sp->rng : 0x51A77E53u;
     memset(sp, 0, sizeof(*sp));
     sp->next_spec_cycle = cyc;
+    sp->rng = rng;
 }
 
 static void push_prop(hm_spectacle_sys *sp, hm_dyn_prop p) {
@@ -68,17 +78,64 @@ void hm_spectacle_add_blast(hm_spectacle_sys *sp, hm_vec3 pos, float max_rad, fl
     }
 }
 
-void hm_spectacle_add_splatter(hm_spectacle_sys *sp, hm_vec3 pos, float size, bool bloody) {
-    hm_splatter *s = &sp->splatters[sp->splatter_cursor];
+static void add_splat_mark(hm_spectacle_sys *sp, const hm_slice *slice, float x, float z,
+                           float size, float stretch, float yaw, bool is_pool, bool bloody) {
+    hm_splatter *s = &sp->splatters[sp->splatter_cursor % HM_MAX_SPLATTERS];
     sp->splatter_cursor = (sp->splatter_cursor + 1) % HM_MAX_SPLATTERS;
+    float y = slice ? hm_slice_height(slice, x, z) : 0.0f;
+    float pitch = 0.0f;
+    if (slice) {
+        float h1 = hm_slice_height(slice, x + sinf(yaw) * 0.4f, z + cosf(yaw) * 0.4f);
+        float h0 = hm_slice_height(slice, x - sinf(yaw) * 0.4f, z - cosf(yaw) * 0.4f);
+        pitch = -atan2f(h1 - h0, 0.8f);
+    }
+    float k = 0.78f + srng_f(&sp->rng) * 0.42f;
     s->active = true;
-    s->x = pos.x;
-    s->y = pos.y + 0.07f;
-    s->z = pos.z;
+    s->x = x; s->y = y + 0.03f; s->z = z;
     s->size = size;
+    s->stretch = stretch;
+    s->yaw = yaw;
+    s->pitch = pitch;
     s->age = 0.0f;
-    if (bloody) { s->r = 0.68f; s->g = 0.06f; s->b = 0.08f; }
-    else        { s->r = 0.48f; s->g = 0.85f; s->b = 0.98f; } /* frozen draugr frost shatter */
+    s->spread_t = is_pool ? 0.01f : 0.0f;
+    if (bloody) {
+        s->r = (is_pool ? 0.28f : 0.44f) * k;
+        s->g = (is_pool ? 0.010f : 0.018f) * k;
+        s->b = (is_pool ? 0.015f : 0.024f) * k;
+    } else {
+        s->r = 0.46f * k; s->g = 0.80f * k; s->b = 0.98f * k;
+    }
+}
+
+void hm_spectacle_add_splatter(hm_spectacle_sys *sp, hm_vec3 pos, float size, bool bloody) {
+    add_splat_mark(sp, NULL, pos.x, pos.z, size, 1.25f, srng_f(&sp->rng) * 6.28318f, false, bloody);
+    sp->splatters[(sp->splatter_cursor + HM_MAX_SPLATTERS - 1) % HM_MAX_SPLATTERS].y = pos.y + 0.04f;
+}
+
+void hm_spectacle_spray_blood(hm_spectacle_sys *sp, const hm_slice *slice, hm_vec3 pos, hm_vec3 dir, int drops, bool bloody) {
+    hm_vec3 d = hm_v3(dir.x, 0.0f, dir.z);
+    float dl = hypotf(d.x, d.z);
+    if (dl > 1e-4f) { d.x /= dl; d.z /= dl; } else { d.x = 0.0f; d.z = 1.0f; }
+    for (int i = 0; i < drops; i++) {
+        hm_blood_drop *b = &sp->drops[sp->drop_cursor % HM_MAX_BLOOD_DROPS];
+        sp->drop_cursor = (sp->drop_cursor + 1) % HM_MAX_BLOOD_DROPS;
+        float fwd = 0.8f + srng_f(&sp->rng) * 5.2f;
+        b->active = true;
+        b->x = pos.x + (srng_f(&sp->rng) - 0.5f) * 0.28f;
+        b->y = pos.y + 0.7f + (srng_f(&sp->rng) - 0.5f) * 0.35f;
+        b->z = pos.z + (srng_f(&sp->rng) - 0.5f) * 0.28f;
+        b->vx = d.x * fwd + (srng_f(&sp->rng) - 0.5f) * 4.4f;
+        b->vy = 0.9f + srng_f(&sp->rng) * 3.8f;
+        b->vz = d.z * fwd + (srng_f(&sp->rng) - 0.5f) * 4.4f;
+        b->size = 0.055f + srng_f(&sp->rng) * 0.065f;
+        b->age = 0.0f;
+        b->bloody = bloody;
+    }
+    add_splat_mark(sp, slice, pos.x, pos.z, 0.75f + srng_f(&sp->rng) * 0.55f, 1.35f, atan2f(d.x, d.z), false, bloody);
+}
+
+void hm_spectacle_blood_pool(hm_spectacle_sys *sp, const hm_slice *slice, hm_vec3 pos, float size, bool bloody) {
+    add_splat_mark(sp, slice, pos.x, pos.z, size, 1.05f, srng_f(&sp->rng) * 6.28318f, true, bloody);
 }
 
 void hm_spectacle_drop_spire(hm_spectacle_sys *sp, const hm_slice *slice, float x, float z) {
@@ -117,7 +174,8 @@ void hm_spectacle_step(hm_spectacle_sys *sp,
         }
     }
 
-    /* 2. Beaten-Yeti Launch Spectacles (rendered via expressive multi-part dynamic GPU props!) */
+    /* 2. Beaten-Yeti Launch Spectacles (rendered via dedicated sculpted 3D models + beam/flame props!) */
+    sp->hero_model.active = false;
     if (sp->active_spec != HM_SPEC_NONE) {
         sp->spec_time += dt;
         float t = sp->spec_time;
@@ -125,25 +183,22 @@ void hm_spectacle_step(hm_spectacle_sys *sp,
         if (t >= sp->spec_duration) {
             sp->active_spec = HM_SPEC_NONE;
         } else if (sp->active_spec == HM_SPEC_SAUCER) {
-            /* Hovering glowing UFO Saucer + cyan tractor beam + rising Yeti */
+            /* Sculpted metallic UFO Flying Saucer (`slopeSaucer.ts`) + glowing cyan tractor beam */
             float sy = o.y + 15.0f + (t > 3.2f ? (t - 3.2f) * (t - 3.2f) * 28.0f : sinf(t * 3.0f) * 0.6f);
             float sx = o.x + (t > 3.2f ? (t - 3.2f) * 22.0f : 0.0f);
-            push_prop(sp, (hm_dyn_prop){ sx, sy, o.z, 9.5f, 1.4f, 9.5f, t * 2.5f, 0, 0.72f, 0.78f, 0.86f, 0.35f });
-            push_prop(sp, (hm_dyn_prop){ sx, sy + 1.2f, o.z, 4.4f, 1.8f, 4.4f, t * 2.5f, 0, 0.35f, 0.96f, 0.88f, 1.4f });
+            sp->hero_model = (hm_spec_model){ true, 1, sx, sy, o.z, 1.55f, t * 2.5f, 0.0f };
             if (t < 3.4f) {
-                /* Tractor beam cone */
-                push_prop(sp, (hm_dyn_prop){ sx, o.y + 7.5f, o.z, 3.2f, 14.0f, 3.2f, t * 4.0f, 0, 0.25f, 0.95f, 0.78f, 1.1f });
+                push_prop(sp, (hm_dyn_prop){ sx, o.y + 7.5f, o.z, 3.2f, 14.0f, 3.2f, t * 4.0f, 0, 0.25f, 0.95f, 0.78f, 1.4f });
             }
         } else if (sp->active_spec == HM_SPEC_BIPLANE) {
-            /* Vintage crimson Alpine Biplane banking through the sky */
+            /* Sculpted Vintage Crimson Alpine Biplane (`slopePlane.ts`) banking overhead */
             float along = (t - 1.8f) * 34.0f;
             float fx = sinf(sp->spec_yaw), fz = cosf(sp->spec_yaw);
             float px = o.x + fx * along, py = o.y + 12.0f + sinf(t * 2.0f) * 1.5f + fmaxf(0.0f, t - 2.0f) * 4.5f, pz = o.z + fz * along;
-            push_prop(sp, (hm_dyn_prop){ px, py, pz, 1.4f, 1.2f, 6.2f, sp->spec_yaw, 0.12f, 0.82f, 0.16f, 0.14f, 0.15f });
-            push_prop(sp, (hm_dyn_prop){ px, py + 0.9f, pz, 9.2f, 0.22f, 1.6f, sp->spec_yaw, 0.12f, 0.92f, 0.88f, 0.76f, 0.0f });
-            push_prop(sp, (hm_dyn_prop){ px, py - 0.4f, pz, 8.6f, 0.22f, 1.5f, sp->spec_yaw, 0.12f, 0.92f, 0.88f, 0.76f, 0.0f });
+            sp->hero_model = (hm_spec_model){ true, 0, px, py, pz, 1.45f, sp->spec_yaw, -0.14f };
         } else if (sp->active_spec == HM_SPEC_TORNADO) {
-            /* Swirling multi-tier snow vortex funnel */
+            /* Swirling snow vortex funnel + tumbling craggy avalanche boulder */
+            sp->hero_model = (hm_spec_model){ true, 5, o.x + cosf(t * 5.0f) * 2.8f, o.y + 6.0f + t * 2.2f, o.z + sinf(t * 5.0f) * 2.8f, 1.3f, t * 4.2f, t * 3.5f };
             for (int r = 0; r < 8; r++) {
                 float u = (float)r / 7.0f;
                 float ang = t * (6.5f - u * 2.5f) + (float)r * 0.9f;
@@ -153,27 +208,21 @@ void hm_spectacle_step(hm_spectacle_sys *sp,
                                              rad, 2.6f, rad, ang, 0, 0.82f, 0.89f, 0.96f, 0.22f });
             }
         } else if (sp->active_spec == HM_SPEC_ROBOTARM) {
-            /* Giant articulated mechanical arm + alpine parachute canopy */
-            float sw = sinf(t * 3.2f) * 0.8f;
-            push_prop(sp, (hm_dyn_prop){ o.x, o.y + 3.5f, o.z, 1.6f, 7.0f, 1.6f, sp->spec_yaw, sw * 0.4f, 0.88f, 0.56f, 0.12f, 0.1f });
-            push_prop(sp, (hm_dyn_prop){ o.x + sinf(sw) * 4.0f, o.y + 9.5f, o.z, 1.2f, 6.5f, 1.2f, sp->spec_yaw, sw, 0.30f, 0.34f, 0.40f, 0.1f });
+            /* Sculpted Glacial Crystal Catapult / Launch Tower (`slopeInvert.ts`) + canopy */
+            float sw = sinf(t * 3.2f) * 0.45f;
+            sp->hero_model = (hm_spec_model){ true, 4, o.x, o.y, o.z, 2.2f, sp->spec_yaw, sw };
             push_prop(sp, (hm_dyn_prop){ o.x + sinf(sw) * 6.5f, o.y + 18.0f + t * 2.5f, o.z, 7.5f, 1.8f, 7.5f, t, 0, 0.95f, 0.32f, 0.22f, 0.2f });
         } else if (sp->active_spec == HM_SPEC_SNOWMAN) {
-            /* Towering 14 m Giant Alpine Snowman with top hat & carrot nose */
+            /* Sculpted Giant Alpine Snowman (`slopeSnowman.ts`) with top hat, scarf & carrot nose! */
             float sc = hm_clampf(t * 1.8f, 0.1f, 1.0f);
-            push_prop(sp, (hm_dyn_prop){ o.x, o.y + 2.8f * sc, o.z, 5.6f * sc, 5.2f * sc, 5.6f * sc, sp->spec_yaw, 0, 0.92f, 0.95f, 0.99f, 0 });
-            push_prop(sp, (hm_dyn_prop){ o.x, o.y + 7.2f * sc, o.z, 4.2f * sc, 4.0f * sc, 4.2f * sc, sp->spec_yaw, 0, 0.94f, 0.96f, 1.00f, 0 });
-            push_prop(sp, (hm_dyn_prop){ o.x, o.y + 10.6f * sc, o.z, 2.8f * sc, 2.8f * sc, 2.8f * sc, sp->spec_yaw, 0, 0.95f, 0.97f, 1.00f, 0 });
-            push_prop(sp, (hm_dyn_prop){ o.x, o.y + 12.6f * sc, o.z, 2.2f * sc, 1.8f * sc, 2.2f * sc, sp->spec_yaw, 0, 0.12f, 0.12f, 0.15f, 0 });
-            push_prop(sp, (hm_dyn_prop){ o.x + sinf(sp->spec_yaw) * 1.8f * sc, o.y + 10.6f * sc, o.z + cosf(sp->spec_yaw) * 1.8f * sc,
-                                         0.45f * sc, 0.45f * sc, 1.8f * sc, sp->spec_yaw, 0, 0.96f, 0.44f, 0.08f, 0.2f });
+            sp->hero_model = (hm_spec_model){ true, 3, o.x, o.y, o.z, 2.5f * sc, sp->spec_yaw, 0.0f };
         } else if (sp->active_spec == HM_SPEC_CART) {
-            /* Rocket Cart blasting off into the alpine sky */
+            /* Sculpted Timber Alpine Rocket Minecart (`slopeCart.ts`) blasting off with tail flame! */
             float dist = t * t * 14.0f;
-            float cx = o.x + sinf(sp->spec_yaw) * dist, cy = o.y + 0.9f + t * t * 6.5f, cz = o.z + cosf(sp->spec_yaw) * dist;
-            push_prop(sp, (hm_dyn_prop){ cx, cy, cz, 2.2f, 1.0f, 3.6f, sp->spec_yaw, -0.35f, 0.72f, 0.22f, 0.18f, 0.1f });
-            push_prop(sp, (hm_dyn_prop){ cx - sinf(sp->spec_yaw) * 2.2f, cy - 0.3f, cz - cosf(sp->spec_yaw) * 2.2f,
-                                         1.2f, 1.2f, 2.8f, sp->spec_yaw, -0.35f, 1.0f, 0.65f, 0.15f, 2.2f });
+            float cx = o.x + sinf(sp->spec_yaw) * dist, cy = o.y + 0.5f + t * t * 6.5f, cz = o.z + cosf(sp->spec_yaw) * dist;
+            sp->hero_model = (hm_spec_model){ true, 2, cx, cy, cz, 1.25f, sp->spec_yaw, -0.35f };
+            push_prop(sp, (hm_dyn_prop){ cx - sinf(sp->spec_yaw) * 2.4f, cy - 0.1f, cz - cosf(sp->spec_yaw) * 2.4f,
+                                         1.2f, 1.2f, 2.8f, sp->spec_yaw, -0.35f, 1.0f, 0.65f, 0.15f, 2.6f });
         }
     }
 
@@ -211,18 +260,42 @@ void hm_spectacle_step(hm_spectacle_sys *sp,
                                      u * 2.0f, 0, bl->r, bl->g, bl->b, glow });
     }
 
-    /* 5. Age Snow Splatters (`slopeSplatter.ts`) & emit nearby decals as thin snow patches */
+    /* 5. Exact `slopeSplatter.ts` Flying Ballistic Blood Drops -> Stretched Snow Splashes & Spreading Pools */
+    for (int i = 0; i < HM_MAX_BLOOD_DROPS; i++) {
+        hm_blood_drop *b = &sp->drops[i];
+        if (!b->active) continue;
+        b->age += dt;
+        b->vy -= 9.81f * dt;
+        b->x += b->vx * dt; b->y += b->vy * dt; b->z += b->vz * dt;
+        float gy = slice ? hm_slice_height(slice, b->x, b->z) : -1e9f;
+        if (b->y <= gy || b->age >= 3.5f) {
+            float spd = hypotf(b->vx, b->vz);
+            float stretch = 1.0f + fminf(2.5f, spd * 0.35f);
+            float yaw = (spd > 0.05f) ? atan2f(b->vx, b->vz) : srng_f(&sp->rng) * 6.28318f;
+            add_splat_mark(sp, slice, b->x, b->z, b->size * (5.0f + srng_f(&sp->rng) * 4.0f), stretch, yaw, false, b->bloody);
+            b->active = false;
+            continue;
+        }
+        float r = b->bloody ? 0.34f : 0.55f, g = b->bloody ? 0.012f : 0.88f, bl = b->bloody ? 0.018f : 1.00f;
+        push_prop(sp, (hm_dyn_prop){ b->x, b->y, b->z, b->size, b->size * 1.4f, b->size, b->age * 6.0f, 0, r, g, bl, 0.0f });
+    }
+
     for (int i = 0; i < HM_MAX_SPLATTERS; i++) {
         hm_splatter *s = &sp->splatters[i];
         if (!s->active) continue;
         s->age += dt;
-        if (s->age > 24.0f) { s->active = false; continue; }
+        if (s->age > 45.0f) { s->active = false; continue; }
+        float cur_sz = s->size;
+        if (s->spread_t > 0.0f) {
+            s->spread_t = fminf(1.0f, s->spread_t + dt / 1.6f);
+            cur_sz = s->size * sqrtf(s->spread_t);
+        }
         float dx = s->x - skier_pos.x, dz = s->z - skier_pos.z;
-        if (dx * dx + dz * dz < 140.0f * 140.0f) {
-            push_prop(sp, (hm_dyn_prop){ s->x, s->y, s->z, s->size, 0.05f, s->size, (float)i, 0, s->r, s->g, s->b, 0.0f });
+        if (dx * dx + dz * dz < 165.0f * 165.0f) {
+            /* emissive = -1.0f tags organic ragged blood-blot alpha cutout in `prop_fragment`! */
+            push_prop(sp, (hm_dyn_prop){ s->x, s->y, s->z, cur_sz, 0.025f, cur_sz * s->stretch, s->yaw, s->pitch, s->r, s->g, s->b, -1.0f });
         }
     }
-    (void)slice;
 }
 
 void hm_demo_pilot(const hm_slice *slice,
