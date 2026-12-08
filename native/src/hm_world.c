@@ -304,93 +304,227 @@ static bool near_village_or_lake(const hm_world *w, float x, float z, float extr
     return false;
 }
 
+/* Exact `smooth`, `fbm2`, `woodDepth`, and `treesIn` from `game/slopeTrees.ts` L32-131 & `game/slopeLand.ts` L940-947! */
+static inline float w_smooth01(float t) {
+    float c = hm_clampf(t, 0.0f, 1.0f);
+    return c * c * (3.0f - 2.0f * c);
+}
+
+static inline float w_hash_i(int i, int j, int k, uint32_t seed) {
+    uint32_t h = ((uint32_t)i * 374761393u) ^ ((uint32_t)j * 668265263u) ^ (((uint32_t)k + seed) * 1274126177u);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return (float)(h ^ (h >> 16)) / 4294967296.0f;
+}
+
+static float w_vnoise2(float x, float z) {
+    int xi = (int)floorf(x), zi = (int)floorf(z);
+    float fx = x - (float)xi, fz = z - (float)zi;
+    float ux = fx * fx * (3.0f - 2.0f * fx);
+    float uz = fz * fz * (3.0f - 2.0f * fz);
+    float a = w_hash_i(xi,     zi,     0, 0u);
+    float b = w_hash_i(xi + 1, zi,     0, 0u);
+    float c = w_hash_i(xi,     zi + 1, 0, 0u);
+    float d = w_hash_i(xi + 1, zi + 1, 0, 0u);
+    return (a + (b - a) * ux) * (1.0f - uz) + (c + (d - c) * ux) * uz;
+}
+
+static float w_fbm2(float x, float z, int octaves) {
+    float sum = 0.0f, amp = 0.5f, norm = 0.0f;
+    for (int o = 0; o < octaves; o++) {
+        sum += amp * w_vnoise2(x, z);
+        norm += amp;
+        x *= 2.0f; z *= 2.0f; amp *= 0.5f;
+    }
+    return norm > 0.0f ? (sum / norm) : 0.5f;
+}
+
+static float *build_wood_depth(const hm_slice *slice) {
+    int nx = slice->far_grid.nx, nz = slice->far_grid.nz;
+    int n = nx * nz;
+    if (n <= 0 || !slice->cover) return NULL;
+    float *inn = (float *)malloc((size_t)n * sizeof(float));
+    float *out = (float *)malloc((size_t)n * sizeof(float));
+    float *sig = (float *)malloc((size_t)n * sizeof(float));
+    if (!inn || !out || !sig) { free(inn); free(out); free(sig); return NULL; }
+
+    const float c = slice->far_grid.cell;
+    const float c2 = c * 1.41421356f;
+    for (int pass = 0; pass < 2; pass++) {
+        bool inside = (pass == 0);
+        float *d = inside ? inn : out;
+        for (int k = 0; k < n; k++) d[k] = ((slice->cover[k] == 6) == inside) ? 1e9f : 0.0f;
+        for (int j = 0; j < nz; j++) {
+            for (int i = 0; i < nx; i++) {
+                int k = j * nx + i;
+                if (d[k] == 0.0f) continue;
+                float m = d[k];
+                if (i > 0) m = fminf(m, d[k - 1] + c);
+                if (j > 0) {
+                    m = fminf(m, d[k - nx] + c);
+                    if (i > 0)      m = fminf(m, d[k - nx - 1] + c2);
+                    if (i < nx - 1) m = fminf(m, d[k - nx + 1] + c2);
+                }
+                d[k] = m;
+            }
+        }
+        for (int j = nz - 1; j >= 0; j--) {
+            for (int i = nx - 1; i >= 0; i--) {
+                int k = j * nx + i;
+                if (d[k] == 0.0f) continue;
+                float m = d[k];
+                if (i < nx - 1) m = fminf(m, d[k + 1] + c);
+                if (j < nz - 1) {
+                    m = fminf(m, d[k + nx] + c);
+                    if (i < nx - 1) m = fminf(m, d[k + nx + 1] + c2);
+                    if (i > 0)      m = fminf(m, d[k + nx - 1] + c2);
+                }
+                d[k] = m;
+            }
+        }
+    }
+    for (int k = 0; k < n; k++) {
+        sig[k] = (inn[k] > 0.0f) ? (inn[k] - c * 0.5f) : -(out[k] - c * 0.5f);
+    }
+    free(inn);
+    free(out);
+    return sig;
+}
+
+static float sample_wood_depth(const hm_slice *slice, const float *sig, float x, float z) {
+    if (!sig) return -100.0f;
+    const hm_grid *fg = &slice->far_grid;
+    float fx = hm_clampf((x - fg->x0) / fg->cell, 0.0f, (float)fg->nx - 1.001f);
+    float fz = hm_clampf((z - fg->z0) / fg->cell, 0.0f, (float)fg->nz - 1.001f);
+    int i = (int)fx, j = (int)fz;
+    float tx = fx - (float)i, tz = fz - (float)j;
+    int k = j * fg->nx + i;
+    return (sig[k] * (1.0f - tx) + sig[k + 1] * tx) * (1.0f - tz)
+         + (sig[k + fg->nx] * (1.0f - tx) + sig[k + fg->nx + 1] * tx) * tz;
+}
+
+static inline float world_height_of(const hm_slice *slice, float h) {
+    if (slice->run_count <= 0) return h;
+    float above = slice->runs[0].squash_above;
+    float keep  = slice->runs[0].squash_keep;
+    if (keep <= 0.0f || keep >= 0.999f || h <= above) return h;
+    return above + (h - above) / keep;
+}
+
+static inline float world_slope_of(const hm_slice *slice, float h) {
+    if (slice->run_count <= 0) return 1.0f;
+    float above = slice->runs[0].squash_above;
+    float keep  = slice->runs[0].squash_keep;
+    if (keep <= 0.0f || keep >= 0.999f || h <= above) return 1.0f;
+    return 1.0f / keep;
+}
+
 static void populate_forest(hm_world *w, const hm_slice *slice) {
     const hm_grid *ng = &slice->near_grid;
-    uint32_t rng = 0x71E3A51Du;
+    /* Exact FNV-1a world seed from `game/slopeLand.ts` L946 */
+    uint32_t fnv = 2166136261u;
+    for (const char *p = slice->world; *p; p++) {
+        fnv = (fnv ^ (uint8_t)(*p)) * 16777619u;
+    }
+    uint32_t seed = fnv % 99991u;
+
+    float *depth_grid = build_wood_depth(slice);
 
     int cap = 32768;
     w->all_trees = (hm_tree_instance *)malloc((size_t)cap * sizeof(hm_tree_instance));
-    if (!w->all_trees) return;
+    if (!w->all_trees) { free(depth_grid); return; }
     w->total_trees = 0;
 
-    const float cell = 8.0f;
-    float x0 = ng->x0 + 16.0f, x1 = ng->x0 + (float)(ng->nx - 1) * ng->cell - 16.0f;
-    float z0 = ng->z0 + 16.0f, z1 = ng->z0 + (float)(ng->nz - 1) * ng->cell - 16.0f;
+    /* Exact `treesIn` from `game/slopeTrees.ts` L107-131: CELL = 7m, 2 candidates/cell, woodDepth + cover + worldHeight! */
+    const float CELL = 7.0f;
+    float bx0 = ng->x0 + 8.0f, bx1 = ng->x0 + (float)(ng->nx - 1) * ng->cell - 8.0f;
+    float bz0 = ng->z0 + 8.0f, bz1 = ng->z0 + (float)(ng->nz - 1) * ng->cell - 8.0f;
+    int i0 = (int)floorf(bx0 / CELL), i1 = (int)ceilf(bx1 / CELL);
+    int j0 = (int)floorf(bz0 / CELL), j1 = (int)ceilf(bz1 / CELL);
 
-    float valley_y = w->lake.valid ? w->lake.level : 220.0f;
-    float treeline_y = valley_y + 330.0f;
+    for (int gj = j0; gj < j1; gj++) {
+        for (int gi = i0; gi < i1; gi++) {
+            for (int pair = 0; pair < 2; pair++) {
+                int o = pair * 10;
+                float wx = ((float)gi + 0.1f + 0.8f * w_hash_i(gi, gj, 1 + o, seed)) * CELL;
+                float wz = ((float)gj + 0.1f + 0.8f * w_hash_i(gi, gj, 2 + o, seed)) * CELL;
+                if (wx < bx0 || wx > bx1 || wz < bz0 || wz > bz1) continue;
 
-    for (float gz = z0; gz < z1; gz += cell) {
-        for (float gx = x0; gx < x1; gx += cell) {
-            float wx = gx + (wrng_f(&rng) - 0.5f) * cell * 0.90f;
-            float wz = gz + (wrng_f(&rng) - 0.5f) * cell * 0.90f;
+                float ny_val = hm_grid_sample(&slice->near_grid, wx, wz);
+                if (isnan(ny_val)) continue;
 
-            float y = hm_grid_sample(&slice->near_grid, wx, wz);
-            if (isnan(y)) continue;
+                /* `keepOff` (`slopeLand.ts` L945): never on snow piste (within 3m margin) or inside village/lake */
+                if (!isnan(hm_grid_sample(&slice->snow, wx, wz)) ||
+                    !isnan(hm_grid_sample(&slice->snow, wx + 3.0f, wz)) ||
+                    !isnan(hm_grid_sample(&slice->snow, wx - 3.0f, wz)) ||
+                    !isnan(hm_grid_sample(&slice->snow, wx, wz + 3.0f)) ||
+                    !isnan(hm_grid_sample(&slice->snow, wx, wz - 3.0f))) {
+                    continue;
+                }
+                if (sample_piste(slice, wx, wz) > 6) continue;
+                if (near_village_or_lake(w, wx, wz, 0.0f)) continue;
 
-            uint8_t cov = sample_cover(slice, wx, wz);
-            float grove = 0.5f + 0.5f * sinf(wx * 0.011f + cosf(wz * 0.009f) * 2.1f)
-                                      * cosf(wz * 0.012f - sinf(wx * 0.008f) * 1.9f);
-            float elev_t = hm_clampf((treeline_y - y) / 260.0f, 0.0f, 1.0f);
+                uint8_t cv = sample_cover(slice, wx, wz);
+                float sy = hm_slice_height(slice, wx, wz);
+                float wy = world_height_of(slice, sy);
+                float deep = sample_wood_depth(slice, depth_grid, wx, wz);
+                float dense = w_fbm2(wx * 0.012f + (float)seed * 0.01f, wz * 0.012f, 3);
 
-            float prob = 0.0f;
-            if (cov == 6) prob = 0.78f;
-            else if (cov == 5 || cov == 7) prob = 0.34f + 0.36f * grove;
-            else if ((cov == 8 || cov == 9) && elev_t > 0.02f) {
-                prob = elev_t * elev_t * (0.14f + 0.54f * grove);
-            } else if (cov == 4 || cov == 3) {
-                prob = 0.16f;
-            } else {
-                continue;
+                /* Exact `treesIn` cover probability (forest=6, pasture=5, moor=7, fields=4; ZERO on rock=8 / snow=9 / water!) */
+                float open = (cv == 5) ? 1.0f : (cv == 7 ? 0.6f : (cv == 4 ? 0.2f : 0.0f));
+                float chance;
+                if (cv == 6) {
+                    chance = pair
+                        ? (0.3f * w_smooth01((deep - 18.0f) / 25.0f) * w_smooth01((dense - 0.3f) / 0.3f))
+                        : ((0.32f + 0.6f * w_smooth01(deep / 26.0f)) * (0.8f + 0.2f * w_smooth01((dense - 0.3f) / 0.3f)));
+                } else {
+                    chance = pair ? 0.0f : (open * (0.022f + 0.2f * (1.0f - w_smooth01(-deep / 45.0f))));
+                }
+                if (wy < 2.0f || w_hash_i(gi, gj, 3 + o, seed) > chance) continue;
+
+                /* Exact `steepAt` (`slopeLand.ts` L942): rise/run scaled by `worldSlope(y)` <= 0.75 */
+                float hx = hm_slice_height(slice, wx + 2.0f, wz) - hm_slice_height(slice, wx - 2.0f, wz);
+                float hz = hm_slice_height(slice, wx, wz + 2.0f) - hm_slice_height(slice, wx, wz - 2.0f);
+                float steep = (hypotf(hx, hz) * 0.25f) * world_slope_of(slice, sy);
+                if (steep > 0.75f) continue;
+
+                if (w->total_trees >= cap) {
+                    cap *= 2;
+                    hm_tree_instance *next = (hm_tree_instance *)realloc(w->all_trees, (size_t)cap * sizeof(hm_tree_instance));
+                    if (!next) { free(depth_grid); return; }
+                    w->all_trees = next;
+                }
+
+                /* Exact species, stunt, height & per-tree `own` (`slopeTrees.ts` L123-127) */
+                float r_sp = w_hash_i(gi, gj, 4 + o, seed);
+                float high = w_smooth01((wy - 90.0f) / 120.0f);
+                int is_pine = (wy > 260.0f || r_sp < high * 0.45f) ? 1 : 0;
+
+                float s_sz = w_hash_i(gi, gj, 6 + o, seed);
+                float own  = w_hash_i(gi, gj, 7 + o, seed);
+                float stunt = (1.0f - 0.35f * w_smooth01((wy - 220.0f) / 120.0f))
+                            * (0.85f + 0.15f * w_smooth01(deep / 20.0f));
+                float tall = ((is_pine ? 10.0f : 9.0f) + 5.0f * s_sz) * stunt;
+
+                /* Assign 1 of 4 distinct `growConifer` / `growPine` variants per species (`0..3` Spruce, `4..7` Pine) */
+                int variant = (int)(own * 3.999f);
+                if (variant < 0) variant = 0;
+                if (variant >= HM_TREE_VARIANTS) variant = HM_TREE_VARIANTS - 1;
+                int proto = is_pine * HM_TREE_VARIANTS + variant;
+
+                w->all_trees[w->total_trees++] = (hm_tree_instance){
+                    .x = wx,
+                    .y = sy - 0.35f,
+                    .z = wz,
+                    .scale = tall,
+                    .yaw = own * 6.2831853f,
+                    .tint = own,
+                    .lean = (w_hash_i(gi, gj, 8 + o, seed) - 0.5f) * 0.04f,
+                    .species = (float)proto
+                };
             }
-
-            if (wrng_f(&rng) > prob) continue;
-
-            if (sample_piste(slice, wx, wz) > 6) continue;
-            if (sample_piste(slice, wx + 4.5f, wz) > 28 || sample_piste(slice, wx - 4.5f, wz) > 28 ||
-                sample_piste(slice, wx, wz + 4.5f) > 28 || sample_piste(slice, wx, wz - 4.5f) > 28) {
-                continue;
-            }
-
-            hm_vec3 n = hm_slice_normal(slice, wx, wz);
-            if (n.y < 0.74f) continue;
-
-            if (near_village_or_lake(w, wx, wz, 0.0f)) continue;
-
-            float sy = hm_slice_height(slice, wx, wz);
-
-            if (w->total_trees >= cap) {
-                cap *= 2;
-                hm_tree_instance *next = (hm_tree_instance *)realloc(w->all_trees, (size_t)cap * sizeof(hm_tree_instance));
-                if (!next) return;
-                w->all_trees = next;
-            }
-
-            /* Exact `treesIn` species & scale from `game/slopeTrees.ts` L123-127:
-             * Only snowy Spruce (0) and Mountain Pine (1) on the ski mountain (higher -> more Pine),
-             * height 9..15 m scaled by altitude stunt! */
-            float high_t = hm_clampf((sy - (valley_y + 70.0f)) / 140.0f, 0.0f, 1.0f);
-            high_t = high_t * high_t * (3.0f - 2.0f * high_t);
-            float r_sp = wrng_f(&rng);
-            int sp = (r_sp < 0.22f + high_t * 0.18f) ? 1 : 0;
-
-            float s_sz = wrng_f(&rng);
-            float stunt = (1.0f - 0.35f * hm_clampf((sy - (valley_y + 180.0f)) / 130.0f, 0.0f, 1.0f))
-                        * (0.85f + 0.15f * elev_t);
-            float scale = ((sp == 0 ? 9.0f : 10.0f) + 5.0f * s_sz) * stunt;
-
-            w->all_trees[w->total_trees++] = (hm_tree_instance){
-                .x = wx,
-                .y = sy - 0.35f,
-                .z = wz,
-                .scale = scale,
-                .yaw = wrng_f(&rng) * 6.2831853f,
-                .tint = wrng_f(&rng),
-                .lean = (wrng_f(&rng) - 0.5f) * 0.06f,
-                .species = (float)sp
-            };
         }
     }
+    free(depth_grid);
 }
 
 static void populate_boulders(hm_world *w, const hm_slice *slice) {
@@ -796,9 +930,18 @@ void hm_world_cull_trees(hm_world *w,
                          const hm_frustum *frustum,
                          float lod_scale) {
     w->visible_tree_count = 0;
+    w->mid_tree_count = 0;
+    w->far_tree_count = 0;
     w->shadow_tree_count = 0;
 
-    float max_dist = hm_clampf(620.0f * sqrtf(fmaxf(lod_scale, 0.35f)), 380.0f, 1600.0f);
+    /* Exact 3-tier `treeLevels` distances from `game/slopeTrees.ts` L287-290:
+     *   - Near (`whole` w/ 3D boughSprig):  0 .. 75..105m (per-tree own jitter so no hard pop line!)
+     *   - Mid  (`simple` w/ creased cards): 75..105m .. 230..290m
+     *   - Far  (`painted` fir billboards):  230..290m .. 2400m */
+    float lod_boost = hm_clampf(sqrtf(fmaxf(lod_scale, 0.45f)), 0.75f, 1.45f);
+    float near_lo = 75.0f * lod_boost,  near_hi = 105.0f * lod_boost;
+    float far_lo  = 230.0f * lod_boost, far_hi  = 290.0f * lod_boost;
+    float max_dist = 2400.0f;
     float max_d2 = max_dist * max_dist;
     const float shadow_d2 = 105.0f * 105.0f;
 
@@ -814,15 +957,29 @@ void hm_world_cull_trees(hm_world *w,
         float d2 = dx * dx + dy * dy + dz * dz;
         if (d2 > max_d2) continue;
 
-        float r = t->scale * 0.38f;
+        float r = t->scale * 0.42f;
         if (!hm_frustum_aabb_visible(frustum,
                                      t->x - r, t->y - 0.5f, t->z - r,
                                      t->x + r, t->y + t->scale * 1.05f, t->z + r)) {
             continue;
         }
 
-        if (w->visible_tree_count < HM_MAX_VISIBLE_TREES) {
-            w->visible_trees[w->visible_tree_count++] = *t;
+        float d = sqrtf(d2);
+        /* Per-tree randomized transition thresholds (`treeShare` using `own = t->tint`) */
+        float cut_near = near_lo + (near_hi - near_lo) * t->tint;
+        float cut_far  = far_lo  + (far_hi  - far_lo)  * t->tint;
+        if (d < cut_near) {
+            if (w->visible_tree_count < HM_MAX_VISIBLE_TREES) {
+                w->visible_trees[w->visible_tree_count++] = *t;
+            }
+        } else if (d < cut_far) {
+            if (w->mid_tree_count < HM_MAX_VISIBLE_TREES) {
+                w->mid_trees[w->mid_tree_count++] = *t;
+            }
+        } else {
+            if (w->far_tree_count < HM_MAX_VISIBLE_TREES) {
+                w->far_trees[w->far_tree_count++] = *t;
+            }
         }
     }
 

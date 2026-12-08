@@ -20,6 +20,8 @@
 
 #define HM_MAX_VISIBLE_TREES    16384
 #define HM_MAX_SHADOW_TREES      2048
+#define HM_TREE_VARIANTS            4
+#define HM_TREE_PROTO_COUNT         8 /* 0..3 = 4 unique growConifer Spruces; 4..7 = 4 unique growPine Mountain Pines */
 #define HM_MAX_VISIBLE_BOULDERS  6144
 #define HM_MAX_SHADOW_BOULDERS   1024
 #define HM_MAX_POLES             4096
@@ -35,9 +37,9 @@ typedef struct {
     float x, y, z;
     float scale;
     float yaw;
-    float tint;
+    float tint;       /* exact `own` in [0,1] from `treesIn` */
     float lean;
-    float species;    /* 0 = Alpine Spruce, 1 = Mountain Pine, 2 = Heavy Snow Fir */
+    float species;    /* 0..3 = Spruce variants 0..3, 4..7 = Mountain Pine variants 0..3 */
 } hm_tree_instance;
 
 typedef struct {
@@ -169,8 +171,12 @@ typedef struct {
     hm_tree_instance *all_trees;
     int total_trees;
 
-    hm_tree_instance visible_trees[HM_MAX_VISIBLE_TREES];
+    hm_tree_instance visible_trees[HM_MAX_VISIBLE_TREES]; /* Near (`whole`): 3D boughSprig + high-detail growConifer (< 105m) */
     int visible_tree_count;
+    hm_tree_instance mid_trees[HM_MAX_VISIBLE_TREES];     /* Mid (`simple`): creased needle cards + simplified wood (105..290m) */
+    int mid_tree_count;
+    hm_tree_instance far_trees[HM_MAX_VISIBLE_TREES];     /* Far (`painted`): crossed `farTrees` fir billboards (290..2400m) */
+    int far_tree_count;
     hm_tree_instance shadow_trees[HM_MAX_SHADOW_TREES];
     int shadow_tree_count;
 

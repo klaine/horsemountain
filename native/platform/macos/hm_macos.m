@@ -198,269 +198,495 @@ static void fb_quad(foliage_buf *fb,
     fb_push(fb, vs_out[0]); fb_push(fb, vs_out[2]); fb_push(fb, vs_out[3]);
 }
 
-static void mb_add_limb(mesh_buf *mb, hm_vec3 a, hm_vec3 b, float ra, float rb,
-                        float r, float g, float bl) {
-    hm_vec3 dir = hm_v3_sub(b, a);
-    float len = hm_v3_len(dir);
-    if (len < 1e-4f) return;
-    dir = hm_v3_scale(dir, 1.0f / len);
-    hm_vec3 ref = (fabsf(dir.y) > 0.88f) ? hm_v3(1.0f, 0.0f, 0.0f) : hm_v3(0.0f, 1.0f, 0.0f);
-    hm_vec3 u = hm_v3_norm(hm_v3_cross(dir, ref));
-    hm_vec3 v = hm_v3_cross(dir, u);
-    const int sides = 4;
-    for (int i = 0; i < sides; i++) {
-        float t0 = (float)i * (6.2831853f / (float)sides);
-        float t1 = (float)(i + 1) * (6.2831853f / (float)sides);
-        hm_vec3 d0 = hm_v3_add(hm_v3_scale(u, cosf(t0)), hm_v3_scale(v, sinf(t0)));
-        hm_vec3 d1 = hm_v3_add(hm_v3_scale(u, cosf(t1)), hm_v3_scale(v, sinf(t1)));
-        hm_vec3 p0 = hm_v3_add(a, hm_v3_scale(d0, ra));
-        hm_vec3 p1 = hm_v3_add(a, hm_v3_scale(d1, ra));
-        hm_vec3 q0 = hm_v3_add(b, hm_v3_scale(d0, rb));
-        hm_vec3 q1 = hm_v3_add(b, hm_v3_scale(d1, rb));
-        mb_quad(mb, p0, p1, q1, q0, r, g, bl, 0.0f);
-    }
+/* ---------------- Exact 1:1 Conifer Growth (`planting.ts` `growConifer`/`growPine` + `vegetation.ts` `boughSprig`) ---------------- */
+
+typedef struct { uint32_t s; } tree_rng;
+
+static inline float tr_next(tree_rng *r) {
+    r->s = r->s * 1664525u + 1013904223u;
+    return (float)(r->s >> 8) * (1.0f / 16777216.0f);
 }
+static inline float tr_range(tree_rng *r, float a, float b) { return a + (b - a) * tr_next(r); }
+static inline int   tr_int(tree_rng *r, int a, int b) { return a + (int)(tr_next(r) * (float)(b - a + 1) * 0.9999f); }
+static inline bool  tr_chance(tree_rng *r, float p) { return tr_next(r) < p; }
 
-static inline float tree_hash(int a, int b, int c) {
-    uint32_t h = (uint32_t)(a * 374761393) ^ (uint32_t)(b * 668265263) ^ (uint32_t)(c * 1274126177);
-    h = (h ^ (h >> 13)) * 1274126177u;
-    return (float)((h ^ (h >> 16)) & 0x00FFFFFFu) / 16777216.0f;
-}
+/* Exact `layLimb` (`src/render/planting.ts` L271-330): tapered seamless-UV bark tube with flutes, ovality, lumps & branch-scar knots */
+static void lay_limb_textured(foliage_buf *wood_fb,
+                              const hm_vec3 *pts, const float *rad, int count,
+                              int sides, float br, float bg, float bb,
+                              float along0, float inv_scale,
+                              bool lumpy, float flute_amp, int flute_lobes, float flute_phase,
+                              float open_base, float open_top, uint32_t lump_seed) {
+    if (count < 2) return;
+    float total_len = 0.0f;
+    for (int j = 1; j < count; j++) total_len += hm_v3_len(hm_v3_sub(pts[j], pts[j - 1]));
+    if (total_len < 1e-5f) return;
 
-/*
- * Real Branching Alpine Conifers & Valley Silver Birch with Alpha-Tested Snow-Dusted Foliage Cards
- * (exact port of `Planting.conifer()` + `slopeTrees.ts` winter snow pillows + valley broadleaf):
- *   - Species 0: Tall Alpine Spruce (narrow dark spruce spire, drooping boughs + snow pillows)
- *   - Species 1: Scots Mountain Pine (reddish bark trunk + spreading upper branches + pine needle brush tufts)
- *   - Species 2: Snow Fir (broad lush alpine fir with heavier directional winter snow pillows)
- *   - Species 3: Alpine Silver Birch (white-barked trunk with dark lenticels + golden-frost broadleaf crown)
- */
-static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int species) {
-    const int trunk_segs = 8;
-    float trunk_h = (species == 3) ? 0.88f : (species == 1 ? 0.86f : 0.94f);
-    float rb = (species == 3) ? 0.032f : (species == 1 ? 0.044f : (species == 2 ? 0.046f : 0.038f));
-    float rt = (species == 3) ? 0.007f : (species == 1 ? 0.012f : 0.008f);
+    float r0_m = rad[0] / fmaxf(inv_scale, 1e-4f);
+    int wraps = (int)floorf((6.2831853f * r0_m) / 0.7f + 0.5f);
+    if (wraps < 1) wraps = 1;
 
-    /* Bark colors: Silver Birch pale papery white vs reddish Scots Pine vs dark Fir/Spruce */
-    float br = (species == 3) ? 0.84f : (species == 1 ? 0.44f : (species == 2 ? 0.25f : 0.28f));
-    float bg = (species == 3) ? 0.82f : (species == 1 ? 0.26f : (species == 2 ? 0.18f : 0.21f));
-    float bb = (species == 3) ? 0.78f : (species == 1 ? 0.17f : (species == 2 ? 0.14f : 0.16f));
+    hm_vec3 side = hm_v3(1, 0, 0), fore = hm_v3(0, 0, 1);
+    int ring_stride = sides + 1;
+    hm_vec3 *ring_p = (hm_vec3 *)malloc((size_t)(count * ring_stride) * sizeof(hm_vec3));
+    hm_vec3 *ring_n = (hm_vec3 *)malloc((size_t)(count * ring_stride) * sizeof(hm_vec3));
+    float   *ring_v = (float   *)malloc((size_t)count * sizeof(float));
+    if (!ring_p || !ring_n || !ring_v) { free(ring_p); free(ring_n); free(ring_v); return; }
 
-    /* Multi-ring gently tapering fluted trunk */
-    const int rings = 6;
-    for (int ri = 0; ri < rings; ri++) {
-        float f0 = (float)ri / (float)rings;
-        float f1 = (float)(ri + 1) / (float)rings;
-        float y0 = -0.02f + f0 * (trunk_h + 0.02f);
-        float y1 = -0.02f + f1 * (trunk_h + 0.02f);
-        float r0 = rb * powf(1.0f - f0 * 0.82f, 1.1f) + rt * f0 + (ri == 0 ? 0.010f : 0.0f);
-        float r1 = rb * powf(1.0f - f1 * 0.82f, 1.1f) + rt * f1;
-        /* Birch dark bark base & subtle papery band contrast */
-        float sh = (species == 3 && ri == 0) ? 0.32f : ((species == 3 && ri % 2 == 1) ? 0.88f : (0.72f + 0.28f * 0.5f * (f0 + f1)));
-        for (int i = 0; i < trunk_segs; i++) {
-            float a0 = (float)i * 6.2831853f / (float)trunk_segs;
-            float a1 = (float)(i + 1) * 6.2831853f / (float)trunk_segs;
-            hm_vec3 p0 = hm_v3(cosf(a0) * r0, y0, sinf(a0) * r0);
-            hm_vec3 p1 = hm_v3(cosf(a1) * r0, y0, sinf(a1) * r0);
-            hm_vec3 q0 = hm_v3(cosf(a0) * r1, y1, sinf(a0) * r1);
-            hm_vec3 q1 = hm_v3(cosf(a1) * r1, y1, sinf(a1) * r1);
-            mb_quad(wood_mb, p0, p1, q1, q0, br * sh, bg * sh, bb * sh, 0.0f);
+    float v_coord = along0, run = 0.0f;
+    for (int j = 0; j < count; j++) {
+        int j0 = j > 0 ? j - 1 : 0;
+        int j1 = j + 1 < count ? j + 1 : count - 1;
+        hm_vec3 dir = hm_v3_norm(hm_v3_sub(pts[j1], pts[j0]));
+        if (j == 0) {
+            hm_vec3 ref = (fabsf(dir.y) > 0.9f) ? hm_v3(1, 0, 0) : hm_v3(0, 1, 0);
+            side = hm_v3_norm(hm_v3_cross(dir, ref));
+        } else {
+            side = hm_v3_norm(hm_v3_sub(side, hm_v3_scale(dir, hm_v3_dot(side, dir))));
         }
-    }
-
-    const float snow_r = 0.85f, snow_g = 0.89f, snow_b = 0.95f;
-
-    if (species == 3) {
-        /* Species 3: Alpine Silver Birch (`planting.ts` broadleaf in Threewaters valley) */
-        hm_vec3 crown_c = hm_v3(0.0f, 0.62f, 0.0f);
-        int tiers = 6;
-        for (int t = 0; t < tiers; t++) {
-            float f = (float)t / (float)(tiers - 1);
-            float y = 0.34f + 0.58f * f;
-            float rad = 0.30f * (0.55f + 0.55f * sinf(f * 2.5f + 0.4f));
-            int around = (t == tiers - 1) ? 3 : 5;
-            float phase = tree_hash(3, t, 4) * 6.2831853f;
-            for (int k = 0; k < around; k++) {
-                float a = phase + ((float)k / (float)around) * 6.2831853f + (tree_hash(3, t, 20 + k) - 0.5f) * 0.45f;
-                float len = rad * (0.78f + 0.35f * tree_hash(3, t, 40 + k));
-                float lift = 0.14f + 0.12f * f;
-                hm_vec3 b0 = hm_v3(0.0f, y, 0.0f);
-                hm_vec3 b1 = hm_v3(cosf(a) * len, y + lift, sinf(a) * len);
-                mb_add_limb(wood_mb, b0, b1, 0.008f, 0.003f, 0.56f, 0.54f, 0.50f);
-                /* Crossed golden-amber frosted birch leaf sprays (bottom-right atlas tile: u=0.51..0.99, v=0.51..0.99) */
-                float sz = 0.16f + 0.05f * (1.0f - f * 0.3f);
-                float var = 0.82f + 0.34f * tree_hash(3, t * 11 + k, 60);
-                float lr = 0.56f * var, lg = 0.44f * var, lb = 0.18f * var;
-                float sw = hm_clampf(f * 0.45f, 0.0f, 0.40f);
-                for (int s = 0; s < 2; s++) {
-                    float sa = a + (float)s * 1.5707963f + 0.3f;
-                    hm_vec3 right = hm_v3(cosf(sa) * sz * 0.65f, 0.0f, sinf(sa) * sz * 0.65f);
-                    hm_vec3 up = hm_v3(0.0f, sz * 0.78f, 0.0f);
-                    fb_quad(fol_mb,
-                            hm_v3_sub(hm_v3_add(b1, up), right), hm_v3_add(hm_v3_add(b1, up), right),
-                            hm_v3_add(hm_v3_sub(b1, hm_v3_scale(up, 0.35f)), right),
-                            hm_v3_sub(hm_v3_sub(b1, hm_v3_scale(up, 0.35f)), right),
-                            crown_c, hm_lerpf(lr, snow_r, sw), hm_lerpf(lg, snow_g, sw), hm_lerpf(lb, snow_b, sw),
-                            0.51f, 0.51f, 0.99f, 0.99f, sw);
-                }
-            }
+        fore = hm_v3_cross(dir, side);
+        if (j > 0) {
+            float step = hm_v3_len(hm_v3_sub(pts[j], pts[j - 1]));
+            v_coord += step / fmaxf(inv_scale, 1e-4f) * 0.5f;
+            run += step;
         }
-        return;
-    }
+        ring_v[j] = v_coord;
+        float t = run / total_len;
+        float fade = fmaxf(0.0f, 1.0f - t / 0.5f);
 
-    /* Exact evergreen base hues from `slopeTrees.ts` L181-182 (`SNOWED = [0.80, 0.84, 0.90]`) */
-    float nr = (species == 1) ? 0.056f : 0.044f;
-    float ng = (species == 1) ? 0.145f : 0.132f;
-    float nb = (species == 1) ? 0.058f : 0.046f;
-
-    if (species == 1) {
-        /* Mountain Pine (`growConifer` pine in `slopeTrees.ts`): dense alpine conifer with lower whorls & deep pine-green tufts */
-        int tiers = 10;
-        float skirt = 0.24f;
-        float max_rad = 0.28f;
-        hm_vec3 crown_c = hm_v3(0.0f, 0.48f, 0.0f);
-        for (int t = 0; t < tiers; t++) {
-            float f = (float)t / (float)(tiers - 1);
-            float y = skirt + (0.95f - skirt) * f;
-            float env = powf(1.0f - f * 0.86f, 0.72f);
-            float rad = max_rad * (0.30f + 0.78f * env);
-            int around = (t == tiers - 1) ? 3 : (5 + ((t < 4) ? 1 : 0));
-            float phase = tree_hash(species, t, 1) * 6.2831853f;
-            for (int k = 0; k < around; k++) {
-                float a = phase + ((float)k / (float)around) * 6.2831853f + (tree_hash(species, t, 10 + k) - 0.5f) * 0.36f;
-                float len = rad * (0.82f + 0.30f * tree_hash(species, t, 30 + k));
-                float lift = -0.04f + 0.14f * f + (tree_hash(species, t, 50 + k) - 0.5f) * 0.05f;
-                hm_vec3 b0 = hm_v3(0.0f, y - 0.01f, 0.0f);
-                hm_vec3 bmid = hm_v3(cosf(a) * len * 0.55f, y + lift * 0.45f, sinf(a) * len * 0.55f);
-                hm_vec3 btip = hm_v3(cosf(a) * len, y + lift, sinf(a) * len);
-                float thick = 0.009f * (1.10f - 0.55f * f);
-                mb_add_limb(wood_mb, b0, bmid, thick, thick * 0.62f, br * 0.56f, bg * 0.56f, bb * 0.56f);
-                mb_add_limb(wood_mb, bmid, btip, thick * 0.62f, thick * 0.30f, br * 0.50f, bg * 0.50f, bb * 0.50f);
-
-                /* Place 2 dense 3-crossed pine needle fans near mid & outer limb */
-                for (int bi = 0; bi < 2; bi++) {
-                    float bt = (bi == 0) ? 0.56f : 0.96f;
-                    hm_vec3 tc = hm_v3(hm_lerpf(b0.x, btip.x, bt), hm_lerpf(b0.y, btip.y, bt), hm_lerpf(b0.z, btip.z, bt));
-                    float sz = (0.125f + 0.045f * (1.0f - f * 0.5f)) * (bi == 0 ? 0.88f : 1.02f);
-                    float var = 0.78f + 0.36f * tree_hash(species, t * 17 + k, 70 + bi);
-                    /* Subtle winter frosting on upper crowns so dark alpine pine needles stay rich & readable! */
-                    float snow_w = hm_clampf((f * 0.58f + (bi == 1 ? 0.12f : 0.0f) + (tree_hash(species, t, 90 + k * 2 + bi) - 0.50f) * 0.40f - 0.36f) / 0.46f, 0.0f, 1.0f) * 0.36f;
-                    float cr = hm_lerpf(nr * var, snow_r, snow_w);
-                    float cg = hm_lerpf(ng * var, snow_g, snow_w);
-                    float cb = hm_lerpf(nb * var, snow_b, snow_w);
-                    for (int s = 0; s < 3; s++) {
-                        float sa = a + (float)s * (3.14159265f / 3.0f) + 0.2f * (float)bi;
-                        hm_vec3 right = hm_v3(cosf(sa) * sz * 0.60f, 0.0f, sinf(sa) * sz * 0.60f);
-                        hm_vec3 up = hm_v3(0.0f, sz * 0.72f, 0.0f);
-                        hm_vec3 p0 = hm_v3_sub(hm_v3_add(tc, up), right);
-                        hm_vec3 p1 = hm_v3_add(hm_v3_add(tc, up), right);
-                        hm_vec3 p2 = hm_v3_add(hm_v3_sub(tc, hm_v3_scale(up, 0.32f)), right);
-                        hm_vec3 p3 = hm_v3_sub(hm_v3_sub(tc, hm_v3_scale(up, 0.32f)), right);
-                        fb_quad(fol_mb, p0, p1, p2, p3, crown_c, cr, cg, cb, 0.51f, 0.01f, 0.99f, 0.49f, snow_w);
-                    }
-                }
-            }
-        }
-        /* Top pine crown spire cap */
-        hm_vec3 top = hm_v3(0.0f, 0.94f, 0.0f);
-        for (int s = 0; s < 3; s++) {
-            float sa = (float)s * (3.14159265f / 3.0f);
-            float sz = 0.13f;
-            hm_vec3 right = hm_v3(cosf(sa) * sz * 0.50f, 0.0f, sinf(sa) * sz * 0.50f);
-            hm_vec3 up = hm_v3(0.0f, sz * 0.88f, 0.0f);
-            fb_quad(fol_mb, hm_v3_sub(hm_v3_add(top, up), right), hm_v3_add(hm_v3_add(top, up), right),
-                    hm_v3_add(top, right), hm_v3_sub(top, right), crown_c,
-                    hm_lerpf(nr, snow_r, 0.32f), hm_lerpf(ng, snow_g, 0.32f), hm_lerpf(nb, snow_b, 0.32f),
-                    0.51f, 0.01f, 0.99f, 0.49f, 0.32f);
-        }
-        return;
-    }
-
-    /* Species 0 (Tall Alpine Spruce) & Species 2 (Snow Fir): Dense conical low-skirted drooping boughs (`growConifer` in `slopeTrees.ts`) */
-    int tiers = (species == 2) ? 12 : 14;
-    float skirt = 0.11f;
-    float max_rad = (species == 2) ? 0.27f : 0.24f;
-    float snow_bias = 0.42f;
-
-    for (int t = 0; t < tiers; t++) {
-        float f = (float)t / (float)(tiers - 1);
-        float y = skirt + (0.95f - skirt) * f;
-        float r = max_rad * powf(1.0f - f * 0.92f, 0.80f) + 0.032f;
-        int around = (int)floorf(3.5f + 4.0f * (1.0f - f) + 0.5f);
-        if (around < 3) around = 3;
-        float turn = tree_hash(species, t, 2) * 6.2831853f;
-        hm_vec3 crown_c = hm_v3(0.0f, y - 0.14f - r * 0.65f, 0.0f);
-
-        for (int k = 0; k < around; k++) {
-            float a = turn + ((float)k / (float)around) * 6.2831853f + (tree_hash(species, t, 20 + k) - 0.5f) * 0.42f;
-            float droop = 0.36f + 0.32f * (1.0f - f) + (tree_hash(species, t, 40 + k) - 0.5f) * 0.14f;
-            float len = r * 1.24f * (0.86f + 0.28f * tree_hash(species, t, 60 + k));
-            float wid = len * (species == 2 ? 0.94f : 0.86f);
-
-            /* Bough basis: `out` goes radially outward & downward along the bough, `side` is horizontal perpendicular */
+        for (int i = 0; i <= sides; i++) {
+            float a = ((float)(i % sides) / (float)sides) * 6.2831853f;
             float ca = cosf(a), sa = sinf(a);
-            float cd = cosf(droop), sd = sinf(droop);
-            hm_vec3 b_out  = hm_v3(ca * cd, -sd, sa * cd);
-            hm_vec3 b_side = hm_v3(-sa, 0.0f, ca);
-            hm_vec3 b_up   = hm_v3(ca * sd, cd, sa * sd);
-
-            hm_vec3 root = hm_v3(ca * 0.014f, y + 0.01f, sa * 0.014f);
-            hm_vec3 tip  = hm_v3_add(root, hm_v3_scale(b_out, len));
-
-            /* Wooden supporting branch limb underneath the needle spray (`layLimb` in `planting.ts` L174) */
-            hm_vec3 b_wood_tip = hm_v3_add(root, hm_v3_scale(b_out, len * 0.72f));
-            b_wood_tip.y -= 0.012f;
-            float thick = 0.005f + 0.008f * (1.0f - f);
-            mb_add_limb(wood_mb, root, b_wood_tip, thick, thick * 0.38f, br * 0.58f, bg * 0.58f, bb * 0.58f);
-
-            /* Directional winter snow dusted directly onto upper needle sprays (`slopeTrees.ts` L195-206):
-             * NO artificial floating white plates — crisp dark-green needle tips peek through snow pillows! */
-            float var = 0.75f + 0.47f * tree_hash(species, t * 13 + k, 80);
-            float drift = tree_hash(species, t * 19 + k, 95);
-            float snow_w = hm_clampf((f * 0.45f + cd * 0.45f + (drift - 0.45f) * 0.50f - 0.34f) / 0.38f, 0.0f, 1.0f) * snow_bias;
-            float cr = hm_lerpf(nr * var, 0.80f, snow_w);
-            float cg = hm_lerpf(ng * var, 0.84f, snow_w);
-            float cb = hm_lerpf(nb * var, 0.90f, snow_w);
-
-            /* Card 1: Primary broad drooping bough fan (`v=0` at trunk root, `v=1` at outer tip) */
-            hm_vec3 hw = hm_v3_scale(b_side, wid * 0.5f);
-            hm_vec3 q0 = hm_v3_sub(root, hm_v3_scale(hw, 0.72f));
-            hm_vec3 q1 = hm_v3_add(root, hm_v3_scale(hw, 0.72f));
-            hm_vec3 q2 = hm_v3_add(tip,  hw);
-            hm_vec3 q3 = hm_v3_sub(tip,  hw);
-            fb_quad(fol_mb, q0, q1, q2, q3, crown_c, cr, cg, cb, 0.01f, 0.01f, 0.49f, 0.49f, snow_w);
-
-            /* Card 2: Second vertical/edge-on needle sheet hanging beneath (`planting.ts` L176-177)
-             * Keeps every bough full and 3D when seen from the side or below, darker evergreen underneath! */
-            hm_vec3 hv = hm_v3_scale(b_up, wid * 0.34f);
-            hm_vec3 mid_root = hm_v3_sub(root, hm_v3_scale(b_up, len * 0.05f));
-            hm_vec3 mid_tip  = hm_v3_sub(tip,  hm_v3_scale(b_up, len * 0.07f));
-            fb_quad(fol_mb,
-                    hm_v3_add(mid_root, hm_v3_scale(hv, 0.65f)),
-                    hm_v3_sub(mid_root, hm_v3_scale(hv, 0.65f)),
-                    hm_v3_sub(mid_tip,  hv),
-                    hm_v3_add(mid_tip,  hv),
-                    crown_c, nr * var * 0.78f, ng * var * 0.78f, nb * var * 0.78f,
-                    0.01f, 0.01f, 0.49f, 0.49f, 0.0f);
+            hm_vec3 out = hm_v3_add(hm_v3_scale(side, ca), hm_v3_scale(fore, sa));
+            float swell = 1.0f + flute_amp * fade * cosf((float)flute_lobes * a + flute_phase);
+            if (lumpy) {
+                float ln = sinf(ca * 3.1f + t * 9.0f + (float)(lump_seed & 31u))
+                         * cosf(sa * 3.7f - t * 7.0f + (float)((lump_seed >> 5) & 31u));
+                swell += 0.045f * ln;
+            }
+            float rr = rad[j] * swell;
+            ring_p[j * ring_stride + i] = hm_v3_add(pts[j], hm_v3_scale(out, rr));
+            ring_n[j * ring_stride + i] = out;
         }
     }
 
-    /* Crossed upright leader spire cards at the conifer apex (`planting.ts` L182-185) */
-    hm_vec3 apex_c = hm_v3(0.0f, 0.72f, 0.0f);
-    for (int s = 0; s < 2; s++) {
-        float sa = (float)s * 1.5707963f + 0.35f;
-        float lw = max_rad * 0.24f;
-        hm_vec3 right = hm_v3(cosf(sa) * lw, 0.0f, sinf(sa) * lw);
-        hm_vec3 p_top = hm_v3(0.0f, 1.05f, 0.0f);
-        hm_vec3 p_bot = hm_v3(0.0f, 0.86f, 0.0f);
-        float sw = snow_bias * 0.68f;
-        fb_quad(fol_mb,
-                hm_v3_sub(p_top, right), hm_v3_add(p_top, right),
-                hm_v3_add(p_bot, right), hm_v3_sub(p_bot, right),
-                apex_c,
-                hm_lerpf(nr, snow_r, sw), hm_lerpf(ng, snow_g, sw), hm_lerpf(nb, snow_b, sw),
-                0.01f, 0.01f, 0.49f, 0.49f, sw);
+    for (int j = 0; j < count - 1; j++) {
+        float t0 = (float)j / (float)(count - 1);
+        float t1 = (float)(j + 1) / (float)(count - 1);
+        float op0 = hm_lerpf(open_base, open_top, t0);
+        float op1 = hm_lerpf(open_base, open_top, t1);
+        for (int i = 0; i < sides; i++) {
+            float u0 = ((float)i / (float)sides) * (float)wraps;
+            float u1 = ((float)(i + 1) / (float)sides) * (float)wraps;
+            int a = j * ring_stride + i, b = a + 1;
+            int c = (j + 1) * ring_stride + i, d = c + 1;
+            foliage_vert va = { ring_p[a].x, ring_p[a].y, ring_p[a].z, ring_n[a].x, ring_n[a].y, ring_n[a].z, br, bg, bb, u0, ring_v[j], op0 };
+            foliage_vert vb = { ring_p[b].x, ring_p[b].y, ring_p[b].z, ring_n[b].x, ring_n[b].y, ring_n[b].z, br, bg, bb, u1, ring_v[j], op0 };
+            foliage_vert vc = { ring_p[c].x, ring_p[c].y, ring_p[c].z, ring_n[c].x, ring_n[c].y, ring_n[c].z, br, bg, bb, u0, ring_v[j + 1], op1 };
+            foliage_vert vd = { ring_p[d].x, ring_p[d].y, ring_p[d].z, ring_n[d].x, ring_n[d].y, ring_n[d].z, br, bg, bb, u1, ring_v[j + 1], op1 };
+            fb_push(wood_fb, va); fb_push(wood_fb, vc); fb_push(wood_fb, vd);
+            fb_push(wood_fb, va); fb_push(wood_fb, vd); fb_push(wood_fb, vb);
+        }
     }
+    free(ring_p); free(ring_n); free(ring_v);
+}
+
+/* Emit a creased 2-panel card (`shapeGeometry('card', folded=true)` in `vegetation.ts` L614-620) */
+static void emit_creased_card(foliage_buf *fb, hm_vec3 center,
+                              hm_vec3 bx, hm_vec3 by, hm_vec3 bz,
+                              float sx, float sy, float sz,
+                              hm_vec3 crown_c,
+                              float r, float g, float b,
+                              float u0, float v0, float u1, float v1,
+                              float face_up) {
+    float um = 0.5f * (u0 + u1);
+    hm_vec3 hx = hm_v3_scale(bx, sx * 0.5f);
+    hm_vec3 hy = hm_v3_scale(by, sy * 0.5f);
+    hm_vec3 hz = hm_v3_scale(bz, sz * 0.16f); /* 0.16 midrib crease */
+    hm_vec3 tl = hm_v3_add(hm_v3_sub(center, hx), hy);
+    hm_vec3 tm = hm_v3_add(hm_v3_add(center, hy), hz);
+    hm_vec3 tr = hm_v3_add(hm_v3_add(center, hx), hy);
+    hm_vec3 bl = hm_v3_sub(hm_v3_sub(center, hx), hy);
+    hm_vec3 bm = hm_v3_add(hm_v3_sub(center, hy), hz);
+    hm_vec3 br_p = hm_v3_sub(hm_v3_add(center, hx), hy);
+    fb_quad(fb, tl, tm, bm, bl, crown_c, r, g, b, u0, v0, um, v1, face_up);
+    fb_quad(fb, tm, tr, br_p, bm, crown_c, r, g, b, um, v0, u1, v1, face_up);
+}
+
+/* Exact 3D `boughSprig()` (`src/render/vegetation.ts` L519-557): real 3D bowed stem + paired drooping side shoots
+ * built from crossed strips mapped to the `single` shoot quadrant (`u: 0.01..0.49, v: 0.51..0.99`)! */
+static void emit_bough_sprig_3d(foliage_buf *fb, hm_vec3 center,
+                                hm_vec3 bx, hm_vec3 by, hm_vec3 bz,
+                                float sx, float sy, float sz,
+                                hm_vec3 crown_c,
+                                float r, float g, float b,
+                                float face_up, uint32_t seed) {
+    __block tree_rng rng = { seed ^ 0x23D5u };
+    hm_vec3 (^toTree)(float, float, float) = ^hm_vec3(float lx, float ly, float lz) {
+        return hm_v3_add(center,
+                         hm_v3_add(hm_v3_scale(bx, lx * sx),
+                                   hm_v3_add(hm_v3_scale(by, ly * sy), hm_v3_scale(bz, lz * sz))));
+    };
+    void (^shoot)(hm_vec3, hm_vec3, float, float) = ^(hm_vec3 a, hm_vec3 d_b, float wide_l, float tone) {
+        hm_vec3 wa = toTree(a.x, a.y, a.z);
+        hm_vec3 wb = toTree(d_b.x, d_b.y, d_b.z);
+        hm_vec3 dir = hm_v3_norm(hm_v3_sub(wb, wa));
+        hm_vec3 ref = (fabsf(dir.z) > 0.9f) ? hm_v3(1, 0, 0) : hm_v3(0, 0, 1);
+        hm_vec3 s0 = hm_v3_norm(hm_v3_cross(dir, ref));
+        hm_vec3 s1 = hm_v3_cross(dir, s0);
+        float w_world = wide_l * sx;
+        float turn = tr_next(&rng) * 3.14159265f;
+        for (int q = 0; q < 2; q++) {
+            float an = turn + (float)q * 1.5707963f;
+            hm_vec3 side = hm_v3_scale(hm_v3_add(hm_v3_scale(s0, cosf(an)), hm_v3_scale(s1, sinf(an))), w_world);
+            hm_vec3 p0 = hm_v3_sub(wa, side);
+            hm_vec3 p1 = hm_v3_add(wa, side);
+            hm_vec3 p2 = hm_v3_add(wb, side);
+            hm_vec3 p3 = hm_v3_sub(wb, side);
+            /* Map along U (0.01..0.49) across V (0.51..0.99) of Bottom-Left `single` shoot quadrant */
+            fb_quad(fb, p0, p3, p2, p1, crown_c, r * tone, g * tone, b * tone, 0.01f, 0.51f, 0.49f, 0.99f, face_up);
+        }
+    };
+    float bow = (tr_next(&rng) - 0.5f) * 0.16f;
+    hm_vec3 top = hm_v3(0, 0.48f, 0), mid = hm_v3(0, 0, bow), tip = hm_v3(0, -0.48f, 0);
+    shoot(top, mid, 0.145f, 0.82f);
+    shoot(mid, tip, 0.145f, 1.00f);
+    /* 8 pairs of full 3D drooping side shoots (18 crossed shoots = 36 quads per sprig — lush full spruce boughs!) */
+    for (int k = 0; k < 8; k++) {
+        float f = 0.10f + 0.82f * ((float)k / 7.5f);
+        float y = 0.48f - 0.96f * f;
+        float reach = 0.20f + 0.34f * f;
+        float z0 = bow * (1.0f - fabsf(y) / 0.48f);
+        for (int si = -1; si <= 1; si += 2) {
+            float out = reach * (0.85f + 0.25f * tr_next(&rng));
+            float fall = reach * (0.42f + 0.28f * tr_next(&rng));
+            float hang = reach * (tr_next(&rng) - 0.5f) * 0.85f;
+            float tone = 0.80f + 0.28f * f * tr_next(&rng);
+            shoot(hm_v3(0, y, z0), hm_v3((float)si * out, y - fall, z0 + hang), 0.115f, tone);
+        }
+    }
+}
+
+/* Exact `growPine` recursive crooked ascending limb + brush tufts (`src/render/planting.ts` L653-782) */
+static void grow_pine_limb(foliage_buf *wood_fb, foliage_buf *fol_fb, tree_rng *rng,
+                           hm_vec3 from, float az, float rise, float length, float thick,
+                           int level, float f, bool rich, float inv_scale,
+                           hm_vec3 heart, float R,
+                           float br, float bg, float bb,
+                           float nr, float ng, float nb) {
+    int steps = (level == 0) ? 4 : (level == 1 ? 3 : 2);
+    hm_vec3 pts[6], ways[6];
+    float rads[6];
+    pts[0] = from;
+    rads[0] = thick;
+    hm_vec3 d = hm_v3(cosf(az) * cosf(rise), sinf(rise), sinf(az) * cosf(rise));
+    ways[0] = d;
+    hm_vec3 p = from;
+    for (int s = 1; s <= steps; s++) {
+        float jitter = (level == 0) ? 0.13f : 0.20f;
+        d.x += tr_range(rng, -1.0f, 1.0f) * jitter;
+        d.y += tr_range(rng, -0.5f, 0.5f) * jitter + ((level == 0) ? 0.03f : 0.16f) + ((level == 0) ? 0.13f : 0.20f) * ((float)s / (float)steps);
+        d.z += tr_range(rng, -1.0f, 1.0f) * jitter;
+        d = hm_v3_norm(d);
+        p = hm_v3_add(p, hm_v3_scale(d, length / (float)steps));
+        pts[s] = p;
+        rads[s] = thick * (1.0f - 0.62f * ((float)s / (float)steps));
+        ways[s] = d;
+    }
+    int sides = (level == 0) ? (rich ? 6 : 4) : (level == 1 ? 4 : 3);
+    lay_limb_textured(wood_fb, pts, rads, steps + 1, sides, br, bg, bb,
+                      tr_range(rng, 0.0f, 3.0f), inv_scale, false, 0.0f, 3, 0.0f,
+                      0.70f, 0.85f, rng->s);
+
+    bool last = (level >= (rich ? 2 : 1));
+    if (!last) {
+        int n = (level == 0) ? tr_int(rng, 3, 5) : tr_int(rng, 2, 3);
+        for (int k = 0; k < n; k++) {
+            float t = 0.34f + 0.60f * (((float)k + tr_range(rng, 0.1f, 0.9f)) / (float)n);
+            float g = fminf((float)steps - 1e-4f, t * (float)steps);
+            int idx = (int)g;
+            hm_vec3 bp = hm_v3_add(hm_v3_scale(pts[idx], 1.0f - (g - (float)idx)), hm_v3_scale(pts[idx + 1], g - (float)idx));
+            hm_vec3 bw = ways[idx + 1];
+            float side = ((k % 2) ? 1.0f : -1.0f) * tr_range(rng, 0.55f, 1.15f);
+            float n_az = atan2f(bw.z, bw.x) + side;
+            float n_rise = asinf(hm_clampf(bw.y, -0.9f, 0.9f)) + tr_range(rng, 0.05f, 0.35f);
+            grow_pine_limb(wood_fb, fol_fb, rng, bp, n_az, n_rise,
+                           length * tr_range(rng, 0.42f, 0.58f) * (1.0f - 0.28f * t),
+                           thick * (0.52f - 0.15f * t), level + 1, f, rich, inv_scale,
+                           heart, R, br, bg, bb, nr, ng, nb);
+        }
+    }
+
+    /* Emit pine needle brush tufts (`brush()` in `planting.ts` L686-699) at twig tip & along terminal twigs */
+    void (^emitBrush)(hm_vec3, hm_vec3, float, float) = ^(hm_vec3 at, hm_vec3 way, float bsz, float light) {
+        hm_vec3 by = hm_v3_norm(hm_v3_add(hm_v3_scale(way, 0.7f), hm_v3(0, 1, 0)));
+        hm_vec3 ref = (fabsf(by.y) > 0.95f) ? hm_v3(1, 0, 0) : hm_v3(0, 1, 0);
+        hm_vec3 bx = hm_v3_norm(hm_v3_cross(by, ref));
+        hm_vec3 bz = hm_v3_cross(bx, by);
+        hm_vec3 cc = hm_v3((at.x + heart.x) * 0.5f, fminf(at.y, heart.y) - 0.10f, (at.z + heart.z) * 0.5f);
+        float tvar = tr_range(rng, 0.75f, 1.22f);
+        float cr = nr * tvar * light, cg = ng * tvar * tr_range(rng, 0.93f, 1.07f) * light, cb = nb * tvar * light;
+        float face_up = hm_clampf(fmaxf(fabsf(by.y), fabsf(bz.y)), 0.0f, 1.0f);
+        /* 3 crossed creased fans per pine brush so the Mountain Pine crown reads lush, full & organic */
+        float a0 = tr_range(rng, 0.0f, 3.14159f);
+        for (int q = 0; q < 3; q++) {
+            float a = a0 + (float)q * (3.14159265f / 3.0f);
+            hm_vec3 rbx = hm_v3_add(hm_v3_scale(bx, cosf(a)), hm_v3_scale(bz, sinf(a)));
+            hm_vec3 rbz = hm_v3_sub(hm_v3_scale(bz, cosf(a)), hm_v3_scale(bx, sinf(a)));
+            hm_vec3 cpos = hm_v3_sub(at, hm_v3_scale(by, bsz * 0.12f));
+            emit_creased_card(fol_fb, cpos, rbx, by, rbz, bsz * 1.24f, bsz * 1.28f, bsz * 1.15f,
+                              cc, cr, cg, cb, 0.51f, 0.01f, 0.99f, 0.49f, face_up);
+        }
+    };
+
+    hm_vec3 end = pts[steps];
+    float bsz = 0.95f * inv_scale * tr_range(rng, 0.85f, 1.20f) * (rich ? 1.0f : 1.45f);
+    float depth = fminf(1.0f, hm_v3_len(hm_v3_sub(end, heart)) / fmaxf(R * 1.1f, 0.05f));
+    float light = (0.55f + 0.50f * depth) * (end.y < heart.y ? 0.85f : 1.0f) * (0.90f + 0.20f * f);
+    emitBrush(end, ways[steps], bsz, light);
+    if (last) {
+        int extra = rich ? 3 : 2;
+        for (int k = 0; k < extra; k++) {
+            float t = tr_range(rng, 0.30f, 0.90f);
+            float g = fminf((float)steps - 1e-4f, t * (float)steps);
+            int idx = (int)g;
+            hm_vec3 bp = hm_v3_add(hm_v3_scale(pts[idx], 1.0f - (g - (float)idx)), hm_v3_scale(pts[idx + 1], g - (float)idx));
+            hm_vec3 any = hm_v3_norm(hm_v3_add(hm_v3_scale(hm_v3_norm(hm_v3(tr_range(rng, -1, 1), tr_range(rng, 0, 0.8f), tr_range(rng, -1, 1))), 0.8f), ways[idx + 1]));
+            emitBrush(hm_v3_add(bp, hm_v3_scale(any, bsz * 0.2f)), any, bsz * tr_range(rng, 0.75f, 1.0f), light * 0.9f);
+        }
+    }
+}
+
+/* Build 1 normalized-height (y in [0..1]) conifer prototype (`is_pine = 0` Spruce, `1` Pine; `variant = 0..3`; `whole = true/false`) */
+static void build_conifer_proto(foliage_buf *wood_fb, foliage_buf *fol_fb, int is_pine, int variant, bool whole) {
+    /* Reference height H = 12 m normalized into [0..1] (`inv_scale = 1 / 12`) so all `planting.ts` metric constants stay exact! */
+    const float H = 12.0f;
+    const float inv_s = 1.0f / H;
+    tree_rng rng = { (uint32_t)(0x51A7u + is_pine * 1931 + variant * 7919) };
+    float detail = whole ? 0.75f : 0.25f;
+    float own = (float)variant * 0.25f + 0.12f;
+    float girth = (0.18f + 0.10f * own) * inv_s;
+
+    if (is_pine) {
+        /* Exact `growPine` (`src/render/planting.ts` L653-782) */
+        const float br = 0.98f, bg = 0.60f, bb = 0.42f; /* exact `slopeTrees.ts` L182 pine bark */
+        const float nr = 0.068f, ng = 0.155f, nb = 0.068f;
+        float radius = (3.0f + 0.5f * own) * inv_s;
+        float R = fmaxf(radius * 1.25f, 0.27f);
+        float leanAt = tr_range(&rng, 0, 6.2831853f), lean = tr_range(&rng, 0.0f, 0.05f);
+        float bowAt = leanAt + tr_range(&rng, -1.0f, 1.0f), bow = tr_range(&rng, -0.3f, 0.3f) * inv_s;
+        hm_vec3 (^axis)(float) = ^hm_vec3(float t) {
+            return hm_v3(cosf(leanAt) * lean * t + cosf(bowAt) * bow * sinf(t * 3.14159265f) * 0.5f,
+                         t,
+                         sinf(leanAt) * lean * t + sinf(bowAt) * bow * sinf(t * 3.14159265f) * 0.5f);
+        };
+        float (^thickAt)(float) = ^float(float t) { return girth * (1.0f - 0.8f * powf(t, 1.15f)) + 0.014f * inv_s; };
+        hm_vec3 stem[11]; float rads[11];
+        stem[0] = axis(0.0f); stem[0].y = -0.4f * inv_s; rads[0] = thickAt(0.0f) * 1.5f;
+        stem[1] = axis(0.02f); rads[1] = thickAt(0.0f) * 1.12f;
+        for (int k = 1; k <= 8; k++) {
+            float tk = ((float)k / 8.0f) * 0.97f;
+            stem[k + 1] = axis(tk); rads[k + 1] = thickAt(tk);
+        }
+        lay_limb_textured(wood_fb, stem, rads, 10, whole ? 12 : 5, br, bg, bb,
+                          tr_range(&rng, 0, 3), inv_s, whole, whole ? tr_range(&rng, 0.05f, 0.14f) : 0.0f,
+                          tr_int(&rng, 3, 5), tr_range(&rng, 0, 6), 0.92f, 0.52f, rng.s);
+
+        float crownFrom = tr_range(&rng, 0.30f, 0.40f);
+        hm_vec3 heart = axis(crownFrom + (0.97f - crownFrom) * 0.45f);
+        float lbr = br * 0.92f, lbg = bg * 0.90f, lbb = bb * 0.90f;
+        float spacing = 1.05f / fmaxf(0.5f, detail);
+        int whorls = (int)floorf((H * (0.96f - crownFrom)) / spacing + 0.5f);
+        if (whorls < 3) whorls = 3;
+        float turn = tr_range(&rng, 0, 6.2831853f);
+        for (int w = 0; w < whorls; w++) {
+            float f = ((float)w + 0.5f) / (float)whorls;
+            float tw = crownFrom + (0.96f - crownFrom) * f;
+            hm_vec3 from = axis(tw);
+            int around = tr_int(&rng, 2, 4);
+            turn += tr_range(&rng, 0.9f, 2.2f);
+            for (int k = 0; k < around; k++) {
+                float az = turn + ((float)k / (float)around) * 6.2831853f + tr_range(&rng, -0.4f, 0.4f);
+                float len = R * (0.34f + 0.76f * sinf(3.14159265f * (0.15f + 0.75f * f))) * tr_range(&rng, 0.75f, 1.15f);
+                float rise = -0.12f + 0.60f * f + tr_range(&rng, -0.15f, 0.15f);
+                grow_pine_limb(wood_fb, fol_fb, &rng, from, az, rise, len,
+                               thickAt(tw) * tr_range(&rng, 0.34f, 0.50f), 0, f, whole, inv_s,
+                               heart, R, lbr, lbg, lbb, nr, ng, nb);
+            }
+        }
+        /* Leader crown tufts at top */
+        hm_vec3 top = axis(0.97f);
+        for (int k = 0; k < 3; k++) {
+            hm_vec3 at = hm_v3_add(top, hm_v3(tr_range(&rng, -0.3f, 0.3f) * inv_s, tr_range(&rng, -0.1f, 0.3f) * inv_s, tr_range(&rng, -0.3f, 0.3f) * inv_s));
+            hm_vec3 by = hm_v3_norm(hm_v3(tr_range(&rng, -0.6f, 0.6f), 1.0f, tr_range(&rng, -0.6f, 0.6f)));
+            hm_vec3 bx = hm_v3_norm(hm_v3_cross(by, hm_v3(1, 0, 0)));
+            hm_vec3 bz = hm_v3_cross(bx, by);
+            float bsz = 0.85f * inv_s;
+            emit_creased_card(fol_fb, at, bx, by, bz, bsz, bsz, bsz, heart, nr * 1.05f, ng * 1.05f, nb * 1.05f,
+                              0.51f, 0.01f, 0.99f, 0.49f, 0.92f);
+        }
+        /* Shed stubs & dead lower limbs on bare trunk (`planting.ts` L772-780) */
+        if (whole) {
+            int nstub = tr_int(&rng, 4, 7);
+            for (int k = 0; k < nstub; k++) {
+                float t = tr_range(&rng, 0.14f, crownFrom + 0.05f);
+                hm_vec3 from = axis(t);
+                float az = tr_range(&rng, 0, 6.2831853f);
+                bool is_long = tr_chance(&rng, 0.30f);
+                float len = (is_long ? tr_range(&rng, 1.2f, 2.6f) : tr_range(&rng, 0.25f, 0.8f)) * inv_s;
+                hm_vec3 out = hm_v3_norm(hm_v3(cosf(az), tr_range(&rng, -0.25f, 0.05f), sinf(az)));
+                hm_vec3 mid = hm_v3_add(from, hm_v3_scale(out, len * 0.55f));
+                hm_vec3 end = hm_v3_add(hm_v3_add(mid, hm_v3_scale(out, len * 0.45f)),
+                                        hm_v3(0, -len * tr_range(&rng, 0.1f, 0.3f), 0));
+                hm_vec3 sp[3] = { from, mid, end };
+                float sr[3] = { thickAt(t) * (is_long ? 0.20f : 0.16f), thickAt(t) * 0.10f, 0.012f * inv_s };
+                lay_limb_textured(wood_fb, sp, sr, 3, 3, br * 0.5f, bg * 0.56f, bb * 0.62f, (float)k, inv_s,
+                                  false, 0.0f, 3, 0.0f, 0.85f, 0.85f, rng.s);
+            }
+        }
+        return;
+    }
+
+    /* Exact `growConifer` Spruce (`src/render/planting.ts` L558-641) */
+    const float br = 0.62f, bg = 0.50f, bb = 0.42f; /* exact `slopeTrees.ts` L181 fir bark */
+    const float nr = 0.048f, ng = 0.135f, nb = 0.048f;
+    float radius = (2.5f + 0.7f * own) * inv_s;
+    float leanX = tr_range(&rng, -0.02f, 0.02f), leanZ = tr_range(&rng, -0.02f, 0.02f);
+    float bow = tr_range(&rng, -0.25f, 0.25f) * inv_s, bowAt = tr_range(&rng, 0, 6.2831853f);
+    hm_vec3 (^axis)(float) = ^hm_vec3(float t) {
+        return hm_v3(leanX * t + cosf(bowAt) * bow * sinf(t * 3.14159265f) * 0.5f,
+                     t,
+                     leanZ * t + sinf(bowAt) * bow * sinf(t * 3.14159265f) * 0.5f);
+    };
+    hm_vec3 stem[8]; float rads[8];
+    stem[0] = axis(0.0f); stem[0].y = -0.4f * inv_s; rads[0] = girth * 1.5f;
+    stem[1] = axis(0.02f); rads[1] = girth * 1.12f;
+    for (int k = 1; k <= 6; k++) {
+        float fk = (float)k / 6.0f;
+        stem[k + 1] = axis(fk * 0.97f);
+        rads[k + 1] = girth * (1.0f - 0.9f * fk) + 0.012f * inv_s;
+    }
+    lay_limb_textured(wood_fb, stem, rads, 8, whole ? 10 : 5, br, bg, bb,
+                      tr_range(&rng, 0, 3), inv_s, whole, whole ? 0.03f : 0.0f,
+                      3, tr_range(&rng, 0, 6), 0.90f, 0.45f, rng.s);
+
+    float crownFrom = tr_range(&rng, 0.08f, 0.20f);
+    float spacing = (0.42f + H * 0.012f) / fmaxf(0.45f, detail);
+    int whorls = (int)floorf((H * (0.97f - crownFrom)) / spacing + 0.5f);
+    if (whorls < 4) whorls = 4;
+    float turn = tr_range(&rng, 0, 6.2831853f);
+    for (int w = 0; w < whorls; w++) {
+        float f = ((float)w + 0.5f) / (float)whorls;
+        hm_vec3 from = axis(crownFrom + (0.97f - crownFrom) * f);
+        int around = whole ? 5 : 4;
+        turn += 0.63f;
+        for (int k = 0; k < around; k++) {
+            if (tr_chance(&rng, 0.08f)) continue;
+            float az = turn + ((float)k / (float)around) * 6.2831853f + tr_range(&rng, -0.3f, 0.3f);
+            float length = radius * (powf(1.0f - f, 0.9f) * 0.95f + 0.07f) * tr_range(&rng, 0.80f, 1.12f);
+            float rise = -0.42f + 0.72f * f + tr_range(&rng, -0.10f, 0.10f);
+            float thick = (0.014f + 0.030f * (1.0f - f)) * (girth / (0.20f * inv_s)) * inv_s;
+
+            hm_vec3 dir = hm_v3(cosf(az) * cosf(rise), sinf(rise), sinf(az) * cosf(rise));
+            hm_vec3 mid = hm_v3_add(from, hm_v3_scale(dir, length * 0.55f));
+            hm_vec3 tip_dir = hm_v3(cosf(az) * cosf(rise + 0.4f), sinf(rise + 0.4f), sinf(az) * cosf(rise + 0.4f));
+            hm_vec3 end = hm_v3_add(mid, hm_v3_scale(tip_dir, length * 0.45f));
+
+            if (whole && thick > 0.012f * inv_s) {
+                hm_vec3 bp[3] = { from, mid, end };
+                float brd[3] = { thick, thick * 0.6f, thick * 0.2f };
+                lay_limb_textured(wood_fb, bp, brd, 3, 3, br * 0.7f, bg * 0.7f, bb * 0.7f, f * 9.0f, inv_s,
+                                  false, 0.0f, 3, 0.0f, 0.54f, 0.32f, rng.s);
+            }
+
+            /* Sprays of needles along each bough (`planting.ts` L595-612):
+             * Near (`whole`): genuine 3D `boughSprig()` crossed shoots! Mid (`simple`): creased `needle` cards! */
+            int sprays = (int)floorf((length / (0.55f * inv_s)) * fminf(1.0f, 0.45f + detail * 0.6f) + 0.5f);
+            if (sprays < 2) sprays = 2;
+            if (whole && sprays > 6) sprays = 6;
+            hm_vec3 crown_c = hm_v3(0.0f, from.y - 0.8f * inv_s - length * 0.5f, 0.0f);
+            for (int si = 0; si < sprays; si++) {
+                float t = ((float)si + 0.35f + 0.50f * tr_next(&rng)) / (float)sprays;
+                hm_vec3 at = (t < 0.55f)
+                    ? hm_v3_add(hm_v3_scale(from, 1.0f - t / 0.55f), hm_v3_scale(mid, t / 0.55f))
+                    : hm_v3_add(hm_v3_scale(mid, 1.0f - fminf(1.1f, (t - 0.55f) / 0.45f)),
+                                hm_v3_scale(end, fminf(1.1f, (t - 0.55f) / 0.45f)));
+                hm_vec3 along = (t < 0.55f) ? dir : tip_dir;
+                hm_vec3 by = hm_v3_scale(along, -1.0f);
+                hm_vec3 bx = hm_v3_norm(hm_v3_cross(by, hm_v3(0, 1, 0)));
+                hm_vec3 bz = hm_v3_cross(bx, by);
+                /* Alternating flat & hanging curtain twigs on spruce (`roll` in `planting.ts` L605) */
+                float roll = (si % 2 == 1)
+                    ? tr_range(&rng, 0.90f, 1.35f) * (tr_chance(&rng, 0.5f) ? 1.0f : -1.0f)
+                    : tr_range(&rng, -0.45f, 0.45f);
+                float cr_r = cosf(roll), sr_r = sinf(roll);
+                hm_vec3 rbx = hm_v3_add(hm_v3_scale(bx, cr_r), hm_v3_scale(bz, sr_r));
+                hm_vec3 rbz = hm_v3_sub(hm_v3_scale(bz, cr_r), hm_v3_scale(bx, sr_r));
+                float sz = (0.50f + 0.65f * sinf(3.14159265f * fminf(1.0f, t * 0.9f + 0.1f)))
+                         * fminf(1.5f, 0.55f + (length * H) * 0.42f) * (whole ? 1.0f : 1.5f) * inv_s;
+                if (fabsf(roll) > 0.8f) at.y -= sz * 0.22f;
+
+                float tvar = tr_range(&rng, 0.75f, 1.22f);
+                float light = (0.50f + 0.50f * t) * (0.85f + 0.30f * f);
+                float cr = nr * tvar * light, cg = ng * tvar * tr_range(&rng, 0.93f, 1.07f) * light, cb = nb * tvar * light;
+                float face_up = hm_clampf(fmaxf(fabsf(by.y), fabsf(rbz.y)), 0.0f, 1.0f);
+                if (whole) {
+                    emit_bough_sprig_3d(fol_fb, at, rbx, by, rbz, sz * 0.95f, sz * 1.15f, sz, crown_c, cr, cg, cb, face_up, rng.s);
+                } else {
+                    emit_creased_card(fol_fb, at, rbx, by, rbz, sz * 0.95f, sz * 1.15f, sz, crown_c,
+                                      cr, cg, cb, 0.01f, 0.01f, 0.49f, 0.49f, face_up);
+                }
+            }
+        }
+    }
+    /* Dead lower twigs under spruce skirt (`planting.ts` L628-633) */
+    if (whole) {
+        for (int k = 0; k < 3; k++) {
+            float t = tr_range(&rng, 0.04f, crownFrom + 0.03f);
+            hm_vec3 from = axis(t);
+            float az = tr_range(&rng, 0, 6.2831853f);
+            float len = tr_range(&rng, 0.3f, 1.4f) * inv_s;
+            hm_vec3 sp[2] = { from, hm_v3_add(from, hm_v3(cosf(az) * len, tr_range(&rng, -0.15f, 0.1f) * len, sinf(az) * len)) };
+            float sr[2] = { girth * 0.14f, girth * 0.05f };
+            lay_limb_textured(wood_fb, sp, sr, 2, 3, br * 0.6f, bg * 0.6f, bb * 0.6f, (float)k, inv_s,
+                              false, 0.0f, 3, 0.0f, 0.85f, 0.85f, rng.s);
+        }
+    }
+    /* Upright crossed spire leader at very top (`planting.ts` L635-639) — sized cleanly to match spruce taper */
+    hm_vec3 top = axis(0.97f);
+    hm_vec3 apex_c = hm_v3(0.0f, 0.60f, 0.0f);
+    for (int s = 0; s < 2; s++) {
+        float a = turn + (float)s * 1.5707963f;
+        hm_vec3 lbx = hm_v3(cosf(a), 0, sinf(a));
+        hm_vec3 lbz = hm_v3(-sinf(a), 0, cosf(a));
+        float tvar = tr_range(&rng, 0.85f, 1.15f);
+        emit_creased_card(fol_fb, top, lbx, hm_v3(0, 1, 0), lbz, radius * 0.34f, 0.11f, radius * 0.34f,
+                          apex_c, nr * tvar, ng * tvar, nb * tvar, 0.01f, 0.01f, 0.49f, 0.49f, 0.45f);
+    }
+}
+
+/* Crossed `farTrees` distant conifer billboard (`slopeTrees.ts` L222: w = 0.42 * tall, h = tall, Bottom-Right `fir` tile) */
+static void build_far_tree_mesh(foliage_buf *fb) {
+    hm_vec3 cc = hm_v3(0, 0.45f, 0);
+    for (int q = 0; q < 2; q++) {
+        float a = (float)q * 1.5707963f;
+        float hw = 0.21f; /* total width = 0.42 * scale */
+        hm_vec3 rx = hm_v3(cosf(a) * hw, 0, sinf(a) * hw);
+        hm_vec3 p0 = hm_v3(-rx.x, 1.00f, -rx.z);
+        hm_vec3 p1 = hm_v3( rx.x, 1.00f,  rx.z);
+        hm_vec3 p2 = hm_v3( rx.x, -0.04f,  rx.z);
+        hm_vec3 p3 = hm_v3(-rx.x, -0.04f, -rx.z);
+        fb_quad(fb, p0, p1, p2, p3, cc, 1.0f, 1.0f, 1.0f, 0.51f, 0.51f, 0.99f, 0.99f, 0.5f);
+    }
+}
+
+/* Unit horizontal ground quad for soft cobalt-blue tree contact-shadow discs (`slopeTrees.ts` L326-346) */
+static void build_tree_disc_mesh(foliage_buf *fb) {
+    hm_vec3 cc = hm_v3(0, -1, 0);
+    fb_quad(fb,
+            hm_v3(-0.5f, 0, -0.5f), hm_v3( 0.5f, 0, -0.5f),
+            hm_v3( 0.5f, 0,  0.5f), hm_v3(-0.5f, 0,  0.5f),
+            cc, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f);
 }
 
 /* Unit Cube centered at origin ([-0.5..0.5]^3) for instanced Dynamic Props (Spectacles, Boosters, Spires, Birds). */
@@ -1301,6 +1527,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) id<MTLRenderPipelineState> skyPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> treePipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> treeFoliagePipe;
+@property (nonatomic, strong) id<MTLRenderPipelineState> treeFarPipe;
+@property (nonatomic, strong) id<MTLRenderPipelineState> treeDiscPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> boulderPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> polePipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> staticPipe;
@@ -1354,6 +1582,10 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) id<MTLTexture> cragNormTex;
 @property (nonatomic, strong) id<MTLTexture> turfMapTex;
 @property (nonatomic, strong) id<MTLTexture> coniferAtlasTex;
+@property (nonatomic, strong) id<MTLTexture> barkFirMapTex;
+@property (nonatomic, strong) id<MTLTexture> barkFirNormTex;
+@property (nonatomic, strong) id<MTLTexture> barkPineMapTex;
+@property (nonatomic, strong) id<MTLTexture> barkPineNormTex;
 
 /* GPU Buffers */
 @property (nonatomic, strong) id<MTLBuffer> patchVB;
@@ -1361,11 +1593,22 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, assign) NSUInteger patchIndexCount;
 @property (nonatomic, strong) id<MTLBuffer> patchInstanceBuf;
 
-@property (nonatomic, strong) NSArray<id<MTLBuffer>> *treeVBs;
+/* 3-Tier Tree Geometry (`whole` w/ 3D boughSprig, `simple` mid, `painted` farTrees + contact shadow discs) */
+@property (nonatomic, strong) NSArray<id<MTLBuffer>> *treeVBs;         /* 8 near wood VBs (0..3 Spruce, 4..7 Pine) */
 @property (nonatomic, strong) NSArray<NSNumber *> *treeVertCounts;
-@property (nonatomic, strong) NSArray<id<MTLBuffer>> *treeFoliageVBs;
+@property (nonatomic, strong) NSArray<id<MTLBuffer>> *treeFoliageVBs;  /* 8 near foliage VBs (3D boughSprig / pine brushes) */
 @property (nonatomic, strong) NSArray<NSNumber *> *treeFoliageVertCounts;
+@property (nonatomic, strong) NSArray<id<MTLBuffer>> *treeMidVBs;      /* 8 mid wood VBs */
+@property (nonatomic, strong) NSArray<NSNumber *> *treeMidVertCounts;
+@property (nonatomic, strong) NSArray<id<MTLBuffer>> *treeMidFolVBs;   /* 8 mid creased-card VBs */
+@property (nonatomic, strong) NSArray<NSNumber *> *treeMidFolVertCounts;
+@property (nonatomic, strong) id<MTLBuffer> treeFarVB;
+@property (nonatomic, assign) NSUInteger treeFarVertCount;
+@property (nonatomic, strong) id<MTLBuffer> treeDiscVB;
+@property (nonatomic, assign) NSUInteger treeDiscVertCount;
 @property (nonatomic, strong) id<MTLBuffer> treeInstanceBuf;
+@property (nonatomic, strong) id<MTLBuffer> treeMidInstanceBuf;
+@property (nonatomic, strong) id<MTLBuffer> treeFarInstanceBuf;
 @property (nonatomic, strong) id<MTLBuffer> treeShadowBuf;
 
 @property (nonatomic, strong) id<MTLBuffer> boulderVB;
@@ -1528,19 +1771,34 @@ static void build_boulder_mesh(mesh_buf *mb) {
     id<MTLComputePipelineState> pCragS   = [self.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bake_crag_surface"] error:outError];
     id<MTLComputePipelineState> pTurf    = [self.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bake_turf_height"] error:outError];
     id<MTLComputePipelineState> pConifer = [self.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bake_conifer_atlas"] error:outError];
-    if (!pCragH || !pCragS || !pTurf || !pConifer) return NO;
+    id<MTLComputePipelineState> pBarkH   = [self.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bake_bark_height"] error:outError];
+    id<MTLComputePipelineState> pBarkS   = [self.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bake_bark_surface"] error:outError];
+    if (!pCragH || !pCragS || !pTurf || !pConifer || !pBarkH || !pBarkS) return NO;
 
-    const NSUInteger cragSz = 1024, turfSz = 512, confW = 1024, confH = 1024;
+    const NSUInteger cragSz = 1024, turfSz = 512, confW = 1024, confH = 1024, barkSz = 512;
     MTLTextureDescriptor *hd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:cragSz height:cragSz mipmapped:NO];
     hd.storageMode = MTLStorageModePrivate;
     hd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     id<MTLTexture> scratchH = [self.device newTextureWithDescriptor:hd];
+
+    MTLTextureDescriptor *bhd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:barkSz height:barkSz mipmapped:NO];
+    bhd.storageMode = MTLStorageModePrivate;
+    bhd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    id<MTLTexture> scratchBarkH = [self.device newTextureWithDescriptor:bhd];
 
     MTLTextureDescriptor *cd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:cragSz height:cragSz mipmapped:YES];
     cd.storageMode = MTLStorageModePrivate;
     cd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     self.cragMapTex  = [self.device newTextureWithDescriptor:cd];
     self.cragNormTex = [self.device newTextureWithDescriptor:cd];
+
+    MTLTextureDescriptor *bkd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:barkSz height:barkSz mipmapped:YES];
+    bkd.storageMode = MTLStorageModePrivate;
+    bkd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    self.barkFirMapTex   = [self.device newTextureWithDescriptor:bkd];
+    self.barkFirNormTex  = [self.device newTextureWithDescriptor:bkd];
+    self.barkPineMapTex  = [self.device newTextureWithDescriptor:bkd];
+    self.barkPineNormTex = [self.device newTextureWithDescriptor:bkd];
 
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm width:turfSz height:turfSz mipmapped:YES];
     td.storageMode = MTLStorageModePrivate;
@@ -1566,6 +1824,30 @@ static void build_boulder_mesh(mesh_buf *mb) {
     [ce setTexture:self.cragNormTex atIndex:2];
     [ce dispatchThreads:MTLSizeMake(cragSz, cragSz, 1) threadsPerThreadgroup:tg];
 
+    /* Bake exact `barkFir` (kind=0) & `barkPine` (kind=1) albedo+roughness & normal maps (`textures.ts` L327-328) */
+    uint32_t kindFir = 0u, kindPine = 1u;
+    [ce setComputePipelineState:pBarkH];
+    [ce setTexture:scratchBarkH atIndex:0];
+    [ce setBytes:&kindFir length:sizeof(kindFir) atIndex:0];
+    [ce dispatchThreads:MTLSizeMake(barkSz, barkSz, 1) threadsPerThreadgroup:tg];
+    [ce setComputePipelineState:pBarkS];
+    [ce setTexture:scratchBarkH atIndex:0];
+    [ce setTexture:self.barkFirMapTex atIndex:1];
+    [ce setTexture:self.barkFirNormTex atIndex:2];
+    [ce setBytes:&kindFir length:sizeof(kindFir) atIndex:0];
+    [ce dispatchThreads:MTLSizeMake(barkSz, barkSz, 1) threadsPerThreadgroup:tg];
+
+    [ce setComputePipelineState:pBarkH];
+    [ce setTexture:scratchBarkH atIndex:0];
+    [ce setBytes:&kindPine length:sizeof(kindPine) atIndex:0];
+    [ce dispatchThreads:MTLSizeMake(barkSz, barkSz, 1) threadsPerThreadgroup:tg];
+    [ce setComputePipelineState:pBarkS];
+    [ce setTexture:scratchBarkH atIndex:0];
+    [ce setTexture:self.barkPineMapTex atIndex:1];
+    [ce setTexture:self.barkPineNormTex atIndex:2];
+    [ce setBytes:&kindPine length:sizeof(kindPine) atIndex:0];
+    [ce dispatchThreads:MTLSizeMake(barkSz, barkSz, 1) threadsPerThreadgroup:tg];
+
     [ce setComputePipelineState:pTurf];
     [ce setTexture:self.turfMapTex atIndex:0];
     [ce dispatchThreads:MTLSizeMake(turfSz, turfSz, 1) threadsPerThreadgroup:tg];
@@ -1578,6 +1860,10 @@ static void build_boulder_mesh(mesh_buf *mb) {
     id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
     [be generateMipmapsForTexture:self.cragMapTex];
     [be generateMipmapsForTexture:self.cragNormTex];
+    [be generateMipmapsForTexture:self.barkFirMapTex];
+    [be generateMipmapsForTexture:self.barkFirNormTex];
+    [be generateMipmapsForTexture:self.barkPineMapTex];
+    [be generateMipmapsForTexture:self.barkPineNormTex];
     [be generateMipmapsForTexture:self.turfMapTex];
     [be generateMipmapsForTexture:self.coniferAtlasTex];
     [be endEncoding];
@@ -1738,20 +2024,52 @@ static void build_boulder_mesh(mesh_buf *mb) {
         pd.colorAttachments[0].pixelFormat = hdrFmt;
         pd.depthAttachmentPixelFormat = sceneDepthFmt;
 
-        pd.vertexFunction = [lib newFunctionWithName:@"tree_vertex"];
-        self.treePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.treePipe) return NO;
+        /* 3a. Normal-Mapped Procedural Bark (`barkFir` / `barkPine`) */
+        {
+            MTLRenderPipelineDescriptor *bpd = [[MTLRenderPipelineDescriptor alloc] init];
+            bpd.vertexDescriptor = foliageVD;
+            bpd.vertexFunction = [lib newFunctionWithName:@"tree_bark_vertex"];
+            bpd.fragmentFunction = [lib newFunctionWithName:@"tree_bark_fragment"];
+            bpd.rasterSampleCount = samples;
+            bpd.colorAttachments[0].pixelFormat = hdrFmt;
+            bpd.depthAttachmentPixelFormat = sceneDepthFmt;
+            self.treePipe = [device newRenderPipelineStateWithDescriptor:bpd error:outError];
+            if (!self.treePipe) return NO;
+        }
 
+        /* 3b. Conifer 3D `boughSprig` & Creased Needle/Pine Cards (with MSAA alpha-to-coverage!) */
         {
             MTLRenderPipelineDescriptor *fpd = [[MTLRenderPipelineDescriptor alloc] init];
             fpd.vertexDescriptor = foliageVD;
             fpd.vertexFunction = [lib newFunctionWithName:@"tree_foliage_vertex"];
             fpd.fragmentFunction = [lib newFunctionWithName:@"tree_foliage_fragment"];
             fpd.rasterSampleCount = samples;
+            fpd.alphaToCoverageEnabled = (samples > 1);
             fpd.colorAttachments[0].pixelFormat = hdrFmt;
             fpd.depthAttachmentPixelFormat = sceneDepthFmt;
             self.treeFoliagePipe = [device newRenderPipelineStateWithDescriptor:fpd error:outError];
             if (!self.treeFoliagePipe) return NO;
+
+            fpd.vertexFunction = [lib newFunctionWithName:@"tree_far_vertex"];
+            fpd.fragmentFunction = [lib newFunctionWithName:@"tree_far_fragment"];
+            self.treeFarPipe = [device newRenderPipelineStateWithDescriptor:fpd error:outError];
+            if (!self.treeFarPipe) return NO;
+        }
+
+        /* 3c. Grounded Cobalt-Blue Tree Contact-Shadow Discs (`slopeTrees.ts` L325-347) */
+        {
+            MTLRenderPipelineDescriptor *dpd = [[MTLRenderPipelineDescriptor alloc] init];
+            dpd.vertexDescriptor = foliageVD;
+            dpd.vertexFunction = [lib newFunctionWithName:@"tree_shadow_disc_vertex"];
+            dpd.fragmentFunction = [lib newFunctionWithName:@"tree_shadow_disc_fragment"];
+            dpd.rasterSampleCount = samples;
+            dpd.colorAttachments[0].pixelFormat = hdrFmt;
+            dpd.colorAttachments[0].blendingEnabled = YES;
+            dpd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            dpd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            dpd.depthAttachmentPixelFormat = sceneDepthFmt;
+            self.treeDiscPipe = [device newRenderPipelineStateWithDescriptor:dpd error:outError];
+            if (!self.treeDiscPipe) return NO;
         }
 
         pd.vertexFunction = [lib newFunctionWithName:@"pole_vertex"];
@@ -1885,9 +2203,11 @@ static void build_boulder_mesh(mesh_buf *mb) {
         pd.fragmentFunction = nil;
         pd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
 
+        pd.vertexDescriptor = foliageVD;
         pd.vertexFunction = [lib newFunctionWithName:@"tree_shadow_vertex"];
         self.treeShadowPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.treeShadowPipe) return nil;
+        pd.vertexDescriptor = meshVD;
 
         {
             MTLRenderPipelineDescriptor *fspd = [[MTLRenderPipelineDescriptor alloc] init];
@@ -2003,29 +2323,60 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.patchInstanceBuf = [device newBufferWithLength:HM_CDLOD_MAX_VISIBLE * sizeof(hm_cdlod_patch) options:MTLResourceStorageModeShared];
     }
 
-    /* Build 3 Multi-Species Branching Conifers (Trunks/Limbs + Alpha-Tested Needle-Spray Cards) */
+    /* Build 8 Uniquely Grown Conifer Prototypes (4 Spruce + 4 Mountain Pine) × 2 Detail Tiers (`whole` 3D boughSprig + `simple` mid)
+     * plus `farTrees` crossed billboards & grounded contact-shadow discs (`planting.ts` + `vegetation.ts` + `slopeTrees.ts`)! */
     {
-        NSMutableArray<id<MTLBuffer>> *tVBs  = [NSMutableArray arrayWithCapacity:4];
-        NSMutableArray<NSNumber *> *tCnts    = [NSMutableArray arrayWithCapacity:4];
-        NSMutableArray<id<MTLBuffer>> *tfVBs = [NSMutableArray arrayWithCapacity:4];
-        NSMutableArray<NSNumber *> *tfCnts   = [NSMutableArray arrayWithCapacity:4];
-        for (int sp = 0; sp < 4; sp++) {
-            mesh_buf mb = { 0 };
-            foliage_buf fb = { 0 };
-            build_conifer_species(&mb, &fb, sp);
-            [tVBs addObject:[device newBufferWithBytes:mb.data length:(NSUInteger)mb.count * sizeof(mesh_vert) options:MTLResourceStorageModeShared]];
-            [tCnts addObject:@((NSUInteger)mb.count)];
-            [tfVBs addObject:[device newBufferWithBytes:fb.data length:(NSUInteger)fb.count * sizeof(foliage_vert) options:MTLResourceStorageModeShared]];
-            [tfCnts addObject:@((NSUInteger)fb.count)];
-            free(mb.data);
-            free(fb.data);
+        NSMutableArray<id<MTLBuffer>> *tVBs  = [NSMutableArray arrayWithCapacity:HM_TREE_PROTO_COUNT];
+        NSMutableArray<NSNumber *> *tCnts    = [NSMutableArray arrayWithCapacity:HM_TREE_PROTO_COUNT];
+        NSMutableArray<id<MTLBuffer>> *tfVBs = [NSMutableArray arrayWithCapacity:HM_TREE_PROTO_COUNT];
+        NSMutableArray<NSNumber *> *tfCnts   = [NSMutableArray arrayWithCapacity:HM_TREE_PROTO_COUNT];
+        NSMutableArray<id<MTLBuffer>> *mVBs  = [NSMutableArray arrayWithCapacity:HM_TREE_PROTO_COUNT];
+        NSMutableArray<NSNumber *> *mCnts    = [NSMutableArray arrayWithCapacity:HM_TREE_PROTO_COUNT];
+        NSMutableArray<id<MTLBuffer>> *mfVBs = [NSMutableArray arrayWithCapacity:HM_TREE_PROTO_COUNT];
+        NSMutableArray<NSNumber *> *mfCnts   = [NSMutableArray arrayWithCapacity:HM_TREE_PROTO_COUNT];
+        for (int p = 0; p < HM_TREE_PROTO_COUNT; p++) {
+            int is_pine = (p >= HM_TREE_VARIANTS) ? 1 : 0;
+            int variant = p % HM_TREE_VARIANTS;
+
+            /* Near (`whole`) tier: fluted bark + dead stubs + 3D `boughSprig` / 3-level recursive Pine */
+            foliage_buf wfb = { 0 }, ffb = { 0 };
+            build_conifer_proto(&wfb, &ffb, is_pine, variant, true);
+            [tVBs  addObject:[device newBufferWithBytes:wfb.data length:(NSUInteger)wfb.count * sizeof(foliage_vert) options:MTLResourceStorageModeShared]];
+            [tCnts addObject:@((NSUInteger)wfb.count)];
+            [tfVBs  addObject:[device newBufferWithBytes:ffb.data length:(NSUInteger)ffb.count * sizeof(foliage_vert) options:MTLResourceStorageModeShared]];
+            [tfCnts addObject:@((NSUInteger)ffb.count)];
+            free(wfb.data); free(ffb.data);
+
+            /* Mid (`simple`) tier: lighter bark + creased needle/pine cards */
+            foliage_buf mwfb = { 0 }, mffb = { 0 };
+            build_conifer_proto(&mwfb, &mffb, is_pine, variant, false);
+            [mVBs  addObject:[device newBufferWithBytes:mwfb.data length:(NSUInteger)mwfb.count * sizeof(foliage_vert) options:MTLResourceStorageModeShared]];
+            [mCnts addObject:@((NSUInteger)mwfb.count)];
+            [mfVBs  addObject:[device newBufferWithBytes:mffb.data length:(NSUInteger)mffb.count * sizeof(foliage_vert) options:MTLResourceStorageModeShared]];
+            [mfCnts addObject:@((NSUInteger)mffb.count)];
+            free(mwfb.data); free(mffb.data);
         }
-        self.treeVBs = tVBs;
-        self.treeVertCounts = tCnts;
-        self.treeFoliageVBs = tfVBs;
-        self.treeFoliageVertCounts = tfCnts;
-        self.treeInstanceBuf = [device newBufferWithLength:HM_MAX_VISIBLE_TREES * sizeof(hm_tree_instance) options:MTLResourceStorageModeShared];
-        self.treeShadowBuf   = [device newBufferWithLength:HM_MAX_SHADOW_TREES  * sizeof(hm_tree_instance) options:MTLResourceStorageModeShared];
+        self.treeVBs = tVBs;         self.treeVertCounts = tCnts;
+        self.treeFoliageVBs = tfVBs; self.treeFoliageVertCounts = tfCnts;
+        self.treeMidVBs = mVBs;      self.treeMidVertCounts = mCnts;
+        self.treeMidFolVBs = mfVBs;  self.treeMidFolVertCounts = mfCnts;
+
+        foliage_buf far_fb = { 0 };
+        build_far_tree_mesh(&far_fb);
+        self.treeFarVB = [device newBufferWithBytes:far_fb.data length:(NSUInteger)far_fb.count * sizeof(foliage_vert) options:MTLResourceStorageModeShared];
+        self.treeFarVertCount = (NSUInteger)far_fb.count;
+        free(far_fb.data);
+
+        foliage_buf disc_fb = { 0 };
+        build_tree_disc_mesh(&disc_fb);
+        self.treeDiscVB = [device newBufferWithBytes:disc_fb.data length:(NSUInteger)disc_fb.count * sizeof(foliage_vert) options:MTLResourceStorageModeShared];
+        self.treeDiscVertCount = (NSUInteger)disc_fb.count;
+        free(disc_fb.data);
+
+        self.treeInstanceBuf    = [device newBufferWithLength:HM_MAX_VISIBLE_TREES * sizeof(hm_tree_instance) options:MTLResourceStorageModeShared];
+        self.treeMidInstanceBuf = [device newBufferWithLength:HM_MAX_VISIBLE_TREES * sizeof(hm_tree_instance) options:MTLResourceStorageModeShared];
+        self.treeFarInstanceBuf = [device newBufferWithLength:HM_MAX_VISIBLE_TREES * sizeof(hm_tree_instance) options:MTLResourceStorageModeShared];
+        self.treeShadowBuf      = [device newBufferWithLength:HM_MAX_SHADOW_TREES  * sizeof(hm_tree_instance) options:MTLResourceStorageModeShared];
     }
     {
         mesh_buf mb = { 0 };
@@ -2262,7 +2613,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
         u.fold_wave = (hm_vec4){ 0.0f, 0.0f, 0.0f, 100.0f };
         u.fold_fx   = (hm_vec4){ 0.0f, 0.0f, 0.0f, 0.0f };
     }
-    u.post_params = (hm_vec4){ g->bloom_on ? 0.36f : 0.0f, 1.0f /* HDR linear mode */, g->combat.hurt_flash, 0.0f };
+    u.post_params = (hm_vec4){ g->bloom_on ? 0.36f : 0.0f, 1.0f /* HDR linear mode */, g->combat.hurt_flash, (self.msaaSamples > 1) ? 1.0f : 0.0f };
 
     hm_gpu_skier_uniforms su;
     memset(&su, 0, sizeof(su));
@@ -2301,17 +2652,17 @@ static void build_boulder_mesh(mesh_buf *mb) {
         memcpy(self.patchInstanceBuf.contents, g->cdlod.visible, (size_t)g->cdlod.visible_count * sizeof(hm_cdlod_patch));
     }
 
-    /* Bucket trees by species (0=Spruce, 1=Pine, 2=Fir, 3=Valley Birch) for both Main & Shadow passes */
-    int treeOff[4] = { 0 }, treeCnt[4] = { 0 };
+    /* Bucket Near (`whole`), Mid (`simple`), Far (`painted`), and Shadow trees across 8 unique prototypes (0..3 Spruce, 4..7 Pine) */
+    int treeOff[HM_TREE_PROTO_COUNT] = { 0 }, treeCnt[HM_TREE_PROTO_COUNT] = { 0 };
     if (g->world.visible_tree_count > 0) {
         hm_tree_instance *dst = (hm_tree_instance *)self.treeInstanceBuf.contents;
         int cur = 0;
-        for (int sp = 0; sp < 4; sp++) {
+        for (int sp = 0; sp < HM_TREE_PROTO_COUNT; sp++) {
             treeOff[sp] = cur;
             for (int i = 0; i < g->world.visible_tree_count; i++) {
                 int s = (int)(g->world.visible_trees[i].species + 0.5f);
                 if (s < 0) s = 0;
-                if (s > 3) s = 3;
+                if (s >= HM_TREE_PROTO_COUNT) s = HM_TREE_PROTO_COUNT - 1;
                 if (s == sp && cur < HM_MAX_VISIBLE_TREES) {
                     dst[cur++] = g->world.visible_trees[i];
                     treeCnt[sp]++;
@@ -2319,16 +2670,37 @@ static void build_boulder_mesh(mesh_buf *mb) {
             }
         }
     }
-    int sTreeOff[4] = { 0 }, sTreeCnt[4] = { 0 };
+    int midOff[HM_TREE_PROTO_COUNT] = { 0 }, midCnt[HM_TREE_PROTO_COUNT] = { 0 };
+    if (g->world.mid_tree_count > 0) {
+        hm_tree_instance *dst = (hm_tree_instance *)self.treeMidInstanceBuf.contents;
+        int cur = 0;
+        for (int sp = 0; sp < HM_TREE_PROTO_COUNT; sp++) {
+            midOff[sp] = cur;
+            for (int i = 0; i < g->world.mid_tree_count; i++) {
+                int s = (int)(g->world.mid_trees[i].species + 0.5f);
+                if (s < 0) s = 0;
+                if (s >= HM_TREE_PROTO_COUNT) s = HM_TREE_PROTO_COUNT - 1;
+                if (s == sp && cur < HM_MAX_VISIBLE_TREES) {
+                    dst[cur++] = g->world.mid_trees[i];
+                    midCnt[sp]++;
+                }
+            }
+        }
+    }
+    if (g->world.far_tree_count > 0) {
+        memcpy(self.treeFarInstanceBuf.contents, g->world.far_trees,
+               (size_t)g->world.far_tree_count * sizeof(hm_tree_instance));
+    }
+    int sTreeOff[HM_TREE_PROTO_COUNT] = { 0 }, sTreeCnt[HM_TREE_PROTO_COUNT] = { 0 };
     if (g->world.shadow_tree_count > 0) {
         hm_tree_instance *dst = (hm_tree_instance *)self.treeShadowBuf.contents;
         int cur = 0;
-        for (int sp = 0; sp < 4; sp++) {
+        for (int sp = 0; sp < HM_TREE_PROTO_COUNT; sp++) {
             sTreeOff[sp] = cur;
             for (int i = 0; i < g->world.shadow_tree_count; i++) {
                 int s = (int)(g->world.shadow_trees[i].species + 0.5f);
                 if (s < 0) s = 0;
-                if (s > 3) s = 3;
+                if (s >= HM_TREE_PROTO_COUNT) s = HM_TREE_PROTO_COUNT - 1;
                 if (s == sp && cur < HM_MAX_SHADOW_TREES) {
                     dst[cur++] = g->world.shadow_trees[i];
                     sTreeCnt[sp]++;
@@ -2402,23 +2774,23 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [senc setRenderPipelineState:self.treeShadowPipe];
             [senc setCullMode:MTLCullModeNone];
             [senc setVertexBytes:&u length:sizeof(u) atIndex:1];
-            for (int k = 0; k < 4; k++) {
+            for (int k = 0; k < HM_TREE_PROTO_COUNT; k++) {
                 if (sTreeCnt[k] <= 0) continue;
-                [senc setVertexBuffer:self.treeVBs[(NSUInteger)k] offset:0 atIndex:0];
+                [senc setVertexBuffer:self.treeMidVBs[(NSUInteger)k] offset:0 atIndex:0];
                 [senc setVertexBuffer:self.treeShadowBuf offset:(NSUInteger)sTreeOff[k] * sizeof(hm_tree_instance) atIndex:2];
                 [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
-                         vertexCount:self.treeVertCounts[(NSUInteger)k].unsignedIntegerValue
+                         vertexCount:self.treeMidVertCounts[(NSUInteger)k].unsignedIntegerValue
                        instanceCount:(NSUInteger)sTreeCnt[k]];
             }
-            /* Alpha-tested lacy conifer & birch foliage shadows */
+            /* Alpha-tested lacy conifer foliage shadows */
             [senc setRenderPipelineState:self.treeFoliageShadowPipe];
             [senc setFragmentTexture:self.coniferAtlasTex atIndex:8];
-            for (int k = 0; k < 4; k++) {
+            for (int k = 0; k < HM_TREE_PROTO_COUNT; k++) {
                 if (sTreeCnt[k] <= 0) continue;
-                [senc setVertexBuffer:self.treeFoliageVBs[(NSUInteger)k] offset:0 atIndex:0];
+                [senc setVertexBuffer:self.treeMidFolVBs[(NSUInteger)k] offset:0 atIndex:0];
                 [senc setVertexBuffer:self.treeShadowBuf offset:(NSUInteger)sTreeOff[k] * sizeof(hm_tree_instance) atIndex:2];
                 [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
-                         vertexCount:self.treeFoliageVertCounts[(NSUInteger)k].unsignedIntegerValue
+                         vertexCount:self.treeMidFolVertCounts[(NSUInteger)k].unsignedIntegerValue
                        instanceCount:(NSUInteger)sTreeCnt[k]];
             }
         }
@@ -2605,40 +2977,104 @@ static void build_boulder_mesh(mesh_buf *mb) {
         }
         [enc setTriangleFillMode:MTLTriangleFillModeFill];
 
-        /* 3. Instanced Multi-Species Branching Conifer Forest (Bark Trunks/Limbs + Alpha-Tested Needle-Spray Cards) */
-        if (g->world.visible_tree_count > 0) {
-            [enc setRenderPipelineState:self.treePipe];
+        /* 3. 3-Tier 1:1 Conifer Forest (`slopeTrees.ts` + `planting.ts` + `vegetation.ts` + `textures.ts`):
+         *   - Tier 0 (Near `whole` < 105m): Baked normal-mapped `barkFir`/`barkPine` + 3D `boughSprig` / 3-order Pine
+         *   - Tier 1 (Mid `simple` 105..290m): Baked normal-mapped bark + creased needle/pine cards
+         *   - Tier 2 (Far `painted` 290..2400m): Crossed `farTrees` winter conifer billboards
+         *   - Grounded soft cobalt-blue contact-shadow discs under every visible tree! */
+        if (g->world.visible_tree_count > 0 || g->world.mid_tree_count > 0 || g->world.far_tree_count > 0) {
+            /* 3a. Grounded Soft Contact-Shadow Discs (`slopeTrees.ts` L325-347) */
+            [enc setRenderPipelineState:self.treeDiscPipe];
+            [enc setDepthStencilState:self.depthReadOnlyState];
             [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:self.treeDiscVB offset:0 atIndex:0];
             [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
-            [enc setVertexTexture:self.ridgeNearTex atIndex:4];
-            [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
-            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
-            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
-            for (int sp = 0; sp < 4; sp++) {
-                if (treeCnt[sp] <= 0) continue;
-                [enc setVertexBuffer:self.treeVBs[(NSUInteger)sp] offset:0 atIndex:0];
-                [enc setVertexBuffer:self.treeInstanceBuf offset:(NSUInteger)treeOff[sp] * sizeof(hm_tree_instance) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
-                        vertexCount:self.treeVertCounts[(NSUInteger)sp].unsignedIntegerValue
-                      instanceCount:(NSUInteger)treeCnt[sp]];
+            if (g->world.visible_tree_count > 0) {
+                [enc setVertexBuffer:self.treeInstanceBuf offset:0 atIndex:2];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.treeDiscVertCount
+                      instanceCount:(NSUInteger)g->world.visible_tree_count];
+            }
+            if (g->world.mid_tree_count > 0) {
+                [enc setVertexBuffer:self.treeMidInstanceBuf offset:0 atIndex:2];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.treeDiscVertCount
+                      instanceCount:(NSUInteger)g->world.mid_tree_count];
+            }
+            if (g->world.far_tree_count > 0) {
+                [enc setVertexBuffer:self.treeFarInstanceBuf offset:0 atIndex:2];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.treeDiscVertCount
+                      instanceCount:(NSUInteger)g->world.far_tree_count];
+            }
+            [enc setDepthStencilState:self.depthWriteState];
+
+            /* 3b. Normal-Mapped Procedural Bark Trunks & Limbs (`barkFir` for 0..3, `barkPine` for 4..7) */
+            if (g->world.visible_tree_count > 0 || g->world.mid_tree_count > 0) {
+                [enc setRenderPipelineState:self.treePipe];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+                [enc setVertexTexture:self.ridgeNearTex atIndex:4];
+                [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
+                [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+                [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+                for (int sp = 0; sp < HM_TREE_PROTO_COUNT; sp++) {
+                    bool isPine = (sp >= HM_TREE_VARIANTS);
+                    [enc setFragmentTexture:(isPine ? self.barkPineMapTex  : self.barkFirMapTex)  atIndex:8];
+                    [enc setFragmentTexture:(isPine ? self.barkPineNormTex : self.barkFirNormTex) atIndex:9];
+                    if (treeCnt[sp] > 0) {
+                        [enc setVertexBuffer:self.treeVBs[(NSUInteger)sp] offset:0 atIndex:0];
+                        [enc setVertexBuffer:self.treeInstanceBuf offset:(NSUInteger)treeOff[sp] * sizeof(hm_tree_instance) atIndex:2];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
+                                vertexCount:self.treeVertCounts[(NSUInteger)sp].unsignedIntegerValue
+                              instanceCount:(NSUInteger)treeCnt[sp]];
+                    }
+                    if (midCnt[sp] > 0) {
+                        [enc setVertexBuffer:self.treeMidVBs[(NSUInteger)sp] offset:0 atIndex:0];
+                        [enc setVertexBuffer:self.treeMidInstanceBuf offset:(NSUInteger)midOff[sp] * sizeof(hm_tree_instance) atIndex:2];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
+                                vertexCount:self.treeMidVertCounts[(NSUInteger)sp].unsignedIntegerValue
+                              instanceCount:(NSUInteger)midCnt[sp]];
+                    }
+                }
+
+                /* 3c. 3D `boughSprig` (Near) & Creased Needle/Pine Cards (Mid) with MSAA Alpha-to-Coverage & `LeafLighting` */
+                [enc setRenderPipelineState:self.treeFoliagePipe];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+                [enc setVertexTexture:self.ridgeNearTex atIndex:4];
+                [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
+                [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+                [enc setFragmentTexture:self.shadowMapTex    atIndex:7];
+                [enc setFragmentTexture:self.coniferAtlasTex atIndex:8];
+                for (int sp = 0; sp < HM_TREE_PROTO_COUNT; sp++) {
+                    if (treeCnt[sp] > 0) {
+                        [enc setVertexBuffer:self.treeFoliageVBs[(NSUInteger)sp] offset:0 atIndex:0];
+                        [enc setVertexBuffer:self.treeInstanceBuf offset:(NSUInteger)treeOff[sp] * sizeof(hm_tree_instance) atIndex:2];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
+                                vertexCount:self.treeFoliageVertCounts[(NSUInteger)sp].unsignedIntegerValue
+                              instanceCount:(NSUInteger)treeCnt[sp]];
+                    }
+                    if (midCnt[sp] > 0) {
+                        [enc setVertexBuffer:self.treeMidFolVBs[(NSUInteger)sp] offset:0 atIndex:0];
+                        [enc setVertexBuffer:self.treeMidInstanceBuf offset:(NSUInteger)midOff[sp] * sizeof(hm_tree_instance) atIndex:2];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
+                                vertexCount:self.treeMidFolVertCounts[(NSUInteger)sp].unsignedIntegerValue
+                              instanceCount:(NSUInteger)midCnt[sp]];
+                    }
+                }
             }
 
-            /* Alpha-Tested Snow-Dusted Needle-Spray, Snow Pillow & Valley Birch Foliage Cards */
-            [enc setRenderPipelineState:self.treeFoliagePipe];
-            [enc setCullMode:MTLCullModeNone];
-            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
-            [enc setVertexTexture:self.ridgeNearTex atIndex:4];
-            [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
-            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
-            [enc setFragmentTexture:self.shadowMapTex    atIndex:7];
-            [enc setFragmentTexture:self.coniferAtlasTex atIndex:8];
-            for (int sp = 0; sp < 4; sp++) {
-                if (treeCnt[sp] <= 0) continue;
-                [enc setVertexBuffer:self.treeFoliageVBs[(NSUInteger)sp] offset:0 atIndex:0];
-                [enc setVertexBuffer:self.treeInstanceBuf offset:(NSUInteger)treeOff[sp] * sizeof(hm_tree_instance) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
-                        vertexCount:self.treeFoliageVertCounts[(NSUInteger)sp].unsignedIntegerValue
-                      instanceCount:(NSUInteger)treeCnt[sp]];
+            /* 3d. Distant Painted `farTrees` Crossed Conifer Billboards (`290m .. 2400m`) */
+            if (g->world.far_tree_count > 0 && self.treeFarVertCount > 0) {
+                [enc setRenderPipelineState:self.treeFarPipe];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setVertexBuffer:self.treeFarVB offset:0 atIndex:0];
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+                [enc setVertexBuffer:self.treeFarInstanceBuf offset:0 atIndex:2];
+                [enc setVertexTexture:self.ridgeNearTex atIndex:4];
+                [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
+                [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+                [enc setFragmentTexture:self.coniferAtlasTex atIndex:8];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.treeFarVertCount
+                      instanceCount:(NSUInteger)g->world.far_tree_count];
             }
         }
 
@@ -4313,15 +4749,15 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
            (unsigned long)(ren.foeVertCounts[4].unsignedIntegerValue / 3),
            (unsigned long)(ren.foeVertCounts[5].unsignedIntegerValue / 3),
            (unsigned long)(ren.npcVertCount / 3));
-    printf("  Branching Trees (Wood / Foliage Cards): Spruce=%lu/%lu, Pine=%lu/%lu, Fir=%lu/%lu, Birch=%lu/%lu tris\n",
+    printf("  1:1 Conifer Trees (4x Spruce + 4x Pine): Spruce Whole=%lu/%lu (3D Sprig), Mid=%lu/%lu | Pine Whole=%lu/%lu, Mid=%lu/%lu tris\n",
            (unsigned long)(ren.treeVertCounts[0].unsignedIntegerValue / 3),
            (unsigned long)(ren.treeFoliageVertCounts[0].unsignedIntegerValue / 3),
-           (unsigned long)(ren.treeVertCounts[1].unsignedIntegerValue / 3),
-           (unsigned long)(ren.treeFoliageVertCounts[1].unsignedIntegerValue / 3),
-           (unsigned long)(ren.treeVertCounts[2].unsignedIntegerValue / 3),
-           (unsigned long)(ren.treeFoliageVertCounts[2].unsignedIntegerValue / 3),
-           (unsigned long)(ren.treeVertCounts[3].unsignedIntegerValue / 3),
-           (unsigned long)(ren.treeFoliageVertCounts[3].unsignedIntegerValue / 3));
+           (unsigned long)(ren.treeMidVertCounts[0].unsignedIntegerValue / 3),
+           (unsigned long)(ren.treeMidFolVertCounts[0].unsignedIntegerValue / 3),
+           (unsigned long)(ren.treeVertCounts[4].unsignedIntegerValue / 3),
+           (unsigned long)(ren.treeFoliageVertCounts[4].unsignedIntegerValue / 3),
+           (unsigned long)(ren.treeMidVertCounts[4].unsignedIntegerValue / 3),
+           (unsigned long)(ren.treeMidFolVertCounts[4].unsignedIntegerValue / 3));
     printf("  Sculpted 3D Spectacles[6]: Biplane=%lu, UFO=%lu, Cart=%lu, Snowman=%lu, Catapult=%lu, Boulder=%lu tris\n",
            (unsigned long)(ren.specVertCounts[0].unsignedIntegerValue / 3),
            (unsigned long)(ren.specVertCounts[1].unsignedIntegerValue / 3),
@@ -4677,24 +5113,42 @@ static int run_snap_capture(const char *out_dir, const char *slope_path, const c
     for (int f = 0; f < 4; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
     renderSnap(@"native_start.png");
 
-    /* 2. Lower Forest Corridor (dense Spruce & Mountain Pine treeline alongside the piste!) */
-    if (game.slice.run_count > 0 && game.slice.runs[0].count > 40) {
-        const hm_run *r = &game.slice.runs[0];
-        int k = (int)((float)r->count * 0.78f);
-        int k2 = k + 3 < r->count ? k + 3 : r->count - 1;
-        game.skier.x = r->points[k].x;
-        game.skier.z = r->points[k].y;
-        game.skier.y = hm_slice_height(&game.slice, game.skier.x, game.skier.z);
-        game.skier.heading = atan2f(r->points[k2].x - r->points[k].x, r->points[k2].y - r->points[k].y);
-        game.skier.ski_yaw = game.skier.heading;
-        game.skier.speed = 12.0f;
-        hm_vec3 fwd = hm_v3(sinf(game.skier.heading), 0.0f, cosf(game.skier.heading));
-        game.cam_ahead = fwd;
-        game.cam_follow = hm_v3(game.skier.x, game.skier.y, game.skier.z);
-        game.cam_pos = hm_v3(game.skier.x - fwd.x * 9.5f, game.skier.y + 3.8f, game.skier.z - fwd.z * 9.5f);
-        game.cam_target = hm_v3(game.skier.x + fwd.x * 7.5f, game.skier.y + 1.2f, game.skier.z + fwd.z * 7.5f);
-        for (int f = 0; f < 4; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
+    /* 2. Real `treesIn` Valley Conifers + Close-Up of Spruce (3D boughSprig + barkFir) & Pine (recursive limbs + barkPine)! */
+    if (game.world.total_trees > 0) {
+        /* 2a. Valley overview near the first Pine/Spruce cluster at the foot of the run */
+        const hm_tree_instance *t0 = &game.world.all_trees[0];
+        const hm_tree_instance *t_spruce = NULL, *t_pine = NULL;
+        for (int ti = 0; ti < game.world.total_trees; ti++) {
+            const hm_tree_instance *tr = &game.world.all_trees[ti];
+            int p = (int)(tr->species + 0.5f);
+            if (!t_spruce && p < HM_TREE_VARIANTS) t_spruce = tr;
+            if (!t_pine   && p >= HM_TREE_VARIANTS) t_pine = tr;
+            if (t_spruce && t_pine) break;
+        }
+        const hm_tree_instance *focus = t_pine ? t_pine : (t_spruce ? t_spruce : t0);
+        hm_vec3 eye = hm_v3(focus->x + 15.0f, focus->y + focus->scale * 0.45f + 1.5f, focus->z + 16.0f);
+        hm_vec3 tgt = hm_v3(focus->x, focus->y + focus->scale * 0.48f, focus->z);
+        hm_vec3 to = hm_v3_sub(tgt, eye);
+        game.cam_mode = HM_CAM_FREE;
+        game.cam_pos = eye;
+        game.cam_yaw = atan2f(to.x, to.z);
+        game.cam_pitch = atan2f(to.y, fmaxf(hypotf(to.x, to.z), 0.1f));
+        game.fovy_deg = 48.0f;
+        hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
         renderSnap(@"native_trees.png");
+
+        /* 2b. Tight close-up of a Spruce (or Pine) verifying normal-mapped bark + 3D boughSprig + world-space snow pillows */
+        const hm_tree_instance *cu = t_spruce ? t_spruce : focus;
+        hm_vec3 eye2 = hm_v3(cu->x + 9.5f, cu->y + cu->scale * 0.42f + 0.8f, cu->z + 9.5f);
+        hm_vec3 tgt2 = hm_v3(cu->x, cu->y + cu->scale * 0.48f, cu->z);
+        hm_vec3 to2 = hm_v3_sub(tgt2, eye2);
+        game.cam_pos = eye2;
+        game.cam_yaw = atan2f(to2.x, to2.z);
+        game.cam_pitch = atan2f(to2.y, fmaxf(hypotf(to2.x, to2.z), 0.1f));
+        game.fovy_deg = 46.0f;
+        hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
+        renderSnap(@"native_trees_closeup.png");
+        game.cam_mode = HM_CAM_BEHIND;
     }
 
     /* 3. Cave Entrance & Camp Clearing (organic rock mound, arch, torches, campfire, ski rack) */

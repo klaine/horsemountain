@@ -191,6 +191,135 @@ kernel void bake_crag_surface(texture2d<float, access::read> inH [[texture(0)]],
     outMap.write(float4(saturate(base), hc), gid);
 }
 
+/* ---------------- Exact `barkRecipe` GPU Baker (`barkFir` = 0, `barkPine` = 1, `src/render/textures.ts` L112-153 & L327-328) ---------------- */
+
+struct BarkParams {
+    float2 plate;
+    float2 flake;
+    float2 scale;
+    float  furrow;
+    float  deep;
+    float  rise;
+    float  flakes;
+    float  scales;
+    float  fibre;
+    float  lichen;
+    float  normalStrength;
+    float  seedShift;
+    float  pad0;
+    float4 darkCol;
+    float4 lightCol;
+    float4 freshCol;
+};
+
+static inline BarkParams makeBarkParams(uint kind) {
+    BarkParams bp;
+    if (kind == 1u) {
+        /* barkPine: broad puzzle-like reddish plates, deep flakes, minimal lichen */
+        bp.plate = float2(5.0f, 2.0f);  bp.flake = float2(13.0f, 7.0f); bp.scale = float2(29.0f, 17.0f);
+        bp.furrow = 0.10f; bp.deep = 0.60f; bp.rise = 0.20f;
+        bp.flakes = 0.30f; bp.scales = 0.10f; bp.fibre = 0.05f;
+        bp.lichen = 0.15f; bp.normalStrength = 8.0f; bp.seedShift = 0.61f; bp.pad0 = 0.0f;
+        bp.darkCol  = float4(0.20f, 0.12f, 0.085f, 1.0f);
+        bp.lightCol = float4(0.60f, 0.50f, 0.420f, 1.0f);
+        bp.freshCol = float4(0.60f, 0.38f, 0.270f, 1.0f);
+    } else {
+        /* barkFir (Spruce): small round lifting scales, grey-brown bark with pale lichen colonies */
+        bp.plate = float2(13.0f, 8.0f); bp.flake = float2(27.0f, 15.0f); bp.scale = float2(53.0f, 23.0f);
+        bp.furrow = 0.10f; bp.deep = 0.40f; bp.rise = 0.30f;
+        bp.flakes = 0.14f; bp.scales = 0.08f; bp.fibre = 0.06f;
+        bp.lichen = 0.80f; bp.normalStrength = 8.0f; bp.seedShift = 0.67f; bp.pad0 = 0.0f;
+        bp.darkCol  = float4(0.10f, 0.085f, 0.080f, 1.0f);
+        bp.lightCol = float4(0.46f, 0.420f, 0.400f, 1.0f);
+        bp.freshCol = float4(0.42f, 0.330f, 0.300f, 1.0f);
+    }
+    return bp;
+}
+
+kernel void bake_bark_height(texture2d<float, access::write> outH [[texture(0)]],
+                             constant uint &kind [[buffer(0)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+    uint w = outH.get_width(), h = outH.get_height();
+    if (gid.x >= w || gid.y >= h) return;
+    BarkParams o = makeBarkParams(kind);
+    float2 uv = (float2(gid) + 0.5f) / float2(float(w), float(h));
+    float2 suv = uv + o.seedShift;
+
+    float warp = fbmTile(suv, float2(3.0f, 2.0f), 3, 0.5f);
+    float sway = fbmTile(suv + 4.1f, float2(4.0f, 2.0f), 3, 0.5f);
+
+    float3 pl = worleyIdTile(suv * o.plate + float2(warp * 1.5f, sway * 0.6f), o.plate);
+    float furW = o.furrow * (1.0f + fbmTile(suv + 7.3f, float2(6.0f, 3.0f), 2, 0.5f));
+    float furrow = mix(1.0f - o.deep, 1.0f, smoothstep(0.0f, max(furW, 0.01f), pl.y));
+    float plate = 0.42f + o.rise * (pl.z - 0.2f);
+
+    float3 fl = worleyIdTile(suv * o.flake + float2(warp * 2.5f + 3.0f, sway), o.flake);
+    float flake = ((fl.z - 0.5f) + (0.45f - fl.x) * 0.45f - (1.0f - smoothstep(0.0f, 0.1f, fl.y)) * 0.35f) * o.flakes;
+
+    float3 sc = worleyIdTile(suv * o.scale + float2(1.7f, warp), o.scale);
+    float scale = ((sc.z - 0.5f) * smoothstep(0.0f, 0.1f, sc.y) - (1.0f - smoothstep(0.0f, 0.07f, sc.y)) * 0.3f) * o.scales;
+
+    float fibre = (vnoiseTile(suv * float2(64.0f, 6.0f), float2(64.0f, 6.0f)) * 2.0f - 1.0f) * 0.5f
+                + (vnoiseTile(suv * float2(150.0f, 14.0f), float2(150.0f, 14.0f)) * 2.0f - 1.0f) * 0.3f;
+    float body = plate + flake + scale + fibre * o.fibre + fbmTile(suv + 3.0f, float2(5.0f), 3, 0.5f) * 0.12f;
+    float height = clamp(0.04f + furrow * body, 0.0f, 1.0f);
+    outH.write(float4(height, 0.0f, 0.0f, 1.0f), gid);
+}
+
+kernel void bake_bark_surface(texture2d<float, access::read> inH [[texture(0)]],
+                              texture2d<float, access::write> outMap [[texture(1)]],
+                              texture2d<float, access::write> outNorm [[texture(2)]],
+                              constant uint &kind [[buffer(0)]],
+                              uint2 gid [[thread_position_in_grid]]) {
+    uint w = outMap.get_width(), h = outMap.get_height();
+    if (gid.x >= w || gid.y >= h) return;
+    BarkParams o = makeBarkParams(kind);
+    float2 uv = (float2(gid) + 0.5f) / float2(float(w), float(h));
+    float2 suv = uv + o.seedShift;
+
+    auto at = [&](int dx, int dy) -> float {
+        uint ix = uint((int(gid.x) + dx + int(w)) % int(w));
+        uint iy = uint((int(gid.y) + dy + int(h)) % int(h));
+        return inH.read(uint2(ix, iy)).r;
+    };
+
+    float hc = at(0, 0);
+    float hL = at(-1, 0), hR = at(1, 0), hD = at(0, -1), hU = at(0, 1);
+    float avg = (at(-3, 0) + at(3, 0) + at(0, -3) + at(0, 3) +
+                 at(-2, -2) + at(2, -2) + at(-2, 2) + at(2, 2)) * 0.125f;
+    float cavity = saturate((avg - hc) * 4.5f);
+
+    float ns = o.normalStrength * (float(w) / 512.0f);
+    float3 n = normalize(float3((hL - hR) * ns, (hD - hU) * ns, 1.0f));
+    outNorm.write(float4(n * 0.5f + 0.5f, 1.0f), gid);
+
+    float t = fbmTile(suv + 5.5f, float2(4.0f, 3.0f), 4, 0.5f);
+    float3 base = mix(o.darkCol.rgb, o.lightCol.rgb, smoothstep(0.12f, 0.85f, hc + t * 0.3f));
+    base = mix(base, o.freshCol.rgb, smoothstep(0.50f, 0.30f, hc) * smoothstep(0.12f, 0.28f, hc) * 0.55f);
+
+    float warm = fbmTile(suv + 2.1f, float2(2.0f, 2.0f), 3, 0.5f) * 0.5f + 0.5f;
+    base *= mix(float3(1.08f, 0.96f, 0.84f), float3(0.90f, 0.98f, 1.08f), smoothstep(0.3f, 0.7f, warm));
+
+    /* Grey-green bark crust, pale lichen colonies, and tiny yellow-orange flecks */
+    float lich1 = smoothstep(0.1f, 0.4f, fbmTile(suv + 8.0f, float2(5.0f, 4.0f), 3, 0.5f)) * smoothstep(0.5f, 0.8f, hc) * 0.5f * min(o.lichen, 1.0f);
+    base = mix(base, float3(0.40f, 0.45f, 0.34f), lich1);
+
+    float3 w1 = worleyIdTile(suv * float2(9.0f, 7.0f) + 4.0f, float2(9.0f, 7.0f));
+    float colony = smoothstep(0.45f, 0.72f, fbmTile(suv + 11.0f, float2(3.0f, 3.0f), 3, 0.5f) * 0.5f + 0.5f);
+    float disc = (1.0f - smoothstep(0.1f, 0.3f, w1.x)) * colony * smoothstep(0.4f, 0.75f, hc) * min(o.lichen, 1.5f);
+    base = mix(base, float3(0.62f, 0.66f, 0.50f), min(disc * 0.6f, 1.0f));
+
+    float3 w2 = worleyIdTile(suv * float2(17.0f, 13.0f) + 9.0f, float2(17.0f, 13.0f));
+    float fleck = (1.0f - smoothstep(0.05f, 0.16f, w2.x))
+                * smoothstep(0.62f, 0.80f, fbmTile(suv + 21.0f, float2(4.0f, 4.0f), 3, 0.5f) * 0.5f + 0.5f)
+                * smoothstep(0.5f, 0.8f, hc) * min(o.lichen, 1.0f);
+    base = mix(base, float3(0.62f, 0.45f, 0.14f), fleck * 0.7f);
+
+    float3 albedo = base * (1.0f - cavity * (0.3f + 0.4f * o.deep));
+    float rough = clamp(0.90f + cavity * 0.08f - disc * 0.10f, 0.60f, 1.0f);
+    outMap.write(float4(saturate(albedo), rough), gid);
+}
+
 /* Bake seamless 512x512 turf macro/mid height noise (`turf.map.a` in `makeSnowMaterial`) */
 kernel void bake_turf_height(texture2d<float, access::write> outTurf [[texture(0)]],
                              uint2 gid [[thread_position_in_grid]]) {
@@ -349,52 +478,43 @@ kernel void bake_conifer_atlas(texture2d<float, access::write> outAtlas [[textur
             }
         }
     } else if (bottomHalf && !rightHalf) {
-        /* Bottom-Left: Scalloped puffy winter snow pillow sitting atop conifer boughs (`slopeTrees.ts`) */
-        float2 c = (p - float2(0.50f, 0.48f)) * float2(1.18f, 1.05f);
-        float ang = atan2(c.y, c.x);
-        float edgeNoise = 0.065f * sin(ang * 5.0f + 0.8f) + 0.042f * cos(ang * 9.0f - 1.3f)
-                        + 0.045f * fbmTile(p, float2(6.0f), 3, 0.5f);
-        float d = length(c) + edgeNoise;
-        float puff = 1.0f - smoothstep(0.32f, 0.44f, d);
-        float dome = saturate(1.0f - d * 1.65f);
-        float sparkle = 0.90f + 0.10f * fbmTile(p * 1.4f + 2.3f, float2(12.0f), 3, 0.5f);
-        bestA = puff;
-        bestT = saturate((0.76f + 0.24f * dome) * sparkle);
+        /* Bottom-Left: Single conifer shoot (`needle.userData.single` in `vegetation.ts` L346-361) for 3D `boughSprig`!
+         * Runs horizontally left-to-right (u = 0.02..0.96, v = 0.50), bristles leaning forward, paler new growth at tip. */
+        float2 res = evalConiferShoot(p, float2(0.02f, 0.50f), float2(0.96f, 0.50f), 0.42f, 73.0f);
+        bestA = res.x;
+        bestT = saturate(res.y * (0.80f + 0.30f * p.x));
     } else {
-        /* Bottom-Right: Alpine Birch / Valley Broadleaf twigs & clustered golden-frost leaves (`planting.ts`) */
-        /* Central slender dark twig + 4 side twigs */
-        float2 stemA = float2(0.50f, 0.96f), stemB = float2(0.50f, 0.14f);
-        float stemD = abs(p.x - 0.50f);
-        if (p.y >= 0.14f && p.y <= 0.96f) {
-            float sa = 1.0f - smoothstep(0.005f, 0.011f, stemD);
-            if (sa > bestA) { bestA = sa; bestT = 0.26f; }
+        /* Bottom-Right: Whole painted conifer silhouette (`fir` in `vegetation.ts` L388-404) for distant `farTrees`!
+         * 13 drooping scalloped evergreen tiers widest near foot + visible trunk base, lighter at top & outer tips. */
+        if (p.y >= 0.80f && p.y <= 0.99f && abs(p.x - 0.50f) < 0.022f) {
+            bestA = 1.0f; bestT = 0.28f;
         }
-        /* 22 overlapping birch leaf blades clustered along the forked twigs */
-        for (int i = 0; i < 22; i++) {
-            float fi = float(i);
-            float h1 = hash21(float2(fi * 3.17f + 1.1f, 7.3f));
-            float h2 = hash21(float2(fi * 5.41f + 2.9f, 13.7f));
-            float h3 = hash21(float2(fi * 9.13f + 4.7f, 19.1f));
-            float side = (i % 2 == 0) ? -1.0f : 1.0f;
-            float ly = 0.14f + 0.72f * (fi / 21.0f);
-            float lx = 0.50f + side * (0.07f + 0.26f * sin((ly - 0.10f) * 3.2f) * (0.55f + 0.45f * h1));
-            float rot = side * (0.45f + 0.75f * h2);
-            float2 d = p - float2(lx, ly);
-            float cr = cos(rot), sr = sin(rot);
-            float2 lp = float2(d.x * cr - d.y * sr, d.x * sr + d.y * cr);
-            float lw = 0.055f + 0.028f * h3;
-            float lh = 0.085f + 0.038f * h1;
-            /* Pointed birch-leaf oval */
-            float taper = 1.0f - 0.45f * saturate(-lp.y / max(lh, 1e-3f));
-            float ld = length(float2(lp.x / max(lw * taper, 1e-3f), lp.y / max(lh, 1e-3f)));
-            float la = 1.0f - smoothstep(0.78f, 1.02f, ld);
-            if (la > bestA) {
-                bestA = la;
-                float vein = 0.88f + 0.12f * smoothstep(0.0f, 0.35f, abs(lp.x / max(lw, 1e-3f)));
-                bestT = saturate((0.62f + 0.36f * h2) * vein);
+        float dx = abs(p.x - 0.50f);
+        for (int k = 0; k < 13; k++) {
+            float f = float(k) / 12.0f;
+            float y = 0.04f + 0.84f * f;
+            float hR = hash21(float2(float(k) * 3.7f, 11.3f));
+            float hD = hash21(float2(float(k) * 7.1f, 29.1f));
+            float halfW = (0.035f + 0.40f * pow(f, 0.85f)) * (0.86f + 0.24f * hR);
+            float drop = 0.088f * (0.85f + 0.35f * hD);
+            if (dx <= halfW) {
+                float u = dx / max(halfW, 1e-4f);
+                /* Drooping scalloped bough arch: highest at center, sweeping down toward outer tip with slight scallop notch underneath */
+                float topY = y - drop * 0.58f + drop * (0.48f * u + 0.82f * u * u);
+                float botY = y + drop * 0.86f - drop * 0.30f * sin(u * 3.14159f) + drop * 0.25f * u * u;
+                if (p.y >= topY && p.y <= botY) {
+                    float edge = 1.0f - smoothstep(0.84f, 1.0f, u);
+                    float topFade = smoothstep(topY, topY + 0.015f, p.y);
+                    float botFade = 1.0f - smoothstep(botY - 0.015f, botY, p.y);
+                    float a = saturate(edge * topFade * botFade * 1.4f);
+                    if (a > bestA) {
+                        bestA = a;
+                        float hT = hash21(float2(float(k) * 13.1f + floor(p.x * 16.0f), 5.7f));
+                        bestT = saturate(0.50f + 0.22f * hT + 0.26f * (1.0f - f) + 0.10f * u);
+                    }
+                }
             }
         }
-        (void)stemA; (void)stemB;
     }
 
     float3 rgb = float3(saturate(bestT));

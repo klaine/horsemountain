@@ -1184,14 +1184,29 @@ struct PropOut {
 static inline float3 treeWorldPos(float3 localPos, TreeInstance inst, float timeSec, thread float3 &outNorm, float3 localNorm) {
     float c = cos(inst.yaw), s = sin(inst.yaw);
     float3 lp = localPos * inst.scale;
-    float sway = sin(timeSec * 1.6f + inst.x * 0.07f + inst.z * 0.05f) * 0.12f * (localPos.y * localPos.y) * inst.scale * 0.12f;
+    float h2 = localPos.y * localPos.y;
+    float sway = sin(timeSec * 1.6f + inst.x * 0.07f + inst.z * 0.05f) * 0.11f * h2 * inst.scale * 0.12f;
+    float swayZ = cos(timeSec * 1.25f + inst.x * 0.05f - inst.z * 0.08f) * 0.06f * h2 * inst.scale * 0.12f;
     lp.x += sway + inst.lean * lp.y;
+    lp.z += swayZ;
     float3 rp = float3(lp.x * c + lp.z * s, lp.y, -lp.x * s + lp.z * c);
     outNorm = normalize(float3(localNorm.x * c + localNorm.z * s, localNorm.y, -localNorm.x * s + localNorm.z * c));
     return float3(inst.x, inst.y, inst.z) + rp;
 }
 
-vertex float4 tree_shadow_vertex(MeshVertex in [[stage_in]],
+/* ---------------- 3a. Normal-Mapped Procedural Bark (`barkFir` & `barkPine`, `textures.ts` + `siteMaterial.ts`) ---------------- */
+
+struct BarkOut {
+    float4 position [[position]];
+    float3 worldPos;
+    float3 worldNormal;
+    float3 color;
+    float2 uv;
+    float  openAO;
+    float  ridgeLit;
+};
+
+vertex float4 tree_shadow_vertex(FoliageVertex in [[stage_in]],
                                  uint iid [[instance_id]],
                                  constant FrameUniforms &u [[buffer(1)]],
                                  const device TreeInstance *trees [[buffer(2)]]) {
@@ -1200,31 +1215,83 @@ vertex float4 tree_shadow_vertex(MeshVertex in [[stage_in]],
     return u.shadowVP * float4(wp, 1.0f);
 }
 
-vertex PropOut tree_vertex(MeshVertex in [[stage_in]],
-                           uint iid [[instance_id]],
-                           constant FrameUniforms &u [[buffer(1)]],
-                           const device TreeInstance *trees [[buffer(2)]],
-                           texture2d<float, access::read> ridgeNear [[texture(4)]],
-                           texture2d<float, access::read> ridgeFar  [[texture(5)]]) {
+vertex BarkOut tree_bark_vertex(FoliageVertex in [[stage_in]],
+                                uint iid [[instance_id]],
+                                constant FrameUniforms &u [[buffer(1)]],
+                                const device TreeInstance *trees [[buffer(2)]],
+                                texture2d<float, access::read> ridgeNear [[texture(4)]],
+                                texture2d<float, access::read> ridgeFar  [[texture(5)]]) {
     TreeInstance inst = trees[iid];
     float3 wn;
     float3 wp = treeWorldPos(in.pos, inst, u.camPosTime.w, wn, in.norm);
-    float3 col = in.color;
-    if (in.emissive < 0.1f && col.g > col.r) {
-        col *= mix(float3(0.84f, 0.92f, 0.88f), float3(1.12f, 1.06f, 0.94f), inst.tint);
-    }
-    PropOut out;
+    BarkOut out;
     out.worldPos = wp;
     out.position = u.viewProj * float4(wp, 1.0f);
     out.worldNormal = wn;
-    out.color = col;
-    out.emissive = 0.0f;
+    out.color = in.color;
+    out.uv = in.uv;
+    out.openAO = in.snow; /* `open` sky share from `growConifer` / `growPine` */
     out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, wp.xz);
-    out.localXZ = float2(0.0f);
     return out;
 }
 
-/* ---------------- 3b. Alpha-Tested Conifer Needle-Spray Cards (`planting.ts` + `vegetation.ts` + `slopeTrees.ts`) ---------------- */
+fragment float4 tree_bark_fragment(BarkOut in [[stage_in]],
+                                   constant FrameUniforms &u [[buffer(1)]],
+                                   depth2d<float, access::sample> shadowMap [[texture(7)]],
+                                   texture2d<float, access::sample> barkMap  [[texture(8)]],
+                                   texture2d<float, access::sample> barkNorm [[texture(9)]]) {
+    constexpr sampler sWrap(mag_filter::linear, min_filter::linear, mip_filter::linear,
+                            address::repeat, max_anisotropy(4));
+    float3 P = in.worldPos;
+    float3 Ng = normalize(in.worldNormal);
+    float3 L = normalize(u.sunDirMicro.xyz);
+    float3 V = normalize(u.camPosTime.xyz - P);
+    bool ultra = (u.matParams.z > 0.5f);
+
+    float4 bTex = barkMap.sample(sWrap, in.uv);
+    float3 bNrm = barkNorm.sample(sWrap, in.uv).xyz * 2.0f - 1.0f;
+    /* Exact `normalScale = 2.0` cotangent-frame bump perturbation (`makeSiteMaterial` in `slopeTrees.ts` L243-244) */
+    float3 dp1 = dfdx(P), dp2 = dfdy(P);
+    float2 duv1 = dfdx(in.uv), duv2 = dfdy(in.uv);
+    float3 dp2perp = cross(dp2, Ng);
+    float3 dp1perp = cross(Ng, dp1);
+    float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invMax = rsqrt(max(dot(T, T), dot(B, B)) + 1e-6f);
+    float3 N = normalize(Ng + (T * invMax * bNrm.x + B * invMax * bNrm.y) * 1.65f);
+
+    /* Baked bark albedo tinted by species bark color + subtle winter snow dusting on upper side of thick limbs */
+    float3 albedo = bTex.rgb * (in.color * 1.65f);
+    float limbSnow = smoothstep(0.62f, 0.88f, Ng.y) * (0.45f + 0.55f * farNoise(P.xz * 0.85f + 2.1f)) * 0.55f;
+    albedo = mix(albedo, float3(0.80f, 0.84f, 0.90f), limbSnow);
+
+    float sh = sampleSunShadow(shadowMap, u.shadowVP, P, Ng, L, u.fxFlags.x, ultra);
+    float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
+    float directLit = min(sh, mix(0.28f, 1.0f, in.ridgeLit)) * cloudLit;
+    float nightAmt = u.wxParams.x;
+    float wxOver   = smoothstep(0.0f, 0.45f, u.wxParams.y);
+    float wxWhite  = smoothstep(0.45f, 1.00f, u.wxParams.y);
+    float sunDim   = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
+    float skyBoost = mix(mix(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
+
+    float open = clamp(0.32f + 0.68f * in.openAO, 0.30f, 1.0f);
+    float ndl = max(dot(N, L), 0.0f);
+    float3 sunCol = mix(float3(1.24f, 1.14f, 1.00f) * sunDim, float3(0.18f, 0.26f, 0.44f), nightAmt);
+    float3 skyAmb = mix(mix(float3(0.40f, 0.52f, 0.72f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost,
+                        float3(0.05f, 0.08f, 0.16f), nightAmt)
+                  * (0.52f + 0.48f * max(N.y, 0.0f)) * open;
+    float3 snowBounce = mix(float3(0.28f, 0.31f, 0.36f), float3(0.03f, 0.04f, 0.06f), nightAmt)
+                      * max(-N.y, 0.0f) * 0.45f * open;
+
+    /* Matte bark (`matt: true`, high roughness `bTex.a`): zero glossy sky-mirror reflection */
+    float3 lit = albedo * (skyAmb + snowBounce + sunCol * (ndl * directLit * 1.15f))
+               + albedo * evalTorchLight(P, N, u);
+    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z,
+                         u.fxFlags.w, nightAmt, u.wxParams.y);
+    return float4(maybeToneMap(lit, u), 1.0f);
+}
+
+/* ---------------- 3b. Conifer 3D `boughSprig` & Needle/Pine Cards (`planting.ts` + `vegetation.ts` + `slopeTrees.ts`) ---------------- */
 
 struct FoliageShadowOut {
     float4 position [[position]];
@@ -1237,7 +1304,7 @@ struct FoliageOut {
     float3 worldNormal;
     float3 color;
     float2 uv;
-    float  snow;
+    float  faceUp;
     float  ridgeLit;
 };
 
@@ -1258,7 +1325,7 @@ fragment void tree_foliage_shadow_fragment(FoliageShadowOut in [[stage_in]],
     constexpr sampler s(mag_filter::linear, min_filter::linear, mip_filter::linear,
                         address::clamp_to_edge);
     float a = coniferAtlas.sample(s, in.uv).a;
-    if (a < 0.38f) discard_fragment();
+    if (a < 0.34f) discard_fragment();
 }
 
 vertex FoliageOut tree_foliage_vertex(FoliageVertex in [[stage_in]],
@@ -1270,18 +1337,21 @@ vertex FoliageOut tree_foliage_vertex(FoliageVertex in [[stage_in]],
     TreeInstance inst = trees[iid];
     float3 wn;
     float3 wp = treeWorldPos(in.pos, inst, u.camPosTime.w, wn, in.norm);
+    /* Fine per-bough wind flutter matching `vegetation.ts` */
+    float flutter = sin(u.camPosTime.w * 2.4f + wp.x * 0.55f + wp.z * 0.48f + wp.y * 0.3f) * 0.032f * max(in.pos.y, 0.0f);
+    wp.x += flutter;
+    wp.y += flutter * 0.35f;
 
-    /* Per-tree hue variation on evergreen needles while keeping snow pillows crisp alpine white */
-    float3 treeVar = mix(float3(0.84f, 0.92f, 0.88f), float3(1.12f, 1.06f, 0.94f), inst.tint);
-    float3 col = mix(in.color * treeVar, in.color, in.snow * 0.85f);
+    /* Per-tree hue variation on evergreen needles (`leafOf` in `slopeTrees.ts` L137) */
+    float3 treeVar = mix(float3(0.86f, 0.93f, 0.88f), float3(1.12f, 1.07f, 0.95f), inst.tint);
 
     FoliageOut out;
     out.worldPos = wp;
     out.position = u.viewProj * float4(wp, 1.0f);
     out.worldNormal = wn;
-    out.color = col;
+    out.color = in.color * treeVar;
     out.uv = in.uv;
-    out.snow = in.snow;
+    out.faceUp = in.snow; /* Upward card alignment `faceUp` for exact world-space snow pillow calculation! */
     out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, wp.xz);
     return out;
 }
@@ -1292,9 +1362,11 @@ fragment float4 tree_foliage_fragment(FoliageOut in [[stage_in]],
                                       depth2d<float, access::sample> shadowMap [[texture(7)]],
                                       texture2d<float, access::sample> coniferAtlas [[texture(8)]]) {
     constexpr sampler s(mag_filter::linear, min_filter::linear, mip_filter::linear,
-                        address::clamp_to_edge);
+                        address::clamp_to_edge, max_anisotropy(4));
     float4 card = coniferAtlas.sample(s, in.uv);
-    if (card.a < 0.36f) discard_fragment();
+    bool msaaOn = (u.postParams.w > 0.5f);
+    float cut = msaaOn ? 0.14f : 0.34f;
+    if (card.a < cut) discard_fragment();
 
     float3 P = in.worldPos;
     float3 N = normalize(in.worldNormal);
@@ -1304,10 +1376,20 @@ fragment float4 tree_foliage_fragment(FoliageOut in [[stage_in]],
     float3 V = viewVec / max(dist, 1e-4f);
     bool ultra = (u.matParams.z > 0.5f);
 
-    /* Slight darkening on back-facing underside of boughs while keeping rich vibrant alpine evergreens */
-    float sideShade = frontFacing ? 1.0f : 0.86f;
-    float3 needleRgb = in.color * mix(card.rgb * 1.45f, float3(0.92f + 0.08f * card.r), in.snow * 0.72f);
-    float3 albedo = needleRgb * sideShade;
+    /* Exact world-space directional winter snow pillows (`game/slopeTrees.ts` L194-207):
+     * Convert painted sRGB card tone to linear (matching Three.js `SRGBColorSpace` canvas textures)
+     * so rich deep alpine evergreens stay vibrant while crisp snow rests naturally on upper boughs! */
+    float drift = farNoise(float2(P.x * 0.45f + 3.1f, P.z * 0.45f + P.y * 0.25f)) * 0.67f
+                + farNoise(float2(P.x * 0.90f + 6.2f, P.z * 0.90f + P.y * 0.50f)) * 0.33f;
+    float crownUp = max(N.y, 0.0f);
+    float snowAmt = smoothstep(0.0f, 1.0f, (crownUp * 0.52f + in.faceUp * 0.36f + (drift - 0.50f) * 0.45f - 0.58f) / 0.34f);
+    float snowW = snowAmt * 0.28f;
+
+    float3 cardLin = pow(max(card.rgb, float3(0.001f)), float3(2.0f));
+    float3 evergreen = in.color * (cardLin * 2.15f);
+    float3 snowCol   = float3(0.80f, 0.84f, 0.90f) * (0.72f + 0.28f * card.r);
+    float sideShade = frontFacing ? 1.0f : 0.84f;
+    float3 albedo = mix(evergreen, snowCol, snowW) * sideShade;
 
     float sh = sampleSunShadow(shadowMap, u.shadowVP, P, N, L, u.fxFlags.x, ultra);
     float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
@@ -1319,31 +1401,127 @@ fragment float4 tree_foliage_fragment(FoliageOut in [[stage_in]],
     float skyBoost = mix(mix(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
 
     float ndl = max(dot(N, L), 0.0f);
-    /* Exact `LeafLighting` in `src/render/vegetation.ts`: subsurface warm sunlit glow through needles */
+    /* Exact `LeafLighting` in `src/render/vegetation.ts` L41-53:
+     * warm backlit translucency through evergreen needles + matte suppression (`indirectSpecular = 0`, `gleam = 0.2`) */
     float against = pow(max(dot(-V, L), 0.0f), 3.0f);
     float behind  = max(-dot(N, L), 0.0f);
-    float3 trans  = albedo * float3(1.20f, 1.25f, 0.55f) * (against * 0.85f + behind * 0.22f) * (1.0f - in.snow * 0.7f);
+    float3 trans  = albedo * float3(1.20f, 1.25f, 0.55f) * (against * 0.90f + behind * 0.22f) * (1.0f - snowW * 0.72f);
 
-    float3 sunCol = mix(float3(1.22f, 1.12f, 0.98f) * sunDim, float3(0.20f, 0.28f, 0.45f), nightAmt);
-    float3 skyAmb = mix(mix(float3(0.36f, 0.48f, 0.66f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost,
+    float3 sunCol = mix(float3(1.24f, 1.14f, 0.98f) * sunDim, float3(0.20f, 0.28f, 0.45f), nightAmt);
+    float3 skyAmb = mix(mix(float3(0.38f, 0.50f, 0.68f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost,
                         float3(0.05f, 0.08f, 0.16f), nightAmt)
                   * (0.58f + 0.42f * max(N.y, 0.0f));
-    float3 snowBounce = mix(float3(0.26f, 0.30f, 0.36f), float3(0.03f, 0.04f, 0.07f), nightAmt)
+    float3 snowBounce = mix(float3(0.28f, 0.32f, 0.38f), float3(0.03f, 0.04f, 0.07f), nightAmt)
                       * max(-N.y, 0.0f) * 0.45f;
 
-    float3 lit = albedo * (skyAmb + snowBounce + sunCol * (ndl * directLit * 1.18f))
-               + sunCol * trans * (directLit * 0.52f);
+    float3 H = normalize(L + V);
+    float directSpec = pow(max(dot(N, H), 0.0f), 18.0f) * 0.06f * directLit * (1.0f - snowW * 0.5f);
+
+    float3 lit = albedo * (skyAmb + snowBounce + sunCol * (ndl * directLit * 1.20f))
+               + sunCol * (trans * (directLit * 0.50f) + directSpec);
 
     /* Subtle snow crystal sparkle on sunlit snow-pillowed upper boughs */
-    if (in.snow > 0.25f && directLit > 0.15f && nightAmt < 0.5f) {
-        float glint = computeSnowGlint(P, N, L, V, dist, 0.18f * in.snow, ultra);
+    if (snowW > 0.18f && directLit > 0.15f && nightAmt < 0.5f) {
+        float glint = computeSnowGlint(P, N, L, V, dist, 0.18f * snowW, ultra);
         lit += sunCol * glint * directLit * 0.65f;
     }
 
     lit += albedo * evalTorchLight(P, N, u);
     lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z,
                          u.fxFlags.w, nightAmt, u.wxParams.y);
-    return float4(maybeToneMap(lit, u), 1.0f);
+    float outAlpha = msaaOn ? saturate((card.a - 0.14f) / 0.42f) : 1.0f;
+    return float4(maybeToneMap(lit, u), outAlpha);
+}
+
+/* ---------------- 3c. Distant Painted `farTrees` Billboards (`slopeTrees.ts` L215-226) ---------------- */
+
+vertex FoliageOut tree_far_vertex(FoliageVertex in [[stage_in]],
+                                  uint iid [[instance_id]],
+                                  constant FrameUniforms &u [[buffer(1)]],
+                                  const device TreeInstance *trees [[buffer(2)]],
+                                  texture2d<float, access::read> ridgeNear [[texture(4)]],
+                                  texture2d<float, access::read> ridgeFar  [[texture(5)]]) {
+    TreeInstance inst = trees[iid];
+    float3 wn;
+    float3 wp = treeWorldPos(in.pos, inst, u.camPosTime.w, wn, in.norm);
+
+    /* Exact `farTrees` winter conifer tint (`slopeTrees.ts` L216-220): 60% fir evergreen + 40% SNOWED */
+    float k = 0.75f + 0.30f * fract(inst.tint * 7.3f);
+    float3 c0 = (inst.tint < 0.333f) ? float3(0.05f, 0.12f, 0.05f)
+              : ((inst.tint < 0.666f) ? float3(0.06f, 0.14f, 0.06f) : float3(0.07f, 0.15f, 0.07f));
+    float3 col = (c0 * 0.60f + float3(0.80f, 0.84f, 0.90f) * 0.40f) * k;
+
+    FoliageOut out;
+    out.worldPos = wp;
+    out.position = u.viewProj * float4(wp, 1.0f);
+    out.worldNormal = normalize(float3(wn.x * 0.4f, 0.82f, wn.z * 0.4f));
+    out.color = col;
+    out.uv = in.uv;
+    out.faceUp = 0.45f;
+    out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, wp.xz);
+    return out;
+}
+
+fragment float4 tree_far_fragment(FoliageOut in [[stage_in]],
+                                  constant FrameUniforms &u [[buffer(1)]],
+                                  texture2d<float, access::sample> coniferAtlas [[texture(8)]]) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear, mip_filter::linear,
+                        address::clamp_to_edge);
+    float4 card = coniferAtlas.sample(s, in.uv);
+    bool msaaOn = (u.postParams.w > 0.5f);
+    if (card.a < (msaaOn ? 0.18f : 0.38f)) discard_fragment();
+
+    float3 P = in.worldPos;
+    float3 N = normalize(in.worldNormal);
+    float3 L = normalize(u.sunDirMicro.xyz);
+    float nightAmt = u.wxParams.x;
+    float wxOver   = smoothstep(0.0f, 0.45f, u.wxParams.y);
+    float wxWhite  = smoothstep(0.45f, 1.00f, u.wxParams.y);
+    float sunDim   = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
+    float skyBoost = mix(mix(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
+    float directLit = mix(0.32f, 1.0f, in.ridgeLit) * sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
+
+    float3 albedo = in.color * (card.rgb * 1.32f);
+    float3 sunCol = mix(float3(1.22f, 1.12f, 0.98f) * sunDim, float3(0.20f, 0.28f, 0.45f), nightAmt);
+    float3 skyAmb = mix(mix(float3(0.38f, 0.50f, 0.68f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost,
+                        float3(0.05f, 0.08f, 0.16f), nightAmt) * 0.85f;
+    float3 lit = albedo * (skyAmb + sunCol * (max(dot(N, L), 0.15f) * directLit * 1.10f));
+    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z,
+                         u.fxFlags.w, nightAmt, u.wxParams.y);
+    float outAlpha = msaaOn ? saturate((card.a - 0.18f) / 0.45f) : 1.0f;
+    return float4(maybeToneMap(lit, u), outAlpha);
+}
+
+/* ---------------- 3d. Grounded Tree Contact-Shadow Discs (`slopeTrees.ts` L325-347) ---------------- */
+
+struct TreeDiscOut {
+    float4 position [[position]];
+    float2 uv;
+    float  nightAmt;
+    float  distFade;
+};
+
+vertex TreeDiscOut tree_shadow_disc_vertex(FoliageVertex in [[stage_in]],
+                                           uint iid [[instance_id]],
+                                           constant FrameUniforms &u [[buffer(1)]],
+                                           const device TreeInstance *trees [[buffer(2)]]) {
+    TreeInstance inst = trees[iid];
+    float r = inst.scale * 0.48f;
+    float3 wp = float3(inst.x + in.pos.x * r, inst.y + 0.42f, inst.z + in.pos.z * r);
+    TreeDiscOut out;
+    out.position = u.viewProj * float4(wp, 1.0f);
+    out.uv = in.uv;
+    out.nightAmt = u.wxParams.x;
+    float dist = length(wp - u.camPosTime.xyz);
+    out.distFade = 1.0f - smoothstep(650.0f, 1600.0f, dist);
+    return out;
+}
+
+fragment float4 tree_shadow_disc_fragment(TreeDiscOut in [[stage_in]]) {
+    float d = length(in.uv - float2(0.5f));
+    float a = smoothstep(0.50f, 0.08f, d) * 0.34f * (1.0f - in.nightAmt * 0.72f) * in.distFade;
+    if (a < 0.01f) discard_fragment();
+    return float4(0.20f, 0.27f, 0.42f, a);
 }
 
 /* ---------------- 4. Frost-Shattered Snow-Capped Alpine Boulders (`slopeRocks.ts`) ---------------- */
