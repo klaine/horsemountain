@@ -309,78 +309,78 @@ static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int sp
     }
 
     /* Exact evergreen base hues from `slopeTrees.ts` L181-182 (`SNOWED = [0.80, 0.84, 0.90]`) */
-    float nr = (species == 1) ? 0.085f : (species == 2 ? 0.052f : 0.062f);
-    float ng = (species == 1) ? 0.195f : (species == 2 ? 0.148f : 0.168f);
-    float nb = (species == 1) ? 0.082f : (species == 2 ? 0.072f : 0.065f);
+    float nr = (species == 1) ? 0.056f : 0.044f;
+    float ng = (species == 1) ? 0.145f : 0.132f;
+    float nb = (species == 1) ? 0.058f : 0.046f;
 
     if (species == 1) {
-        /* Scots Mountain Pine: crooked ascending branches + crossed radiating pine needle fan tufts (right atlas tile) */
-        int tiers = 7;
-        float skirt = 0.42f;
-        float max_rad = 0.34f;
-        hm_vec3 crown_c = hm_v3(0.0f, 0.54f, 0.0f);
+        /* Mountain Pine (`growConifer` pine in `slopeTrees.ts`): dense alpine conifer with lower whorls & deep pine-green tufts */
+        int tiers = 10;
+        float skirt = 0.24f;
+        float max_rad = 0.28f;
+        hm_vec3 crown_c = hm_v3(0.0f, 0.48f, 0.0f);
         for (int t = 0; t < tiers; t++) {
             float f = (float)t / (float)(tiers - 1);
-            float y = skirt + (0.96f - skirt) * f;
-            float env = sinf(f * 2.35f + 0.45f);
-            float rad = max_rad * (0.42f + 0.68f * env);
-            int around = (t == tiers - 1) ? 3 : (4 + (t % 2));
+            float y = skirt + (0.95f - skirt) * f;
+            float env = powf(1.0f - f * 0.86f, 0.72f);
+            float rad = max_rad * (0.30f + 0.78f * env);
+            int around = (t == tiers - 1) ? 3 : (5 + ((t < 4) ? 1 : 0));
             float phase = tree_hash(species, t, 1) * 6.2831853f;
             for (int k = 0; k < around; k++) {
-                float a = phase + ((float)k / (float)around) * 6.2831853f + (tree_hash(species, t, 10 + k) - 0.5f) * 0.38f;
-                float len = rad * (0.82f + 0.34f * tree_hash(species, t, 30 + k));
-                float lift = 0.05f + 0.14f * f + (tree_hash(species, t, 50 + k) - 0.4f) * 0.06f;
-                hm_vec3 b0 = hm_v3(0.0f, y - 0.02f, 0.0f);
+                float a = phase + ((float)k / (float)around) * 6.2831853f + (tree_hash(species, t, 10 + k) - 0.5f) * 0.36f;
+                float len = rad * (0.82f + 0.30f * tree_hash(species, t, 30 + k));
+                float lift = -0.04f + 0.14f * f + (tree_hash(species, t, 50 + k) - 0.5f) * 0.05f;
+                hm_vec3 b0 = hm_v3(0.0f, y - 0.01f, 0.0f);
                 hm_vec3 bmid = hm_v3(cosf(a) * len * 0.55f, y + lift * 0.45f, sinf(a) * len * 0.55f);
                 hm_vec3 btip = hm_v3(cosf(a) * len, y + lift, sinf(a) * len);
-                float thick = 0.011f * (1.15f - 0.55f * f);
-                mb_add_limb(wood_mb, b0, bmid, thick, thick * 0.65f, br * 0.72f, bg * 0.72f, bb * 0.72f);
-                mb_add_limb(wood_mb, bmid, btip, thick * 0.65f, thick * 0.32f, br * 0.65f, bg * 0.65f, bb * 0.65f);
+                float thick = 0.009f * (1.10f - 0.55f * f);
+                mb_add_limb(wood_mb, b0, bmid, thick, thick * 0.62f, br * 0.56f, bg * 0.56f, bb * 0.56f);
+                mb_add_limb(wood_mb, bmid, btip, thick * 0.62f, thick * 0.30f, br * 0.50f, bg * 0.50f, bb * 0.50f);
 
-                /* Place 2 lush 3-crossed pine brush tufts near outer branch */
+                /* Place 2 dense 3-crossed pine needle fans near mid & outer limb */
                 for (int bi = 0; bi < 2; bi++) {
-                    float bt = (bi == 0) ? 0.62f : 1.0f;
+                    float bt = (bi == 0) ? 0.56f : 0.96f;
                     hm_vec3 tc = hm_v3(hm_lerpf(b0.x, btip.x, bt), hm_lerpf(b0.y, btip.y, bt), hm_lerpf(b0.z, btip.z, bt));
-                    tc.y += 0.02f;
-                    float sz = (0.145f + 0.055f * (1.0f - f * 0.4f)) * (bi == 0 ? 0.85f : 1.05f);
-                    float var = 0.80f + 0.38f * tree_hash(species, t * 17 + k, 70 + bi);
-                    float snow_w = hm_clampf((f * 0.62f + (bi == 1 ? 0.15f : 0.0f) + (tree_hash(species, t, 90 + k * 2 + bi) - 0.45f) * 0.5f - 0.25f) / 0.45f, 0.0f, 1.0f) * 0.52f;
+                    float sz = (0.125f + 0.045f * (1.0f - f * 0.5f)) * (bi == 0 ? 0.88f : 1.02f);
+                    float var = 0.78f + 0.36f * tree_hash(species, t * 17 + k, 70 + bi);
+                    /* Subtle winter frosting on upper crowns so dark alpine pine needles stay rich & readable! */
+                    float snow_w = hm_clampf((f * 0.58f + (bi == 1 ? 0.12f : 0.0f) + (tree_hash(species, t, 90 + k * 2 + bi) - 0.50f) * 0.40f - 0.36f) / 0.46f, 0.0f, 1.0f) * 0.36f;
                     float cr = hm_lerpf(nr * var, snow_r, snow_w);
                     float cg = hm_lerpf(ng * var, snow_g, snow_w);
                     float cb = hm_lerpf(nb * var, snow_b, snow_w);
                     for (int s = 0; s < 3; s++) {
                         float sa = a + (float)s * (3.14159265f / 3.0f) + 0.2f * (float)bi;
-                        hm_vec3 right = hm_v3(cosf(sa) * sz * 0.55f, 0.0f, sinf(sa) * sz * 0.55f);
-                        hm_vec3 up = hm_v3(0.0f, sz * 0.85f, 0.0f);
+                        hm_vec3 right = hm_v3(cosf(sa) * sz * 0.60f, 0.0f, sinf(sa) * sz * 0.60f);
+                        hm_vec3 up = hm_v3(0.0f, sz * 0.72f, 0.0f);
                         hm_vec3 p0 = hm_v3_sub(hm_v3_add(tc, up), right);
                         hm_vec3 p1 = hm_v3_add(hm_v3_add(tc, up), right);
-                        hm_vec3 p2 = hm_v3_add(hm_v3_sub(tc, hm_v3_scale(up, 0.22f)), right);
-                        hm_vec3 p3 = hm_v3_sub(hm_v3_sub(tc, hm_v3_scale(up, 0.22f)), right);
+                        hm_vec3 p2 = hm_v3_add(hm_v3_sub(tc, hm_v3_scale(up, 0.32f)), right);
+                        hm_vec3 p3 = hm_v3_sub(hm_v3_sub(tc, hm_v3_scale(up, 0.32f)), right);
                         fb_quad(fol_mb, p0, p1, p2, p3, crown_c, cr, cg, cb, 0.51f, 0.01f, 0.99f, 0.49f, snow_w);
                     }
                 }
             }
         }
-        /* Top pine crown cap */
-        hm_vec3 top = hm_v3(0.0f, 0.93f, 0.0f);
+        /* Top pine crown spire cap */
+        hm_vec3 top = hm_v3(0.0f, 0.94f, 0.0f);
         for (int s = 0; s < 3; s++) {
             float sa = (float)s * (3.14159265f / 3.0f);
-            float sz = 0.16f;
-            hm_vec3 right = hm_v3(cosf(sa) * sz * 0.55f, 0.0f, sinf(sa) * sz * 0.55f);
-            hm_vec3 up = hm_v3(0.0f, sz * 0.82f, 0.0f);
+            float sz = 0.13f;
+            hm_vec3 right = hm_v3(cosf(sa) * sz * 0.50f, 0.0f, sinf(sa) * sz * 0.50f);
+            hm_vec3 up = hm_v3(0.0f, sz * 0.88f, 0.0f);
             fb_quad(fol_mb, hm_v3_sub(hm_v3_add(top, up), right), hm_v3_add(hm_v3_add(top, up), right),
                     hm_v3_add(top, right), hm_v3_sub(top, right), crown_c,
-                    hm_lerpf(nr, snow_r, 0.45f), hm_lerpf(ng, snow_g, 0.45f), hm_lerpf(nb, snow_b, 0.45f),
-                    0.51f, 0.01f, 0.99f, 0.49f, 0.45f);
+                    hm_lerpf(nr, snow_r, 0.32f), hm_lerpf(ng, snow_g, 0.32f), hm_lerpf(nb, snow_b, 0.32f),
+                    0.51f, 0.01f, 0.99f, 0.49f, 0.32f);
         }
         return;
     }
 
-    /* Species 0 (Tall Spruce) & Species 2 (Snow Fir): Tiered drooping radial boughs (`Planting.conifer`) */
-    int tiers = (species == 2) ? 10 : 11;
-    float skirt = (species == 2) ? 0.11f : 0.15f;
-    float max_rad = (species == 2) ? 0.34f : 0.28f;
-    float snow_bias = (species == 2) ? 0.64f : 0.48f;
+    /* Species 0 (Tall Alpine Spruce) & Species 2 (Snow Fir): Dense conical low-skirted drooping boughs (`growConifer` in `slopeTrees.ts`) */
+    int tiers = (species == 2) ? 12 : 14;
+    float skirt = 0.11f;
+    float max_rad = (species == 2) ? 0.27f : 0.24f;
+    float snow_bias = 0.42f;
 
     for (int t = 0; t < tiers; t++) {
         float f = (float)t / (float)(tiers - 1);
@@ -413,13 +413,14 @@ static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int sp
             float thick = 0.005f + 0.008f * (1.0f - f);
             mb_add_limb(wood_mb, root, b_wood_tip, thick, thick * 0.38f, br * 0.58f, bg * 0.58f, bb * 0.58f);
 
-            /* Directional winter snow pillow on upper/upward-facing boughs (`slopeTrees.ts` L195-206) */
-            float var = 0.76f + 0.42f * tree_hash(species, t * 13 + k, 80);
+            /* Directional winter snow dusted directly onto upper needle sprays (`slopeTrees.ts` L195-206):
+             * NO artificial floating white plates — crisp dark-green needle tips peek through snow pillows! */
+            float var = 0.75f + 0.47f * tree_hash(species, t * 13 + k, 80);
             float drift = tree_hash(species, t * 19 + k, 95);
-            float snow_w = hm_clampf((f * 0.45f + cd * 0.40f + (drift - 0.40f) * 0.55f - 0.28f) / 0.42f, 0.0f, 1.0f) * snow_bias;
-            float cr = hm_lerpf(nr * var, snow_r, snow_w);
-            float cg = hm_lerpf(ng * var, snow_g, snow_w);
-            float cb = hm_lerpf(nb * var, snow_b, snow_w);
+            float snow_w = hm_clampf((f * 0.45f + cd * 0.45f + (drift - 0.45f) * 0.50f - 0.34f) / 0.38f, 0.0f, 1.0f) * snow_bias;
+            float cr = hm_lerpf(nr * var, 0.80f, snow_w);
+            float cg = hm_lerpf(ng * var, 0.84f, snow_w);
+            float cb = hm_lerpf(nb * var, 0.90f, snow_w);
 
             /* Card 1: Primary broad drooping bough fan (`v=0` at trunk root, `v=1` at outer tip) */
             hm_vec3 hw = hm_v3_scale(b_side, wid * 0.5f);
@@ -428,16 +429,6 @@ static void build_conifer_species(mesh_buf *wood_mb, foliage_buf *fol_mb, int sp
             hm_vec3 q2 = hm_v3_add(tip,  hw);
             hm_vec3 q3 = hm_v3_sub(tip,  hw);
             fb_quad(fol_mb, q0, q1, q2, q3, crown_c, cr, cg, cb, 0.01f, 0.01f, 0.49f, 0.49f, snow_w);
-
-            /* Card 1b: Puffy scalloped winter snow pillow resting directly atop sunlit upper boughs (`slopeTrees.ts`)! */
-            if (snow_w > 0.22f) {
-                hm_vec3 lift_p = hm_v3_scale(b_up, 0.018f + 0.014f * snow_w);
-                hm_vec3 sp0 = hm_v3_add(q0, lift_p);
-                hm_vec3 sp1 = hm_v3_add(q1, lift_p);
-                hm_vec3 sp2 = hm_v3_add(hm_v3_sub(q2, hm_v3_scale(hw, 0.15f)), lift_p);
-                hm_vec3 sp3 = hm_v3_add(hm_v3_add(q3, hm_v3_scale(hw, 0.15f)), lift_p);
-                fb_quad(fol_mb, sp0, sp1, sp2, sp3, crown_c, snow_r, snow_g, snow_b, 0.01f, 0.51f, 0.49f, 0.99f, 1.0f);
-            }
 
             /* Card 2: Second vertical/edge-on needle sheet hanging beneath (`planting.ts` L176-177)
              * Keeps every bough full and 3D when seen from the side or below, darker evergreen underneath! */
@@ -886,20 +877,187 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
     }
 }
 
-/* Add torchlit mid-run Mountain Cave archways beside each piste. */
-static void append_cave_mouths(mesh_buf *mb, const hm_dungeon *d) {
+/* Browser-aligned Cave Mound + Organic Snow-Draped Craggy Rock Face + Recessed Arched Mouth + Campfire & Ski Rack (`slopeDungeon.ts`)! */
+static void append_cave_mouths(mesh_buf *mb, const hm_dungeon *d, const hm_slice *slice) {
     for (int i = 0; i < d->mouth_count; i++) {
         hm_vec3 o = d->mouth_pos[i];
         float yaw = d->mouth_yaw[i];
-        mb_box_xform(mb, o, yaw, -3.2f, 2.5f, 0.0f, 1.8f, 5.5f, 2.8f, 0.30f, 0.31f, 0.34f, 0.0f);
-        mb_box_xform(mb, o, yaw,  3.2f, 2.5f, 0.0f, 1.8f, 5.5f, 2.8f, 0.30f, 0.31f, 0.34f, 0.0f);
-        mb_box_xform(mb, o, yaw,  0.0f, 5.2f, 0.0f, 8.4f, 1.8f, 3.2f, 0.34f, 0.35f, 0.38f, 0.0f);
-        mb_box_xform(mb, o, yaw,  0.0f, 6.2f, 0.0f, 8.0f, 0.7f, 2.8f, 0.88f, 0.91f, 0.96f, 0.0f);
-        mb_box_xform(mb, o, yaw,  0.0f, 2.2f, -0.8f, 4.8f, 4.4f, 1.2f, 0.04f, 0.04f, 0.06f, 0.0f);
-        mb_box_xform(mb, o, yaw, -2.5f, 3.1f, 1.6f, 0.28f, 1.2f, 0.28f, 0.35f, 0.22f, 0.14f, 0.0f);
-        mb_box_xform(mb, o, yaw,  2.5f, 3.1f, 1.6f, 0.28f, 1.2f, 0.28f, 0.35f, 0.22f, 0.14f, 0.0f);
-        mb_box_xform(mb, o, yaw, -2.5f, 3.9f, 1.6f, 0.48f, 0.55f, 0.48f, 1.0f, 0.62f, 0.16f, 1.8f);
-        mb_box_xform(mb, o, yaw,  2.5f, 3.9f, 1.6f, 0.48f, 0.55f, 0.48f, 1.0f, 0.62f, 0.16f, 1.8f);
+        float sy = sinf(yaw), cy = cosf(yaw);
+        hm_vec3 (^toWorld)(hm_vec3, float, float, float) = ^hm_vec3(hm_vec3 base, float lx, float ly, float lz) {
+            return hm_v3(base.x + lx * cy + lz * sy, base.y + ly, base.z - lx * sy + lz * cy);
+        };
+
+        /* 1. Organic snow-draped alpine rock mound embedded into the hillside behind the cave mouth (`layMound` in `slopeDungeon.ts`)
+         * Note: local +Z faces outward toward the camp clearing; mound is recessed at lz = -4.2m so front rock arch sits cleanly flush. */
+        const int segs = 16, rings = 6;
+        float r_base = 9.2f, h_top = 5.8f;
+        for (int ri = 0; ri < rings; ri++) {
+            float f0 = (float)ri / (float)rings, f1 = (float)(ri + 1) / (float)rings;
+            float y0 = -1.8f + sinf(f0 * 1.5708f) * (h_top + 1.8f);
+            float y1 = -1.8f + sinf(f1 * 1.5708f) * (h_top + 1.8f);
+            float rad0 = r_base * cosf(f0 * 1.54f);
+            float rad1 = r_base * cosf(f1 * 1.54f);
+            for (int si = 0; si < segs; si++) {
+                float a0 = (float)si * 6.2831853f / (float)segs;
+                float a1 = (float)(si + 1) * 6.2831853f / (float)segs;
+                float nx0 = cosf(a0), nz0 = sinf(a0);
+                float nx1 = cosf(a1), nz1 = sinf(a1);
+                /* Carve out the arched doorway cavity on the front (+Z) face so no mound geometry blocks the recessed tunnel! */
+                float mid_a = 0.5f * (a0 + a1);
+                if (sinf(mid_a) > 0.55f && fabsf(cosf(mid_a)) < 0.42f && ri < 4) continue;
+
+                float crag0 = 0.90f + 0.14f * sinf(a0 * 5.0f + f0 * 3.5f + (float)i * 1.7f);
+                float crag1 = 0.90f + 0.14f * sinf(a1 * 5.0f + f0 * 3.5f + (float)i * 1.7f);
+                float lx0 = nx0 * rad0 * crag0, lz0 = -4.4f + nz0 * rad0 * crag0 * 0.72f;
+                float lx1 = nx1 * rad0 * crag1, lz1 = -4.4f + nz1 * rad0 * crag1 * 0.72f;
+                float ux0 = nx0 * rad1 * crag0, uz0 = -4.4f + nz0 * rad1 * crag0 * 0.72f;
+                float ux1 = nx1 * rad1 * crag1, uz1 = -4.4f + nz1 * rad1 * crag1 * 0.72f;
+                hm_vec3 p0 = toWorld(o, lx0, y0, lz0);
+                hm_vec3 p1 = toWorld(o, lx1, y0, lz1);
+                hm_vec3 q1 = toWorld(o, ux1, y1, uz1);
+                hm_vec3 q0 = toWorld(o, ux0, y1, uz0);
+                /* Bright snow cap draping naturally over the top & shoulders of the rock mound, craggy granite at base & front cliff */
+                float sn = hm_clampf(((f0 + f1) * 0.5f - 0.26f) * 2.1f, 0.0f, 1.0f);
+                if (nz0 > 0.38f && f0 < 0.58f) sn *= 0.12f;
+                float rock_var = 0.86f + 0.18f * sinf((float)si * 2.1f + (float)ri * 1.9f);
+                float cr = hm_lerpf(0.25f * rock_var, 0.96f, sn);
+                float cg = hm_lerpf(0.24f * rock_var, 0.97f, sn);
+                float cb = hm_lerpf(0.24f * rock_var, 1.00f, sn);
+                mb_quad(mb, p0, p1, q1, q0, cr, cg, cb, 0.0f);
+            }
+        }
+        /* Closed snowy dome crown cap so top of the mound blends seamlessly into bright winter snow */
+        {
+            float f_top = (float)(rings - 1) / (float)rings;
+            float y_ring = -1.8f + sinf(f_top * 1.5708f) * (h_top + 1.8f);
+            float rad_t  = r_base * cosf(f_top * 1.54f);
+            hm_vec3 apex = toWorld(o, 0.0f, h_top + 0.25f, -4.4f);
+            for (int si = 0; si < segs; si++) {
+                float a0 = (float)si * 6.2831853f / (float)segs;
+                float a1 = (float)(si + 1) * 6.2831853f / (float)segs;
+                float crag0 = 0.90f + 0.14f * sinf(a0 * 5.0f + f_top * 3.5f + (float)i * 1.7f);
+                float crag1 = 0.90f + 0.14f * sinf(a1 * 5.0f + f_top * 3.5f + (float)i * 1.7f);
+                hm_vec3 p0 = toWorld(o, cosf(a0) * rad_t * crag0, y_ring, -4.4f + sinf(a0) * rad_t * crag0 * 0.72f);
+                hm_vec3 p1 = toWorld(o, cosf(a1) * rad_t * crag1, y_ring, -4.4f + sinf(a1) * rad_t * crag1 * 0.72f);
+                mb_tri(mb, p0, p1, apex, 0.96f, 0.97f, 1.00f, 0.0f);
+            }
+        }
+
+        /* 2. Rugged Natural Granite Cave Arch Portal + Deep Recessed Pitch-Black Tunnel Opening (NO protruding dome!) */
+        const int arch_n = 12;
+        for (int ai = 0; ai < arch_n; ai++) {
+            float t0 = (float)ai / (float)arch_n;
+            float t1 = (float)(ai + 1) / (float)arch_n;
+            float a0 = t0 * (float)M_PI, a1 = t1 * (float)M_PI;
+            float in_r = 2.05f;
+            float out_r0 = 3.65f + 0.38f * sinf(a0 * 6.0f + (float)i);
+            float out_r1 = 3.65f + 0.38f * sinf(a1 * 6.0f + (float)i);
+            float h_sc = 1.24f;
+            float x0i = cosf(a0) * in_r,   y0i = 0.95f + sinf(a0) * in_r * h_sc;
+            float x1i = cosf(a1) * in_r,   y1i = 0.95f + sinf(a1) * in_r * h_sc;
+            float x0o = cosf(a0) * out_r0, y0o = 0.85f + sinf(a0) * out_r0 * h_sc;
+            float x1o = cosf(a1) * out_r1, y1o = 0.85f + sinf(a1) * out_r1 * h_sc;
+            float zf = 0.85f, zb = -3.4f;
+            hm_vec3 fi0 = toWorld(o, x0i, y0i, zf);
+            hm_vec3 fi1 = toWorld(o, x1i, y1i, zf);
+            hm_vec3 fo0 = toWorld(o, x0o, y0o, zf - 0.55f);
+            hm_vec3 fo1 = toWorld(o, x1o, y1o, zf - 0.55f);
+            hm_vec3 bi0 = toWorld(o, x0i, y0i, zb);
+            hm_vec3 bi1 = toWorld(o, x1i, y1i, zb);
+            float shade = 0.82f + 0.24f * sinf((float)ai * 2.7f);
+            /* Pure dark alpine granite voussoirs (never triggers mid-grey brick shader!) */
+            mb_quad(mb, fi0, fi1, fo1, fo0, 0.26f * shade, 0.25f * shade, 0.24f * shade, 0.0f);
+            /* Deep recessed dark cave vault leading back into the mountain */
+            mb_quad(mb, fi1, fi0, bi0, bi1, 0.06f, 0.06f, 0.08f, 0.0f);
+        }
+        /* Flanking natural rock boulders & dark tunnel side walls + deep recessed black void backplate */
+        mb_box_xform(mb, o, yaw + 0.12f, -2.95f, 0.95f, 0.05f, 1.85f, 2.8f, 2.6f, 0.24f, 0.23f, 0.23f, 0.0f);
+        mb_box_xform(mb, o, yaw - 0.14f,  2.95f, 0.95f, 0.05f, 1.85f, 2.8f, 2.6f, 0.24f, 0.23f, 0.23f, 0.0f);
+        mb_box_xform(mb, o, yaw,         -2.15f, 1.25f, -1.6f, 0.5f,  3.2f, 3.8f, 0.07f, 0.07f, 0.09f, 0.0f);
+        mb_box_xform(mb, o, yaw,          2.15f, 1.25f, -1.6f, 0.5f,  3.2f, 3.8f, 0.07f, 0.07f, 0.09f, 0.0f);
+        /* Dark stone floor threshold leading into the pitch-black cavern recess */
+        mb_box_xform(mb, o, yaw,          0.0f, -0.05f, -1.3f, 4.3f,  0.22f, 4.4f, 0.14f, 0.14f, 0.16f, 0.0f);
+        mb_box_xform(mb, o, yaw,          0.0f,  1.80f, -3.4f, 4.5f,  4.1f,  0.4f, 0.015f, 0.015f, 0.025f, 0.0f);
+        /* Heavy weathered timber mine-props framing the mouth */
+        mb_box_xform(mb, o, yaw, -1.92f, 1.35f, 0.65f, 0.26f, 2.75f, 0.26f, 0.30f, 0.20f, 0.12f, 0.0f);
+        mb_box_xform(mb, o, yaw,  1.92f, 1.35f, 0.65f, 0.26f, 2.75f, 0.26f, 0.30f, 0.20f, 0.12f, 0.0f);
+        mb_box_xform(mb, o, yaw,  0.0f,  2.72f, 0.65f, 4.35f, 0.28f, 0.28f, 0.30f, 0.20f, 0.12f, 0.0f);
+
+        /* Flanking iron wall torches with tapered flickering flames */
+        for (int s = -1; s <= 1; s += 2) {
+            float sx = (float)s * 2.22f;
+            mb_box_xform(mb, o, yaw, sx, 1.95f, 1.15f, 0.11f, 0.68f, 0.11f, 0.18f, 0.14f, 0.10f, 0.0f);
+            mb_box_xform(mb, o, yaw, sx, 2.34f, 1.18f, 0.22f, 0.12f, 0.22f, 0.16f, 0.16f, 0.18f, 0.0f);
+            /* Tapered flame spire */
+            hm_vec3 ft0 = toWorld(o, sx - 0.10f, 2.40f, 1.18f);
+            hm_vec3 ft1 = toWorld(o, sx + 0.10f, 2.40f, 1.18f);
+            hm_vec3 ft2 = toWorld(o, sx,         2.40f, 1.08f);
+            hm_vec3 ft3 = toWorld(o, sx,         2.40f, 1.28f);
+            hm_vec3 ftip = toWorld(o, sx,        2.84f, 1.18f);
+            mb_tri(mb, ft0, ft1, ftip, 1.00f, 0.54f, 0.12f, 2.4f);
+            mb_tri(mb, ft1, ft0, ftip, 1.00f, 0.64f, 0.18f, 2.4f);
+            mb_tri(mb, ft2, ft3, ftip, 1.00f, 0.54f, 0.12f, 2.4f);
+            mb_tri(mb, ft3, ft2, ftip, 1.00f, 0.64f, 0.18f, 2.4f);
+        }
+
+        /* 3. Outdoor Camp Clearing (`camp_pos[i]`): Stone-Ringed Campfire with Tapered Flames, Side Ski Rack, Crates & Barrel! */
+        hm_vec3 c = d->camp_pos[i];
+        c.y = hm_slice_height(slice, c.x, c.z) + 0.08f;
+        /* Packed ash firepit base + 10 natural river stones seated directly on local snow height */
+        mb_box_xform(mb, c, yaw, 0.0f, 0.04f, 0.0f, 1.55f, 0.12f, 1.55f, 0.10f, 0.09f, 0.09f, 0.0f);
+        for (int st = 0; st < 10; st++) {
+            float a = (float)st * (6.2831853f / 10.0f);
+            float sr = 0.86f + 0.08f * sinf((float)st * 2.7f);
+            hm_vec3 sp = toWorld(c, cosf(a) * sr, 0.0f, sinf(a) * sr);
+            sp.y = hm_slice_height(slice, sp.x, sp.z);
+            mb_box_xform(mb, sp, yaw + a * 1.3f, 0.0f, 0.14f, 0.0f,
+                         0.38f, 0.26f + 0.06f * (st % 2), 0.32f, 0.26f, 0.25f, 0.25f, 0.0f);
+        }
+        /* Crossed charred firewood logs + glowing red-orange ember bed */
+        mb_box_xform(mb, c, yaw + 0.45f, 0.0f, 0.19f, 0.0f, 1.08f, 0.15f, 0.16f, 0.22f, 0.13f, 0.07f, 0.0f);
+        mb_box_xform(mb, c, yaw - 0.55f, 0.0f, 0.23f, 0.0f, 1.05f, 0.15f, 0.16f, 0.20f, 0.12f, 0.07f, 0.0f);
+        mb_box_xform(mb, c, yaw + 1.40f, 0.0f, 0.27f, 0.0f, 0.92f, 0.14f, 0.15f, 0.18f, 0.11f, 0.06f, 0.0f);
+        mb_box_xform(mb, c, yaw, 0.0f, 0.18f, 0.0f, 0.72f, 0.10f, 0.72f, 0.95f, 0.26f, 0.04f, 1.8f);
+        /* Sculpted 3-tongue tapered campfire flame (no boxy yellow cube!) */
+        for (int fl = 0; fl < 3; fl++) {
+            float ox = (fl == 0) ? 0.0f : ((fl == 1) ? -0.18f : 0.16f);
+            float oz = (fl == 0) ? 0.0f : ((fl == 1) ? 0.10f : -0.11f);
+            float fh = (fl == 0) ? 1.05f : ((fl == 1) ? 0.78f : 0.72f);
+            float fw = (fl == 0) ? 0.26f : 0.18f;
+            float fr = 1.00f, fg = (fl == 0) ? 0.62f : 0.42f, fb = (fl == 0) ? 0.14f : 0.06f;
+            hm_vec3 b0 = toWorld(c, ox - fw, 0.24f, oz);
+            hm_vec3 b1 = toWorld(c, ox + fw, 0.24f, oz);
+            hm_vec3 b2 = toWorld(c, ox, 0.24f, oz - fw);
+            hm_vec3 b3 = toWorld(c, ox, 0.24f, oz + fw);
+            hm_vec3 tip = toWorld(c, ox * 0.5f, 0.24f + fh, oz * 0.5f);
+            mb_tri(mb, b0, b1, tip, fr, fg, fb, 2.4f);
+            mb_tri(mb, b1, b0, tip, fr, fg, fb, 2.4f);
+            mb_tri(mb, b2, b3, tip, fr, fg, fb, 2.4f);
+            mb_tri(mb, b3, b2, tip, fr, fg, fb, 2.4f);
+        }
+
+        /* Wooden A-frame Ski Rack cleanly off to the LEFT of the camp clearing (seated flush on terrain!) */
+        hm_vec3 rack_c = toWorld(c, -4.2f, 0.0f, 0.4f);
+        rack_c.y = hm_slice_height(slice, rack_c.x, rack_c.z);
+        float ryaw = yaw + 0.35f;
+        mb_box_xform(mb, rack_c, ryaw, -0.80f, 0.95f, 0.0f, 0.13f, 1.9f, 0.13f, 0.38f, 0.25f, 0.14f, 0.0f);
+        mb_box_xform(mb, rack_c, ryaw,  0.80f, 0.95f, 0.0f, 0.13f, 1.9f, 0.13f, 0.38f, 0.25f, 0.14f, 0.0f);
+        mb_box_xform(mb, rack_c, ryaw,  0.0f,  1.52f, 0.0f, 1.85f, 0.13f, 0.13f, 0.40f, 0.27f, 0.15f, 0.0f);
+        mb_box_xform(mb, rack_c, ryaw,  0.0f,  0.52f, 0.0f, 1.85f, 0.11f, 0.11f, 0.40f, 0.27f, 0.15f, 0.0f);
+        /* Two pairs of alpine skis parked neatly on the rack */
+        mb_box_xform(mb, rack_c, ryaw, -0.32f, 1.04f, 0.10f, 0.10f, 1.95f, 0.04f, 0.78f, 0.18f, 0.15f, 0.0f);
+        mb_box_xform(mb, rack_c, ryaw, -0.14f, 1.04f, 0.10f, 0.10f, 1.95f, 0.04f, 0.78f, 0.18f, 0.15f, 0.0f);
+        mb_box_xform(mb, rack_c, ryaw,  0.24f, 1.00f, 0.10f, 0.10f, 1.85f, 0.04f, 0.18f, 0.42f, 0.72f, 0.0f);
+        mb_box_xform(mb, rack_c, ryaw,  0.42f, 1.00f, 0.10f, 0.10f, 1.85f, 0.04f, 0.18f, 0.42f, 0.72f, 0.0f);
+
+        /* Supply crates & banded barrel cleanly to the RIGHT of the camp clearing (seated flush on terrain!) */
+        hm_vec3 sup_c = toWorld(c, 3.6f, 0.0f, 0.2f);
+        sup_c.y = hm_slice_height(slice, sup_c.x, sup_c.z);
+        mb_box_xform(mb, sup_c, yaw + 0.22f, -0.3f, 0.40f, 0.0f, 0.85f, 0.80f, 0.85f, 0.44f, 0.29f, 0.16f, 0.0f);
+        mb_box_xform(mb, sup_c, yaw - 0.18f, -0.2f, 1.10f, 0.05f, 0.64f, 0.60f, 0.64f, 0.46f, 0.31f, 0.18f, 0.0f);
+        mb_box_xform(mb, sup_c, yaw,          0.7f, 0.44f, 0.4f, 0.62f, 0.88f, 0.62f, 0.40f, 0.26f, 0.15f, 0.0f);
+        mb_box_xform(mb, sup_c, yaw,          0.7f, 0.22f, 0.4f, 0.66f, 0.07f, 0.66f, 0.18f, 0.20f, 0.22f, 0.0f);
+        mb_box_xform(mb, sup_c, yaw,          0.7f, 0.66f, 0.4f, 0.66f, 0.07f, 0.66f, 0.18f, 0.20f, 0.22f, 0.0f);
     }
 }
 
@@ -911,11 +1069,13 @@ static void build_procedural_dungeon_mesh(mesh_buf *mb, const hm_dungeon *d) {
         for (int s = 0; s < 28; s++) {
             float z0 = -6.0f + (float)s * 5.0f, z1 = z0 + 5.2f;
             float w = 8.2f + sinf((float)s * 0.45f) * 2.2f;
-            float h = 8.5f + cosf((float)s * 0.35f) * 1.4f;
             mb_box_xform(mb, o, 0, 0, -0.4f, 0.5f * (z0 + z1), w * 2.0f, 0.8f, 5.2f, 0.20f, 0.24f, 0.30f, 0.0f);
-            mb_box_xform(mb, o, 0, 0, h, 0.5f * (z0 + z1), w * 2.0f, 0.9f, 5.2f, 0.15f, 0.18f, 0.24f, 0.0f);
-            mb_box_xform(mb, o, 0, -w, h * 0.5f, 0.5f * (z0 + z1), 1.4f, h, 5.2f, 0.22f, 0.24f, 0.30f, 0.0f);
-            mb_box_xform(mb, o, 0,  w, h * 0.5f, 0.5f * (z0 + z1), 1.4f, h, 5.2f, 0.22f, 0.24f, 0.30f, 0.0f);
+            /* Overhead cutaway for isometric camera (`Cave.overhead`): walls cut cleanly at y = 3.8 m with dark stone top caps! */
+            float cutH = 3.8f;
+            mb_box_xform(mb, o, 0, -w, cutH * 0.5f, 0.5f * (z0 + z1), 1.4f, cutH, 5.2f, 0.22f, 0.24f, 0.30f, 0.0f);
+            mb_box_xform(mb, o, 0,  w, cutH * 0.5f, 0.5f * (z0 + z1), 1.4f, cutH, 5.2f, 0.22f, 0.24f, 0.30f, 0.0f);
+            mb_box_xform(mb, o, 0, -w, cutH + 0.06f, 0.5f * (z0 + z1), 1.5f, 0.12f, 5.2f, 0.04f, 0.045f, 0.06f, 0.0f);
+            mb_box_xform(mb, o, 0,  w, cutH + 0.06f, 0.5f * (z0 + z1), 1.5f, 0.12f, 5.2f, 0.04f, 0.045f, 0.06f, 0.0f);
             if (s % 2 == 0) {
                 /* Bioluminescent blue glacial crystals along cavern walls */
                 mb_box_xform(mb, o, 0.4f, -w + 1.0f, 2.2f, z0 + 2.0f, 0.6f, 2.4f, 0.6f, 0.28f, 0.78f, 1.0f, 1.5f);
@@ -932,7 +1092,7 @@ static void build_procedural_dungeon_mesh(mesh_buf *mb, const hm_dungeon *d) {
         const hm_droom *r = &d->rooms[i];
         float w = r->x1 - r->x0, l = r->z1 - r->z0;
         float cx = 0.5f * (r->x0 + r->x1), cz = 0.5f * (r->z0 + r->z1);
-        float fy = r->floor_y, cy = r->ceil_y;
+        float fy = r->floor_y;
 
         if (r->tag == HM_ROOM_CHASM) {
             /* Narrow stone bridge over a deep shadowy chasm! */
@@ -947,23 +1107,25 @@ static void build_procedural_dungeon_mesh(mesh_buf *mb, const hm_dungeon *d) {
             /* Glowing icy underground pool */
             mb_box_xform(mb, o, 0, cx, fy + 0.08f, cz, w - 0.6f, 0.12f, l - 0.6f, 0.18f, 0.45f, 0.68f, 0.28f);
         }
+        /* Isometric Overhead Cutaway (`Cave.overhead` in `slopeDungeon.ts` L1138): omit ceilings & cap walls at y=3.6 m! */
+        float cutY = fy + 3.6f;
         if (r->tag == HM_ROOM_SHAFT) {
             /* Open sky-shaft light beam pouring down from the mountain snow above! */
-            mb_box_xform(mb, o, 0, cx, cy * 0.5f, cz, 3.2f, cy, 3.2f, 0.76f, 0.90f, 1.0f, 0.55f);
-        } else {
-            mb_box_xform(mb, o, 0, cx, cy + 0.4f, cz, w + 1.0f, 0.8f, l + 0.5f, 0.18f, 0.19f, 0.22f, 0.0f);
+            mb_box_xform(mb, o, 0, cx, fy + 2.2f, cz, 3.2f, 4.4f, 3.2f, 0.76f, 0.90f, 1.0f, 0.45f);
         }
 
-        /* Side masonry walls (leave gap where side alcove joins!) */
-        mb_box_xform(mb, o, 0, r->x0 - 0.5f, 0.5f * (fy + cy), cz, 1.0f, cy - fy, l, 0.28f, 0.28f, 0.30f, 0.0f);
-        mb_box_xform(mb, o, 0, r->x1 + 0.5f, 0.5f * (fy + cy), cz, 1.0f, cy - fy, l, 0.28f, 0.28f, 0.30f, 0.0f);
+        /* Side masonry walls cut cleanly at `cutY` with dark cutaway caps (`capMesh` in `slopeDungeon.ts`) */
+        mb_box_xform(mb, o, 0, r->x0 - 0.5f, 0.5f * (fy + cutY), cz, 1.0f, cutY - fy, l, 0.28f, 0.28f, 0.30f, 0.0f);
+        mb_box_xform(mb, o, 0, r->x1 + 0.5f, 0.5f * (fy + cutY), cz, 1.0f, cutY - fy, l, 0.28f, 0.28f, 0.30f, 0.0f);
+        mb_box_xform(mb, o, 0, r->x0 - 0.5f, cutY + 0.06f, cz, 1.15f, 0.12f, l + 0.2f, 0.04f, 0.045f, 0.06f, 0.0f);
+        mb_box_xform(mb, o, 0, r->x1 + 0.5f, cutY + 0.06f, cz, 1.15f, 0.12f, l + 0.2f, 0.04f, 0.045f, 0.06f, 0.0f);
 
-        /* Carved stone pillars & wooden barrels for atmospheric dungeon depth */
+        /* Carved stone pillars (also cut cleanly at `cutY` for overhead clarity) */
         if (w > 12.0f && r->tag != HM_ROOM_ALCOVE) {
-            mb_box_xform(mb, o, 0, r->x0 + 2.4f, 0.5f * (fy + cy), cz - 4.0f, 1.2f, cy - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
-            mb_box_xform(mb, o, 0, r->x1 - 2.4f, 0.5f * (fy + cy), cz - 4.0f, 1.2f, cy - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
-            mb_box_xform(mb, o, 0, r->x0 + 2.4f, 0.5f * (fy + cy), cz + 4.0f, 1.2f, cy - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
-            mb_box_xform(mb, o, 0, r->x1 - 2.4f, 0.5f * (fy + cy), cz + 4.0f, 1.2f, cy - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
+            mb_box_xform(mb, o, 0, r->x0 + 2.4f, 0.5f * (fy + cutY), cz - 4.0f, 1.2f, cutY - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
+            mb_box_xform(mb, o, 0, r->x1 - 2.4f, 0.5f * (fy + cutY), cz - 4.0f, 1.2f, cutY - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
+            mb_box_xform(mb, o, 0, r->x0 + 2.4f, 0.5f * (fy + cutY), cz + 4.0f, 1.2f, cutY - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
+            mb_box_xform(mb, o, 0, r->x1 - 2.4f, 0.5f * (fy + cutY), cz + 4.0f, 1.2f, cutY - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
         }
         if (r->tag == HM_ROOM_CAMP) {
             /* Rich `slopeProps.ts` Camp furnishings: stone-ringed campfire, cauldron, iron-hooped barrels, crates & workbench! */
@@ -1128,7 +1290,11 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @interface HMMetalRenderer : NSObject <MTKViewDelegate>
 @property (nonatomic, strong) id<MTLDevice> device;
 @property (nonatomic, strong) id<MTLCommandQueue> cmdQueue;
+@property (nonatomic, strong) id<MTLLibrary> shaderLib;
 @property (nonatomic, assign) NSUInteger msaaSamples;
+@property (nonatomic, assign) NSUInteger rtSamples;
+@property (nonatomic, assign) BOOL taaHistoryValid;
+@property (nonatomic, assign) int lastDungeonMode;
 
 /* Scene Pipelines (RGBA16Float, msaaSamples) */
 @property (nonatomic, strong) id<MTLRenderPipelineState> terrainPipe;
@@ -1153,15 +1319,18 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) id<MTLRenderPipelineState> staticShadowPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> skierShadowPipe;
 
-/* Post-FX Pipelines (Selective Bloom + AgX Filmic Composite) */
+/* Post-FX Pipelines (TAA Resolve + Selective Bloom + ACES/AgX/Neutral + FXAA 3.11 Composite) */
+@property (nonatomic, strong) id<MTLRenderPipelineState> taaResolvePipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> bloomExtractPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> bloomBlurPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> compositeAgxPipe;
 
-/* Offscreen 4x MSAA HDR & Half-Res Bloom Render Targets */
+/* Offscreen MSAA/1x HDR, TAA History & Half-Res Bloom Render Targets */
 @property (nonatomic, strong) id<MTLTexture> hdrMsaaTex;
 @property (nonatomic, strong) id<MTLTexture> depthMsaaTex;
 @property (nonatomic, strong) id<MTLTexture> hdrResolveTex;
+@property (nonatomic, strong) id<MTLTexture> taaHistoryTex;
+@property (nonatomic, strong) id<MTLTexture> taaOutputTex;
 @property (nonatomic, strong) id<MTLTexture> bloomTexA;
 @property (nonatomic, strong) id<MTLTexture> bloomTexB;
 @property (nonatomic, assign) NSUInteger rtWidth;
@@ -1280,6 +1449,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, assign) hm_game *game;
 @property (nonatomic, assign) hm_macos_audio *audio;
 @property (nonatomic, weak) NSView *hostView;
+@property (nonatomic, assign) int menuTab; /* 0 = Play & Pistes, 1 = Graphics & Controls */
 @property (nonatomic, strong) NSView *menuPanel;
 @property (nonatomic, strong) NSView *packPanel;
 @property (nonatomic, strong) NSView *mapOverlay;
@@ -1453,15 +1623,19 @@ static void build_boulder_mesh(mesh_buf *mb) {
 - (void)ensurePostTargetsW:(NSUInteger)w h:(NSUInteger)h {
     if (w < 16) w = 16;
     if (h < 16) h = 16;
-    if (self.rtWidth == w && self.rtHeight == h && self.hdrResolveTex) return;
+    if (self.rtWidth == w && self.rtHeight == h && self.rtSamples == self.msaaSamples && self.hdrResolveTex) return;
     self.rtWidth = w;
     self.rtHeight = h;
+    self.rtSamples = self.msaaSamples;
+    self.taaHistoryValid = NO;
 
     MTLTextureDescriptor *hd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                                   width:w height:h mipmapped:NO];
     hd.storageMode = MTLStorageModePrivate;
     hd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     self.hdrResolveTex = [self.device newTextureWithDescriptor:hd];
+    self.taaHistoryTex = [self.device newTextureWithDescriptor:hd];
+    self.taaOutputTex  = [self.device newTextureWithDescriptor:hd];
 
     if (self.msaaSamples > 1) {
         MTLTextureDescriptor *ms = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
@@ -1510,6 +1684,166 @@ static void build_boulder_mesh(mesh_buf *mb) {
     free(mb.data);
 }
 
+- (BOOL)buildScenePipelinesForSampleCount:(NSUInteger)samples error:(NSError **)outError {
+    id<MTLDevice> device = self.device;
+    id<MTLLibrary> lib = self.shaderLib;
+    if (!lib) return NO;
+    if (samples > 1 && ![device supportsTextureSampleCount:samples]) samples = 1;
+    self.msaaSamples = samples;
+
+    MTLVertexDescriptor *meshVD    = [self meshVertexDescriptor];
+    MTLVertexDescriptor *skinVD    = [self skinVertexDescriptor];
+    MTLVertexDescriptor *foliageVD = [self foliageVertexDescriptor];
+    const MTLPixelFormat hdrFmt = MTLPixelFormatRGBA16Float;
+    const MTLPixelFormat sceneDepthFmt = MTLPixelFormatDepth32Float;
+
+    /* 1. Terrain CDLOD Pipeline */
+    {
+        MTLVertexDescriptor *vd = [[MTLVertexDescriptor alloc] init];
+        vd.attributes[0].format = MTLVertexFormatFloat2;
+        vd.attributes[0].offset = 0;
+        vd.attributes[0].bufferIndex = 0;
+        vd.layouts[0].stride = sizeof(float) * 2;
+
+        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+        pd.vertexFunction = [lib newFunctionWithName:@"terrain_vertex"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"terrain_fragment"];
+        pd.vertexDescriptor = vd;
+        pd.rasterSampleCount = samples;
+        pd.colorAttachments[0].pixelFormat = hdrFmt;
+        pd.depthAttachmentPixelFormat = sceneDepthFmt;
+        self.terrainPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.terrainPipe) return NO;
+    }
+
+    /* 2. Sky Pipeline */
+    {
+        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+        pd.vertexFunction = [lib newFunctionWithName:@"sky_vertex"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"sky_fragment"];
+        pd.rasterSampleCount = samples;
+        pd.colorAttachments[0].pixelFormat = hdrFmt;
+        pd.depthAttachmentPixelFormat = sceneDepthFmt;
+        self.skyPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.skyPipe) return NO;
+    }
+
+    /* 3. Mesh Props, Trees, Boulders, Foes, Dynamic Props & Skinned Skier */
+    id<MTLFunction> propFrag = [lib newFunctionWithName:@"prop_fragment"];
+    {
+        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+        pd.vertexDescriptor = meshVD;
+        pd.fragmentFunction = propFrag;
+        pd.rasterSampleCount = samples;
+        pd.colorAttachments[0].pixelFormat = hdrFmt;
+        pd.depthAttachmentPixelFormat = sceneDepthFmt;
+
+        pd.vertexFunction = [lib newFunctionWithName:@"tree_vertex"];
+        self.treePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.treePipe) return NO;
+
+        {
+            MTLRenderPipelineDescriptor *fpd = [[MTLRenderPipelineDescriptor alloc] init];
+            fpd.vertexDescriptor = foliageVD;
+            fpd.vertexFunction = [lib newFunctionWithName:@"tree_foliage_vertex"];
+            fpd.fragmentFunction = [lib newFunctionWithName:@"tree_foliage_fragment"];
+            fpd.rasterSampleCount = samples;
+            fpd.colorAttachments[0].pixelFormat = hdrFmt;
+            fpd.depthAttachmentPixelFormat = sceneDepthFmt;
+            self.treeFoliagePipe = [device newRenderPipelineStateWithDescriptor:fpd error:outError];
+            if (!self.treeFoliagePipe) return NO;
+        }
+
+        pd.vertexFunction = [lib newFunctionWithName:@"pole_vertex"];
+        self.polePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.polePipe) return NO;
+
+        pd.vertexFunction = [lib newFunctionWithName:@"static_vertex"];
+        self.staticPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.staticPipe) return NO;
+
+        pd.vertexFunction = [lib newFunctionWithName:@"boulder_vertex"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"boulder_fragment"];
+        self.boulderPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.boulderPipe) return NO;
+
+        pd.vertexFunction = [lib newFunctionWithName:@"dyn_prop_vertex"];
+        pd.fragmentFunction = propFrag;
+        self.dynPropPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.dynPropPipe) return NO;
+
+        pd.vertexDescriptor = skinVD;
+        pd.vertexFunction = [lib newFunctionWithName:@"foe_vertex"];
+        pd.fragmentFunction = propFrag;
+        self.foePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.foePipe) return NO;
+
+        pd.vertexFunction = [lib newFunctionWithName:@"skier_vertex"];
+        pd.fragmentFunction = propFrag;
+        self.skierPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.skierPipe) return NO;
+
+        pd.vertexFunction = [lib newFunctionWithName:@"skier_vertex"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"ghost_fragment"];
+        pd.colorAttachments[0].blendingEnabled = YES;
+        pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        self.ghostPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.ghostPipe) return NO;
+    }
+
+    /* Additive Glowing Projectiles & Loot Orbs */
+    {
+        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+        pd.vertexFunction = [lib newFunctionWithName:@"orb_vertex"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"orb_fragment"];
+        pd.rasterSampleCount = samples;
+        pd.colorAttachments[0].pixelFormat = hdrFmt;
+        pd.colorAttachments[0].blendingEnabled = YES;
+        pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+        pd.depthAttachmentPixelFormat = sceneDepthFmt;
+        self.orbPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.orbPipe) return NO;
+    }
+
+    /* Alpha-Blended Carved Ski Tracks & Snow/Spray/Smoke Particles */
+    {
+        MTLVertexDescriptor *vd = [[MTLVertexDescriptor alloc] init];
+        vd.attributes[0].format = MTLVertexFormatFloat3; vd.attributes[0].offset = 0;                 vd.attributes[0].bufferIndex = 0;
+        vd.attributes[1].format = MTLVertexFormatFloat;  vd.attributes[1].offset = sizeof(float) * 3; vd.attributes[1].bufferIndex = 0;
+        vd.attributes[2].format = MTLVertexFormatFloat;  vd.attributes[2].offset = sizeof(float) * 4; vd.attributes[2].bufferIndex = 0;
+        vd.layouts[0].stride = sizeof(hm_track_vert);
+
+        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+        pd.vertexFunction = [lib newFunctionWithName:@"track_vertex"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"track_fragment"];
+        pd.vertexDescriptor = vd;
+        pd.rasterSampleCount = samples;
+        pd.colorAttachments[0].pixelFormat = hdrFmt;
+        pd.colorAttachments[0].blendingEnabled = YES;
+        pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        pd.depthAttachmentPixelFormat = sceneDepthFmt;
+        self.trackPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.trackPipe) return NO;
+    }
+    {
+        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+        pd.vertexFunction = [lib newFunctionWithName:@"particle_vertex"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"particle_fragment"];
+        pd.rasterSampleCount = samples;
+        pd.colorAttachments[0].pixelFormat = hdrFmt;
+        pd.colorAttachments[0].blendingEnabled = YES;
+        pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        pd.depthAttachmentPixelFormat = sceneDepthFmt;
+        self.particlePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.particlePipe) return NO;
+    }
+    return YES;
+}
+
 - (instancetype)initWithDevice:(id<MTLDevice>)device
                    shaderPath:(NSString *)shaderPath
                      bakePath:(NSString *)bakePath
@@ -1534,125 +1868,15 @@ static void build_boulder_mesh(mesh_buf *mb) {
     if (!src) return nil;
     id<MTLLibrary> lib = [device newLibraryWithSource:src options:[[MTLCompileOptions alloc] init] error:outError];
     if (!lib) return nil;
+    self.shaderLib = lib;
 
     MTLVertexDescriptor *meshVD    = [self meshVertexDescriptor];
     MTLVertexDescriptor *skinVD    = [self skinVertexDescriptor];
     MTLVertexDescriptor *foliageVD = [self foliageVertexDescriptor];
     const MTLPixelFormat hdrFmt = MTLPixelFormatRGBA16Float;
-    const MTLPixelFormat sceneDepthFmt = MTLPixelFormatDepth32Float;
 
-    /* 1. Terrain CDLOD Pipeline (4x MSAA HDR) */
-    {
-        MTLVertexDescriptor *vd = [[MTLVertexDescriptor alloc] init];
-        vd.attributes[0].format = MTLVertexFormatFloat2;
-        vd.attributes[0].offset = 0;
-        vd.attributes[0].bufferIndex = 0;
-        vd.layouts[0].stride = sizeof(float) * 2;
-
-        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
-        pd.vertexFunction = [lib newFunctionWithName:@"terrain_vertex"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"terrain_fragment"];
-        pd.vertexDescriptor = vd;
-        pd.rasterSampleCount = self.msaaSamples;
-        pd.colorAttachments[0].pixelFormat = hdrFmt;
-        pd.depthAttachmentPixelFormat = sceneDepthFmt;
-        self.terrainPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.terrainPipe) return nil;
-    }
-
-    /* 2. Sky Pipeline (4x MSAA HDR) */
-    {
-        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
-        pd.vertexFunction = [lib newFunctionWithName:@"sky_vertex"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"sky_fragment"];
-        pd.rasterSampleCount = self.msaaSamples;
-        pd.colorAttachments[0].pixelFormat = hdrFmt;
-        pd.depthAttachmentPixelFormat = sceneDepthFmt;
-        self.skyPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.skyPipe) return nil;
-    }
-
-    /* 3. Mesh Props, Boulders, Foes, Dynamic Props & 32-Bone Skinned Skier (4x MSAA HDR) */
-    id<MTLFunction> propFrag = [lib newFunctionWithName:@"prop_fragment"];
-    {
-        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
-        pd.vertexDescriptor = meshVD;
-        pd.fragmentFunction = propFrag;
-        pd.rasterSampleCount = self.msaaSamples;
-        pd.colorAttachments[0].pixelFormat = hdrFmt;
-        pd.depthAttachmentPixelFormat = sceneDepthFmt;
-
-        pd.vertexFunction = [lib newFunctionWithName:@"tree_vertex"];
-        self.treePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.treePipe) return nil;
-
-        /* Alpha-Tested Branching Conifer Needle-Spray Foliage Cards (4x MSAA HDR) */
-        {
-            MTLRenderPipelineDescriptor *fpd = [[MTLRenderPipelineDescriptor alloc] init];
-            fpd.vertexDescriptor = foliageVD;
-            fpd.vertexFunction = [lib newFunctionWithName:@"tree_foliage_vertex"];
-            fpd.fragmentFunction = [lib newFunctionWithName:@"tree_foliage_fragment"];
-            fpd.rasterSampleCount = self.msaaSamples;
-            fpd.colorAttachments[0].pixelFormat = hdrFmt;
-            fpd.depthAttachmentPixelFormat = sceneDepthFmt;
-            self.treeFoliagePipe = [device newRenderPipelineStateWithDescriptor:fpd error:outError];
-            if (!self.treeFoliagePipe) return nil;
-        }
-
-        pd.vertexFunction = [lib newFunctionWithName:@"pole_vertex"];
-        self.polePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.polePipe) return nil;
-
-        pd.vertexFunction = [lib newFunctionWithName:@"static_vertex"];
-        self.staticPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.staticPipe) return nil;
-
-        pd.vertexFunction = [lib newFunctionWithName:@"boulder_vertex"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"boulder_fragment"];
-        self.boulderPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.boulderPipe) return nil;
-
-        pd.vertexFunction = [lib newFunctionWithName:@"dyn_prop_vertex"];
-        pd.fragmentFunction = propFrag;
-        self.dynPropPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.dynPropPipe) return nil;
-
-        /* 32-Bone GPU-Skinned Hero / Horse / Held 3D Weapons + Articulated GPU-Skinned Foes & Villagers */
-        pd.vertexDescriptor = skinVD;
-        pd.vertexFunction = [lib newFunctionWithName:@"foe_vertex"];
-        pd.fragmentFunction = propFrag;
-        self.foePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.foePipe) return nil;
-
-        pd.vertexFunction = [lib newFunctionWithName:@"skier_vertex"];
-        pd.fragmentFunction = propFrag;
-        self.skierPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.skierPipe) return nil;
-
-        /* Translucent Best-Run Ghost Skier */
-        pd.vertexFunction = [lib newFunctionWithName:@"skier_vertex"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"ghost_fragment"];
-        pd.colorAttachments[0].blendingEnabled = YES;
-        pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-        self.ghostPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.ghostPipe) return nil;
-    }
-
-    /* Additive Glowing Projectiles & Loot Orbs (4x MSAA HDR) */
-    {
-        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
-        pd.vertexFunction = [lib newFunctionWithName:@"orb_vertex"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"orb_fragment"];
-        pd.rasterSampleCount = self.msaaSamples;
-        pd.colorAttachments[0].pixelFormat = hdrFmt;
-        pd.colorAttachments[0].blendingEnabled = YES;
-        pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
-        pd.depthAttachmentPixelFormat = sceneDepthFmt;
-        self.orbPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.orbPipe) return nil;
-    }
+    NSUInteger initSamples = (game->aa_mode == HM_AA_MSAA4) ? 4 : (game->aa_mode == HM_AA_MSAA2 ? 2 : 1);
+    if (![self buildScenePipelinesForSampleCount:initSamples error:outError]) return nil;
 
     /* 4. Shadow Pass Pipelines (Depth-Only 2048x2048, 1x sample) */
     {
@@ -1665,7 +1889,6 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.treeShadowPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.treeShadowPipe) return nil;
 
-        /* Alpha-Tested Lacy Pine-Branch Shadow Map Pipeline */
         {
             MTLRenderPipelineDescriptor *fspd = [[MTLRenderPipelineDescriptor alloc] init];
             fspd.vertexDescriptor = foliageVD;
@@ -1690,46 +1913,15 @@ static void build_boulder_mesh(mesh_buf *mb) {
         if (!self.skierShadowPipe) return nil;
     }
 
-    /* 5. Alpha-Blended Carved Ski Tracks & Snow/Spray/Smoke Particles (4x MSAA HDR) */
-    {
-        MTLVertexDescriptor *vd = [[MTLVertexDescriptor alloc] init];
-        vd.attributes[0].format = MTLVertexFormatFloat3; vd.attributes[0].offset = 0;                 vd.attributes[0].bufferIndex = 0;
-        vd.attributes[1].format = MTLVertexFormatFloat;  vd.attributes[1].offset = sizeof(float) * 3; vd.attributes[1].bufferIndex = 0;
-        vd.attributes[2].format = MTLVertexFormatFloat;  vd.attributes[2].offset = sizeof(float) * 4; vd.attributes[2].bufferIndex = 0;
-        vd.layouts[0].stride = sizeof(hm_track_vert);
-
-        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
-        pd.vertexFunction = [lib newFunctionWithName:@"track_vertex"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"track_fragment"];
-        pd.vertexDescriptor = vd;
-        pd.rasterSampleCount = self.msaaSamples;
-        pd.colorAttachments[0].pixelFormat = hdrFmt;
-        pd.colorAttachments[0].blendingEnabled = YES;
-        pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-        pd.depthAttachmentPixelFormat = sceneDepthFmt;
-        self.trackPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.trackPipe) return nil;
-    }
-    {
-        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
-        pd.vertexFunction = [lib newFunctionWithName:@"particle_vertex"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"particle_fragment"];
-        pd.rasterSampleCount = self.msaaSamples;
-        pd.colorAttachments[0].pixelFormat = hdrFmt;
-        pd.colorAttachments[0].blendingEnabled = YES;
-        pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-        pd.depthAttachmentPixelFormat = sceneDepthFmt;
-        self.particlePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
-        if (!self.particlePipe) return nil;
-    }
-
-    /* 6. Post-FX Pipelines (Half-Res Selective Bloom + AgX Filmic Composite) */
+    /* 6. Post-FX Pipelines (TAA Resolve + Half-Res Selective Bloom + ACES/AgX/Neutral/FXAA Composite) */
     {
         MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
         pd.vertexFunction = [lib newFunctionWithName:@"post_vertex"];
         pd.colorAttachments[0].pixelFormat = hdrFmt;
+
+        pd.fragmentFunction = [lib newFunctionWithName:@"taa_resolve_fragment"];
+        self.taaResolvePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.taaResolvePipe) return nil;
 
         pd.fragmentFunction = [lib newFunctionWithName:@"bloom_extract_fragment"];
         self.bloomExtractPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
@@ -1901,7 +2093,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
     {
         mesh_buf mb = { 0 };
         build_static_world_mesh(&mb, &game->world, &game->slice);
-        append_cave_mouths(&mb, &game->dungeon);
+        append_cave_mouths(&mb, &game->dungeon, &game->slice);
         if (mb.count > 0) {
             self.staticWorldVB = [device newBufferWithBytes:mb.data length:(NSUInteger)mb.count * sizeof(mesh_vert) options:MTLResourceStorageModeShared];
             self.staticWorldVertCount = (NSUInteger)mb.count;
@@ -2013,7 +2205,17 @@ static void build_boulder_mesh(mesh_buf *mb) {
                 viewportW:(float)vw
                 viewportH:(float)vh {
     hm_game *g = self.game;
+    /* Dynamically switch MSAA sample count (4x / 2x / 1x) when user changes Anti-Aliasing in Graphics Menu! */
+    NSUInteger wantSamples = (g->aa_mode == HM_AA_MSAA4) ? 4 : (g->aa_mode == HM_AA_MSAA2 ? 2 : 1);
+    if (wantSamples > 1 && ![self.device supportsTextureSampleCount:wantSamples]) wantSamples = 1;
+    if (wantSamples != self.msaaSamples) {
+        [self buildScenePipelinesForSampleCount:wantSamples error:NULL];
+    }
     [self ensurePostTargetsW:(NSUInteger)vw h:(NSUInteger)vh];
+    if ((int)g->dungeon.mode != self.lastDungeonMode) {
+        self.lastDungeonMode = (int)g->dungeon.mode;
+        self.taaHistoryValid = NO;
+    }
 
     if (g->dungeon.mesh_dirty) {
         [self rebuildDungeonBuffer:&g->dungeon];
@@ -2023,6 +2225,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
     hm_gpu_frame_uniforms u;
     memset(&u, 0, sizeof(u));
     u.view_proj     = g->view_proj;
+    u.inv_view_proj = g->inv_view_proj;
     u.shadow_vp     = g->shadow_vp;
     u.cam_pos_time  = (hm_vec4){ g->cam_pos.x, g->cam_pos.y, g->cam_pos.z, g->time_sec };
     u.sun_dir_micro = (hm_vec4){ g->sun_dir.x, g->sun_dir.y, g->sun_dir.z, g->micro_detail ? 1.0f : 0.0f };
@@ -2074,7 +2277,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
         su.pos_heading     = (hm_vec4){ g->skier.x, vis_y, g->skier.z, g->skier.ski_yaw };
         su.pose_params     = (hm_vec4){ g->skier.lean_angle, g->skier.tuck_amt, g->skier.vis_spin, g->skier.vis_flip };
         su.ground_n_absorb = (hm_vec4){ g->skier.ground_n.x, g->skier.ground_n.y, g->skier.ground_n.z, g->skier.absorb };
-        su.extra_pose      = (hm_vec4){ g->skier.vis_roll, g->anim.switch_blend, g->anim.ragdoll.active ? 1.0f : 0.0f, g->skier.vis_pitch };
+        su.extra_pose      = (hm_vec4){ g->skier.vis_roll, g->skier.vis_cork, g->anim.ragdoll.active ? 1.0f : 0.0f, g->skier.vis_pitch };
     }
     su.sun_dir_speed = (hm_vec4){ g->sun_dir.x, g->sun_dir.y, g->sun_dir.z, g->skier.speed };
     su.tint_alpha    = (hm_vec4){ 1.0f, 1.0f, 1.0f, 1.0f };
@@ -2344,6 +2547,21 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [enc setVertexBuffer:self.folkVBs[2] offset:0 atIndex:0];
             [enc setVertexBuffer:self.npcInstanceBuf offset:2 * sizeof(hm_gpu_foe) atIndex:2];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.folkVertCounts[2].unsignedIntegerValue instanceCount:1];
+        }
+
+        /* Red telegraph wind-up rings under dungeon guards & Barrow-King (`windRings`) */
+        if (g->spectacle.dyn_prop_count > 0) {
+            memcpy(self.dynPropInstanceBuf.contents, g->spectacle.dyn_props,
+                   (size_t)g->spectacle.dyn_prop_count * sizeof(hm_dyn_prop));
+            [enc setRenderPipelineState:self.dynPropPipe];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:self.dynPropVB offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc setVertexBuffer:self.dynPropInstanceBuf offset:0 atIndex:2];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.dynPropVertCount
+                  instanceCount:(NSUInteger)g->spectacle.dyn_prop_count];
         }
 
         /* Skinned Player inside Dungeon / Deeps / Ice Escape */
@@ -2697,13 +2915,43 @@ static void build_boulder_mesh(mesh_buf *mb) {
     }
     [enc endEncoding];
 
-    /* ================= PASS 3: Half-Res Selective HDR Bloom ================= */
+    /* ================= PASS 2b: Optional Temporal Anti-Aliasing (TAA) Resolve ================= */
+    id<MTLTexture> resolvedSceneTex = self.hdrResolveTex;
     NSUInteger bw = self.bloomTexA.width, bh = self.bloomTexA.height;
     hm_gpu_post_uniforms pu;
     memset(&pu, 0, sizeof(pu));
-    pu.params0  = (hm_vec4){ g->bloom_on ? 0.34f : 0.0f, g->combat.hurt_flash, g->night_amt, g->whiteout_amt };
-    pu.texel_dir = (hm_vec4){ 1.0f / (float)bw, 0.0f, 1.18f, 1.02f };
+    float tmExposure = (g->tonemap_mode == HM_TONE_ACES) ? 0.92f : (g->tonemap_mode == HM_TONE_AGX ? 1.02f : 0.98f);
+    pu.params0   = (hm_vec4){ g->bloom_on ? 0.28f : 0.0f, g->combat.hurt_flash, g->night_amt, g->whiteout_amt };
+    pu.texel_dir = (hm_vec4){ 1.0f / fmaxf(vw, 1.0f), 1.0f / fmaxf(vh, 1.0f), 1.24f, tmExposure };
+    pu.params1   = (hm_vec4){ (float)g->tonemap_mode, (g->aa_mode == HM_AA_FXAA) ? 1.0f : 0.0f,
+                              self.taaHistoryValid ? 0.84f : 0.0f, 0.0f };
 
+    if (g->aa_mode == HM_AA_TAA) {
+        MTLRenderPassDescriptor *tp = [MTLRenderPassDescriptor renderPassDescriptor];
+        tp.colorAttachments[0].texture = self.taaOutputTex;
+        tp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        tp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> tenc = [cb renderCommandEncoderWithDescriptor:tp];
+        [tenc setViewport:(MTLViewport){ 0, 0, (double)vw, (double)vh, 0, 1 }];
+        [tenc setRenderPipelineState:self.taaResolvePipe];
+        [tenc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
+        [tenc setFragmentTexture:self.hdrResolveTex atIndex:0];
+        [tenc setFragmentTexture:self.taaHistoryTex atIndex:1];
+        [tenc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [tenc endEncoding];
+
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit copyFromTexture:self.taaOutputTex toTexture:self.taaHistoryTex];
+        [blit endEncoding];
+        self.taaHistoryValid = YES;
+        resolvedSceneTex = self.taaOutputTex;
+    } else {
+        self.taaHistoryValid = NO;
+    }
+
+    /* ================= PASS 3: Half-Res Selective HDR Bloom ================= */
+    pu.texel_dir.x = 1.0f / (float)bw;
+    pu.texel_dir.y = 0.0f;
     if (g->bloom_on) {
         /* Extract brights */
         MTLRenderPassDescriptor *ep = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -2714,7 +2962,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
         [benc setViewport:(MTLViewport){ 0, 0, (double)bw, (double)bh, 0, 1 }];
         [benc setRenderPipelineState:self.bloomExtractPipe];
         [benc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
-        [benc setFragmentTexture:self.hdrResolveTex atIndex:0];
+        [benc setFragmentTexture:resolvedSceneTex atIndex:0];
         [benc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [benc endEncoding];
 
@@ -2747,13 +2995,15 @@ static void build_boulder_mesh(mesh_buf *mb) {
         [benc endEncoding];
     }
 
-    /* ================= PASS 4: AgX Filmic Composite to Screen Drawable ================= */
+    /* ================= PASS 4: ACES/AgX/Neutral + FXAA 3.11 Composite to Screen Drawable ================= */
+    pu.texel_dir.x = 1.0f / fmaxf(vw, 1.0f);
+    pu.texel_dir.y = 1.0f / fmaxf(vh, 1.0f);
     id<MTLRenderCommandEncoder> cenc = [cb renderCommandEncoderWithDescriptor:finalPass];
     [cenc setViewport:(MTLViewport){ 0.0, 0.0, vw, vh, 0.0, 1.0 }];
     [cenc setRenderPipelineState:self.compositeAgxPipe];
     [cenc setDepthStencilState:self.depthOffState];
     [cenc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
-    [cenc setFragmentTexture:self.hdrResolveTex atIndex:0];
+    [cenc setFragmentTexture:resolvedSceneTex atIndex:0];
     [cenc setFragmentTexture:self.bloomTexA atIndex:1];
     [cenc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [cenc endEncoding];
@@ -2848,7 +3098,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
         float drop_m = fmaxf(0.0f, g->skier.start_y - g->skier.y);
         float gold_t = 0.0f;
         hm_score_medal_times(r, &gold_t, NULL, NULL);
-        const char *camName = g->cam_mode == HM_CAM_BEHIND ? "Behind" : (g->cam_mode == HM_CAM_HIGH ? "High" : "Free-Fly");
+        const char *camName = hm_game_cam_name(g->cam_mode);
         const char *stance = g->skier.riding_switch ? " [SWITCH]" : "";
         const char *demoTag = g->demo_mode ? " [DEMO]" : "";
 
@@ -2864,12 +3114,13 @@ static void build_boulder_mesh(mesh_buf *mb) {
         NSString *hud;
         if (!g->show_debug_hud) {
             hud = [NSString stringWithFormat:
-                @"  %s (%d/%d)%s%s  ·  %.0f km/h  ·  Drop %.0fm  ·  %.1fs (Gold %.0fs)  ·  %s  ·  %s\n"
+                @"  %s (%d/%d)%s%s  ·  %.0f km/h  ·  Drop %.0fm  ·  %.1fs (Gold %.0fs)  ·  %s  ·  %s  ·  %s\n"
                  "  Score %d (%.1fx)  ·  Gates %d/%d  ·  Gold %d  ·  Shards %d/3  ·  Orcs: %s%s  ·  [Esc] Menu  [I] Pack  [M] Map",
                 hm_run_label(r), g->active_run + 1, g->slice.run_count, stance, demoTag,
                 g->skier.speed * 3.6f, drop_m, g->score.run_time, gold_t,
                 g->skier.on_foot ? "On Foot" : hm_game_rider_name(g->rider_kind),
                 hm_game_weather_name(g->weather),
+                hm_game_aa_name(g->aa_mode),
                 g->score.score, g->score.flow, g->score.gates_hit, g->score.gates_total,
                 g->score.gold, g->score.shards,
                 g->combat.enabled ? hm_weapon_name(g->combat.weapon) : "OFF", lockTag];
@@ -2879,11 +3130,12 @@ static void build_boulder_mesh(mesh_buf *mb) {
             }
         } else {
             hud = [NSString stringWithFormat:
-                @"GRAND HORSE MOUNTAIN  (Native C11 + Metal 4xMSAA HDR AgX · %s · %s · %s · Roll: %s)\n"
+                @"GRAND HORSE MOUNTAIN  (Native C11 + Metal · %s · %s · %s · %s · %s · Roll: %s)\n"
                  "Run: %s (%d/%d)%s%s  Time: %.1fs (Gold %.0fs)  Drop: %.0fm  Speed: %.0f km/h  Gates: %d/%d  Tricks: %d  Gold: %d  Shards: %d/3  HP: %.0f\n"
-                 "Arms: %s (%s)  Pack: %d  LOD: %s (%.2fx)  Mat: %s  Bloom: %s  Perf: %.0f FPS (%.2f ms, %.2fM tris)\n"
-                 "[A/D/Arrows] Carve  [W/Up] Tuck  [S/Down] Stand Tall / Backflip  [X] 180 Switch (Pop/Butter)  [Shift] Brake / Roll  [Space] Skate Boost  [Q] Grab  [Z/Click] Fire\n"
-                 "[Esc] Resort Menu  [I] Pack/Gear  [M] Full Ink Map  [Shift+D] Demo  [E] Interact  [V] Threewaters  [Shift+V] Raid  [Y] Cave  [Shift+Y] Deeps  [`] Compact",
+                 "Arms: %s (%s)  Pack: %d  LOD: %s (%.2fx)  Mat: %s  Bloom: %s  Mouse: %s  Perf: %.0f FPS (%.2f ms, %.2fM tris)\n"
+                 "Ski: [Mouse/WASD] Carve/Tuck  [LClick/Shift] Brake/Attack  [RClick/X] 180 Switch  [Z/Space] Skate  [Scroll] Zoom  [C] Cam (%s)\n"
+                 "Dungeon/Foot: [WASD] Screen-Move  [Shift] Walk  [C] Dodge Roll  [LClick] Attack  [RClick] Walk-to-Cursor  [Esc] Resort/Graphics Menu",
+                hm_game_aa_name(g->aa_mode), hm_game_tonemap_name(g->tonemap_mode),
                 hm_game_rider_name(g->rider_kind),
                 hm_game_weather_name(g->weather),
                 g->skier.on_foot ? "On Foot" : (g->dungeon.mode != HM_CAVE_NONE ? g->dungeon.seed_label : camName),
@@ -2895,7 +3147,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
                 hm_weapon_name(g->combat.weapon), g->combat.enabled ? "ON" : "OFF", g->combat.pack_count,
                 hm_game_lod_name(g), g->lod_scale,
                 g->ultra_materials ? "Ultra+" : "Standard", g->bloom_on ? "ON" : "OFF",
-                g->fps_smooth, g->frame_ms, (float)terrain_tris / 1000000.0f];
+                g->mouse_steer ? "ON" : "OFF",
+                g->fps_smooth, g->frame_ms, (float)terrain_tris / 1000000.0f, camName];
             NSRect f = self.hudLabel.frame;
             if (fabs(f.size.height - 106.0) > 1.0) {
                 self.hudLabel.frame = NSMakeRect(16, self.hudLabel.superview.bounds.size.height - 122, 1120, 106);
@@ -3358,15 +3611,62 @@ static BOOL projectWorldToView(const hm_mat4 *vp, hm_vec3 w, CGSize sz, NSPoint 
 
 @implementation HMUIController
 
-static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL action, NSInteger tag) {
+/* High-contrast custom-drawn dark-theme buttons immune to macOS Light Mode black-on-navy washout! */
+typedef enum {
+    HM_BTN_DEFAULT = 0,
+    HM_BTN_ACTIVE  = 1,
+    HM_BTN_PRIMARY = 2,
+    HM_BTN_DANGER  = 3
+} hm_btn_style;
+
+static NSButton *makeStyledButtonEx(NSRect frame, NSString *title, id target, SEL action, NSInteger tag, hm_btn_style style) {
     NSButton *b = [[NSButton alloc] initWithFrame:frame];
-    b.title = title;
-    b.bezelStyle = NSBezelStyleRounded;
+    b.bordered = NO;
+    b.buttonType = NSButtonTypeMomentaryPushIn;
+    b.wantsLayer = YES;
     b.target = target;
     b.action = action;
     b.tag = tag;
-    b.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
+    b.layer.cornerRadius = 7.0;
+    b.layer.borderWidth = 1.15;
+
+    NSColor *bgColor = nil;
+    NSColor *borderColor = nil;
+    NSColor *textColor = nil;
+    if (style == HM_BTN_ACTIVE) {
+        bgColor     = [NSColor colorWithCalibratedRed:0.17 green:0.32 blue:0.52 alpha:0.96];
+        borderColor = [NSColor colorWithCalibratedRed:0.98 green:0.86 blue:0.46 alpha:0.82];
+        textColor   = [NSColor colorWithCalibratedRed:1.00 green:0.95 blue:0.74 alpha:1.0];
+    } else if (style == HM_BTN_PRIMARY) {
+        bgColor     = [NSColor colorWithCalibratedRed:0.15 green:0.42 blue:0.36 alpha:0.96];
+        borderColor = [NSColor colorWithCalibratedRed:0.50 green:0.95 blue:0.82 alpha:0.65];
+        textColor   = [NSColor colorWithCalibratedWhite:0.99 alpha:1.0];
+    } else if (style == HM_BTN_DANGER) {
+        bgColor     = [NSColor colorWithCalibratedRed:0.48 green:0.16 blue:0.19 alpha:0.96];
+        borderColor = [NSColor colorWithCalibratedRed:1.00 green:0.52 blue:0.52 alpha:0.58];
+        textColor   = [NSColor colorWithCalibratedWhite:0.99 alpha:1.0];
+    } else {
+        bgColor     = [NSColor colorWithCalibratedRed:0.14 green:0.22 blue:0.34 alpha:0.95];
+        borderColor = [NSColor colorWithCalibratedRed:0.58 green:0.78 blue:1.00 alpha:0.38];
+        textColor   = [NSColor colorWithCalibratedWhite:0.97 alpha:1.0];
+    }
+    b.layer.backgroundColor = bgColor.CGColor;
+    b.layer.borderColor     = borderColor.CGColor;
+
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.alignment = NSTextAlignmentCenter;
+    ps.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSDictionary *attrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName: textColor,
+        NSParagraphStyleAttributeName: ps
+    };
+    b.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:attrs];
     return b;
+}
+
+static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL action, NSInteger tag) {
+    return makeStyledButtonEx(frame, title, target, action, tag, HM_BTN_DEFAULT);
 }
 
 - (void)hideAllOverlays {
@@ -3444,6 +3744,8 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
         case 8: g->slow_mo_jumps = !g->slow_mo_jumps; [self rebuildMenuPanel]; break;
         case 9: g->bloom_on = !g->bloom_on; [self rebuildMenuPanel]; break;
         case 10: g->ultra_materials = !g->ultra_materials; [self rebuildMenuPanel]; break;
+        case 25: hm_game_cycle_wildness(g); [self rebuildMenuPanel]; break;
+        case 26: g->off_piste_on = !g->off_piste_on; [self rebuildMenuPanel]; break;
         case 11: hm_game_goto_village(g); [self hideAllOverlays]; break;
         case 12: hm_game_enter_deeps(g); [self hideAllOverlays]; break;
         case 13: hm_game_trigger_raid(g); [self hideAllOverlays]; break;
@@ -3463,6 +3765,23 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
         case 22: hm_game_trigger_return(g, 3); [self hideAllOverlays]; break; /* World-Inversion Fold */
         case 23: hm_game_trigger_return(g, 4); [self hideAllOverlays]; break; /* Uphill Rocket Sled */
         case 24: hm_game_trigger_return(g, 0); [self hideAllOverlays]; break; /* Cycle All 7 Summit Returns */
+        case 100: self.menuTab = 0; [self rebuildMenuPanel]; break; /* Tab: Play & Pistes */
+        case 101: self.menuTab = 1; [self rebuildMenuPanel]; break; /* Tab: Graphics & Controls */
+        case 200: hm_game_set_aa_mode(g, HM_AA_MSAA4); [self rebuildMenuPanel]; break;
+        case 201: hm_game_set_aa_mode(g, HM_AA_MSAA2); [self rebuildMenuPanel]; break;
+        case 202: hm_game_set_aa_mode(g, HM_AA_FXAA);  [self rebuildMenuPanel]; break;
+        case 203: hm_game_set_aa_mode(g, HM_AA_TAA);   [self rebuildMenuPanel]; break;
+        case 204: hm_game_set_aa_mode(g, HM_AA_OFF);   [self rebuildMenuPanel]; break;
+        case 210: hm_game_set_tonemap_mode(g, HM_TONE_ACES);    [self rebuildMenuPanel]; break;
+        case 211: hm_game_set_tonemap_mode(g, HM_TONE_AGX);     [self rebuildMenuPanel]; break;
+        case 212: hm_game_set_tonemap_mode(g, HM_TONE_NEUTRAL); [self rebuildMenuPanel]; break;
+        case 220: g->shadows_on = !g->shadows_on; [self rebuildMenuPanel]; break;
+        case 230: case 231: case 232: case 233: case 234: case 235: case 236:
+            hm_game_set_lod_preset(g, (int)(sender.tag - 230));
+            [self rebuildMenuPanel];
+            break;
+        case 240: g->mouse_steer = !g->mouse_steer; [self rebuildMenuPanel]; break;
+        case 241: g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % 4); [self rebuildMenuPanel]; break;
         case 99: [NSApp terminate:nil]; break;
         default: break;
     }
@@ -3473,48 +3792,193 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
     hm_game *g = self.game;
     CGFloat w = self.menuPanel.bounds.size.width, h = self.menuPanel.bounds.size.height;
 
-    NSTextField *hdr = [[NSTextField alloc] initWithFrame:NSMakeRect(22, h - 46, w - 44, 28)];
+    NSTextField *hdr = [[NSTextField alloc] initWithFrame:NSMakeRect(24, h - 44, 340, 26)];
     hdr.editable = NO; hdr.bezeled = NO; hdr.drawsBackground = NO;
     hdr.textColor = [NSColor colorWithCalibratedRed:1.0 green:0.90 blue:0.55 alpha:1.0];
-    hdr.font = [NSFont systemFontOfSize:18.0 weight:NSFontWeightBold];
-    hdr.stringValue = @"GRAND HORSE MOUNTAIN — RESORT MENU";
+    hdr.font = [NSFont systemFontOfSize:17.5 weight:NSFontWeightBold];
+    hdr.stringValue = @"GRAND HORSE MOUNTAIN";
     [self.menuPanel addSubview:hdr];
 
-    /* Left column: All 6 Pistes */
-    for (int i = 0; i < g->slice.run_count && i < 8; i++) {
-        const hm_run *r = &g->slice.runs[i];
-        float gt = 0.0f; hm_score_medal_times(r, &gt, NULL, NULL);
-        int m = g->score.best_runs[i].best_medal;
-        const char *mTag = m == 3 ? " [G]" : (m == 2 ? " [S]" : (m == 1 ? " [B]" : ""));
-        NSString *t = [NSString stringWithFormat:@"%d. %s (Gold %.0fs)%s", i + 1, hm_run_label(r), gt, mTag];
-        [self.menuPanel addSubview:makeStyledButton(NSMakeRect(22, h - 92 - i * 38, 280, 32), t, self, @selector(onSelectRun:), i)];
+    /* Top-right 2-Tab Selector: [Play & Pistes] | [Graphics & Controls] */
+    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(330, h - 46, 128, 28), @"Play & Pistes",
+        self, @selector(onMenuAction:), 100, self.menuTab == 0 ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(464, h - 46, 132, 28), @"Graphics & AA",
+        self, @selector(onMenuAction:), 101, self.menuTab == 1 ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+
+    if (self.menuTab == 0) {
+        NSTextField *secL = [[NSTextField alloc] initWithFrame:NSMakeRect(24, h - 72, 286, 18)];
+        secL.editable = NO; secL.bezeled = NO; secL.drawsBackground = NO;
+        secL.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
+        secL.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
+        secL.stringValue = @"ALPINE PISTES";
+        [self.menuPanel addSubview:secL];
+
+        NSTextField *secR = [[NSTextField alloc] initWithFrame:NSMakeRect(330, h - 72, 266, 18)];
+        secR.editable = NO; secR.bezeled = NO; secR.drawsBackground = NO;
+        secR.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
+        secR.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
+        secR.stringValue = @"MODE, TRICKS & WORLD";
+        [self.menuPanel addSubview:secR];
+
+        /* Left column: All 6 Pistes (active piste highlighted in gold/blue!) */
+        for (int i = 0; i < g->slice.run_count && i < 8; i++) {
+            const hm_run *r = &g->slice.runs[i];
+            float gt = 0.0f; hm_score_medal_times(r, &gt, NULL, NULL);
+            int m = g->score.best_runs[i].best_medal;
+            const char *mTag = m == 3 ? " [G]" : (m == 2 ? " [S]" : (m == 1 ? " [B]" : ""));
+            NSString *t = [NSString stringWithFormat:@"%s%d. %s (Gold %.0fs)%s",
+                           (i == g->active_run) ? "▸ " : "", i + 1, hm_run_label(r), gt, mTag];
+            hm_btn_style st = (i == g->active_run) ? HM_BTN_ACTIVE : HM_BTN_DEFAULT;
+            [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 114 - i * 42, 286, 35), t, self, @selector(onSelectRun:), i, st)];
+        }
+
+        /* Quick controls hint card beneath left column */
+        NSTextField *hint = [[NSTextField alloc] initWithFrame:NSMakeRect(24, 72, 286, 66)];
+        hint.editable = NO; hint.bezeled = NO; hint.drawsBackground = YES;
+        hint.backgroundColor = [NSColor colorWithCalibratedRed:0.08 green:0.13 blue:0.22 alpha:0.85];
+        hint.textColor = [NSColor colorWithCalibratedRed:0.82 green:0.90 blue:0.98 alpha:0.95];
+        hint.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
+        hint.wantsLayer = YES; hint.layer.cornerRadius = 7.0;
+        hint.stringValue = g->tricks_by_hand
+            ? @" By-Hand Controls:\n Mouse or WASD = Carve/Tuck · LClick/Shift = Brake\n RClick/X = 180 Switch · Z/Space = Skate · C = Cam\n Dungeon: WASD Screen-Move · C = Dodge · Click = Act"
+            : @" Browser-Aligned Controls (Auto-Tricks ON):\n Mouse or WASD = Carve/Tuck · LClick/Shift = Brake\n RClick/X = 180 Switch · Z/Space = Skate · C = Cam\n Dungeon: WASD Screen-Move · C = Dodge · Click = Act";
+        [self.menuPanel addSubview:hint];
+
+        /* Right column: Mode, Tricks, Off-Piste, Combat Aim, Multiplayer + Graphics shortcut */
+        NSArray<NSString *> *labels = @[
+            [NSString stringWithFormat:@"Watch Demo Pilot: %s", g->demo_mode ? "ON" : "OFF"],
+            [NSString stringWithFormat:@"Mount: %s", hm_game_rider_name(g->rider_kind)],
+            [NSString stringWithFormat:@"Weather: %s", hm_game_weather_name(g->weather)],
+            [NSString stringWithFormat:@"Tricks: %s", g->tricks_by_hand ? "By Hand (1.5x)" : "Done For You"],
+            [NSString stringWithFormat:@"Trick Style: %s", hm_game_wildness_name(g->trick_wildness)],
+            [NSString stringWithFormat:@"Off-Piste: %s", g->off_piste_on ? "Allowed" : "Kept In-Piste"],
+            [NSString stringWithFormat:@"Slow-Mo Jumps: %s", g->slow_mo_jumps ? "ON" : "OFF"],
+            [NSString stringWithFormat:@"Orc Hunt RPG: %s", g->combat.enabled ? "ON" : "OFF"],
+            [NSString stringWithFormat:@"Aiming: %s  [F]", g->combat.free_aim ? "Free Hand" : "Auto-Lock"],
+            [NSString stringWithFormat:@"Peers: %s", g->peers.status],
+            [NSString stringWithFormat:@"Daily Seeded Cave: %s", g->daily_dungeon ? "ON" : "OFF"],
+            [NSString stringWithFormat:@"Graphics: %s · %s  →", hm_game_aa_name(g->aa_mode), hm_game_tonemap_name(g->tonemap_mode)]
+        ];
+        NSInteger tags[12] = { 2, 3, 4, 7, 25, 26, 8, 5, 18, 19, 6, 101 };
+        BOOL isOn[12] = {
+            g->demo_mode, NO, g->weather != HM_WX_CLEAR, g->tricks_by_hand, NO,
+            g->off_piste_on, g->slow_mo_jumps, g->combat.enabled, g->combat.free_aim,
+            g->peers.role != HM_PEER_OFF, g->daily_dungeon, YES
+        };
+        for (int i = 0; i < 12; i++) {
+            hm_btn_style st = (i == 11) ? HM_BTN_PRIMARY : (isOn[i] ? HM_BTN_ACTIVE : HM_BTN_DEFAULT);
+            [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(330, h - 104 - i * 30, 266, 26), labels[(NSUInteger)i], self, @selector(onMenuAction:), tags[i], st)];
+        }
+    } else {
+        /* TAB 1: GRAPHICS SETTINGS (4x MSAA / 2x MSAA / FXAA / TAA / Off, Tone Mapping, LOD, Controls) */
+        NSTextField *secAA = [[NSTextField alloc] initWithFrame:NSMakeRect(24, h - 72, 286, 18)];
+        secAA.editable = NO; secAA.bezeled = NO; secAA.drawsBackground = NO;
+        secAA.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
+        secAA.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
+        secAA.stringValue = @"ANTI-ALIASING (LIVE METAL PIPELINE)";
+        [self.menuPanel addSubview:secAA];
+
+        NSArray<NSString *> *aaLabels = @[
+            @"4x MSAA  (Hardware Multisampling)",
+            @"2x MSAA  (Fast Hardware MSAA)",
+            @"FXAA 3.11  (Post-Process Edge AA)",
+            @"TAA  (Halton Jitter + Temporal)",
+            @"Off  (1x Native · No AA)"
+        ];
+        for (int i = 0; i < 5; i++) {
+            hm_btn_style st = ((int)g->aa_mode == i) ? HM_BTN_ACTIVE : HM_BTN_DEFAULT;
+            NSString *lbl = [NSString stringWithFormat:@"%s%@", ((int)g->aa_mode == i) ? "▸ " : "", aaLabels[(NSUInteger)i]];
+            [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 108 - i * 32, 286, 28), lbl,
+                self, @selector(onMenuAction:), 200 + i, st)];
+        }
+
+        NSTextField *secTone = [[NSTextField alloc] initWithFrame:NSMakeRect(24, h - 280, 286, 18)];
+        secTone.editable = NO; secTone.bezeled = NO; secTone.drawsBackground = NO;
+        secTone.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
+        secTone.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
+        secTone.stringValue = @"TONE MAPPING & LIGHTING";
+        [self.menuPanel addSubview:secTone];
+
+        NSArray<NSString *> *tmLabels = @[ @"ACES Filmic", @"AgX", @"Neutral" ];
+        for (int i = 0; i < 3; i++) {
+            hm_btn_style st = ((int)g->tonemap_mode == i) ? HM_BTN_ACTIVE : HM_BTN_DEFAULT;
+            [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24 + i * 97, h - 314, 92, 28), tmLabels[(NSUInteger)i],
+                self, @selector(onMenuAction:), 210 + i, st)];
+        }
+
+        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 352, 140, 28),
+            [NSString stringWithFormat:@"Sun Shadows: %s", g->shadows_on ? "ON" : "OFF"],
+            self, @selector(onMenuAction:), 220, g->shadows_on ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(170, h - 352, 140, 28),
+            [NSString stringWithFormat:@"HDR Bloom: %s", g->bloom_on ? "ON" : "OFF"],
+            self, @selector(onMenuAction:), 9, g->bloom_on ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 388, 286, 28),
+            [NSString stringWithFormat:@"Ultra+ Snow/Rock Materials: %s", g->ultra_materials ? "ON" : "OFF"],
+            self, @selector(onMenuAction:), 10, g->ultra_materials ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+
+        /* Right Column: Terrain CDLOD Presets + Camera & Controls */
+        NSTextField *secLod = [[NSTextField alloc] initWithFrame:NSMakeRect(330, h - 72, 266, 18)];
+        secLod.editable = NO; secLod.bezeled = NO; secLod.drawsBackground = NO;
+        secLod.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
+        secLod.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
+        secLod.stringValue = [NSString stringWithFormat:@"TERRAIN DETAIL (CDLOD %.2fx)", g->lod_scale];
+        [self.menuPanel addSubview:secLod];
+
+        static const char *lodNames[7] = { "1. Low", "2. Normal", "3. High", "4. Ultra", "5. Extreme", "6. Insane", "7. Sub-Metre+" };
+        static const float lodVals[7]  = { 0.45f, 1.00f, 1.75f, 2.80f, 4.20f, 6.00f, 8.50f };
+        for (int i = 0; i < 7; i++) {
+            BOOL cur = fabsf(g->lod_scale - lodVals[i]) < 0.12f;
+            CGFloat colX = (i < 6) ? (330 + (i % 2) * 136) : 330;
+            CGFloat rowY = h - 106 - (i / 2) * 32;
+            CGFloat bw   = (i < 6) ? 130 : 266;
+            [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(colX, rowY, bw, 27),
+                [NSString stringWithUTF8String:lodNames[i]],
+                self, @selector(onMenuAction:), 230 + i, cur ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+        }
+
+        NSTextField *secCtl = [[NSTextField alloc] initWithFrame:NSMakeRect(330, h - 242, 266, 18)];
+        secCtl.editable = NO; secCtl.bezeled = NO; secCtl.drawsBackground = NO;
+        secCtl.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
+        secCtl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
+        secCtl.stringValue = @"CAMERA & DESKTOP CONTROLS";
+        [self.menuPanel addSubview:secCtl];
+
+        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(330, h - 278, 266, 28),
+            [NSString stringWithFormat:@"Mouse / Trackpad Steering: %s  [,]", g->mouse_steer ? "ON" : "OFF"],
+            self, @selector(onMenuAction:), 240, g->mouse_steer ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(330, h - 314, 266, 28),
+            [NSString stringWithFormat:@"Ski Camera: %s  [C]  (Scroll = Zoom)", hm_game_cam_name(g->cam_mode)],
+            self, @selector(onMenuAction:), 241, HM_BTN_DEFAULT)];
+
+        NSTextField *ctlCard = [[NSTextField alloc] initWithFrame:NSMakeRect(330, 74, 266, 108)];
+        ctlCard.editable = NO; ctlCard.bezeled = NO; ctlCard.drawsBackground = YES;
+        ctlCard.backgroundColor = [NSColor colorWithCalibratedRed:0.08 green:0.13 blue:0.22 alpha:0.85];
+        ctlCard.textColor = [NSColor colorWithCalibratedRed:0.84 green:0.92 blue:0.99 alpha:0.95];
+        ctlCard.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
+        ctlCard.wantsLayer = YES; ctlCard.layer.cornerRadius = 7.0;
+        ctlCard.stringValue =
+            @" SKIING (1:1 Browser Controls):\n"
+             "  Cursor / A,D = Carve · W/Up = Tuck · S = Tall\n"
+             "  LClick/Shift = Brake (Attack if armed)\n"
+             "  RClick/X = 180 Switch · Z/Space = Skate\n"
+             " DUNGEON & CAMP (56° Isometric):\n"
+             "  WASD = Screen Move · Shift = Walk · C = Dodge\n"
+             "  LClick = Attack toward cursor · RClick = Walk";
+        [self.menuPanel addSubview:ctlCard];
     }
 
-    /* Right column: Mode, Combat Aim, Multiplayer & Fidelity Toggles */
-    NSArray<NSString *> *labels = @[
-        [NSString stringWithFormat:@"Watch Demo Pilot: %s", g->demo_mode ? "ON" : "OFF"],
-        [NSString stringWithFormat:@"Mount: %s", hm_game_rider_name(g->rider_kind)],
-        [NSString stringWithFormat:@"Weather: %s", hm_game_weather_name(g->weather)],
-        [NSString stringWithFormat:@"Orc Hunt RPG: %s", g->combat.enabled ? "ON" : "OFF"],
-        [NSString stringWithFormat:@"Aiming: %s  [F]", g->combat.free_aim ? "Free Hand" : "Auto-Lock"],
-        [NSString stringWithFormat:@"Peers: %s", g->peers.status],
-        [NSString stringWithFormat:@"Daily Seeded Cave: %s", g->daily_dungeon ? "ON" : "OFF"],
-        [NSString stringWithFormat:@"Tricks By-Hand: %s", g->tricks_by_hand ? "ON" : "OFF"],
-        [NSString stringWithFormat:@"Slow-Mo Jumps: %s", g->slow_mo_jumps ? "ON" : "OFF"],
-        [NSString stringWithFormat:@"HDR Bloom + AgX: %s", g->bloom_on ? "ON" : "OFF"],
-        [NSString stringWithFormat:@"Ultra+ Materials: %s", g->ultra_materials ? "ON" : "OFF"]
-    ];
-    NSInteger tags[11] = { 2, 3, 4, 5, 18, 19, 6, 7, 8, 9, 10 };
-    for (int i = 0; i < 11; i++) {
-        [self.menuPanel addSubview:makeStyledButton(NSMakeRect(322, h - 86 - i * 29, 240, 26), labels[(NSUInteger)i], self, @selector(onMenuAction:), tags[i])];
-    }
+    /* Subtle divider bar above bottom actions */
+    NSView *div = [[NSView alloc] initWithFrame:NSMakeRect(24, 62, w - 48, 1)];
+    div.wantsLayer = YES;
+    div.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.65 green:0.82 blue:1.0 alpha:0.22].CGColor;
+    [self.menuPanel addSubview:div];
 
     /* Bottom Destination & Quit bar */
-    [self.menuPanel addSubview:makeStyledButton(NSMakeRect(22, 20, 125, 32), @"Threewaters", self, @selector(onMenuAction:), 11)];
-    [self.menuPanel addSubview:makeStyledButton(NSMakeRect(155, 20, 130, 32), @"Enter Deeps", self, @selector(onMenuAction:), 12)];
-    [self.menuPanel addSubview:makeStyledButton(NSMakeRect(293, 20, 125, 32), @"Village Raid!", self, @selector(onMenuAction:), 13)];
-    [self.menuPanel addSubview:makeStyledButton(NSMakeRect(426, 20, 74, 32), @"Resume", self, @selector(onMenuAction:), 1)];
-    [self.menuPanel addSubview:makeStyledButton(NSMakeRect(506, 20, 58, 32), @"Quit", self, @selector(onMenuAction:), 99)];
+    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, 18, 128, 34), @"Threewaters", self, @selector(onMenuAction:), 11, HM_BTN_DEFAULT)];
+    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(160, 18, 128, 34), @"Enter Deeps", self, @selector(onMenuAction:), 12, HM_BTN_DEFAULT)];
+    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(296, 18, 128, 34), @"Village Raid!", self, @selector(onMenuAction:), 13, HM_BTN_DEFAULT)];
+    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(432, 18, 92, 34), @"Resume", self, @selector(onMenuAction:), 1, HM_BTN_PRIMARY)];
+    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(532, 18, 64, 34), @"Quit", self, @selector(onMenuAction:), 99, HM_BTN_DANGER)];
 }
 
 - (void)rebuildPackItems {
@@ -3555,10 +4019,10 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
             NSString *lbl = [NSString stringWithFormat:@"%s[%s] %s  (+%.0f%% Spd / +%.0f%% Dmg)",
                              eq ? "★ " : "", slot_names[it->slot % 5], it->name,
                              it->speed_bonus * 100.0f, it->dmg_bonus * 100.0f];
-            [self.packPanel addSubview:makeStyledButton(NSMakeRect(20, h - 118 - i * 31, w - 40, 27), lbl, self, @selector(onEquipPackItem:), i)];
+            [self.packPanel addSubview:makeStyledButtonEx(NSMakeRect(20, h - 118 - i * 31, w - 40, 27), lbl, self, @selector(onEquipPackItem:), i, eq ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
         }
     }
-    [self.packPanel addSubview:makeStyledButton(NSMakeRect(w - 110, 16, 90, 30), @"Close [I]", self, @selector(onMenuAction:), 1)];
+    [self.packPanel addSubview:makeStyledButtonEx(NSMakeRect(w - 110, 16, 90, 30), @"Close [I]", self, @selector(onMenuAction:), 1, HM_BTN_PRIMARY)];
 }
 
 @end
@@ -3584,7 +4048,8 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
         case 13: case 126: in->forward = down; break;
         case 1: case 125: in->stand_tall = down; break;
         case 49: in->jump = down; break;
-        case 6:  in->fire = down; break;
+        case 6:  in->skate_hold = down; break; /* Z = Skate Hold (1:1 browser KeyZ!) */
+        case 8:  in->dodge = down; break;      /* C = Dodge Roll on foot / dungeon (or cycle cam on skis) */
         case 12: in->grab = down; in->free_down = down; break;
         case 14: in->free_up = down; break;
         default: break;
@@ -3679,7 +4144,13 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
                                 g->combat.free_aim ? "Direct aim along heading (damage rolls only)" : "Auto-locks targets ([Tab] to cycle)", 2.2f);
             }
             break;
-        case 8:  g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % 3); break;
+        case 8:  /* C: Cycle ski camera (Behind / Iso / High / Free) when skiing; Dodge Roll on foot/dungeon */
+            if (g->dungeon.mode == HM_CAVE_NONE && !g->skier.on_foot) {
+                g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % 4);
+                hm_score_banner(&g->score, hm_game_cam_name(g->cam_mode),
+                                g->cam_mode == HM_CAM_ISO ? "Overhead isometric skiing (WASD screen-relative)" : "Scroll wheel adjusts camera distance", 1.8f);
+            }
+            break;
         case 35: hm_game_reset_run(g, g->active_run + 1); break;
         case 15: hm_game_reset_run(g, g->active_run); break;
         case 53: [self.uiController toggleMenu]; break; /* Esc = Resort Menu */
@@ -3701,32 +4172,78 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
     [super updateTrackingAreas];
     for (NSTrackingArea *ta in self.trackingAreas) [self removeTrackingArea:ta];
     NSTrackingArea *area = [[NSTrackingArea alloc] initWithRect:self.bounds
-                                                        options:(NSTrackingActiveInKeyWindow | NSTrackingMouseMoved | NSTrackingInVisibleRect)
+                                                        options:(NSTrackingActiveInKeyWindow | NSTrackingMouseMoved |
+                                                                 NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect)
                                                           owner:self userInfo:nil];
     [self addTrackingArea:area];
 }
 
-- (void)mouseMoved:(NSEvent *)ev {
+- (void)updatePointerFromEvent:(NSEvent *)ev {
     NSPoint p = [self convertPoint:ev.locationInWindow fromView:nil];
     float w = fmaxf((float)self.bounds.size.width, 1.0f);
     float h = fmaxf((float)self.bounds.size.height, 1.0f);
-    self.input->mouse_steer_x = hm_clampf((float)(p.x / w) * 2.0f - 1.0f, -1.0f, 1.0f);
-    self.input->mouse_steer_y = hm_clampf((float)(p.y / h) * 2.0f - 1.0f, -1.0f, 1.0f);
+    self.input->mouse_in_window = true;
+    self.input->mouse_ndc_x = hm_clampf((float)(p.x / w) * 2.0f - 1.0f, -1.0f, 1.0f);
+    self.input->mouse_ndc_y = hm_clampf((float)(p.y / h) * 2.0f - 1.0f, -1.0f, 1.0f);
+    /* Exact browser `aimReach` & `aimReachX` with 5% deadzone (`game/slope.ts`) */
+    float aim_reach   = fminf(w, h) * 0.42f;
+    float aim_reach_x = fminf(w * 0.42f, aim_reach * 1.15f);
+    float rx = hm_clampf(((float)p.x - w * 0.5f) / fmaxf(aim_reach_x, 1.0f), -1.0f, 1.0f);
+    float ry = hm_clampf(((float)p.y - h * 0.5f) / fmaxf(aim_reach, 1.0f), -1.0f, 1.0f);
+    float dz = 0.05f;
+    self.input->mouse_steer_x = (fabsf(rx) < dz) ? 0.0f : ((rx - (rx > 0 ? dz : -dz)) / (1.0f - dz));
+    self.input->mouse_steer_y = (fabsf(ry) < dz) ? 0.0f : ((ry - (ry > 0 ? dz : -dz)) / (1.0f - dz));
+}
+
+- (void)mouseEntered:(NSEvent *)ev {
+    [self updatePointerFromEvent:ev];
+}
+- (void)mouseExited:(NSEvent *)ev {
+    (void)ev;
+    self.input->mouse_in_window = false;
+    self.input->mouse_steer_x = 0.0f;
+    self.input->mouse_steer_y = 0.0f;
+}
+- (void)mouseMoved:(NSEvent *)ev {
+    [self updatePointerFromEvent:ev];
 }
 
 - (void)mouseDown:(NSEvent *)ev {
-    (void)ev;
+    [self updatePointerFromEvent:ev];
+    self.input->mouse_left_down = true;
     self.input->mouse_look = true;
-    if (self.game->cam_mode != HM_CAM_FREE && self.game->combat.enabled) self.input->fire = true;
 }
 - (void)mouseUp:(NSEvent *)ev {
     (void)ev;
+    self.input->mouse_left_down = false;
     self.input->mouse_look = false;
     self.input->fire = false;
 }
 - (void)mouseDragged:(NSEvent *)ev {
+    [self updatePointerFromEvent:ev];
     self.input->mouse_dx += (float)ev.deltaX;
     self.input->mouse_dy += (float)ev.deltaY;
+}
+- (void)rightMouseDown:(NSEvent *)ev {
+    [self updatePointerFromEvent:ev];
+    self.input->mouse_right_down = true;
+    hm_game *g = self.game;
+    /* Exact 1:1 browser desktop: Right-click on skis = 180 Switch! On foot / dungeon = hold to walk to cursor. */
+    if (g->dungeon.mode == HM_CAVE_NONE && !g->skier.on_foot && !g->skier.airborne) {
+        hm_game_ground_180(g);
+    }
+}
+- (void)rightMouseUp:(NSEvent *)ev {
+    (void)ev;
+    self.input->mouse_right_down = false;
+}
+- (void)rightMouseDragged:(NSEvent *)ev {
+    [self updatePointerFromEvent:ev];
+}
+- (void)scrollWheel:(NSEvent *)ev {
+    float dy = (float)ev.scrollingDeltaY;
+    float scale = ev.hasPreciseScrollingDeltas ? 0.004f : 0.06f;
+    self.game->cam_dist_mult = hm_clampf(self.game->cam_dist_mult * expf(-dy * scale), 0.65f, 1.75f);
 }
 
 @end
@@ -3849,7 +4366,7 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
         float max_air = 0.0f, jump_dist = 0.0f;
         bool launched = false, landed_ok = false;
         hm_input tuck_in = { 0 }; tuck_in.forward = true;
-        for (int f = 0; f < 420; f++) {
+        for (int f = 0; f < 640; f++) {
             hm_game_step(&game, &tuck_in, 1.0f / 60.0f, 1440.0f, 900.0f);
             float along = (game.skier.x - k0->x) * k0->dir_x + (game.skier.z - k0->z) * k0->dir_z;
             if (game.skier.airborne && along >= k0->length * 0.25f) {
@@ -3861,11 +4378,12 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
                 break;
             }
         }
-        printf("  Ballistic Kicker #0 Parity (L=%.1fm H=%.2fm @ 20 m/s): launched=%s, airtime=%.2fs, dist=%.1fm\n",
-               k0->length, k0->height, launched ? "YES" : "NO", max_air, jump_dist);
-        if (!launched || !landed_ok || max_air < 0.65f || max_air > 3.8f || jump_dist < 10.0f || jump_dist > 85.0f) {
-            fprintf(stderr, "FAIL: Kicker ballistic jump out of realistic slope.ts bounds (air=%.2fs dist=%.1fm)\n",
-                    max_air, jump_dist);
+        printf("  Ballistic Kicker #0 Parity (L=%.1fm H=%.2fm @ 20 m/s): launched=%s, airtime=%.2fs, dist=%.1fm, trick='%s', score=%d\n",
+               k0->length, k0->height, launched ? "YES" : "NO", max_air, jump_dist,
+               game.skier.air_trick_name, game.score.score);
+        if (!launched || !landed_ok || max_air < 0.65f || max_air > 3.8f || jump_dist < 10.0f || jump_dist > 85.0f || game.score.score <= 0) {
+            fprintf(stderr, "FAIL: Kicker ballistic jump out of realistic slope.ts bounds (air=%.2fs dist=%.1fm score=%d)\n",
+                    max_air, jump_dist, game.score.score);
             hm_game_free(&game); return 1;
         }
     }
@@ -3967,6 +4485,27 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
                game.world.visible_tree_count, sel_ms, gpu_ms);
     }
 
+    /* Test All 5 Live Anti-Aliasing Modes (4x MSAA, 2x MSAA, FXAA 3.11, TAA, Off) & Tone Mapping Modes */
+    hm_game_set_lod_preset(&game, 2);
+    for (int aam = 0; aam <= HM_AA_OFF; aam++) {
+        hm_game_set_aa_mode(&game, (hm_aa_mode)aam);
+        int nframes = (aam == HM_AA_TAA) ? 3 : 1;
+        for (int f = 0; f < nframes; f++) {
+            hm_game_step(&game, &zero_in, 1.0f / 60.0f, 1440.0f, 900.0f);
+            id<MTLCommandBuffer> cbAA = [ren.cmdQueue commandBuffer];
+            [ren encodeFrameToPass:pass commandBuffer:cbAA viewportW:1440.0f viewportH:900.0f];
+            [cbAA commit];
+            [cbAA waitUntilCompleted];
+            if (cbAA.error) {
+                fprintf(stderr, "FAIL: AA mode %s GPU error: %s\n", hm_game_aa_name((hm_aa_mode)aam),
+                        cbAA.error.localizedDescription.UTF8String);
+                hm_game_free(&game); return 1;
+            }
+        }
+    }
+    hm_game_set_aa_mode(&game, HM_AA_MSAA4);
+    printf("  Live AA Modes (4x MSAA / 2x MSAA / FXAA 3.11 / TAA / Off): OK\n");
+
     /* Test Aurora Night + Frost King + Ice Spires + Yeti Spectacle + Held Weapon */
     hm_game_set_lod_preset(&game, 2);
     hm_game_cycle_weather(&game); hm_game_cycle_weather(&game);
@@ -3981,16 +4520,23 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
     printf("  Aurora Night + 6-Foe Combat + Held 3D Weapon + Yeti Spectacle: OK (foes=%d, dynProps=%d)\n",
            game.combat.gpu_foe_count, game.spectacle.dyn_prop_count);
 
-    /* Test Daily Seeded Procedural Dungeon (6 rooms, Draugr, Key, Captive, Barrow-King) */
+    /* Test Daily Seeded Procedural Dungeon (6 rooms, Draugr, Key, Captive, Barrow-King) + Isometric Dodge */
     game.daily_dungeon = true;
     hm_game_enter_cave(&game);
-    hm_game_step(&game, &zero_in, 1.0f / 60.0f, 1440.0f, 900.0f);
+    float d0x = game.dungeon.px, d0z = game.dungeon.pz;
+    hm_input dung_dodge = { 0 }; dung_dodge.forward = true; dung_dodge.dodge = true;
+    for (int f = 0; f < 10; f++) hm_game_step(&game, &dung_dodge, 1.0f / 60.0f, 1440.0f, 900.0f);
+    float dmove = hypotf(game.dungeon.px - d0x, game.dungeon.pz - d0z);
+    if (dmove < 0.25f) {
+        fprintf(stderr, "FAIL: Isometric dungeon dodge/movement did not advance player (dist=%.3f)\n", dmove);
+        hm_game_free(&game); return 1;
+    }
     id<MTLCommandBuffer> cbD = [ren.cmdQueue commandBuffer];
     [ren encodeFrameToPass:pass commandBuffer:cbD viewportW:1440.0f viewportH:900.0f];
     [cbD commit]; [cbD waitUntilCompleted];
     if (cbD.error) { fprintf(stderr, "FAIL: Daily Dungeon GPU error\n"); hm_game_free(&game); return 1; }
-    printf("  Daily Procedural Dungeon (%s, rooms=%d, guards=%d): OK\n",
-           game.dungeon.seed_label, game.dungeon.room_count, game.dungeon.guard_count);
+    printf("  Daily Procedural Dungeon (%s, rooms=%d, guards=%d, isoDodgeDist=%.2fm): OK\n",
+           game.dungeon.seed_label, game.dungeon.room_count, game.dungeon.guard_count, dmove);
 
     /* Test Underground Deeps Cavern */
     hm_game_enter_deeps(&game);
@@ -4028,15 +4574,179 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
     return 0;
 }
 
+/* ---------------- Offscreen Metal PNG Snapshotter (`--snap <dir>`) for Visual Side-by-Side Parity ---------------- */
+
+static bool save_bgra_texture_png(id<MTLTexture> tex, NSString *path) {
+    NSUInteger w = tex.width, h = tex.height;
+    NSUInteger rowBytes = w * 4;
+    uint8_t *raw = (uint8_t *)malloc(rowBytes * h);
+    if (!raw) return false;
+    [tex getBytes:raw bytesPerRow:rowBytes fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    /* Convert BGRA -> opaque RGBA for NSBitmapImageRep PNG export */
+    for (NSUInteger i = 0; i < w * h; i++) {
+        uint8_t b = raw[i * 4 + 0];
+        uint8_t r = raw[i * 4 + 2];
+        raw[i * 4 + 0] = r;
+        raw[i * 4 + 2] = b;
+        raw[i * 4 + 3] = 255;
+    }
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:&raw
+                      pixelsWide:(NSInteger)w
+                      pixelsHigh:(NSInteger)h
+                   bitsPerSample:8
+                 samplesPerPixel:4
+                        hasAlpha:YES
+                        isPlanar:NO
+                  colorSpaceName:NSCalibratedRGBColorSpace
+                    bitmapFormat:0
+                     bytesPerRow:(NSInteger)rowBytes
+                    bitsPerPixel:32];
+    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    BOOL ok = (png != nil) && [png writeToFile:path atomically:YES];
+    free(raw);
+    return ok ? true : false;
+}
+
+static int run_snap_capture(const char *out_dir, const char *slope_path, const char *village_path,
+                            NSString *shader_path, NSString *bake_path) {
+    hm_game game;
+    char err[256] = { 0 };
+    if (!hm_game_init(&game, slope_path, village_path, err, sizeof(err))) {
+        fprintf(stderr, "SNAP FAIL: %s\n", err);
+        return 1;
+    }
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (!dev) { fprintf(stderr, "SNAP FAIL: No Metal GPU.\n"); hm_game_free(&game); return 1; }
+    NSError *merr = nil;
+    HMMetalRenderer *ren = [[HMMetalRenderer alloc] initWithDevice:dev
+                                                       shaderPath:shader_path
+                                                         bakePath:bake_path
+                                                             game:&game
+                                                      pixelFormat:MTLPixelFormatBGRA8Unorm
+                                                      depthFormat:MTLPixelFormatDepth32Float
+                                                            error:&merr];
+    if (!ren) {
+        fprintf(stderr, "SNAP FAIL: %s\n", merr.localizedDescription.UTF8String);
+        hm_game_free(&game);
+        return 1;
+    }
+
+    const NSUInteger W = 1280, H = 800;
+    MTLTextureDescriptor *cd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+    cd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    cd.storageMode = MTLStorageModeShared;
+    id<MTLTexture> colorRT = [dev newTextureWithDescriptor:cd];
+
+    MTLTextureDescriptor *dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:W height:H mipmapped:NO];
+    dd.usage = MTLTextureUsageRenderTarget;
+    dd.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> depthRT = [dev newTextureWithDescriptor:dd];
+
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = colorRT;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.depthAttachment.texture = depthRT;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+    pass.depthAttachment.clearDepth = 1.0;
+
+    NSString *dir = [NSString stringWithUTF8String:out_dir];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    hm_input zero_in = { 0 };
+    hm_game_set_lod_preset(&game, 2); /* High */
+    hm_game_set_aa_mode(&game, HM_AA_MSAA4);
+    hm_game_set_tonemap_mode(&game, HM_TONE_ACES);
+
+    BOOL (^renderSnap)(NSString *) = ^BOOL(NSString *name) {
+        id<MTLCommandBuffer> cb = [ren.cmdQueue commandBuffer];
+        [ren encodeFrameToPass:pass commandBuffer:cb viewportW:(float)W viewportH:(float)H];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.error) { fprintf(stderr, "SNAP GPU error on %s: %s\n", name.UTF8String, cb.error.localizedDescription.UTF8String); return NO; }
+        NSString *p = [dir stringByAppendingPathComponent:name];
+        bool saved = save_bgra_texture_png(colorRT, p);
+        printf("  Saved %s (%s)\n", p.UTF8String, saved ? "OK" : "FAIL");
+        return saved ? YES : NO;
+    };
+
+    /* 1. The Spire Start (exact clear-day sun + ACES + horse & rider) */
+    hm_game_reset_run(&game, 0);
+    for (int f = 0; f < 4; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
+    renderSnap(@"native_start.png");
+
+    /* 2. Lower Forest Corridor (dense Spruce & Mountain Pine treeline alongside the piste!) */
+    if (game.slice.run_count > 0 && game.slice.runs[0].count > 40) {
+        const hm_run *r = &game.slice.runs[0];
+        int k = (int)((float)r->count * 0.78f);
+        int k2 = k + 3 < r->count ? k + 3 : r->count - 1;
+        game.skier.x = r->points[k].x;
+        game.skier.z = r->points[k].y;
+        game.skier.y = hm_slice_height(&game.slice, game.skier.x, game.skier.z);
+        game.skier.heading = atan2f(r->points[k2].x - r->points[k].x, r->points[k2].y - r->points[k].y);
+        game.skier.ski_yaw = game.skier.heading;
+        game.skier.speed = 12.0f;
+        hm_vec3 fwd = hm_v3(sinf(game.skier.heading), 0.0f, cosf(game.skier.heading));
+        game.cam_ahead = fwd;
+        game.cam_follow = hm_v3(game.skier.x, game.skier.y, game.skier.z);
+        game.cam_pos = hm_v3(game.skier.x - fwd.x * 9.5f, game.skier.y + 3.8f, game.skier.z - fwd.z * 9.5f);
+        game.cam_target = hm_v3(game.skier.x + fwd.x * 7.5f, game.skier.y + 1.2f, game.skier.z + fwd.z * 7.5f);
+        for (int f = 0; f < 4; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
+        renderSnap(@"native_trees.png");
+    }
+
+    /* 3. Cave Entrance & Camp Clearing (organic rock mound, arch, torches, campfire, ski rack) */
+    if (game.dungeon.mouth_count > 0) {
+        hm_vec3 mp = game.dungeon.mouth_pos[0];
+        hm_vec3 cp = game.dungeon.camp_pos[0];
+        float fx = mp.x - cp.x, fz = mp.z - cp.z;
+        float fl = hypotf(fx, fz); if (fl > 1e-4f) { fx /= fl; fz /= fl; }
+        /* Stand at the camp edge on foot, camera looking cleanly across campfire & ski rack into the arched cave mouth */
+        game.skier.on_foot = true;
+        game.skier.x = cp.x - fx * 2.0f;
+        game.skier.z = cp.z - fz * 2.0f;
+        game.skier.y = hm_slice_height(&game.slice, game.skier.x, game.skier.z);
+        game.skier.heading = atan2f(fx, fz);
+        game.skier.speed = 0.0f;
+        hm_vec3 eye = hm_v3(cp.x - fx * 11.5f + fz * 3.8f, game.skier.y + 6.2f, cp.z - fz * 11.5f - fx * 3.8f);
+        hm_vec3 tgt = hm_v3((mp.x + cp.x) * 0.5f, mp.y + 1.4f, (mp.z + cp.z) * 0.5f);
+        hm_vec3 to = hm_v3_sub(tgt, eye);
+        float hd = hypotf(to.x, to.z);
+        game.cam_mode = HM_CAM_FREE;
+        game.cam_pos = eye;
+        game.cam_yaw = atan2f(to.x, to.z);
+        game.cam_pitch = atan2f(to.y, fmaxf(hd, 0.1f));
+        game.fovy_deg = 52.0f;
+        hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
+        renderSnap(@"native_cave_camp.png");
+        game.cam_mode = HM_CAM_BEHIND;
+    }
+
+    /* 4. Isometric Dungeon Interior (56 deg overhead, cutaway walls, glowing crystals, Draugr) */
+    game.daily_dungeon = true;
+    hm_game_enter_cave(&game);
+    /* Walk forward a bit into the chamber so guards/crystals/walls are cleanly framed */
+    hm_input walk_in = { 0 }; walk_in.forward = true;
+    for (int f = 0; f < 40; f++) hm_game_step(&game, &walk_in, 1.0f / 60.0f, (float)W, (float)H);
+    renderSnap(@"native_dungeon.png");
+
+    hm_game_free(&game);
+    return 0;
+}
+
 /* ---------------- App Entry Point ---------------- */
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         const char *slope_path = "../slopes/g2.json";
         const char *village_path = "../slopes/g2-threewaters.json";
+        const char *snap_dir = NULL;
         bool self_test = false;
         for (int i = 1; i < argc; i++) {
             if (strcmp(argv[i], "--self-test") == 0) self_test = true;
+            else if (strcmp(argv[i], "--snap") == 0 && i + 1 < argc) snap_dir = argv[++i];
             else slope_path = argv[i];
         }
 
@@ -4055,6 +4765,9 @@ int main(int argc, const char *argv[]) {
 
         if (self_test) {
             return run_self_test(slope_path, village_path, shader_path, bake_path);
+        }
+        if (snap_dir) {
+            return run_snap_capture(snap_dir, slope_path, village_path, shader_path, bake_path);
         }
 
         static hm_game game;
@@ -4081,7 +4794,8 @@ int main(int argc, const char *argv[]) {
                                  NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable)
                         backing:NSBackingStoreBuffered
                           defer:NO];
-        win.title = @"Grand Horse Mountain — Native C11 + Metal (4x MSAA HDR · AgX · 32-Bone Skinning)";
+        win.title = @"Grand Horse Mountain — Native C11 + Metal (4x/2x MSAA · FXAA · TAA · ACES/AgX)";
+        win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
 
         HMView *mtkView = [[HMView alloc] initWithFrame:rect device:dev];
         mtkView.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -4180,12 +4894,12 @@ int main(int argc, const char *argv[]) {
         ren.minimapView = mini;
 
         /* 1. Resort Menu & Settings Overlay (`[Esc]`) */
-        NSView *menuPanel = [[NSView alloc] initWithFrame:NSMakeRect((rect.size.width - 586) * 0.5, (rect.size.height - 440) * 0.5, 586, 440)];
+        NSView *menuPanel = [[NSView alloc] initWithFrame:NSMakeRect((rect.size.width - 620) * 0.5, (rect.size.height - 510) * 0.5, 620, 510)];
         menuPanel.wantsLayer = YES;
-        menuPanel.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.05 green:0.08 blue:0.14 alpha:0.93].CGColor;
+        menuPanel.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.06 green:0.10 blue:0.17 alpha:0.95].CGColor;
         menuPanel.layer.cornerRadius = 14.0;
-        menuPanel.layer.borderColor = [NSColor colorWithCalibratedWhite:0.85 alpha:0.25].CGColor;
-        menuPanel.layer.borderWidth = 1.2;
+        menuPanel.layer.borderColor = [NSColor colorWithCalibratedRed:0.62 green:0.82 blue:1.0 alpha:0.35].CGColor;
+        menuPanel.layer.borderWidth = 1.4;
         menuPanel.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
         menuPanel.hidden = YES;
         [mtkView addSubview:menuPanel];

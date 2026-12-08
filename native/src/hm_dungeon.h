@@ -41,6 +41,7 @@ typedef struct {
     float hp, max_hp;
     float hit_flash;
     float attack_cd;
+    float windup;   /* 0..1 attack telegraph progress (`Horde.windups` red ring!) */
 } hm_dguard;
 
 typedef struct {
@@ -51,8 +52,9 @@ typedef struct {
 } hm_droom;
 
 typedef struct {
-    /* World-space cave mouth beside each piste */
+    /* World-space cave mouth & camp clearing beside each piste (`slopeDungeon.ts`) */
     hm_vec3 mouth_pos[16];
+    hm_vec3 camp_pos[16];
     float   mouth_yaw[16];
     int     mouth_count;
 
@@ -66,6 +68,14 @@ typedef struct {
     bool  mesh_dirty;       /* signals Metal host to rebuild `dungeonVB` for the new procedural layout */
 
     float px, py, pz, pyaw;
+    float move_speed;
+    float dodge_left, dodge_safe, dodge_cool;
+    float dodge_dx, dodge_dz;
+    bool  has_walk_to;
+    float walk_to_x, walk_to_z;
+    float attack_face_timer;
+    float attack_swing_cd;
+    float iso_yaw;          /* exact 45-deg isometric camera yaw (`isoYaw()` in `slope.ts`) */
     hm_droom rooms[HM_DUNGEON_MAX_ROOMS];
     int   room_count;
     hm_vec3 torches[HM_DUNGEON_MAX_TORCHES];
@@ -92,6 +102,7 @@ typedef struct {
     float boss_hp, boss_max_hp;
     float boss_hit_flash;
     float boss_attack_cd;
+    float boss_windup;
     bool  chest_opened;
     float chest_x, chest_y, chest_z;
 
@@ -116,12 +127,15 @@ void hm_dungeon_exit_to_slope(hm_dungeon *d, const hm_slice *slice,
                               float *out_heading, float *out_speed, float *out_vy, bool *out_airborne);
 
 bool hm_dungeon_near_mouth(const hm_dungeon *d, int run_idx, hm_vec3 pos);
+bool hm_dungeon_in_camp(const hm_dungeon *d, int run_idx, hm_vec3 pos, float extra_r);
 
-/* Step underground dungeon, deeps, or ice escape tunnel; returns true on burst exit to slope. */
+/* Step underground dungeon, deeps, or ice escape tunnel (isometric screen-relative controls + dodge + mouse aim/walk). */
 bool hm_dungeon_step(hm_dungeon *d,
                      hm_score_sys *sc,
                      hm_combat *cb,
-                     bool left, bool right, bool fwd, bool back, bool interact, bool attack,
+                     bool left, bool right, bool fwd, bool back,
+                     bool walk_slow, bool dodge, bool interact, bool attack,
+                     bool has_aim_pt, float aim_x, float aim_z, bool walk_to_aim,
                      float dt,
                      bool *out_boom_snd,
                      bool *out_loot_snd,

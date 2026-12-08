@@ -17,9 +17,26 @@
 
 typedef enum {
     HM_CAM_BEHIND = 0,
-    HM_CAM_HIGH   = 1,
-    HM_CAM_FREE   = 2
+    HM_CAM_ISO    = 1, /* Overhead isometric skiing (`view === 'iso'` in `slope.ts`) */
+    HM_CAM_HIGH   = 2,
+    HM_CAM_FREE   = 3
 } hm_cam_mode;
+
+typedef enum {
+    HM_AA_MSAA4 = 0,
+    HM_AA_MSAA2 = 1,
+    HM_AA_FXAA  = 2,
+    HM_AA_TAA   = 3,
+    HM_AA_OFF   = 4,
+    HM_AA_COUNT = 5
+} hm_aa_mode;
+
+typedef enum {
+    HM_TONE_ACES    = 0, /* Exact browser default (`ACESFilmicToneMapping`, exposure 0.92) */
+    HM_TONE_AGX     = 1, /* Filmic AgX Punchy */
+    HM_TONE_NEUTRAL = 2, /* Neutral linear-shoulder */
+    HM_TONE_COUNT   = 3
+} hm_tonemap_mode;
 
 typedef enum {
     HM_RIDER_MOUNTED = 0, /* Horse & Rider */
@@ -38,10 +55,17 @@ typedef enum {
 typedef struct {
     bool left, right, forward, stand_tall, brake, jump;
     bool fire, interact, grab, barrel_roll;
+    bool dodge;            /* [C] on-foot / dungeon dodge roll (`DODGE` in `slope.ts`) */
+    bool skate_hold;       /* [Z] hold skate boost (exact browser key!) */
     bool free_up, free_down;
     float steer_axis;
-    float mouse_steer_x;
-    float mouse_steer_y;
+    float mouse_steer_x;   /* browser `aim.x` (-1..1, wide reach + 5% deadzone) */
+    float mouse_steer_y;   /* browser `aim.y` (-1..1, +1 up=tuck, -1 down=tall) */
+    float mouse_ndc_x;     /* -1..1 viewport NDC for isometric dungeon floor raycast */
+    float mouse_ndc_y;
+    bool  mouse_in_window; /* true while pointer is inside canvas */
+    bool  mouse_left_down; /* left button held (brake unarmed / attack armed / walk unarmed on foot) */
+    bool  mouse_right_down;/* right button held (walk to cursor on foot) */
     float mouse_dx, mouse_dy;
     bool mouse_look;
 } hm_input;
@@ -53,6 +77,19 @@ typedef enum {
     HM_AIR_FLIP   = 3,
     HM_AIR_ROLL   = 4
 } hm_air_kind;
+
+/* Exact `DemoTrick` / `rideTrick` auto-planned kicker trick (`game/slope.ts` L5879-6157) */
+typedef struct {
+    bool        active;
+    bool        in_air;
+    int         kicker_idx;
+    hm_air_kind kind;
+    int         halves;    /* target 180-degree spin halves (0..10) */
+    int         flips;     /* 0, 1, 2 (backflip / double backflip / double cork / roll turns) */
+    bool        cork;
+    int         style;     /* 0=none, 1=mute, 2=tail, 3=spread, 4=layout */
+    float       side;      /* -1 or +1 */
+} hm_planned_trick;
 
 typedef struct {
     float x, y, z;
@@ -80,10 +117,15 @@ typedef struct {
     float skate;
     float stride;
     float out_bump;       /* kicker bump height last frame */
+    float pop;            /* 0..1 kicker lip spring pop (`bumpShare` in `slope.ts`) */
     float knoll_after;    /* cooldown timer for natural knoll airtime */
     float settle_spin;
     float settle_flip;
     float settle_left;
+    int   checking_kicker;/* kicker index currently speed-checked (-1 = none) */
+    int   told_kicker;    /* kicker index for which speed-check banner was shown */
+    int   trick_picks;    /* deterministic per-kicker RNG counter */
+    hm_planned_trick plan;/* active auto-planned kicker trick when `!tricks_by_hand` */
 
     /* Ground 180 (`G180` in `slope.ts`: pop / nose butter / smooth / tail butter) */
     bool  g180_active;
@@ -112,8 +154,15 @@ typedef struct {
     float air_rate_flip;
     float air_nose;
     float air_open;
+    float air_pop0;
     bool  air_plain;
+    bool  air_hand;        /* true when made manually (`byHand()` -> 1.5x points) */
+    bool  air_from_switch; /* true if skier took off riding switch */
+    float air_style[4];    /* smoothed style blends: mute, tail, spread, layout */
+    float air_held[4];     /* accumulated seconds each style was held > 0.6 */
+    float air_left;        /* live remaining time to snow (`timeToSnow`) */
     float air_from_x, air_from_z;
+    char  air_trick_name[64];
 
     hm_vec3 ground_n;
     float down_s;
@@ -138,6 +187,7 @@ typedef struct {
     float vis_flip;
     float vis_roll;
     float vis_pitch;
+    float vis_cork;
 } hm_skier;
 
 typedef struct {
@@ -220,10 +270,13 @@ typedef struct {
     /* Modes & Options */
     bool demo_mode;       /* Autonomous Demo / Watch Pilot */
     bool daily_dungeon;   /* Daily UTC-seeded dungeons */
-    bool tricks_by_hand;  /* Pure manual aerial tricks vs assisted takeoff tricks */
-    bool slow_mo_jumps;   /* Cinematic slow-motion kicker airs */
+    bool tricks_by_hand;  /* Pure manual aerial tricks vs browser auto-planned kicker tricks */
+    float trick_wildness; /* 0..1 Mild -> Wild trick pool bias (`wildInput` in `slope.ts`) */
+    bool off_piste_on;    /* Allow off-piste roaming vs edge turnback between poles (`offPisteOn`) */
+    bool slow_mo_jumps;   /* Cinematic slow-motion kicker airs (`SLOWMO`) */
     bool bloom_on;        /* HDR Selective Bloom + AgX post-FX */
-    float time_scale;     /* smoothed time dilation (0.45 in slow-mo, 1.0 normal) */
+    float time_scale;     /* smoothed time dilation (0.35 in slow-mo, 1.0 normal) */
+    float phys_accum;     /* fixed 120 Hz physics accumulator (`STEP = 1/120` in `slope.ts`) */
 
     /* Camera */
     hm_cam_mode cam_mode;
@@ -235,7 +288,9 @@ typedef struct {
     float cam_pitch;
     float fovy_deg;
 
-    /* Live GPU Terrain LOD & Visual Settings */
+    /* Live GPU Terrain LOD, Graphics & Visual Settings */
+    hm_aa_mode      aa_mode;
+    hm_tonemap_mode tonemap_mode;
     float lod_scale;
     int   lod_preset;
     bool  micro_detail;
@@ -249,10 +304,16 @@ typedef struct {
     bool  lod_heatmap;
     bool  paused;
     float time_sec;
+    float cam_dist_mult;   /* scroll-wheel distance zoom (`distance` in `slope.ts`) */
+    bool  camp_stopping;   /* smooth automatic camp braking approaching a cave (`stepCamp`) */
+    int   camp_left_run;   /* run index whose camp we just walked out of (-1 = none) */
 
-    /* Derived frame matrices, weather & telemetry */
+    /* Derived frame matrices, TAA jitter, weather & telemetry */
     hm_mat4 view_proj;
+    hm_mat4 inv_view_proj;
     hm_mat4 shadow_vp;
+    uint32_t frame_index;
+    float   jitter_x, jitter_y;
     hm_vec3 sun_dir;
     float   night_amt;
     float   whiteout_amt;
@@ -280,11 +341,18 @@ void hm_game_trigger_return(hm_game *g, int mode_0_cycle_1_ice_2_storm_3_invert)
 float hm_game_surface_height(const hm_game *g, float x, float z);
 void hm_game_cycle_rider(hm_game *g);
 void hm_game_cycle_weather(hm_game *g);
+void hm_game_cycle_wildness(hm_game *g);
+void hm_game_set_aa_mode(hm_game *g, hm_aa_mode mode);
+void hm_game_set_tonemap_mode(hm_game *g, hm_tonemap_mode mode);
 void hm_game_set_lod_preset(hm_game *g, int preset_0_to_6);
 void hm_game_adjust_lod(hm_game *g, float delta_scale);
 const char *hm_game_lod_name(const hm_game *g);
 const char *hm_game_rider_name(hm_rider_kind k);
 const char *hm_game_weather_name(hm_weather_kind w);
+const char *hm_game_wildness_name(float w);
+const char *hm_game_aa_name(hm_aa_mode m);
+const char *hm_game_tonemap_name(hm_tonemap_mode m);
+const char *hm_game_cam_name(hm_cam_mode m);
 
 void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, float viewport_h);
 

@@ -321,6 +321,7 @@ static void hm_ios_audio_stop(hm_ios_audio *au) {
     hm_gpu_frame_uniforms u;
     memset(&u, 0, sizeof(u));
     u.view_proj     = _game.view_proj;
+    u.inv_view_proj = _game.inv_view_proj;
     u.shadow_vp     = _game.shadow_vp;
     u.cam_pos_time  = (hm_vec4){ _game.cam_pos.x, _game.cam_pos.y, _game.cam_pos.z, _game.time_sec };
     u.sun_dir_micro = (hm_vec4){ _game.sun_dir.x, _game.sun_dir.y, _game.sun_dir.z, 1.0f };

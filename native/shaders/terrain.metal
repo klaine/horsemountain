@@ -24,6 +24,7 @@ using namespace metal;
 
 struct FrameUniforms {
     float4x4 viewProj;
+    float4x4 invViewProj;  // inverse viewProj for exact sky rays
     float4x4 shadowVP;
     float4 camPosTime;     // xyz = camera world pos, w = time_sec
     float4 sunDirMicro;    // xyz = sun dir, w = micro_detail (0 or 1)
@@ -54,7 +55,8 @@ struct DynPropInstance {
 
 struct PostUniforms {
     float4 params0;        // x = bloom_strength, y = hurt_flash, z = night_amt, w = whiteout_amt
-    float4 texelDir;       // x = blur_dx, y = blur_dy, z = threshold, w = exposure
+    float4 texelDir;       // x = blur_dx (or inv_w), y = blur_dy (or inv_h), z = threshold, w = exposure
+    float4 params1;        // x = tonemap (0=ACES,1=AgX,2=Neutral), y = fxaa_on (0/1), z = taa_blend, w = pad
 };
 
 struct FoeInstance {
@@ -163,7 +165,7 @@ struct SkierUniforms {
     float4 poseParams;     // x = lean, y = tuck, z = spin_rad, w = flip_rad
     float4 tintAlpha;      // rgb = tint, w = alpha (1 = solid, 0.48 = ghost)
     float4 groundNAbsorb;  // xyz = 3D snow normal, w = landing absorb crouch
-    float4 extraPose;      // x = roll_rad (barrel roll), y = switch_blend, z = ragdoll_on, w = pad
+    float4 extraPose;      // x = roll_rad (barrel roll), y = cork_rad (off-axis tilt), z = ragdoll_on, w = pitch_rad (air nose / butter)
 };
 
 /* ---------------- Exact Noise & Analytic Gradient Helpers (`siteMaterial.ts`) ---------------- */
@@ -491,29 +493,42 @@ static inline float sampleRidgeLit(texture2d<float, access::read> ridgeNear,
     return sampleMaskR8(ridgeFar, u.farMeta, u.farSize, xz, 1.0f);
 }
 
+/* Exact `skyAt(dir, disc)` from `game/slope.ts` L762-771 (horizon-matched alpine sky & fog!) */
+static inline float3 browserSkyAt(float3 dir, float3 sunDir, float overAmt, float nightAmt, bool disc) {
+    float h = saturate(dir.y);
+    float toSun = max(dot(dir, sunDir), 0.0f);
+    float3 clearSky = mix(float3(0.09f, 0.24f, 0.60f), float3(0.66f, 0.77f, 0.90f), pow(1.0f - h, 5.0f))
+                    + float3(1.0f, 0.84f, 0.60f) * (pow(toSun, 5.0f) * 0.20f + pow(toSun, 40.0f) * 0.45f);
+    float3 greySky  = mix(float3(0.47f, 0.51f, 0.57f), float3(0.72f, 0.75f, 0.79f), pow(1.0f - h, 3.0f));
+    float3 col = mix(clearSky, greySky, overAmt) * mix(1.0f, 0.04f, nightAmt)
+               + float3(0.003f, 0.006f, 0.016f) * nightAmt;
+    if (disc) {
+        col += float3(1.0f, 0.93f, 0.80f) * smoothstep(0.99955f, 0.99980f, toSun) * 24.0f
+             * (1.0f - overAmt) * mix(1.0f, 0.30f, nightAmt);
+    }
+    return col;
+}
+
 static inline float3 applyAlpineFog(float3 lit, float3 worldPos, float3 camPos, float3 sunDir,
                                     float fogNear, float fogFar, float valleyY, float nightAmt, float wxStorm) {
     float3 viewVec = worldPos - camPos;
     float dist = length(viewVec);
-    float3 dir = viewVec / max(dist, 1e-4f);
+    float3 level = normalize(float3(viewVec.x, 0.0f, viewVec.z) + float3(1e-4f, 0.0f, 0.0f));
 
-    /* Exact `WEATHER` fog from `game/slope.ts` L4896-4899:
-     *   wxStorm=0.0 -> Clear; 0.45 -> Snowfall (30..1300m); 1.0 -> Whiteout (2..85m blinding gale!) */
+    /* Exact `WEATHER` fog + `lowHaze` from `game/slope.ts` L842-846 & L4896-4899:
+     * Clear: NO close-up fog wall (only subtle valley low-haze)!
+     * Snowfall: overcast 0.9, near 30..1300m; Whiteout: near 2..85m! */
     float over  = smoothstep(0.0f, 0.45f, wxStorm);
     float white = smoothstep(0.45f, 1.00f, wxStorm);
-    float fn = mix(mix(fogNear, 30.0f, over), 2.0f, white);
-    float ff = mix(mix(fogFar, 1300.0f, over), 85.0f, white);
-    float distFog = smoothstep(fn, ff, dist);
+    float fn = mix(mix(1e5f, 30.0f, over), 2.0f, white);
+    float ff = mix(mix(1e5f, 1300.0f, over), 85.0f, white);
+    (void)fogNear; (void)fogFar;
+    float distFog = saturate((dist - fn) / max(ff - fn, 1.0f));
     float heightAboveValley = max(0.0f, worldPos.y - valleyY);
-    float lowMist = exp(-heightAboveValley * 0.0085f) * smoothstep(140.0f, 1600.0f, dist) * 0.40f * (1.0f - white);
-    float fogT = saturate(distFog * mix(0.90f, 1.00f, over) + lowMist);
+    float lowHaze = (1.0f - exp(-(dist / 5000.0f) * exp(-heightAboveValley / 140.0f))) * (1.0f - white) * (1.0f - nightAmt);
+    float fogT = saturate(1.0f - (1.0f - distFog) * (1.0f - lowHaze));
 
-    float sunGlow = pow(max(dot(dir, sunDir), 0.0f), 6.0f) * (1.0f - nightAmt) * (1.0f - over);
-    float3 dayFog   = mix(float3(0.68f, 0.79f, 0.92f), float3(0.98f, 0.92f, 0.84f), sunGlow * 0.48f);
-    float3 snowFog  = float3(0.76f, 0.79f, 0.84f);
-    float3 whiteFog = float3(0.86f, 0.89f, 0.93f);
-    float3 nightFog = float3(0.03f, 0.06f, 0.13f);
-    float3 fogColor = mix(mix(mix(dayFog, snowFog, over), whiteFog, white), nightFog, nightAmt);
+    float3 fogColor = browserSkyAt(normalize(float3(level.x, 0.03f, level.z)), sunDir, max(over * 0.9f, white), nightAmt, false);
     return mix(lit, fogColor, fogT);
 }
 
@@ -1042,18 +1057,18 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     float ndl = dot(N, L);
     float directDiff = max(ndl, 0.0f);
 
-    /* Exact `WEATHER` sun/overcast/night balance (`slope.ts` L4896-4931) */
+    /* Exact `WEATHER` + browser `slope.ts` L657-660 sun (0xffecd8 * 2.7) & blue alpine sky (0xc2d6ff) balance! */
     float wxOver  = smoothstep(0.0f, 0.45f, u.wxParams.y);
     float wxWhite = smoothstep(0.45f, 1.00f, u.wxParams.y);
     float sunDim  = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = mix(mix(1.0f, 1.48f, wxOver), 1.65f, wxWhite);
-    float3 sunColor = mix(float3(1.32f, 1.18f, 1.00f) * sunDim, float3(0.20f, 0.30f, 0.52f), u.wxParams.x);
-    float3 daySkyAmb = mix(float3(0.40f, 0.56f, 0.84f), float3(0.58f, 0.62f, 0.68f), wxOver) * skyBoost;
-    float3 skyColor = mix(daySkyAmb, float3(0.06f, 0.11f, 0.22f), u.wxParams.x);
+    float skyBoost = mix(mix(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
+    float3 sunColor = mix(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
+    float3 daySkyAmb = mix(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
+    float3 skyColor = mix(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
     /* Snow-bounce light onto rock faces & overhangs (`bounceOf` in `siteMaterial.ts`) */
-    float3 snowBounce = mix(float3(0.38f, 0.45f, 0.58f) * mix(1.0f, 1.2f, wxOver), float3(0.05f, 0.08f, 0.16f), u.wxParams.x)
-                      * clamp(0.5f - N.y * 0.5f, 0.0f, 1.0f) * 0.85f;
-    float3 irradiance = (mix(mix(float3(0.26f, 0.33f, 0.46f) * skyBoost, float3(0.03f, 0.05f, 0.10f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f) + snowBounce)
+    float3 snowBounce = mix(float3(0.44f, 0.48f, 0.56f) * mix(1.0f, 1.2f, wxOver), float3(0.04f, 0.07f, 0.14f), u.wxParams.x)
+                      * clamp(0.5f - N.y * 0.5f, 0.0f, 1.0f) * 0.90f;
+    float3 irradiance = (mix(mix(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f) + snowBounce)
                       * mix(mix(1.0f, cragCavity, 0.8f), 1.0f, snowCover) * lipAo;
     float3 torchLit = evalTorchLight(P, N, u);
 
@@ -1106,56 +1121,50 @@ vertex SkyOut sky_vertex(uint vid [[vertex_id]]) {
 fragment float4 sky_fragment(SkyOut in [[stage_in]],
                              constant FrameUniforms &u [[buffer(1)]]) {
     if (u.wxParams.w > 0.5f) {
-        return float4(0.02f, 0.025f, 0.035f, 1.0f); /* underground cave backdrop */
+        return float4(0.011f, 0.012f, 0.017f, 1.0f); /* exact browser `uUnder` cave dark backdrop */
     }
-    float yaw = u.fxFlags.z;
-    float3 fwd = float3(sin(yaw), 0.0f, cos(yaw));
-    float3 right = float3(-cos(yaw), 0.0f, sin(yaw));
-    float3 rd = normalize(fwd + right * (in.ndc.x * 0.85f) + float3(0.0f, in.ndc.y * 0.55f + 0.14f, 0.0f));
+    /* Exact world ray from inverse view-projection matrix (zero horizon tilt drift on steep runs!) */
+    float4 worldFar = u.invViewProj * float4(in.ndc.x, in.ndc.y, 1.0f, 1.0f);
+    float3 rd = normalize(worldFar.xyz / max(worldFar.w, 1e-5f) - u.camPosTime.xyz);
     float3 L = normalize(u.sunDirMicro.xyz);
     float nightAmt = u.wxParams.x;
-    float overAmt  = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float whiteAmt = smoothstep(0.45f, 1.00f, u.wxParams.y);
+    float overAmt  = max(smoothstep(0.0f, 0.45f, u.wxParams.y) * 0.9f, smoothstep(0.45f, 1.00f, u.wxParams.y));
 
-    float elev = saturate(rd.y);
-    float3 daySky   = mix(float3(0.76f, 0.85f, 0.96f), float3(0.14f, 0.34f, 0.68f), pow(elev, 0.58f));
-    float3 overSky  = mix(float3(0.76f, 0.79f, 0.84f), float3(0.52f, 0.56f, 0.63f), pow(elev, 0.7f));
-    float3 whiteSky = mix(float3(0.86f, 0.89f, 0.93f), float3(0.74f, 0.78f, 0.84f), pow(elev, 0.7f));
-    float3 nightSky = mix(float3(0.04f, 0.08f, 0.16f), float3(0.01f, 0.02f, 0.06f), pow(elev, 0.55f));
-    float3 sky = mix(mix(mix(daySky, overSky, overAmt), whiteSky, whiteAmt), nightSky, nightAmt);
+    float3 sky = browserSkyAt(rd, L, overAmt, nightAmt, true);
 
-    float sunDot = max(dot(rd, L), 0.0f);
-    sky += float3(1.0f, 0.88f, 0.70f) * pow(sunDot, 10.0f) * 0.35f * (1.0f - nightAmt) * (1.0f - overAmt * 0.92f);
-    sky += float3(1.6f, 1.45f, 1.25f) * smoothstep(0.9965f, 0.9992f, sunDot) * (1.0f - nightAmt) * (1.0f - overAmt);
+    /* Exact browser high drifting sunlit clouds (`slope.ts` L788-799) */
+    if (rd.y > 0.01f && overAmt < 0.98f) {
+        float2 over = rd.xz / (max(rd.y, 0.03f) + 0.10f);
+        float2 drift = float2(u.camPosTime.w * 0.0022f, u.camPosTime.w * 0.0010f);
+        float2 cUv = over * float2(0.11f, 0.28f) + drift;
+        float wisp = fbm4(cUv * 2.8f);
+        float wispSun = fbm4((cUv + L.xz * 0.022f) * 2.8f);
+        float cloud = smoothstep(0.42f, 0.74f, wisp) * smoothstep(0.02f, 0.16f, rd.y) * 0.56f;
+        float sunEdge = saturate((wisp - wispSun) * 2.4f + 0.55f);
+        float toSun = max(dot(rd, L), 0.0f);
+        float silver = pow(toSun, 6.0f) * 0.55f + toSun * 0.20f;
+        float3 litCloud = (mix(float3(0.68f, 0.76f, 0.88f), float3(1.04f, 1.00f, 0.94f), sunEdge)
+                        + float3(1.0f, 0.90f, 0.74f) * (silver * (1.0f - wisp * 0.6f)))
+                        * mix(1.0f, 0.07f, nightAmt);
+        sky = mix(sky, litCloud, cloud * (1.0f - overAmt));
+    }
 
-    /* Starry Alpine Night + Shimmering Aurora Borealis Ribbons! */
-    if (nightAmt > 0.05f && rd.y > 0.04f) {
-        /* Crisp twinkling stars */
-        float2 starUV = rd.xz / max(rd.y + 0.25f, 0.1f) * 95.0f;
-        float sVal = farHash(floor(starUV));
-        float star = step(0.994f, sVal) * (0.65f + 0.35f * sin(u.camPosTime.w * 3.5f + sVal * 90.0f));
-        sky += float3(0.85f, 0.92f, 1.0f) * star * nightAmt * smoothstep(0.05f, 0.28f, rd.y);
+    /* Starry Alpine Night + Shimmering Aurora Borealis Ribbons (`slope.ts` L802-806) */
+    if (nightAmt > 0.05f && rd.y > 0.03f) {
+        float3 cut = rd * 190.0f;
+        float3 sq = floor(cut);
+        float own = fract(sin(dot(sq, float3(12.9898f, 78.233f, 37.719f))) * 43758.5453f);
+        float star = smoothstep(0.42f, 0.12f, length(fract(cut) - 0.5f))
+                   * smoothstep(0.994f, 1.0f, own) * smoothstep(0.03f, 0.22f, rd.y);
+        sky += float3(0.85f, 0.90f, 1.0f) * star * nightAmt * 1.6f;
 
-        /* Moon disc */
-        sky += float3(0.85f, 0.90f, 1.0f) * smoothstep(0.995f, 0.9985f, sunDot) * nightAmt * 1.1f;
-
-        /* Animated Aurora Borealis curtains */
+        /* Subtle Aurora Borealis curtains */
         float2 au = rd.xz / max(rd.y + 0.18f, 0.12f);
         float wave = sin(au.x * 2.2f + u.camPosTime.w * 0.35f + fbm3(au * 1.4f + u.camPosTime.w * 0.08f) * 4.0f);
         float curtain = exp(-abs(au.y - wave * 0.55f - 0.6f) * 3.2f) * smoothstep(0.08f, 0.35f, rd.y);
         float shimmer = 0.6f + 0.4f * fbm3(float2(au.x * 6.0f, u.camPosTime.w * 0.45f));
         float3 auroraCol = mix(float3(0.10f, 0.95f, 0.58f), float3(0.55f, 0.24f, 0.95f), smoothstep(0.15f, 0.55f, rd.y));
-        sky += auroraCol * curtain * shimmer * nightAmt * 0.72f;
-    }
-
-    if (u.fxFlags.y > 0.5f && rd.y > 0.02f && nightAmt < 0.9f) {
-        float2 cloudUV = (rd.xz / (rd.y + 0.14f)) * 0.55f + float2(u.camPosTime.w * 0.008f, u.camPosTime.w * 0.004f);
-        float c0 = fbm4(cloudUV);
-        float cSun = fbm4(cloudUV + L.xz * 0.12f);
-        float density = smoothstep(0.45f, 0.76f, c0) * smoothstep(0.02f, 0.24f, rd.y);
-        float silverLining = saturate((c0 - cSun) * 2.8f + 0.45f + pow(sunDot, 4.0f) * 0.5f);
-        float3 cloudCol = mix(float3(0.58f, 0.67f, 0.80f), float3(1.04f, 1.00f, 0.95f), silverLining);
-        sky = mix(sky, cloudCol, density * 0.84f * (1.0f - nightAmt));
+        sky += auroraCol * curtain * shimmer * nightAmt * 0.55f;
     }
     return float4(maybeToneMap(sky, u), 1.0f);
 }
@@ -1534,8 +1543,8 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
                 float grain = farNoise(float2(wallU * 2.4f, gp.y * 16.0f));
                 float roundShade = 0.86f + 0.22f * sin(logRow * 3.14159f);
                 baseCol *= mix(0.58f, roundShade * (0.90f + 0.20f * grain), seam);
-            } else if (abs(N.y) < 0.38f && sat < 0.14f && baseCol.r < 0.78f) {
-                /* Staggered running-bond Alpine stone / dungeon masonry (`brick.ts`) */
+            } else if (abs(N.y) < 0.38f && sat < 0.14f && baseCol.r < 0.78f && (u.wxParams.w > 0.5f || (baseCol.r > 0.48f && baseCol.r < 0.72f))) {
+                /* Staggered running-bond stone masonry (dungeon walls & pale village stone foundations, never alpine cave rock!) */
                 float row = floor(gp.y * 2.6f);
                 float by = fract(gp.y * 2.6f);
                 float bx = fract(wallU * 1.45f + fmod(row, 2.0f) * 0.5f);
@@ -1545,6 +1554,23 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
                 float pit = farNoise(float2(wallU * 9.0f, gp.y * 9.0f));
                 float3 stoneCol = baseCol * (0.84f + 0.28f * blockHash) * (0.92f + 0.16f * pit);
                 baseCol = mix(baseCol * 0.46f, stoneCol, mortar);
+            } else if (u.wxParams.w > 0.5f && N.y > 0.85f && sat < 0.14f) {
+                /* Dungeon stone flagstone floor pavers */
+                float2 tc = gp.xz * 0.65f;
+                float2 fl = fract(tc);
+                float2 cell = floor(tc);
+                float seam = smoothstep(0.02f, 0.06f, fl.x) * smoothstep(0.98f, 0.94f, fl.x)
+                           * smoothstep(0.02f, 0.06f, fl.y) * smoothstep(0.98f, 0.94f, fl.y);
+                float hsh = farHash(cell);
+                float grain = farNoise(gp.xz * 3.5f);
+                baseCol *= mix(0.66f, (0.86f + 0.24f * hsh) * (0.92f + 0.16f * grain), seam);
+            } else if (u.wxParams.w < 0.5f && sat < 0.12f && baseCol.r <= 0.48f) {
+                /* Natural craggy alpine granite / cave mouth rock relief (no artificial bricks!) */
+                float strata = farNoise(float2(wallU * 0.7f, gp.y * 2.6f));
+                float crack  = farNoise(float2(gp.x * 1.8f + gp.z * 1.3f, gp.y * 2.1f + 3.7f));
+                float grain  = farNoise(float2(wallU * 7.5f, gp.y * 7.5f));
+                float seam   = smoothstep(0.24f, 0.42f, crack);
+                baseCol *= (0.76f + 0.32f * strata) * mix(0.68f, 1.06f, seam) * (0.90f + 0.20f * grain);
             } else if (N.y > 0.28f && N.y < 0.88f && baseCol.r < 0.75f) {
                 /* Sloped timber/slate chalet roof shingles with dusted winter frost */
                 float shRow = floor((gp.x + gp.z) * 2.2f + gp.y * 3.8f);
@@ -1578,8 +1604,9 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
                       N.y * 0.5f + 0.5f);
     float3 sunCol = mix(float3(1.24f, 1.12f, 0.96f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
     if (u.wxParams.w > 0.5f) {
-        hemi = float3(0.09f, 0.11f, 0.16f);
-        sunCol = float3(0.08f, 0.10f, 0.16f);
+        /* Crisp readable isometric dungeon lighting: cool cavern sky-fill + soft overhead key + warm torch glow */
+        hemi = mix(float3(0.14f, 0.16f, 0.22f), float3(0.26f, 0.30f, 0.40f), N.y * 0.5f + 0.5f);
+        sunCol = float3(0.22f, 0.20f, 0.18f);
     }
 
     float3 H = normalize(L + V);
@@ -1631,8 +1658,8 @@ static inline float3 skierSkinnedTransform(SkinVertex in,
         lp = float3(piv.x, piv.y * cf - piv.z * sf, piv.y * sf + piv.z * cf) + float3(0.0f, 1.0f, 0.0f);
         ln = float3(ln.x, ln.y * cf - ln.z * sf, ln.y * sf + ln.z * cf);
 
-        /* Aerial Barrel Roll (`extraPose.x`) + Centripetal Carving Lean (`poseParams.x`) around local Z */
-        float rollZ = su.poseParams.x + su.extraPose.x;
+        /* Aerial Barrel Roll (`extraPose.x`) + Cork Off-Axis Tilt (`extraPose.y`) + Centripetal Carving Lean (`poseParams.x`) */
+        float rollZ = su.poseParams.x + su.extraPose.x + su.extraPose.y;
         float cl = cos(rollZ), sl = sin(rollZ);
         float3 pivZ = lp - float3(0.0f, 0.85f, 0.0f);
         lp = float3(pivZ.x * cl + pivZ.y * sl, -pivZ.x * sl + pivZ.y * cl, pivZ.z) + float3(0.0f, 0.85f, 0.0f);
@@ -2026,19 +2053,100 @@ static inline float3 agxToneMap(float3 col) {
     return saturate(v);
 }
 
+static inline float3 neutralToneMap(float3 c) {
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak <= 0.76f) return c;
+    float d = 1.0f - 0.76f;
+    float newPeak = 1.0f - d * d / (peak + d - 0.76f);
+    return c * (newPeak / max(peak, 1e-5f));
+}
+
+static inline float3 applySelectedToneMap(float3 hdr, float mode) {
+    if (mode > 1.5f) return saturate(neutralToneMap(max(hdr, float3(0.0f))));
+    if (mode > 0.5f) return agxToneMap(hdr);
+    /* Exact Three.js ACESFilmicToneMapping (`slope.ts` L631: ACES at exposure 0.92!) */
+    return saturate(acesFilm(max(hdr, float3(0.0f))));
+}
+
+static inline float lumaOf(float3 c) {
+    return dot(c, float3(0.299f, 0.587f, 0.114f));
+}
+
+/* Temporal Anti-Aliasing (TAA) Resolve Pass: 3x3 neighborhood min/max variance clamp + temporal blend */
+fragment float4 taa_resolve_fragment(PostOut in [[stage_in]],
+                                     constant PostUniforms &pu [[buffer(0)]],
+                                     texture2d<float, access::sample> currTex [[texture(0)]],
+                                     texture2d<float, access::sample> histTex [[texture(1)]]) {
+    constexpr sampler sLin(filter::linear, address::clamp_to_edge);
+    float2 px = pu.texelDir.xy;
+    float3 c  = currTex.sample(sLin, in.uv).rgb;
+    float3 n  = currTex.sample(sLin, in.uv + float2( 0.0f, -px.y)).rgb;
+    float3 s  = currTex.sample(sLin, in.uv + float2( 0.0f,  px.y)).rgb;
+    float3 e  = currTex.sample(sLin, in.uv + float2( px.x,  0.0f)).rgb;
+    float3 w  = currTex.sample(sLin, in.uv + float2(-px.x,  0.0f)).rgb;
+    float3 ne = currTex.sample(sLin, in.uv + float2( px.x, -px.y)).rgb;
+    float3 nw = currTex.sample(sLin, in.uv + float2(-px.x, -px.y)).rgb;
+    float3 se = currTex.sample(sLin, in.uv + float2( px.x,  px.y)).rgb;
+    float3 sw = currTex.sample(sLin, in.uv + float2(-px.x,  px.y)).rgb;
+
+    float3 m1 = (c + n + s + e + w + ne + nw + se + sw) * (1.0f / 9.0f);
+    float3 m2 = (c*c + n*n + s*s + e*e + w*w + ne*ne + nw*nw + se*se + sw*sw) * (1.0f / 9.0f);
+    float3 sigma = sqrt(max(m2 - m1 * m1, float3(0.0f)));
+    float3 cMin = m1 - sigma * 1.15f;
+    float3 cMax = m1 + sigma * 1.15f;
+
+    float3 hist = clamp(histTex.sample(sLin, in.uv).rgb, cMin, cMax);
+    float3 outC = mix(c, hist, pu.params1.z);
+    return float4(outC, 1.0f);
+}
+
+/* Final HDR Composite: Selective Bloom + Selectable Tone Map (ACES/AgX/Neutral) + Optional FXAA 3.11! */
 fragment float4 composite_agx_fragment(PostOut in [[stage_in]],
                                        constant PostUniforms &pu [[buffer(0)]],
                                        texture2d<float, access::sample> hdrTex   [[texture(0)]],
                                        texture2d<float, access::sample> bloomTex [[texture(1)]]) {
     constexpr sampler sLin(filter::linear, address::clamp_to_edge);
-    float3 hdr = hdrTex.sample(sLin, in.uv).rgb;
-    float3 bloom = bloomTex.sample(sLin, in.uv).rgb * pu.params0.x;
-    float3 col = agxToneMap((hdr + bloom) * pu.texelDir.w);
+    float exposure = pu.texelDir.w;
+    float tmMode   = pu.params1.x;
+    bool  fxaaOn   = (pu.params1.y > 0.5f);
+
+    auto sampleTM = [&](float2 uv) -> float3 {
+        float3 h = hdrTex.sample(sLin, uv).rgb;
+        float3 b = bloomTex.sample(sLin, uv).rgb * pu.params0.x;
+        return applySelectedToneMap((h + b) * exposure, tmMode);
+    };
+
+    float3 col = sampleTM(in.uv);
+    if (fxaaOn) {
+        /* FXAA 3.11 luma-contrast edge detection & sub-pixel anti-aliasing */
+        float2 px = pu.texelDir.xy;
+        float3 rgbNW = sampleTM(in.uv + float2(-px.x, -px.y));
+        float3 rgbNE = sampleTM(in.uv + float2( px.x, -px.y));
+        float3 rgbSW = sampleTM(in.uv + float2(-px.x,  px.y));
+        float3 rgbSE = sampleTM(in.uv + float2( px.x,  px.y));
+        float lM  = lumaOf(col);
+        float lNW = lumaOf(rgbNW), lNE = lumaOf(rgbNE), lSW = lumaOf(rgbSW), lSE = lumaOf(rgbSE);
+        float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+        float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+        if (lMax - lMin > max(0.0312f, lMax * 0.125f)) {
+            float2 dir = float2(-((lNW + lNE) - (lSW + lSE)),
+                                 ((lNW + lSW) - (lNE + lSE)));
+            float dirRed = max((lNW + lNE + lSW + lSE) * (0.25f * 0.125f), 1.0f / 128.0f);
+            float rcpDirMin = 1.0f / (min(abs(dir.x), abs(dir.y)) + dirRed);
+            dir = clamp(dir * rcpDirMin, float2(-8.0f), float2(8.0f)) * px;
+            float3 rgbA = 0.5f * (sampleTM(in.uv + dir * (1.0f / 3.0f - 0.5f)) +
+                                  sampleTM(in.uv + dir * (2.0f / 3.0f - 0.5f)));
+            float3 rgbB = rgbA * 0.5f + 0.25f * (sampleTM(in.uv + dir * -0.5f) +
+                                                 sampleTM(in.uv + dir *  0.5f));
+            float lB = lumaOf(rgbB);
+            col = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+        }
+    }
 
     /* Subtle natural camera vignette + combat hurt crimson edge pulse */
     float2 centered = in.uv * 2.0f - 1.0f;
     float r2 = dot(centered, centered);
-    col *= (1.0f - r2 * 0.075f);
+    col *= (1.0f - r2 * 0.055f);
     if (pu.params0.y > 0.01f) {
         float edge = smoothstep(0.30f, 1.35f, r2) * pu.params0.y;
         col = mix(col, float3(0.88f, 0.12f, 0.10f), saturate(edge * 0.65f));

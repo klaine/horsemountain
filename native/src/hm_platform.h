@@ -13,6 +13,7 @@
 
 typedef struct {
     hm_mat4 view_proj;
+    hm_mat4 inv_view_proj;    /* inverse viewProj for exact perspective sky rays */
     hm_mat4 shadow_vp;
     hm_vec4 cam_pos_time;     /* xyz = cam_pos, w = time_sec */
     hm_vec4 sun_dir_micro;    /* xyz = sun_dir, w = micro_detail (0 or 1) */
@@ -42,12 +43,13 @@ typedef struct {
     hm_vec4 pose_params;      /* x = lean_angle, y = tuck_amt, z = spin_rad, w = flip_rad */
     hm_vec4 tint_alpha;       /* rgb = tint, w = alpha (1 = solid, 0.48 = ghost skier!) */
     hm_vec4 ground_n_absorb;  /* xyz = 3D snow normal for slope alignment, w = absorb crouch */
-    hm_vec4 extra_pose;       /* x = roll_rad (barrel roll), y = switch_blend, z = ragdoll_on, w = pad */
+    hm_vec4 extra_pose;       /* x = roll_rad (barrel roll), y = cork_rad (off-axis tilt), z = ragdoll_on, w = pitch_rad */
 } hm_gpu_skier_uniforms;
 
 typedef struct {
     hm_vec4 params0;          /* x = bloom_strength, y = hurt_flash, z = night_amt, w = whiteout_amt */
-    hm_vec4 texel_dir;        /* x = blur_dx, y = blur_dy, z = threshold, w = exposure */
+    hm_vec4 texel_dir;        /* x = blur_dx (or inv_w), y = blur_dy (or inv_h), z = threshold, w = exposure */
+    hm_vec4 params1;          /* x = tonemap (0=ACES,1=AgX,2=Neutral), y = fxaa_on (0/1), z = taa_blend, w = pad */
 } hm_gpu_post_uniforms;
 
 #endif /* HM_PLATFORM_H */

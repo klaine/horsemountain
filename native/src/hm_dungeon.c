@@ -31,19 +31,32 @@ void hm_dungeon_init(hm_dungeon *d, const hm_slice *slice) {
         float tx = seg > 1e-4f ? dx / seg : 0.0f;
         float tz = seg > 1e-4f ? dz / seg : 1.0f;
         float lx = tz, lz = -tx;
-        float w_right = fabsf(r->piste[k].x) + 5.5f;
+        float w_right = fabsf(r->piste[k].x) + 4.5f;
         float mx = p0.x - lx * w_right;
         float mz = p0.y - lz * w_right;
         d->mouth_pos[ri] = hm_v3(mx, hm_slice_height(slice, mx, mz), mz);
         d->mouth_yaw[ri] = atan2f(lx, lz);
+        /* Camp clearing (`CAVE.campR = 7.5 m`) sits 7.0 m out in front of the mouth toward the piste! */
+        float cx = mx + lx * 7.0f;
+        float cz = mz + lz * 7.0f;
+        d->camp_pos[ri]  = hm_v3(cx, hm_slice_height(slice, cx, cz), cz);
     }
+    d->iso_yaw = 0.78539816f; /* 45 deg diagonal isometric lattice view (`isoYaw()` in `slope.ts`) */
 }
 
 bool hm_dungeon_near_mouth(const hm_dungeon *d, int run_idx, hm_vec3 pos) {
     if (run_idx < 0 || run_idx >= d->mouth_count) return false;
     hm_vec3 m = d->mouth_pos[run_idx];
     float dx = pos.x - m.x, dz = pos.z - m.z;
-    return (dx * dx + dz * dz) < 16.0f * 16.0f;
+    return (dx * dx + dz * dz) < 5.5f * 5.5f;
+}
+
+bool hm_dungeon_in_camp(const hm_dungeon *d, int run_idx, hm_vec3 pos, float extra_r) {
+    if (run_idx < 0 || run_idx >= d->mouth_count) return false;
+    hm_vec3 c = d->camp_pos[run_idx];
+    float dx = pos.x - c.x, dz = pos.z - c.z;
+    float r = 7.5f + extra_r;
+    return (dx * dx + dz * dz) < r * r;
 }
 
 void hm_dungeon_enter(hm_dungeon *d, int run_idx, hm_score_sys *sc, bool daily, bool is_crypt, bool is_deeps) {
@@ -53,6 +66,14 @@ void hm_dungeon_enter(hm_dungeon *d, int run_idx, hm_score_sys *sc, bool daily, 
     d->mesh_dirty = true;
     d->prompt[0] = '\0';
     d->shake = 0.0f;
+    d->move_speed = 0.0f;
+    d->dodge_left = 0.0f;
+    d->dodge_safe = 0.0f;
+    d->dodge_cool = 0.0f;
+    d->has_walk_to = false;
+    d->attack_face_timer = 0.0f;
+    d->attack_swing_cd = 0.0f;
+    d->iso_yaw = 0.78539816f; /* exact PI / 4 isometric diagonal (`isoYaw()` in `slope.ts`) */
 
     /* Compute deterministic procedural seed (daily UTC date or run-based session seed) */
     time_t now = time(NULL);
@@ -75,9 +96,9 @@ void hm_dungeon_enter(hm_dungeon *d, int run_idx, hm_score_sys *sc, bool daily, 
         d->rooms[2] = (hm_droom){ -5.5f, 92.0f,  5.5f, 130.0f, 0.0f, 6.5f, HM_ROOM_SHAFT, false };
         d->px = 0.0f; d->py = 0.0f; d->pz = 2.0f; d->pyaw = 0.0f;
         d->guard_count = 3;
-        d->guards[0] = (hm_dguard){ true, HM_FOE_DRAUGR, -2.5f, 0, 35.0f, 3.14f, 68.0f, 68.0f, 0, 0 };
-        d->guards[1] = (hm_dguard){ true, HM_FOE_ORC,     2.5f, 0, 62.0f, 3.14f, 55.0f, 55.0f, 0, 0 };
-        d->guards[2] = (hm_dguard){ true, HM_FOE_DRAUGR,  0.0f, 0, 102.0f, 3.14f, 75.0f, 75.0f, 0, 0 };
+        d->guards[0] = (hm_dguard){ true, HM_FOE_DRAUGR, -2.5f, 0, 35.0f, 3.14f, 68.0f, 68.0f, 0, 0, 0 };
+        d->guards[1] = (hm_dguard){ true, HM_FOE_ORC,     2.5f, 0, 62.0f, 3.14f, 55.0f, 55.0f, 0, 0, 0 };
+        d->guards[2] = (hm_dguard){ true, HM_FOE_DRAUGR,  0.0f, 0, 102.0f, 3.14f, 75.0f, 75.0f, 0, 0, 0 };
         d->boss_alive = false;
         d->captive_present = false;
         d->has_key = true;
@@ -134,10 +155,10 @@ void hm_dungeon_enter(hm_dungeon *d, int run_idx, hm_score_sys *sc, bool daily, 
 
     /* Seeded enemy pack (mix of Orcs & Frozen Draugr!) */
     d->guard_count = 4;
-    d->guards[0] = (hm_dguard){ true, is_crypt ? HM_FOE_DRAUGR : HM_FOE_ORC,    -3.5f, 0, 50.0f, 3.14f, 55.0f, 55.0f, 0, 0 };
-    d->guards[1] = (hm_dguard){ true, HM_FOE_DRAUGR,                             3.5f, 0, 58.0f, 3.14f, 70.0f, 70.0f, 0, 0 };
-    d->guards[2] = (hm_dguard){ true, (drng_f(&rng) > 0.5f) ? HM_FOE_DRAUGR : HM_FOE_ORC, d->key_x * 0.7f, 0, 55.0f, 3.14f, 58.0f, 58.0f, 0, 0 };
-    d->guards[3] = (hm_dguard){ true, HM_FOE_DRAUGR,                             0.0f, 0, 76.0f, 3.14f, 76.0f, 76.0f, 0, 0 };
+    d->guards[0] = (hm_dguard){ true, is_crypt ? HM_FOE_DRAUGR : HM_FOE_ORC,    -3.5f, 0, 50.0f, 3.14f, 55.0f, 55.0f, 0, 0, 0 };
+    d->guards[1] = (hm_dguard){ true, HM_FOE_DRAUGR,                             3.5f, 0, 58.0f, 3.14f, 70.0f, 70.0f, 0, 0, 0 };
+    d->guards[2] = (hm_dguard){ true, (drng_f(&rng) > 0.5f) ? HM_FOE_DRAUGR : HM_FOE_ORC, d->key_x * 0.7f, 0, 55.0f, 3.14f, 58.0f, 58.0f, 0, 0, 0 };
+    d->guards[3] = (hm_dguard){ true, HM_FOE_DRAUGR,                             0.0f, 0, 76.0f, 3.14f, 76.0f, 76.0f, 0, 0, 0 };
 
     d->px = 0.0f; d->py = 0.0f; d->pz = 2.0f; d->pyaw = 0.0f;
     d->boss_alive = true;
@@ -146,11 +167,12 @@ void hm_dungeon_enter(hm_dungeon *d, int run_idx, hm_score_sys *sc, bool daily, 
     d->boss_hp = d->boss_max_hp;
     d->boss_hit_flash = 0.0f;
     d->boss_attack_cd = 0.0f;
+    d->boss_windup = 0.0f;
     d->chest_opened = false;
     d->chest_x = 0.0f; d->chest_y = 0.0f; d->chest_z = 109.0f;
 
     char sub[128];
-    snprintf(sub, sizeof(sub), "%s · Find the Tomb Key in the %s side alcove & free the Captive!",
+    snprintf(sub, sizeof(sub), "%s · WASD screen-move · Click/Space attack · [C] dodge · Find Tomb Key (%s)",
              d->seed_label, side > 0.0f ? "EAST" : "WEST");
     hm_score_banner(sc, is_crypt ? "THE CHURCH CRYPT" : "UNDER THE MOUNTAIN", sub, 4.8f);
 }
@@ -173,10 +195,29 @@ static bool point_in_dungeon(const hm_dungeon *d, float x, float z) {
     return false;
 }
 
+static inline float d_wrap_angle(float a) {
+    const float TWO_PI = 6.2831853f;
+    a = fmodf(a + (float)M_PI, TWO_PI);
+    if (a < 0.0f) a += TWO_PI;
+    return a - (float)M_PI;
+}
+
+static bool player_in_flooded_room(const hm_dungeon *d) {
+    for (int i = 0; i < d->room_count; i++) {
+        const hm_droom *r = &d->rooms[i];
+        if (r->tag == HM_ROOM_FLOODED && d->px >= r->x0 && d->px <= r->x1 && d->pz >= r->z0 && d->pz <= r->z1) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool hm_dungeon_step(hm_dungeon *d,
                      hm_score_sys *sc,
                      hm_combat *cb,
-                     bool left, bool right, bool fwd, bool back, bool interact, bool attack,
+                     bool left, bool right, bool fwd, bool back,
+                     bool walk_slow, bool dodge, bool interact, bool attack,
+                     bool has_aim_pt, float aim_x, float aim_z, bool walk_to_aim,
                      float dt,
                      bool *out_boom_snd,
                      bool *out_loot_snd,
@@ -189,13 +230,72 @@ bool hm_dungeon_step(hm_dungeon *d,
     d->prompt[0] = '\0';
 
     if (d->mode == HM_CAVE_INSIDE || d->mode == HM_CAVE_DEEPS) {
-        float turn = ((left ? 1.0f : 0.0f) - (right ? 1.0f : 0.0f)) * 2.2f;
-        d->pyaw += turn * dt;
-        float move = ((fwd ? 1.0f : 0.0f) - (back ? 1.0f : 0.0f)) * 9.8f;
-        float nx = d->px + sinf(d->pyaw) * move * dt;
-        float nz = d->pz + cosf(d->pyaw) * move * dt;
+        /* Exact browser `stepFoot` (`slope.ts` L9868-9902): screen-relative isometric WASD + click-to-walk + Shift-walk + C-dodge! */
+        float sx = (right ? 1.0f : 0.0f) - (left ? 1.0f : 0.0f);
+        float sy = (fwd ? 1.0f : 0.0f)   - (back ? 1.0f : 0.0f);
+        float yaw = d->iso_yaw;
+        float up_x = sinf(yaw),   up_z = cosf(yaw);
+        float rt_x = -cosf(yaw),  rt_z = sinf(yaw);
+        float mx = up_x * sy + rt_x * sx;
+        float mz = up_z * sy + rt_z * sx;
+
+        if (walk_to_aim && has_aim_pt) {
+            d->has_walk_to = true;
+            d->walk_to_x = aim_x;
+            d->walk_to_z = aim_z;
+        }
+        float mlen = hypotf(mx, mz);
+        if (mlen > 0.01f) {
+            d->has_walk_to = false;
+        } else if (d->has_walk_to) {
+            float dx = d->walk_to_x - d->px, dz = d->walk_to_z - d->pz;
+            float dl = hypotf(dx, dz);
+            if (dl < 0.35f) d->has_walk_to = false;
+            else { mx = dx / dl; mz = dz / dl; mlen = 1.0f; }
+        }
+        float amount = fminf(1.0f, mlen);
+        float dir_x = (mlen > 1e-3f) ? (mx / mlen) : sinf(d->pyaw);
+        float dir_z = (mlen > 1e-3f) ? (mz / mlen) : cosf(d->pyaw);
+
+        /* Exact `DODGE` (`slope.ts` L9348): burst 0.24s @ 9.5 m/s, 0.36s i-frames, 0.8s cooldown */
+        if (d->dodge_left > 0.0f) d->dodge_left = fmaxf(0.0f, d->dodge_left - dt);
+        if (d->dodge_safe > 0.0f) d->dodge_safe = fmaxf(0.0f, d->dodge_safe - dt);
+        if (d->dodge_cool > 0.0f) d->dodge_cool = fmaxf(0.0f, d->dodge_cool - dt);
+        if (d->attack_face_timer > 0.0f) d->attack_face_timer = fmaxf(0.0f, d->attack_face_timer - dt);
+        if (d->attack_swing_cd > 0.0f) d->attack_swing_cd = fmaxf(0.0f, d->attack_swing_cd - dt);
+
+        if (dodge && d->dodge_cool <= 0.0f) {
+            d->dodge_left = 0.24f;
+            d->dodge_safe = 0.36f;
+            d->dodge_cool = 1.04f;
+            if (amount > 0.05f) { d->dodge_dx = dir_x; d->dodge_dz = dir_z; }
+            else { d->dodge_dx = -sinf(d->pyaw); d->dodge_dz = -cosf(d->pyaw); }
+        }
+
+        float wade = player_in_flooded_room(d) ? 0.65f : 1.0f;
+        float top_spd = (walk_slow ? 2.8f : 6.4f) * wade;
+        float goal_spd = amount * top_spd;
+        float rate = (goal_spd > d->move_speed) ? 10.0f : 14.0f;
+        d->move_speed += (goal_spd - d->move_speed) * (1.0f - expf(-rate * dt));
+
+        float step_dx = dir_x, step_dz = dir_z, step_spd = d->move_speed;
+        if (d->dodge_left > 0.0f) {
+            step_dx = d->dodge_dx; step_dz = d->dodge_dz; step_spd = 9.5f;
+        }
+        float nx = d->px + step_dx * step_spd * dt;
+        float nz = d->pz + step_dz * step_spd * dt;
         if (point_in_dungeon(d, nx, d->pz)) d->px = nx;
         if (point_in_dungeon(d, d->px, nz)) d->pz = nz;
+
+        /* Face cursor when attacking, otherwise smoothly face movement direction (`slope.ts` L9897-9901) */
+        if (attack) d->attack_face_timer = 0.55f;
+        float want_face = d->pyaw;
+        if (d->attack_face_timer > 0.0f && has_aim_pt && hypotf(aim_x - d->px, aim_z - d->pz) > 0.35f) {
+            want_face = atan2f(aim_x - d->px, aim_z - d->pz);
+        } else if (amount > 0.05f || d->dodge_left > 0.0f) {
+            want_face = atan2f(step_dx, step_dz);
+        }
+        d->pyaw = d_wrap_angle(d->pyaw + hm_clampf(d_wrap_angle(want_face - d->pyaw), -14.0f * dt, 14.0f * dt));
 
         /* Underground Deeps exit portal at z >= 122 -> emerge on next piste! */
         if (d->mode == HM_CAVE_DEEPS) {
@@ -206,7 +306,7 @@ bool hm_dungeon_step(hm_dungeon *d,
                     return true;
                 }
             } else {
-                snprintf(d->prompt, sizeof(d->prompt), "Underground Deeps  %.0f / 122 m  —  Fight through to the next piste!", d->pz);
+                snprintf(d->prompt, sizeof(d->prompt), "Underground Deeps  %.0f / 122 m  —  WASD move · Click/Space attack · [C] dodge", d->pz);
             }
         }
 
@@ -224,15 +324,19 @@ bool hm_dungeon_step(hm_dungeon *d,
                 if (out_loot_snd) *out_loot_snd = true;
             }
 
-            /* Dart Trap in Puzzle Corridor (z in 20..40) */
+            /* Dart Trap in Puzzle Corridor (z in 20..40) — dodgeable with [C]! */
             if (d->pz > 20.0f && d->pz < 40.0f) {
                 d->dart_cd -= dt;
                 if (d->dart_cd <= 0.0f) {
                     d->dart_cd = 2.4f;
                     if (fabsf(d->px) < 1.6f) {
-                        cb->player_hp = fmaxf(5.0f, cb->player_hp - 6.0f * (1.0f - cb->ward_shield));
-                        cb->hurt_flash = 0.65f;
-                        hm_score_banner(sc, "DART TRAP!", "Keep to the corridor walls to dodge the wall darts!", 1.8f);
+                        if (d->dodge_safe > 0.0f) {
+                            hm_score_banner(sc, "DODGED!", "The wall darts whistle harmlessly past!", 1.4f);
+                        } else {
+                            cb->player_hp = fmaxf(5.0f, cb->player_hp - 6.0f * (1.0f - cb->ward_shield));
+                            cb->hurt_flash = 0.65f;
+                            hm_score_banner(sc, "DART TRAP!", "Keep to the walls or press [C] to dodge!", 1.8f);
+                        }
                     }
                 }
             }
@@ -262,11 +366,11 @@ bool hm_dungeon_step(hm_dungeon *d,
                 }
             }
 
-            /* Locked Tomb Gate interaction at z = locked_door_z */
+            /* Locked Tomb Gate interaction at z = locked_door_z (auto-unlocks on approach with Key or [E]!) */
             if (!d->door_unlocked && fabsf(d->pz - d->locked_door_z) < 4.5f) {
                 if (d->has_key) {
                     snprintf(d->prompt, sizeof(d->prompt), "Press [E] to unlock the Iron Tomb Gate with the Key!");
-                    if (interact) {
+                    if (interact || fabsf(d->pz - d->locked_door_z) < 2.2f) {
                         d->door_unlocked = true;
                         d->mesh_dirty = true;
                         hm_score_banner(sc, "TOMB GATE UNLOCKED!", "Face the Barrow-King within!", 2.8f);
@@ -278,7 +382,7 @@ bool hm_dungeon_step(hm_dungeon *d,
             }
         }
 
-        /* Dungeon Guards (Orcs & Frozen Draugr) */
+        /* Dungeon Guards (Orcs & Frozen Draugr) with readable wind-up telegraphs & dodgeable strikes! */
         for (int gi = 0; gi < d->guard_count; gi++) {
             hm_dguard *gd = &d->guards[gi];
             if (!gd->alive) continue;
@@ -286,20 +390,33 @@ bool hm_dungeon_step(hm_dungeon *d,
             if (gd->attack_cd > 0.0f) gd->attack_cd -= dt;
             float dx = d->px - gd->x, dz = d->pz - gd->z;
             float dist = sqrtf(dx * dx + dz * dz);
-            if (dist < 22.0f && dist > 1.8f) {
+            if (dist < 22.0f && dist > 1.8f && gd->windup <= 0.0f) {
                 gd->yaw = atan2f(dx, dz);
                 float spd = (gd->foe_kind == HM_FOE_DRAUGR) ? 3.0f : 4.0f;
                 float nx_g = gd->x + (dx / dist) * spd * dt;
                 float nz_g = gd->z + (dz / dist) * spd * dt;
                 if (point_in_dungeon(d, nx_g, nz_g)) { gd->x = nx_g; gd->z = nz_g; }
             }
-            if (dist < 2.3f && gd->attack_cd <= 0.0f) {
-                gd->attack_cd = 1.4f;
-                cb->player_hp = fmaxf(5.0f, cb->player_hp - 8.5f * (1.0f - cb->ward_shield));
-                cb->hurt_flash = 0.8f;
+            if (dist < 2.6f && gd->attack_cd <= 0.0f && gd->windup <= 0.0f) {
+                gd->windup = 0.01f; /* begin telegraphed wind-up! */
+            }
+            if (gd->windup > 0.0f) {
+                gd->windup += dt / 0.65f;
+                if (gd->windup >= 1.0f) {
+                    gd->windup = 0.0f;
+                    gd->attack_cd = 1.35f;
+                    if (dist < 3.0f) {
+                        if (d->dodge_safe > 0.0f) {
+                            hm_score_banner(sc, "DODGED!", "Evaded enemy strike!", 1.1f);
+                        } else {
+                            cb->player_hp = fmaxf(5.0f, cb->player_hp - 8.5f * (1.0f - cb->ward_shield));
+                            cb->hurt_flash = 0.8f;
+                        }
+                    }
+                }
             }
             if (dist < 10.0f) {
-                snprintf(d->prompt, sizeof(d->prompt), "%s HP: %.0f/%.0f  —  Press [Space] to strike!",
+                snprintf(d->prompt, sizeof(d->prompt), "%s HP: %.0f/%.0f  —  Click / [Space] to strike · [C] to dodge!",
                          gd->foe_kind == HM_FOE_DRAUGR ? "Frozen Draugr" : "Crypt Orc", gd->hp, gd->max_hp);
             }
             if (attack && dist < 8.5f) {
@@ -307,6 +424,7 @@ bool hm_dungeon_step(hm_dungeon *d,
                 gd->hit_flash = 1.0f;
                 if (gd->hp <= 0.0f) {
                     gd->alive = false;
+                    gd->windup = 0.0f;
                     sc->foes_slain++;
                     sc->gold += 16;
                     hm_score_add_points(sc, 280, 0.45f, gd->foe_kind == HM_FOE_DRAUGR ? "Draugr Shattered" : "Crypt Orc Slain");
@@ -315,49 +433,64 @@ bool hm_dungeon_step(hm_dungeon *d,
             }
         }
 
-        /* Barrow-King Boss */
+        /* Barrow-King Boss with readable wind-up telegraph & dodgeable cleave */
         if (d->boss_hit_flash > 0.0f) d->boss_hit_flash = fmaxf(0.0f, d->boss_hit_flash - dt * 5.0f);
         if (d->boss_attack_cd > 0.0f) d->boss_attack_cd -= dt;
         if (d->boss_alive && d->mode == HM_CAVE_INSIDE && d->door_unlocked) {
             float dx = d->px - d->boss_x, dz = d->pz - d->boss_z;
             float dist = sqrtf(dx * dx + dz * dz);
-            if (dist < 28.0f && dist > 2.6f) {
+            if (dist < 28.0f && dist > 2.6f && d->boss_windup <= 0.0f) {
                 d->boss_yaw = atan2f(dx, dz);
                 d->boss_x += (dx / dist) * 4.0f * dt;
                 d->boss_z += (dz / dist) * 4.0f * dt;
             }
-            if (dist < 3.2f && d->boss_attack_cd <= 0.0f) {
-                d->boss_attack_cd = 1.6f;
-                cb->player_hp = fmaxf(5.0f, cb->player_hp - 15.0f * (1.0f - cb->ward_shield));
-                cb->hurt_flash = 1.0f;
+            if (dist < 3.6f && d->boss_attack_cd <= 0.0f && d->boss_windup <= 0.0f) {
+                d->boss_windup = 0.01f;
+            }
+            if (d->boss_windup > 0.0f) {
+                d->boss_windup += dt / 0.78f;
+                if (d->boss_windup >= 1.0f) {
+                    d->boss_windup = 0.0f;
+                    d->boss_attack_cd = 1.55f;
+                    if (dist < 4.0f) {
+                        if (d->dodge_safe > 0.0f) {
+                            hm_score_banner(sc, "DODGED!", "Slipped past the Barrow-King's blade!", 1.2f);
+                        } else {
+                            cb->player_hp = fmaxf(5.0f, cb->player_hp - 15.0f * (1.0f - cb->ward_shield));
+                            cb->hurt_flash = 1.0f;
+                        }
+                    }
+                }
             }
             if (dist < 16.0f) {
-                snprintf(d->prompt, sizeof(d->prompt), "Barrow-King HP: %.0f/%.0f  —  Press [Space] to strike!", d->boss_hp, d->boss_max_hp);
+                snprintf(d->prompt, sizeof(d->prompt), "Barrow-King HP: %.0f/%.0f  —  Click / [Space] strike · [C] dodge!", d->boss_hp, d->boss_max_hp);
             }
             if (attack && dist < 14.0f) {
                 d->boss_hp -= 32.0f * cb->damage_mult * dt * 5.0f;
                 d->boss_hit_flash = 1.0f;
                 if (d->boss_hp <= 0.0f) {
                     d->boss_alive = false;
+                    d->boss_windup = 0.0f;
                     sc->foes_slain++;
                     sc->gold += 65;
                     hm_item it = hm_combat_roll_item(cb, true);
                     hm_combat_add_item(cb, it);
-                    hm_score_banner(sc, "BARROW-KING VANQUISHED!", "Approach the Golden Chest ahead and press [E]!", 4.0f);
+                    hm_score_banner(sc, "BARROW-KING VANQUISHED!", "Walk up to the Golden Chest ahead to claim your hoard!", 4.0f);
                     if (out_boom_snd) *out_boom_snd = true;
                 }
             }
         }
 
-        /* Golden Treasure Chest -> Cave Collapse & Banked Ice Escape Tunnel! */
+        /* Golden Treasure Chest (auto-opens within 2.1 m like browser `slope.ts` L10008, or press [E]!) */
         if (d->mode == HM_CAVE_INSIDE && !d->chest_opened) {
             float cdx = d->px - d->chest_x, cdz = d->pz - d->chest_z;
-            if (cdx * cdx + cdz * cdz < 5.5f * 5.5f) {
+            float cdist = sqrtf(cdx * cdx + cdz * cdz);
+            if (cdist < 5.5f) {
                 if (d->boss_alive) {
                     snprintf(d->prompt, sizeof(d->prompt), "Defeat the Barrow-King before opening the Golden Chest!");
                 } else {
-                    snprintf(d->prompt, sizeof(d->prompt), "Press [E] to open the Ancient Treasure Chest!");
-                    if (interact) {
+                    snprintf(d->prompt, sizeof(d->prompt), "Walk up or press [E] to open the Ancient Treasure Chest!");
+                    if (interact || cdist < 2.2f) {
                         d->chest_opened = true;
                         sc->gold += 90;
                         sc->shards++;

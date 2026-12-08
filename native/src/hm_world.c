@@ -366,11 +366,18 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
                 w->all_trees = next;
             }
 
-            float stunt = 0.62f + 0.38f * elev_t;
-            float scale = (8.0f + wrng_f(&rng) * 11.0f) * stunt;
+            /* Exact `treesIn` species & scale from `game/slopeTrees.ts` L123-127:
+             * Only snowy Spruce (0) and Mountain Pine (1) on the ski mountain (higher -> more Pine),
+             * height 9..15 m scaled by altitude stunt! */
+            float high_t = hm_clampf((sy - (valley_y + 70.0f)) / 140.0f, 0.0f, 1.0f);
+            high_t = high_t * high_t * (3.0f - 2.0f * high_t);
+            float r_sp = wrng_f(&rng);
+            int sp = (r_sp < 0.22f + high_t * 0.18f) ? 1 : 0;
 
-            int sp = (int)(wrng_next(&rng) % 3);
-            if (sy < 285.0f && wrng_f(&rng) < 0.36f) sp = 3; /* Valley Silver Birch (`slopeTrees.ts` / `planting.ts`) */
+            float s_sz = wrng_f(&rng);
+            float stunt = (1.0f - 0.35f * hm_clampf((sy - (valley_y + 180.0f)) / 130.0f, 0.0f, 1.0f))
+                        * (0.85f + 0.15f * elev_t);
+            float scale = ((sp == 0 ? 9.0f : 10.0f) + 5.0f * s_sz) * stunt;
 
             w->all_trees[w->total_trees++] = (hm_tree_instance){
                 .x = wx,
@@ -379,7 +386,7 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
                 .scale = scale,
                 .yaw = wrng_f(&rng) * 6.2831853f,
                 .tint = wrng_f(&rng),
-                .lean = (wrng_f(&rng) - 0.5f) * 0.08f,
+                .lean = (wrng_f(&rng) - 0.5f) * 0.06f,
                 .species = (float)sp
             };
         }
