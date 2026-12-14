@@ -1524,6 +1524,143 @@ fragment float4 tree_shadow_disc_fragment(TreeDiscOut in [[stage_in]]) {
     return float4(0.20f, 0.27f, 0.42f, a);
 }
 
+/* ---------------- 3e. 1:1 Sculpted Snow Kickers (`kickerParts.snow` + `kickerParts.dye` in `game/slope.ts` L1425-1450) ---------------- */
+
+struct KickerOut {
+    float4 position [[position]];
+    float3 worldPos;
+    float3 worldNormal;
+    float3 acrossDir;
+    float2 uv;
+    float  ridgeLit;
+};
+
+vertex float4 kicker_shadow_vertex(FoliageVertex in [[stage_in]],
+                                   constant FrameUniforms &u [[buffer(1)]]) {
+    return u.shadowVP * float4(in.pos, 1.0f);
+}
+
+vertex KickerOut kicker_vertex(FoliageVertex in [[stage_in]],
+                               constant FrameUniforms &u [[buffer(1)]],
+                               texture2d<float, access::read> ridgeNear [[texture(4)]],
+                               texture2d<float, access::read> ridgeFar  [[texture(5)]]) {
+    KickerOut out;
+    out.worldPos    = in.pos;
+    out.position    = u.viewProj * float4(in.pos, 1.0f);
+    out.worldNormal = normalize(in.norm);
+    out.acrossDir   = normalize(in.color); /* stores kicker lateral unit vector (lx, 0, lz) for corduroy ridges */
+    out.uv          = in.uv;
+    out.ridgeLit    = sampleRidgeLit(ridgeNear, ridgeFar, u, in.pos.xz);
+    return out;
+}
+
+static inline float3 shadeKickerSurface(float3 P, float3 N, float3 albedo, float glintAmt,
+                                        float ridgeLit, constant FrameUniforms &u,
+                                        depth2d<float, access::sample> shadowMap) {
+    float3 L = normalize(u.sunDirMicro.xyz);
+    float3 viewVec = u.camPosTime.xyz - P;
+    float farDist = length(viewVec);
+    float3 V = viewVec / max(farDist, 1e-4f);
+    bool ultra = (u.matParams.z > 0.5f);
+
+    float pcfShadow = sampleSunShadow(shadowMap, u.shadowVP, P, N, L, u.fxFlags.x, ultra);
+    float cloudLit  = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
+    float sunVis    = min(pcfShadow, ridgeLit) * cloudLit;
+
+    float ndl = dot(N, L);
+    float directDiff = max(ndl, 0.0f);
+
+    float wxOver   = smoothstep(0.0f, 0.45f, u.wxParams.y);
+    float wxWhite  = smoothstep(0.45f, 1.00f, u.wxParams.y);
+    float sunDim   = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
+    float skyBoost = mix(mix(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
+    float3 sunColor  = mix(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
+    float3 daySkyAmb = mix(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
+    float3 skyColor  = mix(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
+    float3 snowBounce = mix(float3(0.44f, 0.48f, 0.56f) * mix(1.0f, 1.2f, wxOver), float3(0.04f, 0.07f, 0.14f), u.wxParams.x)
+                      * clamp(0.5f - N.y * 0.5f, 0.0f, 1.0f) * 0.90f;
+    float3 irradiance = mix(mix(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x),
+                            skyColor, N.y * 0.5f + 0.5f) + snowBounce;
+
+    float wrap = max(max(ndl + 0.24f, 0.0f) / 1.24f - directDiff, 0.0f);
+    float rim  = pow(max(dot(-V, L), 0.0f), 3.0f) * pow(1.0f - max(dot(N, V), 0.0f), 2.0f);
+    float3 sss = (float3(0.76f, 0.87f, 1.0f) * (wrap * 0.22f) + float3(1.0f, 0.96f, 0.90f) * (rim * 0.34f)) * sunVis;
+
+    float3 H = normalize(L + V);
+    float spec = pow(max(dot(N, H), 0.0f), 32.0f) * 0.38f * sunVis;
+    float glint = computeSnowGlint(P, N, L, V, farDist, glintAmt, ultra) * sunVis;
+    float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f + sss) + evalTorchLight(P, N, u))
+               + sunColor * (spec + glint);
+    return applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+}
+
+/* Exact port of `kickerParts.snow` (`game/slope.ts` L1427-1436): 6 cm groomed corduroy + macro sheen + ice glints */
+fragment float4 kicker_snow_fragment(KickerOut in [[stage_in]],
+                                     constant FrameUniforms &u [[buffer(1)]],
+                                     depth2d<float, access::sample> shadowMap [[texture(7)]]) {
+    float3 P = in.worldPos;
+    float kRidgePos = (in.uv.x * 9.0f) / 0.06f;
+    float2 dr = float2(dfdx(kRidgePos), dfdy(kRidgePos));
+    float kRidgeSeen = 1.0f - smoothstep(0.08f, 0.22f, length(dr));
+    float kRidge = sin(fract(kRidgePos) * 6.2831853f) * kRidgeSeen;
+    float kMacro = sin(P.x * 0.09f + P.z * 0.07f) * 0.025f + 1.0f;
+
+    /* Seamless match to groomed piste snow albedo in `terrain_fragment` (`0.78, 0.81, 0.86`) */
+    float3 albedo = float3(0.78f, 0.81f, 0.86f) * kMacro * (1.0f + kRidge * 0.018f);
+    float3 cordTilt = in.acrossDir * (cos(fract(kRidgePos) * 6.2831853f) * 0.14f * kRidgeSeen);
+    float3 N = normalize(in.worldNormal + cordTilt);
+
+    float3 lit = shadeKickerSurface(P, N, albedo, 0.30f, in.ridgeLit, u, shadowMap);
+    return float4(maybeToneMap(lit, u), 1.0f);
+}
+
+/* Exact port of `kickerParts.dye` (`game/slope.ts` L1438-1445): feathered sprayed alpine-blue food colouring across lip */
+fragment float4 kicker_dye_fragment(KickerOut in [[stage_in]],
+                                    constant FrameUniforms &u [[buffer(1)]],
+                                    depth2d<float, access::sample> shadowMap [[texture(7)]]) {
+    float3 P = in.worldPos;
+    float2 duv = in.uv;
+    float sprayN = fract(sin(dot(floor(P.xz * 18.0f), float2(12.9898f, 78.233f))) * 43758.5453f);
+    float spraySoft = sin(P.x * 7.3f + P.z * 5.1f) * 0.12f + sin(P.x * 19.7f - P.z * 14.3f) * 0.08f;
+    float edgeV = smoothstep(0.0f, 0.28f, duv.y + spraySoft) * (1.0f - smoothstep(0.72f, 1.0f, duv.y - spraySoft));
+    float edgeU = smoothstep(0.0f, 0.04f, duv.x) * (1.0f - smoothstep(0.96f, 1.0f, duv.x));
+    float alpha = edgeV * edgeU * (sprayN * 0.22f + 0.66f);
+    if (alpha < 0.02f) discard_fragment();
+
+    float3 albedo = mix(float3(0.14f, 0.34f, 0.72f), float3(0.24f, 0.48f, 0.84f), sprayN);
+    float3 lit = shadeKickerSurface(P, normalize(in.worldNormal), albedo, 0.24f, in.ridgeLit, u, shadowMap);
+    return float4(maybeToneMap(lit, u), alpha);
+}
+
+/* Exact animated flanking kicker lip flags (`game/slope.ts` L1423, L1467, L1484): wind-fluttering orange pennants */
+vertex PropOut kicker_flag_vertex(FoliageVertex in [[stage_in]],
+                                  constant FrameUniforms &u [[buffer(1)]],
+                                  texture2d<float, access::read> ridgeNear [[texture(4)]],
+                                  texture2d<float, access::read> ridgeFar  [[texture(5)]]) {
+    /* in.pos = pole base (px, py, pz); in.norm = local vertex (0, ly, lz);
+     * in.color = (turn, kIndex, sideIndex); in.uv.x = faceSign (+1/-1) */
+    float t = u.camPosTime.w;
+    float turn = in.color.x
+               + 0.24f * sin(t * 5.1f + in.color.y * 1.7f + in.color.z * 2.3f)
+               + 0.09f * sin(t * 12.3f + in.color.y + in.color.z);
+    float sy = sin(turn), cy = cos(turn);
+    float3 lp = in.norm;
+    /* Rotate local (0, ly, lz) around Y by `turn` (Three.js rotation.y convention: x' = z*sin + x*cos, z' = z*cos - x*sin) */
+    float3 rp = float3(lp.x * cy + lp.z * sy, lp.y, -lp.x * sy + lp.z * cy);
+    float3 wp = in.pos + rp;
+    float3 wn = normalize(float3(cy * in.uv.x, 0.0f, -sy * in.uv.x));
+
+    PropOut out;
+    out.worldPos = wp;
+    out.position = u.viewProj * float4(wp, 1.0f);
+    out.worldNormal = wn;
+    out.color = float3(0.94f, 0.48f, 0.10f); /* 0xf07a1a */
+    out.emissive = 0.0f;
+    out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, wp.xz);
+    out.localXZ = float2(0.0f);
+    return out;
+}
+
 /* ---------------- 4. Frost-Shattered Snow-Capped Alpine Boulders (`slopeRocks.ts`) ---------------- */
 
 static inline float3 boulderWorldPos(float3 lp, BoulderInstance b, thread float3 &outN, float3 ln) {

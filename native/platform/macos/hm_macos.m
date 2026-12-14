@@ -1060,44 +1060,173 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
         }
     }
 
-    /* 3. Sculpted 3D Snow Kickers with smooth sloped backs */
+    /* 3. Flanking Kicker Lip Marker Poles (`0x23262b`, 1.7m, `slope.ts` L1421-1470); animated orange flags built in `build_kickers_mesh` */
     for (int i = 0; i < w->kicker_count; i++) {
         const hm_kicker *k = &w->kickers[i];
+        float half_w = k->width * 0.5f;
+        float side = 1.2f * (k->length / 7.0f);
+        float lip_a = k->length * 0.5f; /* `u = L` relative to ramp center `k->x, k->z` */
         float lx = k->dir_z, lz = -k->dir_x;
-        const int steps = 6;
-        float hw = k->width * 0.44f, ow = k->width * 0.58f;
-        for (int s = 0; s < steps; s++) {
-            float u0 = (float)s / (float)steps, u1 = (float)(s + 1) / (float)steps;
-            float a0 = (u0 - 0.5f) * k->length, a1 = (u1 - 0.5f) * k->length;
-            float lift0 = u0 * u0 * k->height, lift1 = u1 * u1 * k->height;
-            float x0l = k->x + k->dir_x * a0 + lx * hw, z0l = k->z + k->dir_z * a0 + lz * hw;
-            float x0r = k->x + k->dir_x * a0 - lx * hw, z0r = k->z + k->dir_z * a0 - lz * hw;
-            float x1l = k->x + k->dir_x * a1 + lx * hw, z1l = k->z + k->dir_z * a1 + lz * hw;
-            float x1r = k->x + k->dir_x * a1 - lx * hw, z1r = k->z + k->dir_z * a1 - lz * hw;
-            hm_vec3 p0l = hm_v3(x0l, hm_slice_height(slice, x0l, z0l) + lift0, z0l);
-            hm_vec3 p0r = hm_v3(x0r, hm_slice_height(slice, x0r, z0r) + lift0, z0r);
-            hm_vec3 p1l = hm_v3(x1l, hm_slice_height(slice, x1l, z1l) + lift1, z1l);
-            hm_vec3 p1r = hm_v3(x1r, hm_slice_height(slice, x1r, z1r) + lift1, z1r);
-            mb_quad(mb, p0l, p0r, p1r, p1l, 0.90f, 0.94f, 0.99f, 0.0f);
+        float yaw = atan2f(k->dir_x, k->dir_z);
+        for (int s = -1; s <= 1; s += 2) {
+            float xoff = (float)s * (half_w + side + 0.4f);
+            float px = k->x + k->dir_x * lip_a + lx * xoff;
+            float pz = k->z + k->dir_z * lip_a + lz * xoff;
+            float py = hm_slice_height(slice, px, pz);
+            hm_vec3 po = hm_v3(px, py, pz);
+            /* Charcoal pole (0x23262b, 1.7m tall, 0.06m wide) */
+            mb_box_xform(mb, po, yaw, 0.0f, 0.85f, 0.0f, 0.06f, 1.72f, 0.06f, 0.14f, 0.15f, 0.17f, 0.0f);
+        }
+    }
+}
 
-            float ox0l = k->x + k->dir_x * a0 + lx * ow, oz0l = k->z + k->dir_z * a0 + lz * ow;
-            float ox1l = k->x + k->dir_x * a1 + lx * ow, oz1l = k->z + k->dir_z * a1 + lz * ow;
-            float ox0r = k->x + k->dir_x * a0 - lx * ow, oz0r = k->z + k->dir_z * a0 - lz * ow;
-            float ox1r = k->x + k->dir_x * a1 - lx * ow, oz1r = k->z + k->dir_z * a1 - lz * ow;
-            hm_vec3 g0l = hm_v3(ox0l, hm_slice_height(slice, ox0l, oz0l) - 0.25f, oz0l);
-            hm_vec3 g1l = hm_v3(ox1l, hm_slice_height(slice, ox1l, oz1l) - 0.25f, oz1l);
-            hm_vec3 g0r = hm_v3(ox0r, hm_slice_height(slice, ox0r, oz0r) - 0.25f, oz0r);
-            hm_vec3 g1r = hm_v3(ox1r, hm_slice_height(slice, ox1r, oz1r) - 0.25f, oz1r);
-            mb_quad(mb, g0l, p0l, p1l, g1l, 0.84f, 0.89f, 0.96f, 0.0f);
-            mb_quad(mb, p0r, g0r, g1r, p1r, 0.84f, 0.89f, 0.96f, 0.0f);
+/* Exact 1:1 `kickerShape` + `kickerSurface` smooth 40x19 snow body & feathered blue lip dye (`game/slope.ts` L1398-1460)! */
+static inline float kicker_shape_h(const hm_kicker *k, float u, float x) {
+    float L = k->length, H = k->height, B = fmaxf(k->back, 0.5f);
+    float f = 0.0f;
+    if (u > 0.0f && u <= L) {
+        float t = u / L;
+        f = H * t * t;
+    } else if (u > L && u < L + B) {
+        f = H * (1.0f - (u - L) / B);
+    }
+    if (f <= 0.0f) return 0.0f;
+    float half_w = k->width * 0.5f;
+    float side = 1.2f * (L / 7.0f);
+    float ax = fabsf(x);
+    float s = (ax <= half_w) ? 1.0f : ((ax < half_w + side) ? (1.0f - (ax - half_w) / fmaxf(side, 0.2f)) : 0.0f);
+    return f * s;
+}
 
-            if (s == steps - 1) {
-                float ab = k->length * 0.5f + k->back;
-                float blx = k->x + k->dir_x * ab + lx * hw, blz = k->z + k->dir_z * ab + lz * hw;
-                float brx = k->x + k->dir_x * ab - lx * hw, brz = k->z + k->dir_z * ab - lz * hw;
-                hm_vec3 f1l = hm_v3(blx, hm_slice_height(slice, blx, blz) - 0.2f, blz);
-                hm_vec3 f1r = hm_v3(brx, hm_slice_height(slice, brx, brz) - 0.2f, brz);
-                mb_quad(mb, p1l, p1r, f1r, f1l, 0.80f, 0.86f, 0.95f, 0.0f);
+static void append_kicker_grid(foliage_buf *fb, const hm_kicker *k, const hm_slice *slice,
+                               const float *us, int nu, const float *xs, int nx,
+                               float lift, bool norm_uv) {
+    int total = nu * nx;
+    hm_vec3 *pos  = (hm_vec3 *)malloc((size_t)total * sizeof(hm_vec3));
+    hm_vec3 *nrm  = (hm_vec3 *)calloc((size_t)total, sizeof(hm_vec3));
+    float   *uarr = (float   *)malloc((size_t)total * sizeof(float));
+    float   *varr = (float   *)malloc((size_t)total * sizeof(float));
+    if (!pos || !nrm || !uarr || !varr) { free(pos); free(nrm); free(uarr); free(varr); return; }
+
+    float half_l = k->length * 0.5f;
+    float lx = k->dir_z, lz = -k->dir_x;
+    float u_min = us[0], u_span = fmaxf(us[nu - 1] - u_min, 1e-4f);
+    float x_min = xs[0], x_span = fmaxf(xs[nx - 1] - x_min, 1e-4f);
+
+    for (int i = 0; i < nu; i++) {
+        float u = us[i];
+        float along = u - half_l;
+        for (int j = 0; j < nx; j++) {
+            float x = xs[j];
+            float px = k->x + k->dir_x * along + lx * x;
+            float pz = k->z + k->dir_z * along + lz * x;
+            float kh = kicker_shape_h(k, u, x);
+            float v_lift = lift;
+            if (!norm_uv && (i == 0 || i == nu - 1 || j == 0 || j == nx - 1)) v_lift = -0.025f;
+            float py = hm_slice_height(slice, px, pz) + kh + v_lift;
+            int idx = i * nx + j;
+            pos[idx]  = hm_v3(px, py, pz);
+            uarr[idx] = norm_uv ? ((x - x_min) / x_span) : (x / 9.0f);
+            varr[idx] = norm_uv ? ((u - u_min) / u_span) : (u / 9.0f);
+        }
+    }
+
+    /* Smooth averaged vertex normals (`BufferGeometry.computeVertexNormals()`) */
+    for (int i = 1; i < nu; i++) {
+        for (int j = 1; j < nx; j++) {
+            int a = (i - 1) * nx + (j - 1), b = a + 1, c = a + nx, d = c + 1;
+            hm_vec3 n1 = hm_v3_cross(hm_v3_sub(pos[c], pos[a]), hm_v3_sub(pos[b], pos[a]));
+            hm_vec3 n2 = hm_v3_cross(hm_v3_sub(pos[c], pos[b]), hm_v3_sub(pos[d], pos[b]));
+            if (n1.y < 0.0f) n1 = hm_v3_scale(n1, -1.0f);
+            if (n2.y < 0.0f) n2 = hm_v3_scale(n2, -1.0f);
+            nrm[a] = hm_v3_add(nrm[a], n1); nrm[c] = hm_v3_add(nrm[c], n1); nrm[b] = hm_v3_add(nrm[b], n1);
+            nrm[b] = hm_v3_add(nrm[b], n2); nrm[c] = hm_v3_add(nrm[c], n2); nrm[d] = hm_v3_add(nrm[d], n2);
+        }
+    }
+    for (int idx = 0; idx < total; idx++) nrm[idx] = hm_v3_norm(nrm[idx]);
+
+    for (int i = 1; i < nu; i++) {
+        for (int j = 1; j < nx; j++) {
+            int ids[6] = {
+                (i - 1) * nx + (j - 1), i * nx + (j - 1), (i - 1) * nx + j,
+                (i - 1) * nx + j,       i * nx + (j - 1), i * nx + j
+            };
+            for (int t = 0; t < 6; t++) {
+                int id = ids[t];
+                foliage_vert fv = {
+                    pos[id].x, pos[id].y, pos[id].z,
+                    nrm[id].x, nrm[id].y, nrm[id].z,
+                    lx, 0.0f, lz, /* store lateral corduroy axis in color slot */
+                    uarr[id], varr[id], norm_uv ? 1.0f : 0.0f
+                };
+                fb_push(fb, fv);
+            }
+        }
+    }
+    free(pos); free(nrm); free(uarr); free(varr);
+}
+
+static void build_kickers_mesh(foliage_buf *snow_fb, foliage_buf *dye_fb, foliage_buf *flag_fb,
+                               const hm_world *w, const hm_slice *slice) {
+    for (int i = 0; i < w->kicker_count; i++) {
+        const hm_kicker *k = &w->kickers[i];
+        float L = k->length, B = fmaxf(k->back, 0.5f);
+        float half_w = k->width * 0.5f;
+        float side = 1.2f * (L / 7.0f);
+
+        /* Exact `buildKicker` cross-section (`game/slope.ts` L1453-1457): 3 side-berm + 12 deck + 3 side-berm = 19 pts */
+        float xs[19];
+        int nx = 0;
+        for (int j = 0; j <= 3; j++) xs[nx++] = -half_w - side + (side * (float)j) / 3.0f;
+        for (int j = 1; j < 12; j++) xs[nx++] = -half_w + (2.0f * half_w * (float)j) / 12.0f;
+        for (int j = 0; j <= 3; j++) xs[nx++] =  half_w + (side * (float)j) / 3.0f;
+
+        /* 40 lengthwise slices + exact lip row `u = L` so the crest line is razor-crisp! */
+        float us[42];
+        int nu = 0;
+        bool has_lip = false;
+        for (int s = 0; s <= 40; s++) {
+            float u = ((L + B) * (float)s) / 40.0f;
+            if (!has_lip && u > L + 1e-4f) { us[nu++] = L; has_lip = true; }
+            if (fabsf(u - L) <= 1e-4f) has_lip = true;
+            us[nu++] = u;
+        }
+        append_kicker_grid(snow_fb, k, slice, us, nu, xs, nx, 0.012f, false);
+
+        /* Exact blue lip dye overlay (`u in [L - 0.38, L - 0.02]`, `x in [-half_w, +half_w]`, `lift = +0.024`) */
+        float dus[4], dxs[13];
+        for (int s = 0; s <= 3; s++)  dus[s] = (L - 0.38f) + (0.36f * (float)s) / 3.0f;
+        for (int j = 0; j <= 12; j++) dxs[j] = -half_w + (2.0f * half_w * (float)j) / 12.0f;
+        append_kicker_grid(dye_fb, k, slice, dus, 4, dxs, 13, 0.024f, true);
+
+        /* Exact wind-fluttering orange triangular lip flags (`slope.ts` L1423, L1462-1470, L1484) */
+        float lip_a = L * 0.5f;
+        float lx = k->dir_z, lz = -k->dir_x;
+        float turn = atan2f(k->dir_x, k->dir_z);
+        static const float tri_pts[3][3] = {
+            { 0.0f, 1.68f,  0.0f  },
+            { 0.0f, 1.28f,  0.0f  },
+            { 0.0f, 1.48f, -0.55f }
+        };
+        for (int si = 0; si < 2; si++) {
+            float xoff = (si == 0 ? -1.0f : 1.0f) * (half_w + side + 0.4f);
+            float px = k->x + k->dir_x * lip_a + lx * xoff;
+            float pz = k->z + k->dir_z * lip_a + lz * xoff;
+            float py = hm_slice_height(slice, px, pz);
+            for (int fside = 0; fside < 2; fside++) {
+                /* Metal default frontFacingWinding is CW: {0,1,2} is CW from -X, {1,0,2} is CW from +X */
+                float fsign = (fside == 0) ? -1.0f : 1.0f;
+                int order[3] = { fside == 0 ? 0 : 1, fside == 0 ? 1 : 0, 2 };
+                for (int v = 0; v < 3; v++) {
+                    const float *tp = tri_pts[order[v]];
+                    foliage_vert fv = {
+                        px, py, pz,
+                        tp[0], tp[1], tp[2],
+                        turn, (float)i, (float)si,
+                        fsign, 0.0f, 0.0f
+                    };
+                    fb_push(flag_fb, fv);
+                }
             }
         }
     }
@@ -1529,6 +1658,10 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) id<MTLRenderPipelineState> treeFoliagePipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> treeFarPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> treeDiscPipe;
+@property (nonatomic, strong) id<MTLRenderPipelineState> kickerSnowPipe;
+@property (nonatomic, strong) id<MTLRenderPipelineState> kickerDyePipe;
+@property (nonatomic, strong) id<MTLRenderPipelineState> kickerFlagPipe;
+@property (nonatomic, strong) id<MTLRenderPipelineState> kickerShadowPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> boulderPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> polePipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> staticPipe;
@@ -1622,6 +1755,12 @@ static void build_boulder_mesh(mesh_buf *mb) {
 
 @property (nonatomic, strong) id<MTLBuffer> staticWorldVB;
 @property (nonatomic, assign) NSUInteger staticWorldVertCount;
+@property (nonatomic, strong) id<MTLBuffer> kickerSnowVB;
+@property (nonatomic, assign) NSUInteger kickerSnowVertCount;
+@property (nonatomic, strong) id<MTLBuffer> kickerDyeVB;
+@property (nonatomic, assign) NSUInteger kickerDyeVertCount;
+@property (nonatomic, strong) id<MTLBuffer> kickerFlagVB;
+@property (nonatomic, assign) NSUInteger kickerFlagVertCount;
 
 /* Skinned Character, Mounts & 5 Held 3D Weapons + 32-Bone Palettes */
 @property (nonatomic, strong) id<MTLBuffer> skierVB;
@@ -2072,6 +2211,36 @@ static void build_boulder_mesh(mesh_buf *mb) {
             if (!self.treeDiscPipe) return NO;
         }
 
+        /* 3d. 1:1 Sculpted Snow Kickers (Corduroy Snow + Feathered Blue Lip Dye) */
+        {
+            MTLRenderPipelineDescriptor *kpd = [[MTLRenderPipelineDescriptor alloc] init];
+            kpd.vertexDescriptor = foliageVD;
+            kpd.vertexFunction = [lib newFunctionWithName:@"kicker_vertex"];
+            kpd.fragmentFunction = [lib newFunctionWithName:@"kicker_snow_fragment"];
+            kpd.rasterSampleCount = samples;
+            kpd.colorAttachments[0].pixelFormat = hdrFmt;
+            kpd.depthAttachmentPixelFormat = sceneDepthFmt;
+            self.kickerSnowPipe = [device newRenderPipelineStateWithDescriptor:kpd error:outError];
+            if (!self.kickerSnowPipe) return NO;
+
+            kpd.fragmentFunction = [lib newFunctionWithName:@"kicker_dye_fragment"];
+            kpd.colorAttachments[0].blendingEnabled = YES;
+            kpd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            kpd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            self.kickerDyePipe = [device newRenderPipelineStateWithDescriptor:kpd error:outError];
+            if (!self.kickerDyePipe) return NO;
+
+            MTLRenderPipelineDescriptor *fpd = [[MTLRenderPipelineDescriptor alloc] init];
+            fpd.vertexDescriptor = foliageVD;
+            fpd.vertexFunction = [lib newFunctionWithName:@"kicker_flag_vertex"];
+            fpd.fragmentFunction = [lib newFunctionWithName:@"prop_fragment"];
+            fpd.rasterSampleCount = samples;
+            fpd.colorAttachments[0].pixelFormat = hdrFmt;
+            fpd.depthAttachmentPixelFormat = sceneDepthFmt;
+            self.kickerFlagPipe = [device newRenderPipelineStateWithDescriptor:fpd error:outError];
+            if (!self.kickerFlagPipe) return NO;
+        }
+
         pd.vertexFunction = [lib newFunctionWithName:@"pole_vertex"];
         self.polePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.polePipe) return NO;
@@ -2222,6 +2391,12 @@ static void build_boulder_mesh(mesh_buf *mb) {
         pd.vertexFunction = [lib newFunctionWithName:@"boulder_shadow_vertex"];
         self.boulderShadowPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.boulderShadowPipe) return nil;
+
+        pd.vertexDescriptor = foliageVD;
+        pd.vertexFunction = [lib newFunctionWithName:@"kicker_shadow_vertex"];
+        self.kickerShadowPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.kickerShadowPipe) return nil;
+        pd.vertexDescriptor = meshVD;
 
         pd.vertexFunction = [lib newFunctionWithName:@"static_shadow_vertex"];
         self.staticShadowPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
@@ -2450,6 +2625,25 @@ static void build_boulder_mesh(mesh_buf *mb) {
             self.staticWorldVertCount = (NSUInteger)mb.count;
         }
         free(mb.data);
+    }
+    {
+        foliage_buf kSnow = { 0 }, kDye = { 0 }, kFlag = { 0 };
+        build_kickers_mesh(&kSnow, &kDye, &kFlag, &game->world, &game->slice);
+        if (kSnow.count > 0) {
+            self.kickerSnowVB = [device newBufferWithBytes:kSnow.data length:(NSUInteger)kSnow.count * sizeof(foliage_vert) options:MTLResourceStorageModeShared];
+            self.kickerSnowVertCount = (NSUInteger)kSnow.count;
+        }
+        if (kDye.count > 0) {
+            self.kickerDyeVB = [device newBufferWithBytes:kDye.data length:(NSUInteger)kDye.count * sizeof(foliage_vert) options:MTLResourceStorageModeShared];
+            self.kickerDyeVertCount = (NSUInteger)kDye.count;
+        }
+        if (kFlag.count > 0) {
+            self.kickerFlagVB = [device newBufferWithBytes:kFlag.data length:(NSUInteger)kFlag.count * sizeof(foliage_vert) options:MTLResourceStorageModeShared];
+            self.kickerFlagVertCount = (NSUInteger)kFlag.count;
+        }
+        free(kSnow.data);
+        free(kDye.data);
+        free(kFlag.data);
     }
 
     /* Build GPU-Skinned GLB Hero, Walker, Articulated Horse, 5 Held 3D Weapons, 6 Foes (incl. Draugr) & NPCs */
@@ -2803,6 +2997,13 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.boulderVertCount
                    instanceCount:(NSUInteger)g->world.shadow_boulder_count];
         }
+        if (self.kickerSnowVertCount > 0) {
+            [senc setRenderPipelineState:self.kickerShadowPipe];
+            [senc setCullMode:MTLCullModeNone];
+            [senc setVertexBuffer:self.kickerSnowVB offset:0 atIndex:0];
+            [senc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.kickerSnowVertCount];
+        }
         if (self.staticWorldVertCount > 0) {
             [senc setRenderPipelineState:self.staticShadowPipe];
             [senc setVertexBuffer:self.staticWorldVB offset:0 atIndex:0];
@@ -3106,7 +3307,36 @@ static void build_boulder_mesh(mesh_buf *mb) {
                   instanceCount:(NSUInteger)g->world.pole_count];
         }
 
-        /* 5. Threewaters Village (with Walkable Interiors!), Lake, Finish Arches, Signposts & Kickers */
+        /* 5. Threewaters Village (with Walkable Interiors!), Lake, Finish Arches, Signposts & 1:1 Sculpted Kickers */
+        if (self.kickerSnowVertCount > 0) {
+            [enc setRenderPipelineState:self.kickerSnowPipe];
+            [enc setDepthStencilState:self.depthWriteState];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:self.kickerSnowVB offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc setVertexTexture:self.ridgeNearTex atIndex:4];
+            [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.kickerSnowVertCount];
+
+            if (self.kickerDyeVertCount > 0) {
+                [enc setRenderPipelineState:self.kickerDyePipe];
+                [enc setDepthStencilState:self.depthReadOnlyState];
+                [enc setDepthBias:-2.0f slopeScale:-2.0f clamp:0.0f];
+                [enc setVertexBuffer:self.kickerDyeVB offset:0 atIndex:0];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.kickerDyeVertCount];
+                [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
+                [enc setDepthStencilState:self.depthWriteState];
+            }
+            if (self.kickerFlagVertCount > 0) {
+                [enc setRenderPipelineState:self.kickerFlagPipe];
+                [enc setCullMode:MTLCullModeBack];
+                [enc setVertexBuffer:self.kickerFlagVB offset:0 atIndex:0];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.kickerFlagVertCount];
+                [enc setCullMode:MTLCullModeNone];
+            }
+        }
         if (self.staticWorldVertCount > 0) {
             [enc setRenderPipelineState:self.staticPipe];
             [enc setCullMode:MTLCullModeNone];
@@ -5112,6 +5342,27 @@ static int run_snap_capture(const char *out_dir, const char *slope_path, const c
     hm_game_reset_run(&game, 0);
     for (int f = 0; f < 4; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
     renderSnap(@"native_start.png");
+
+    /* 1b. Close-Up of Kicker #0 (verify 40x19 smooth corduroy snow, sprayed blue lip dye & flanking orange flags!) */
+    if (game.world.kicker_count > 0) {
+        const hm_kicker *k0 = &game.world.kickers[0];
+        float lx = k0->dir_z, lz = -k0->dir_x;
+        float ex = k0->x - k0->dir_x * (k0->length * 0.70f + 5.8f) - lx * 5.6f;
+        float ez = k0->z - k0->dir_z * (k0->length * 0.70f + 5.8f) - lz * 5.6f;
+        hm_vec3 eye = hm_v3(ex, hm_slice_height(&game.slice, ex, ez) + 3.8f, ez);
+        hm_vec3 tgt = hm_v3(k0->x + k0->dir_x * (k0->length * 0.25f),
+                            hm_slice_height(&game.slice, k0->x, k0->z) + k0->height * 0.55f,
+                            k0->z + k0->dir_z * (k0->length * 0.25f));
+        hm_vec3 to = hm_v3_sub(tgt, eye);
+        game.cam_mode = HM_CAM_FREE;
+        game.cam_pos = eye;
+        game.cam_yaw = atan2f(to.x, to.z);
+        game.cam_pitch = atan2f(to.y, fmaxf(hypotf(to.x, to.z), 0.1f));
+        game.fovy_deg = 48.0f;
+        hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
+        renderSnap(@"native_kicker.png");
+        game.cam_mode = HM_CAM_BEHIND;
+    }
 
     /* 2. Real `treesIn` Valley Conifers + Close-Up of Spruce (3D boughSprig + barkFir) & Pine (recursive limbs + barkPine)! */
     if (game.world.total_trees > 0) {

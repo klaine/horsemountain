@@ -1219,7 +1219,7 @@ float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_share
         if (lat >= half_w + side) continue;
 
         float edge_t = hm_clampf((lat - half_w) / fmaxf(side, 0.2f), 0.0f, 1.0f);
-        float edge = 1.0f - edge_t * edge_t * (3.0f - 2.0f * edge_t);
+        float edge = 1.0f - edge_t;
         float h = 0.0f;
         if (u <= k->length) {
             float t = u / k->length;
