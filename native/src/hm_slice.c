@@ -543,7 +543,12 @@ hm_vec3 hm_slice_normal(const hm_slice *s, float x, float z) {
 
 void hm_slice_build_piste_mask(hm_slice *s) {
     const hm_grid *ng = &s->near_grid;
-    size_t total = (size_t)ng->nx * (size_t)ng->nz;
+    s->piste_cell = ng->cell * 0.5f;
+    s->piste_x0   = ng->x0;
+    s->piste_z0   = ng->z0;
+    s->piste_nx   = ng->nx * 2 - 1;
+    s->piste_nz   = ng->nz * 2 - 1;
+    size_t total = (size_t)s->piste_nx * (size_t)s->piste_nz;
     free(s->piste_rgba);
     s->piste_rgba = (uint8_t *)malloc(total * 4);
     if (!s->piste_rgba) return;
@@ -555,7 +560,7 @@ void hm_slice_build_piste_mask(hm_slice *s) {
         s->piste_rgba[i * 4 + 3] = 0;
     }
 
-    /* Stamp every piste corridor + machine tangent direction onto `near_grid` (4 m cells) for true corduroy lanes. */
+    /* Stamp every piste corridor + smoothly interpolated machine tangent direction at 2 m resolution. */
     for (int ri = 0; ri < s->run_count; ri++) {
         const hm_run *r = &s->runs[ri];
         for (int k = 0; k < r->count - 1; k++) {
@@ -566,42 +571,55 @@ void hm_slice_build_piste_mask(hm_slice *s) {
             if (seg < 1e-4f) continue;
             float tx = dx / seg, tz = dz / seg;
             float lx = tz, lz = -tx;
-            float w_right = fabsf(r->piste[k].x);
-            float w_left  = fabsf(r->piste[k].y);
-            float half_w = fmaxf(w_right, w_left) + 5.0f;
 
-            uint8_t enc_tx = (uint8_t)(hm_clampf(tx * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
-            uint8_t enc_tz = (uint8_t)(hm_clampf(tz * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
+            /* Smooth endpoint tangents so corduroy lanes curve cleanly through bends */
+            hm_vec2 pm = (k > 0) ? r->points[k - 1] : p0;
+            hm_vec2 pn = (k + 2 < r->count) ? r->points[k + 2] : p1;
+            float dx0 = p1.x - pm.x, dz0 = p1.y - pm.y, l0 = fmaxf(sqrtf(dx0 * dx0 + dz0 * dz0), 1e-4f);
+            float dx1 = pn.x - p0.x, dz1 = pn.y - p0.y, l1 = fmaxf(sqrtf(dx1 * dx1 + dz1 * dz1), 1e-4f);
+            float tx0 = dx0 / l0, tz0 = dz0 / l0;
+            float tx1 = dx1 / l1, tz1 = dz1 / l1;
+
+            float wr0 = fabsf(r->piste[k].x),     wr1 = fabsf(r->piste[k + 1].x);
+            float wl0 = fabsf(r->piste[k].y),     wl1 = fabsf(r->piste[k + 1].y);
+            float half_w = fmaxf(fmaxf(wr0, wr1), fmaxf(wl0, wl1)) + 5.0f;
 
             float cx = 0.5f * (p0.x + p1.x);
             float cz = 0.5f * (p0.y + p1.y);
-            int i0 = (int)floorf((cx - half_w - ng->x0) / ng->cell);
-            int i1 = (int)ceilf((cx + half_w - ng->x0) / ng->cell);
-            int j0 = (int)floorf((cz - half_w - ng->z0) / ng->cell);
-            int j1 = (int)ceilf((cz + half_w - ng->z0) / ng->cell);
+            int i0 = (int)floorf((cx - half_w - s->piste_x0) / s->piste_cell);
+            int i1 = (int)ceilf((cx + half_w - s->piste_x0) / s->piste_cell);
+            int j0 = (int)floorf((cz - half_w - s->piste_z0) / s->piste_cell);
+            int j1 = (int)ceilf((cz + half_w - s->piste_z0) / s->piste_cell);
             if (i0 < 0) i0 = 0;
             if (j0 < 0) j0 = 0;
-            if (i1 >= ng->nx) i1 = ng->nx - 1;
-            if (j1 >= ng->nz) j1 = ng->nz - 1;
+            if (i1 >= s->piste_nx) i1 = s->piste_nx - 1;
+            if (j1 >= s->piste_nz) j1 = s->piste_nz - 1;
 
             for (int j = j0; j <= j1; j++) {
-                float wz = ng->z0 + (float)j * ng->cell;
+                float wz = s->piste_z0 + (float)j * s->piste_cell;
                 for (int i = i0; i <= i1; i++) {
-                    float wx = ng->x0 + (float)i * ng->cell;
+                    float wx = s->piste_x0 + (float)i * s->piste_cell;
                     float rx = wx - p0.x, rz = wz - p0.y;
                     float along = rx * tx + rz * tz;
                     if (along < -2.5f || along > seg + 2.5f) continue;
+                    float t = hm_clampf(along / seg, 0.0f, 1.0f);
+                    float w_right = wr0 + (wr1 - wr0) * t;
+                    float w_left  = wl0 + (wl1 - wl0) * t;
                     float lat = rx * lx + rz * lz;
                     float limit = lat >= 0.0f ? w_left : w_right;
                     float edge = limit - fabsf(lat);
                     if (edge > -4.5f) {
                         float v = hm_clampf((edge + 4.5f) / 6.5f, 0.0f, 1.0f);
                         uint8_t b = (uint8_t)(v * 255.0f);
-                        size_t idx = ((size_t)j * (size_t)ng->nx + (size_t)i) * 4;
+                        size_t idx = ((size_t)j * (size_t)s->piste_nx + (size_t)i) * 4;
                         if (b > s->piste_rgba[idx]) {
+                            float itx = tx0 + (tx1 - tx0) * t;
+                            float itz = tz0 + (tz1 - tz0) * t;
+                            float il = fmaxf(sqrtf(itx * itx + itz * itz), 1e-4f);
+                            itx /= il; itz /= il;
                             s->piste_rgba[idx + 0] = b;
-                            s->piste_rgba[idx + 1] = enc_tx;
-                            s->piste_rgba[idx + 2] = enc_tz;
+                            s->piste_rgba[idx + 1] = (uint8_t)(hm_clampf(itx * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
+                            s->piste_rgba[idx + 2] = (uint8_t)(hm_clampf(itz * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
                             s->piste_rgba[idx + 3] = 255;
                         }
                     }

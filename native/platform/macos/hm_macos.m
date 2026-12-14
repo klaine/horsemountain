@@ -741,6 +741,20 @@ static void mb_box_house(mesh_buf *mb,
     }
 }
 
+typedef struct {
+    float x, y, z;
+    float shore, rink;
+    float pad0, pad1, pad2;
+} hm_ice_vert;
+
+static hm_ice_vert make_ice_vert(const hm_lake *lk, float f, float ang, float co, float si, float ly, float inv_r) {
+    float u = cosf(ang) * lk->rx * f, v = sinf(ang) * lk->rz * f;
+    float wx = lk->cx + u * co - v * si;
+    float wz = lk->cz + u * si + v * co;
+    float rk = lk->has_rink ? (hypotf(wx - lk->rink_x, wz - lk->rink_z) * inv_r) : 2.0f;
+    return (hm_ice_vert){ wx, ly, wz, f, rk, 0.0f, 0.0f, 0.0f };
+}
+
 /* Batched Threewaters village (walkable interiors!), tarn, finish arches, fork signposts, gate dye & kickers. */
 static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_slice *slice) {
     /* 1. Threewaters Village Houses, Walkable Interiors (Inn/Shop/Lodge) & Mountain Chapel */
@@ -920,30 +934,8 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
         mb_box_xform(mb, rp, sq_yaw,  0.55f, 0.92f, 0.12f, 0.11f, 1.85f, 0.04f, 0.16f, 0.56f, 0.88f, 0.0f);
     }
 
-    /* 2. Frozen Alpine Tarn + Swept Ice Rink + Bridge + Jetty + Ice-Fishers' Huts */
+    /* 2. Bridge, Jetty & Ice-Fishers' Huts (lake & rink ice rendered with dedicated glacial ice shader!) */
     if (w->lake.valid) {
-        const int segs = 40;
-        float co = cosf(w->lake.turn), si = sinf(w->lake.turn);
-        hm_vec3 center = hm_v3(w->lake.cx, w->lake.level + 0.08f, w->lake.cz);
-        for (int i = 0; i < segs; i++) {
-            float a0 = (float)i * 6.2831853f / (float)segs;
-            float a1 = (float)(i + 1) * 6.2831853f / (float)segs;
-            float u0 = cosf(a0) * w->lake.rx, v0 = sinf(a0) * w->lake.rz;
-            float u1 = cosf(a1) * w->lake.rx, v1 = sinf(a1) * w->lake.rz;
-            hm_vec3 p0 = hm_v3(w->lake.cx + u0 * co - v0 * si, center.y, w->lake.cz + u0 * si + v0 * co);
-            hm_vec3 p1 = hm_v3(w->lake.cx + u1 * co - v1 * si, center.y, w->lake.cz + u1 * si + v1 * co);
-            mb_tri(mb, center, p0, p1, 0.62f, 0.78f, 0.90f, 0.0f);
-        }
-        if (w->lake.has_rink) {
-            hm_vec3 rc = hm_v3(w->lake.rink_x, w->lake.level + 0.14f, w->lake.rink_z);
-            for (int i = 0; i < 24; i++) {
-                float a0 = (float)i * 6.2831853f / 24.0f;
-                float a1 = (float)(i + 1) * 6.2831853f / 24.0f;
-                hm_vec3 q0 = hm_v3(rc.x + cosf(a0) * w->lake.rink_r, rc.y, rc.z + sinf(a0) * w->lake.rink_r);
-                hm_vec3 q1 = hm_v3(rc.x + cosf(a1) * w->lake.rink_r, rc.y, rc.z + sinf(a1) * w->lake.rink_r);
-                mb_tri(mb, rc, q0, q1, 0.76f, 0.89f, 0.97f, 0.08f);
-            }
-        }
         if (w->lake.has_bridge) {
             hm_vec2 a = w->lake.bridge[0], b = w->lake.bridge[1];
             float dx = b.x - a.x, dz = b.y - a.y, len = sqrtf(dx * dx + dz * dz);
@@ -1232,187 +1224,426 @@ static void build_kickers_mesh(foliage_buf *snow_fb, foliage_buf *dye_fb, foliag
     }
 }
 
-/* Browser-aligned Cave Mound + Organic Snow-Draped Craggy Rock Face + Recessed Arched Mouth + Campfire & Ski Rack (`slopeDungeon.ts`)! */
+static float cave_hash2(float ix, float iz) {
+    float d = ix * 127.1f + iz * 311.7f;
+    float s = sinf(d) * 43758.5453123f;
+    return s - floorf(s);
+}
+
+static float cave_noise2(float x, float z) {
+    float ix = floorf(x), iz = floorf(z);
+    float fx = x - ix, fz = z - iz;
+    float ux = fx * fx * (3.0f - 2.0f * fx);
+    float uz = fz * fz * (3.0f - 2.0f * fz);
+    float a = cave_hash2(ix, iz), b = cave_hash2(ix + 1.0f, iz);
+    float c = cave_hash2(ix, iz + 1.0f), d = cave_hash2(ix + 1.0f, iz + 1.0f);
+    return hm_lerpf(hm_lerpf(a, b, ux), hm_lerpf(c, d, ux), uz);
+}
+
+static inline float cave_smooth(float t) {
+    float u = hm_clampf(t, 0.0f, 1.0f);
+    return u * u * (3.0f - 2.0f * u);
+}
+
+static void mb_tri_smooth(mesh_buf *mb,
+                          hm_vec3 a, hm_vec3 na, hm_vec3 ca,
+                          hm_vec3 b, hm_vec3 nb, hm_vec3 cb,
+                          hm_vec3 c, hm_vec3 nc, hm_vec3 cc,
+                          float emissive) {
+    mb_push(mb, (mesh_vert){ a.x, a.y, a.z, na.x, na.y, na.z, ca.x, ca.y, ca.z, emissive });
+    mb_push(mb, (mesh_vert){ b.x, b.y, b.z, nb.x, nb.y, nb.z, cb.x, cb.y, cb.z, emissive });
+    mb_push(mb, (mesh_vert){ c.x, c.y, c.z, nc.x, nc.y, nc.z, cc.x, cc.y, cc.z, emissive });
+}
+
+static void mb_cylinder(mesh_buf *mb, hm_vec3 p0, hm_vec3 p1, float r0, float r1, int sides,
+                        float r, float g, float bl, float emissive) {
+    hm_vec3 axis = hm_v3_sub(p1, p0);
+    float len = hm_v3_len(axis);
+    if (len < 1e-5f || sides < 3) return;
+    hm_vec3 dir = hm_v3_scale(axis, 1.0f / len);
+    hm_vec3 ref = (fabsf(dir.y) > 0.9f) ? hm_v3(1.0f, 0.0f, 0.0f) : hm_v3(0.0f, 1.0f, 0.0f);
+    hm_vec3 side = hm_v3_norm(hm_v3_cross(dir, ref));
+    hm_vec3 fore = hm_v3_cross(dir, side);
+    hm_vec3 col = hm_v3(r, g, bl);
+
+    for (int i = 0; i < sides; i++) {
+        float a0 = ((float)i / (float)sides) * 6.2831853f;
+        float a1 = ((float)((i + 1) % sides) / (float)sides) * 6.2831853f;
+        hm_vec3 n0 = hm_v3_add(hm_v3_scale(side, cosf(a0)), hm_v3_scale(fore, sinf(a0)));
+        hm_vec3 n1 = hm_v3_add(hm_v3_scale(side, cosf(a1)), hm_v3_scale(fore, sinf(a1)));
+        hm_vec3 b0 = hm_v3_add(p0, hm_v3_scale(n0, r0));
+        hm_vec3 b1 = hm_v3_add(p0, hm_v3_scale(n1, r0));
+        hm_vec3 t0 = hm_v3_add(p1, hm_v3_scale(n0, r1));
+        hm_vec3 t1 = hm_v3_add(p1, hm_v3_scale(n1, r1));
+        mb_tri_smooth(mb, b0, n0, col, b1, n1, col, t1, n1, col, emissive);
+        mb_tri_smooth(mb, b0, n0, col, t1, n1, col, t0, n0, col, emissive);
+        if (r0 > 1e-4f) mb_tri(mb, p0, b1, b0, r * 0.92f, g * 0.92f, bl * 0.92f, emissive);
+        if (r1 > 1e-4f) mb_tri(mb, p1, t0, t1, r * 0.96f, g * 0.96f, bl * 0.96f, emissive);
+    }
+}
+
+static void mb_stone(mesh_buf *mb, hm_vec3 center, float rx, float ry, float rz, float yaw, uint32_t seed,
+                     float r, float g, float bl) {
+    enum { STONE_SEGS = 8, STONE_RINGS = 5 };
+    float co = cosf(yaw), si = sinf(yaw);
+    hm_vec3 pts[(STONE_RINGS + 1) * (STONE_SEGS + 1)];
+    for (int ri = 0; ri <= STONE_RINGS; ri++) {
+        float phi = ((float)ri / (float)STONE_RINGS) * (float)M_PI;
+        float sp = sinf(phi), cp = cosf(phi);
+        for (int si_i = 0; si_i <= STONE_SEGS; si_i++) {
+            float th = ((float)(si_i % STONE_SEGS) / (float)STONE_SEGS) * 6.2831853f;
+            float dx = sp * cosf(th), dy = cp, dz = sp * sinf(th);
+            float n = 0.84f + 0.28f * sinf(dx * 3.7f + (float)seed * 1.9f) * cosf(dz * 4.1f - dy * 2.9f);
+            float lx = dx * rx * n, ly = dy * ry * n, lz = dz * rz * n;
+            pts[ri * (STONE_SEGS + 1) + si_i] = hm_v3(center.x + lx * co + lz * si, center.y + ly, center.z - lx * si + lz * co);
+        }
+    }
+    for (int ri = 0; ri < STONE_RINGS; ri++) {
+        for (int si_i = 0; si_i < STONE_SEGS; si_i++) {
+            int k = ri * (STONE_SEGS + 1) + si_i;
+            float sh = 0.88f + 0.16f * sinf((float)si_i * 1.7f + (float)ri * 2.1f + (float)seed);
+            if (ri > 0) mb_tri(mb, pts[k], pts[k + 1], pts[k + STONE_SEGS + 1], r * sh, g * sh, bl * sh, 0.0f);
+            if (ri + 1 < STONE_RINGS) mb_tri(mb, pts[k + 1], pts[k + STONE_SEGS + 2], pts[k + STONE_SEGS + 1], r * sh, g * sh, bl * sh, 0.0f);
+        }
+    }
+}
+
+static inline hm_vec3 cave_world(hm_vec3 base, float sy, float cy, float lat, float y_val, float z_out) {
+    return hm_v3(base.x + lat * cy + z_out * sy, y_val, base.z - lat * sy + z_out * cy);
+}
+
+/* Uniform-arclength parabolic arch (`arch` / `archSteps` in `game/slopeDungeon.ts`) */
+static void cave_arch_pt(float phi, float hw, float tall, float *out_lat, float *out_h) {
+    *out_lat = -hw * cosf(phi);
+    *out_h = tall * sqrtf(fmaxf(sinf(phi), 0.0f));
+}
+
+static void cave_arch_steps(int K, float hw, float tall, float *phis) {
+    const int fine = 240;
+    float len[241];
+    len[0] = 0.0f;
+    float p_lat = 0.0f, p_h = 0.0f;
+    cave_arch_pt(0.0f, hw, tall, &p_lat, &p_h);
+    for (int i = 1; i <= fine; i++) {
+        float phi = ((float)i / (float)fine) * (float)M_PI;
+        float cl, ch;
+        cave_arch_pt(phi, hw, tall, &cl, &ch);
+        len[i] = len[i - 1] + hypotf(cl - p_lat, ch - p_h);
+        p_lat = cl; p_h = ch;
+    }
+    for (int j = 0; j <= K; j++) {
+        float want = (len[fine] * (float)j) / (float)K;
+        int i = 1;
+        while (i < fine && len[i] < want) i++;
+        float denom = fmaxf(len[i] - len[i - 1], 1e-5f);
+        float f = (want - len[i - 1]) / denom;
+        phis[j] = (((float)(i - 1) + f) / (float)fine) * (float)M_PI;
+    }
+}
+
+static float cave_mound_height(const hm_slice *slice, hm_vec3 o, float sy, float cy,
+                               int run_idx, float t, float lat,
+                               float hole_half, float mound_half, float t_hole,
+                               float cave_tall, float cave_rough) {
+    hm_vec3 wp = cave_world(o, sy, cy, lat, o.y, -t);
+    float b = hm_slice_height(slice, wp.x, wp.z);
+    float e_lat = (fabsf(lat) - (hole_half + 0.8f)) / (mound_half - hole_half - 0.8f);
+    float e_t = (t - (t_hole - 0.5f)) / 2.5f;
+    float edge = hm_clampf(fmaxf(e_lat, e_t), 0.0f, 1.0f);
+    float w = hole_half + 1.4f;
+    float floor_t = o.y - fmaxf(0.0f, t - 2.5f) * 0.25f;
+    float dome = (t <= t_hole + 2.0f && fabsf(lat) < w)
+               ? floor_t + (cave_tall + cave_rough + 0.8f) * sqrtf(fmaxf(0.0f, 1.0f - (lat / w) * (lat / w)))
+               : -1e6f;
+    float lump = 0.45f * (cave_noise2(t * 0.6f + 2.1f, lat * 0.6f + (float)run_idx * 3.1f) - 0.4f) * (1.0f - cave_smooth(edge));
+    return fmaxf(b + 0.30f - 0.95f * cave_smooth(edge), dome) + lump;
+}
+
+/* Browser-aligned Cave Mound + Smooth Lofted Craggy Rock Face + Recessed Arch + Natural Camp (`slopeDungeon.ts` `layMound` + `layCamp`)! */
 static void append_cave_mouths(mesh_buf *mb, const hm_dungeon *d, const hm_slice *slice) {
+    const float CAVE_HW = 2.3f, CAVE_TALL = 4.4f, CAVE_ROUGH = 0.7f;
+    const float HOLE_HALF = CAVE_HW + CAVE_ROUGH + 0.7f; /* 3.7 m */
+    const float MOUND_HALF = HOLE_HALF + 3.0f;            /* 6.7 m */
+    const float T_HOLE = 11.5f;
+
+    float phis[29];
+    cave_arch_steps(28, CAVE_HW, CAVE_TALL, phis);
+
     for (int i = 0; i < d->mouth_count; i++) {
         hm_vec3 o = d->mouth_pos[i];
         float yaw = d->mouth_yaw[i];
         float sy = sinf(yaw), cy = cosf(yaw);
-        hm_vec3 (^toWorld)(hm_vec3, float, float, float) = ^hm_vec3(hm_vec3 base, float lx, float ly, float lz) {
-            return hm_v3(base.x + lx * cy + lz * sy, base.y + ly, base.z - lx * sy + lz * cy);
-        };
+        float y0 = o.y;
 
-        /* 1. Organic snow-draped alpine rock mound embedded into the hillside behind the cave mouth (`layMound` in `slopeDungeon.ts`)
-         * Note: local +Z faces outward toward the camp clearing; mound is recessed at lz = -4.2m so front rock arch sits cleanly flush. */
-        const int segs = 16, rings = 6;
-        float r_base = 9.2f, h_top = 5.8f;
-        for (int ri = 0; ri < rings; ri++) {
-            float f0 = (float)ri / (float)rings, f1 = (float)(ri + 1) / (float)rings;
-            float y0 = -1.8f + sinf(f0 * 1.5708f) * (h_top + 1.8f);
-            float y1 = -1.8f + sinf(f1 * 1.5708f) * (h_top + 1.8f);
-            float rad0 = r_base * cosf(f0 * 1.54f);
-            float rad1 = r_base * cosf(f1 * 1.54f);
-            for (int si = 0; si < segs; si++) {
-                float a0 = (float)si * 6.2831853f / (float)segs;
-                float a1 = (float)(si + 1) * 6.2831853f / (float)segs;
-                float nx0 = cosf(a0), nz0 = sinf(a0);
-                float nx1 = cosf(a1), nz1 = sinf(a1);
-                /* Carve out the arched doorway cavity on the front (+Z) face so no mound geometry blocks the recessed tunnel! */
-                float mid_a = 0.5f * (a0 + a1);
-                if (sinf(mid_a) > 0.55f && fabsf(cosf(mid_a)) < 0.42f && ri < 4) continue;
-
-                float crag0 = 0.90f + 0.14f * sinf(a0 * 5.0f + f0 * 3.5f + (float)i * 1.7f);
-                float crag1 = 0.90f + 0.14f * sinf(a1 * 5.0f + f0 * 3.5f + (float)i * 1.7f);
-                float lx0 = nx0 * rad0 * crag0, lz0 = -4.4f + nz0 * rad0 * crag0 * 0.72f;
-                float lx1 = nx1 * rad0 * crag1, lz1 = -4.4f + nz1 * rad0 * crag1 * 0.72f;
-                float ux0 = nx0 * rad1 * crag0, uz0 = -4.4f + nz0 * rad1 * crag0 * 0.72f;
-                float ux1 = nx1 * rad1 * crag1, uz1 = -4.4f + nz1 * rad1 * crag1 * 0.72f;
-                hm_vec3 p0 = toWorld(o, lx0, y0, lz0);
-                hm_vec3 p1 = toWorld(o, lx1, y0, lz1);
-                hm_vec3 q1 = toWorld(o, ux1, y1, uz1);
-                hm_vec3 q0 = toWorld(o, ux0, y1, uz0);
-                /* Bright snow cap draping naturally over the top & shoulders of the rock mound, craggy granite at base & front cliff */
-                float sn = hm_clampf(((f0 + f1) * 0.5f - 0.26f) * 2.1f, 0.0f, 1.0f);
-                if (nz0 > 0.38f && f0 < 0.58f) sn *= 0.12f;
-                float rock_var = 0.86f + 0.18f * sinf((float)si * 2.1f + (float)ri * 1.9f);
-                float cr = hm_lerpf(0.25f * rock_var, 0.96f, sn);
-                float cg = hm_lerpf(0.24f * rock_var, 0.97f, sn);
-                float cb = hm_lerpf(0.24f * rock_var, 1.00f, sn);
-                mb_quad(mb, p0, p1, q1, q0, cr, cg, cb, 0.0f);
+        /* 1. Smooth snow-draped hillside mound (`mound` in `layMound`): 21 across x 24 rows along t */
+        const int W = 21, ROWS = 24;
+        float t_end = T_HOLE + 2.5f;
+        hm_vec3 m_pos[25 * 21];
+        hm_vec3 m_nrm[25 * 21];
+        float   m_top[21];
+        for (int c_i = 0; c_i < W; c_i++) m_top[c_i] = -MOUND_HALF + (2.0f * MOUND_HALF * (float)c_i) / (float)(W - 1);
+        for (int r_i = 0; r_i <= ROWS; r_i++) {
+            float t = (t_end * (float)r_i) / (float)ROWS;
+            for (int c_i = 0; c_i < W; c_i++) {
+                float lat = m_top[c_i];
+                float my = cave_mound_height(slice, o, sy, cy, i, t, lat, HOLE_HALF, MOUND_HALF, T_HOLE, CAVE_TALL, CAVE_ROUGH);
+                m_pos[r_i * W + c_i] = cave_world(o, sy, cy, lat, my, -t);
+                m_nrm[r_i * W + c_i] = hm_v3(0.0f, 0.0f, 0.0f);
             }
         }
-        /* Closed snowy dome crown cap so top of the mound blends seamlessly into bright winter snow */
+        for (int r_i = 0; r_i < ROWS; r_i++) {
+            for (int c_i = 0; c_i < W - 1; c_i++) {
+                int a = r_i * W + c_i, b = a + 1, c_v = a + W, d_v = c_v + 1;
+                hm_vec3 n1 = hm_v3_cross(hm_v3_sub(m_pos[b], m_pos[a]), hm_v3_sub(m_pos[c_v], m_pos[a]));
+                m_nrm[a] = hm_v3_add(m_nrm[a], n1); m_nrm[b] = hm_v3_add(m_nrm[b], n1); m_nrm[c_v] = hm_v3_add(m_nrm[c_v], n1);
+                hm_vec3 n2 = hm_v3_cross(hm_v3_sub(m_pos[d_v], m_pos[b]), hm_v3_sub(m_pos[c_v], m_pos[b]));
+                m_nrm[b] = hm_v3_add(m_nrm[b], n2); m_nrm[d_v] = hm_v3_add(m_nrm[d_v], n2); m_nrm[c_v] = hm_v3_add(m_nrm[c_v], n2);
+            }
+        }
+        hm_vec3 m_col[25 * 21];
+        for (int idx = 0; idx <= ROWS * W + (W - 1); idx++) {
+            hm_vec3 n = hm_v3_norm(m_nrm[idx]);
+            m_nrm[idx] = n;
+            float sn = cave_smooth((n.y - 0.42f) / 0.28f) * (0.78f + 0.22f * cave_noise2(m_pos[idx].x * 0.8f, m_pos[idx].z * 0.8f));
+            m_col[idx] = hm_v3(hm_lerpf(0.36f, 0.94f, sn), hm_lerpf(0.36f, 0.96f, sn), hm_lerpf(0.38f, 0.99f, sn));
+        }
+        for (int r_i = 0; r_i < ROWS; r_i++) {
+            for (int c_i = 0; c_i < W - 1; c_i++) {
+                int a = r_i * W + c_i, b = a + 1, c_v = a + W, d_v = c_v + 1;
+                mb_tri_smooth(mb, m_pos[a], m_nrm[a], m_col[a], m_pos[c_v], m_nrm[c_v], m_col[c_v], m_pos[b], m_nrm[b], m_col[b], 0.0f);
+                mb_tri_smooth(mb, m_pos[b], m_nrm[b], m_col[b], m_pos[c_v], m_nrm[c_v], m_col[c_v], m_pos[d_v], m_nrm[d_v], m_col[d_v], 0.0f);
+            }
+        }
+
+        /* 2. Smooth lofted granite rock cliff face (`face` in `layMound`): 31 inner arch pts -> 31 mound perimeter pts over 7 rings! */
+        const int N_ARCH = 31, J_RINGS = 7;
+        float in_lat[31], in_y[31], out_lat[31], out_y[31];
+        in_lat[0] = -CAVE_HW; in_y[0] = y0 - 1.4f;
+        for (int k = 0; k <= 28; k++) {
+            float al, ah;
+            cave_arch_pt(phis[k], CAVE_HW, CAVE_TALL, &al, &ah);
+            in_lat[1 + k] = al;
+            in_y[1 + k] = y0 + ah;
+        }
+        in_lat[30] = CAVE_HW; in_y[30] = y0 - 1.4f;
+
+        float topL  = cave_mound_height(slice, o, sy, cy, i, 0.0f, -MOUND_HALF, HOLE_HALF, MOUND_HALF, T_HOLE, CAVE_TALL, CAVE_ROUGH);
+        float footL = fminf(y0 - 1.4f, topL - 0.6f);
+        for (int k = 0; k < 5; k++) {
+            out_lat[k] = -MOUND_HALF;
+            out_y[k] = footL + (topL - footL) * ((float)k / 5.0f);
+        }
+        for (int c_i = 0; c_i < W; c_i++) {
+            out_lat[5 + c_i] = m_top[c_i];
+            out_y[5 + c_i] = cave_mound_height(slice, o, sy, cy, i, 0.0f, m_top[c_i], HOLE_HALF, MOUND_HALF, T_HOLE, CAVE_TALL, CAVE_ROUGH);
+        }
+        float topR  = cave_mound_height(slice, o, sy, cy, i, 0.0f, MOUND_HALF, HOLE_HALF, MOUND_HALF, T_HOLE, CAVE_TALL, CAVE_ROUGH);
+        float footR = fminf(y0 - 1.4f, topR - 0.6f);
+        for (int k = 0; k < 5; k++) {
+            out_lat[26 + k] = MOUND_HALF;
+            out_y[26 + k] = footR + (topR - footR) * ((float)(4 - k) / 5.0f);
+        }
+
+        hm_vec3 f_pos[8 * 31];
+        hm_vec3 f_nrm[8 * 31];
+        hm_vec3 f_col[8 * 31];
+        for (int j = 0; j <= J_RINGS; j++) {
+            float s = powf((float)j / (float)J_RINGS, 1.15f);
+            for (int k = 0; k < N_ARCH; k++) {
+                float lat = hm_lerpf(in_lat[k], out_lat[k], s);
+                float vy  = hm_lerpf(in_y[k], out_y[k], s);
+                float bulge = 0.78f * sinf((float)M_PI * s) * (0.28f + 0.72f * cave_noise2((float)k * 0.35f + 1.4f, (float)j * 0.6f + (float)i));
+                f_pos[j * N_ARCH + k] = cave_world(o, sy, cy, lat, vy, bulge);
+                f_nrm[j * N_ARCH + k] = hm_v3(0.0f, 0.0f, 0.0f);
+            }
+        }
+        for (int j = 0; j < J_RINGS; j++) {
+            for (int k = 0; k < N_ARCH - 1; k++) {
+                int a = j * N_ARCH + k, b = a + 1, c_v = a + N_ARCH, d_v = c_v + 1;
+                hm_vec3 n1 = hm_v3_cross(hm_v3_sub(f_pos[b], f_pos[a]), hm_v3_sub(f_pos[c_v], f_pos[a]));
+                f_nrm[a] = hm_v3_add(f_nrm[a], n1); f_nrm[b] = hm_v3_add(f_nrm[b], n1); f_nrm[c_v] = hm_v3_add(f_nrm[c_v], n1);
+                hm_vec3 n2 = hm_v3_cross(hm_v3_sub(f_pos[d_v], f_pos[b]), hm_v3_sub(f_pos[c_v], f_pos[b]));
+                f_nrm[b] = hm_v3_add(f_nrm[b], n2); f_nrm[d_v] = hm_v3_add(f_nrm[d_v], n2); f_nrm[c_v] = hm_v3_add(f_nrm[c_v], n2);
+            }
+        }
+        for (int j = 0; j <= J_RINGS; j++) {
+            float s = powf((float)j / (float)J_RINGS, 1.15f);
+            float rim_snow = cave_smooth((s - 0.68f) / 0.32f);
+            for (int k = 0; k < N_ARCH; k++) {
+                int idx = j * N_ARCH + k;
+                hm_vec3 n = hm_v3_norm(f_nrm[idx]);
+                f_nrm[idx] = n;
+                float sn_face = cave_smooth((n.y - 0.32f) / 0.28f);
+                float sn_rim  = rim_snow * cave_smooth((n.y - 0.05f) / 0.35f);
+                float sn = hm_clampf(fmaxf(sn_face, sn_rim), 0.0f, 1.0f);
+                f_col[idx] = hm_v3(hm_lerpf(0.36f, 0.94f, sn), hm_lerpf(0.36f, 0.96f, sn), hm_lerpf(0.38f, 0.99f, sn));
+            }
+        }
+        for (int j = 0; j < J_RINGS; j++) {
+            for (int k = 0; k < N_ARCH - 1; k++) {
+                int a = j * N_ARCH + k, b = a + 1, c_v = a + N_ARCH, d_v = c_v + 1;
+                mb_tri_smooth(mb, f_pos[a], f_nrm[a], f_col[a], f_pos[b], f_nrm[b], f_col[b], f_pos[c_v], f_nrm[c_v], f_col[c_v], 0.0f);
+                mb_tri_smooth(mb, f_pos[b], f_nrm[b], f_col[b], f_pos[d_v], f_nrm[d_v], f_col[d_v], f_pos[c_v], f_nrm[c_v], f_col[c_v], 0.0f);
+            }
+        }
+
+        /* 3. Smooth Recessed Rocky Tunnel Opening + Terrain-Conforming Dark Floor & Arched Black Seal */
+        const int T_STEPS = 7;
+        float t_depths[7] = { -0.05f, 0.45f, 0.95f, 1.45f, 1.95f, 2.35f, 2.55f };
+        hm_vec3 tun_p[7 * 31], tun_n[7 * 31], tun_c[7 * 31];
+        for (int ti = 0; ti < T_STEPS; ti++) {
+            float t = t_depths[ti];
+            float fade = hm_clampf(1.0f - (float)ti / 5.0f, 0.03f, 1.0f);
+            for (int k = 0; k < N_ARCH; k++) {
+                float rough = (ti > 0 && ti + 1 < T_STEPS && k > 1 && k < 29)
+                            ? (cave_noise2(t * 1.4f, (float)k * 0.6f) - 0.5f) * 0.32f : 0.0f;
+                float lat = in_lat[k] * (1.0f + rough * 0.14f);
+                float vy  = in_y[k] + rough * 0.16f;
+                tun_p[ti * N_ARCH + k] = cave_world(o, sy, cy, lat, vy, -t);
+                tun_n[ti * N_ARCH + k] = hm_v3(0.0f, 0.0f, 0.0f);
+                float shade = 0.015f + 0.14f * fade;
+                tun_c[ti * N_ARCH + k] = hm_v3(shade, shade, shade + 0.012f);
+            }
+        }
+        for (int ti = 0; ti < T_STEPS - 1; ti++) {
+            for (int k = 0; k < N_ARCH - 1; k++) {
+                int a = ti * N_ARCH + k, b = a + 1, c_v = a + N_ARCH, d_v = c_v + 1;
+                hm_vec3 n1 = hm_v3_cross(hm_v3_sub(tun_p[c_v], tun_p[a]), hm_v3_sub(tun_p[b], tun_p[a]));
+                tun_n[a] = hm_v3_add(tun_n[a], n1); tun_n[c_v] = hm_v3_add(tun_n[c_v], n1); tun_n[b] = hm_v3_add(tun_n[b], n1);
+                hm_vec3 n2 = hm_v3_cross(hm_v3_sub(tun_p[c_v], tun_p[b]), hm_v3_sub(tun_p[d_v], tun_p[b]));
+                tun_n[b] = hm_v3_add(tun_n[b], n2); tun_n[c_v] = hm_v3_add(tun_n[c_v], n2); tun_n[d_v] = hm_v3_add(tun_n[d_v], n2);
+            }
+        }
+        for (int idx = 0; idx < T_STEPS * N_ARCH; idx++) tun_n[idx] = hm_v3_norm(tun_n[idx]);
+        for (int ti = 0; ti < T_STEPS - 1; ti++) {
+            for (int k = 0; k < N_ARCH - 1; k++) {
+                int a = ti * N_ARCH + k, b = a + 1, c_v = a + N_ARCH, d_v = c_v + 1;
+                mb_tri_smooth(mb, tun_p[a], tun_n[a], tun_c[a], tun_p[c_v], tun_n[c_v], tun_c[c_v], tun_p[b], tun_n[b], tun_c[b], 0.0f);
+                mb_tri_smooth(mb, tun_p[b], tun_n[b], tun_c[b], tun_p[c_v], tun_n[c_v], tun_c[c_v], tun_p[d_v], tun_n[d_v], tun_c[d_v], 0.0f);
+            }
+        }
+        /* Terrain-conforming dark stone tunnel floor (prevents rising hillside snow from poking inside mouth) */
+        const int FL_NX = 9, FL_NZ = 6;
+        hm_vec3 fl_p[6 * 9], fl_c[6 * 9];
+        hm_vec3 fl_up = hm_v3(0.0f, 1.0f, 0.0f);
+        for (int fz = 0; fz < FL_NZ; fz++) {
+            float ft = (float)fz / (float)(FL_NZ - 1);
+            float t = -0.10f + ft * 2.60f;
+            float fs = 0.015f + 0.145f * powf(1.0f - ft, 1.4f);
+            for (int fx = 0; fx < FL_NX; fx++) {
+                float lat = -CAVE_HW - 0.15f + ((float)fx / (float)(FL_NX - 1)) * (2.0f * CAVE_HW + 0.30f);
+                hm_vec3 wp = cave_world(o, sy, cy, lat, y0, -t);
+                float sh = hm_slice_height(slice, wp.x, wp.z);
+                wp.y = fmaxf(y0 - 0.02f, sh + 0.07f);
+                fl_p[fz * FL_NX + fx] = wp;
+                fl_c[fz * FL_NX + fx] = hm_v3(fs, fs, fs + 0.015f);
+            }
+        }
+        for (int fz = 0; fz < FL_NZ - 1; fz++) {
+            for (int fx = 0; fx < FL_NX - 1; fx++) {
+                int a = fz * FL_NX + fx, b = a + 1, c_v = a + FL_NX, d_v = c_v + 1;
+                mb_tri_smooth(mb, fl_p[a], fl_up, fl_c[a], fl_p[c_v], fl_up, fl_c[c_v], fl_p[b], fl_up, fl_c[b], 0.0f);
+                mb_tri_smooth(mb, fl_p[b], fl_up, fl_c[b], fl_p[c_v], fl_up, fl_c[c_v], fl_p[d_v], fl_up, fl_c[d_v], 0.0f);
+            }
+        }
+        /* Recessed pitch-black arched backdrop sealing the cave mouth depth cleanly */
         {
-            float f_top = (float)(rings - 1) / (float)rings;
-            float y_ring = -1.8f + sinf(f_top * 1.5708f) * (h_top + 1.8f);
-            float rad_t  = r_base * cosf(f_top * 1.54f);
-            hm_vec3 apex = toWorld(o, 0.0f, h_top + 0.25f, -4.4f);
-            for (int si = 0; si < segs; si++) {
-                float a0 = (float)si * 6.2831853f / (float)segs;
-                float a1 = (float)(si + 1) * 6.2831853f / (float)segs;
-                float crag0 = 0.90f + 0.14f * sinf(a0 * 5.0f + f_top * 3.5f + (float)i * 1.7f);
-                float crag1 = 0.90f + 0.14f * sinf(a1 * 5.0f + f_top * 3.5f + (float)i * 1.7f);
-                hm_vec3 p0 = toWorld(o, cosf(a0) * rad_t * crag0, y_ring, -4.4f + sinf(a0) * rad_t * crag0 * 0.72f);
-                hm_vec3 p1 = toWorld(o, cosf(a1) * rad_t * crag1, y_ring, -4.4f + sinf(a1) * rad_t * crag1 * 0.72f);
-                mb_tri(mb, p0, p1, apex, 0.96f, 0.97f, 1.00f, 0.0f);
+            hm_vec3 bk_ctr = cave_world(o, sy, cy, 0.0f, y0 + 1.2f, -2.35f);
+            hm_vec3 bk_nrm = hm_v3(sy, 0.0f, cy);
+            hm_vec3 bk_col = hm_v3(0.012f, 0.012f, 0.018f);
+            for (int k = 0; k < N_ARCH - 1; k++) {
+                hm_vec3 p0 = cave_world(o, sy, cy, in_lat[k],     in_y[k],     -2.35f);
+                hm_vec3 p1 = cave_world(o, sy, cy, in_lat[k + 1], in_y[k + 1], -2.35f);
+                mb_tri_smooth(mb, bk_ctr, bk_nrm, bk_col, p0, bk_nrm, bk_col, p1, bk_nrm, bk_col, 0.0f);
             }
+            hm_vec3 bL = cave_world(o, sy, cy, in_lat[0],  in_y[0],  -2.35f);
+            hm_vec3 bR = cave_world(o, sy, cy, in_lat[30], in_y[30], -2.35f);
+            mb_tri_smooth(mb, bk_ctr, bk_nrm, bk_col, bR, bk_nrm, bk_col, bL, bk_nrm, bk_col, 0.0f);
         }
 
-        /* 2. Rugged Natural Granite Cave Arch Portal + Deep Recessed Pitch-Black Tunnel Opening (NO protruding dome!) */
-        const int arch_n = 12;
-        for (int ai = 0; ai < arch_n; ai++) {
-            float t0 = (float)ai / (float)arch_n;
-            float t1 = (float)(ai + 1) / (float)arch_n;
-            float a0 = t0 * (float)M_PI, a1 = t1 * (float)M_PI;
-            float in_r = 2.05f;
-            float out_r0 = 3.65f + 0.38f * sinf(a0 * 6.0f + (float)i);
-            float out_r1 = 3.65f + 0.38f * sinf(a1 * 6.0f + (float)i);
-            float h_sc = 1.24f;
-            float x0i = cosf(a0) * in_r,   y0i = 0.95f + sinf(a0) * in_r * h_sc;
-            float x1i = cosf(a1) * in_r,   y1i = 0.95f + sinf(a1) * in_r * h_sc;
-            float x0o = cosf(a0) * out_r0, y0o = 0.85f + sinf(a0) * out_r0 * h_sc;
-            float x1o = cosf(a1) * out_r1, y1o = 0.85f + sinf(a1) * out_r1 * h_sc;
-            float zf = 0.85f, zb = -3.4f;
-            hm_vec3 fi0 = toWorld(o, x0i, y0i, zf);
-            hm_vec3 fi1 = toWorld(o, x1i, y1i, zf);
-            hm_vec3 fo0 = toWorld(o, x0o, y0o, zf - 0.55f);
-            hm_vec3 fo1 = toWorld(o, x1o, y1o, zf - 0.55f);
-            hm_vec3 bi0 = toWorld(o, x0i, y0i, zb);
-            hm_vec3 bi1 = toWorld(o, x1i, y1i, zb);
-            float shade = 0.82f + 0.24f * sinf((float)ai * 2.7f);
-            /* Pure dark alpine granite voussoirs (never triggers mid-grey brick shader!) */
-            mb_quad(mb, fi0, fi1, fo1, fo0, 0.26f * shade, 0.25f * shade, 0.24f * shade, 0.0f);
-            /* Deep recessed dark cave vault leading back into the mountain */
-            mb_quad(mb, fi1, fi0, bi0, bi1, 0.06f, 0.06f, 0.08f, 0.0f);
-        }
-        /* Flanking natural rock boulders & dark tunnel side walls + deep recessed black void backplate */
-        mb_box_xform(mb, o, yaw + 0.12f, -2.95f, 0.95f, 0.05f, 1.85f, 2.8f, 2.6f, 0.24f, 0.23f, 0.23f, 0.0f);
-        mb_box_xform(mb, o, yaw - 0.14f,  2.95f, 0.95f, 0.05f, 1.85f, 2.8f, 2.6f, 0.24f, 0.23f, 0.23f, 0.0f);
-        mb_box_xform(mb, o, yaw,         -2.15f, 1.25f, -1.6f, 0.5f,  3.2f, 3.8f, 0.07f, 0.07f, 0.09f, 0.0f);
-        mb_box_xform(mb, o, yaw,          2.15f, 1.25f, -1.6f, 0.5f,  3.2f, 3.8f, 0.07f, 0.07f, 0.09f, 0.0f);
-        /* Dark stone floor threshold leading into the pitch-black cavern recess */
-        mb_box_xform(mb, o, yaw,          0.0f, -0.05f, -1.3f, 4.3f,  0.22f, 4.4f, 0.14f, 0.14f, 0.16f, 0.0f);
-        mb_box_xform(mb, o, yaw,          0.0f,  1.80f, -3.4f, 4.5f,  4.1f,  0.4f, 0.015f, 0.015f, 0.025f, 0.0f);
-        /* Heavy weathered timber mine-props framing the mouth */
-        mb_box_xform(mb, o, yaw, -1.92f, 1.35f, 0.65f, 0.26f, 2.75f, 0.26f, 0.30f, 0.20f, 0.12f, 0.0f);
-        mb_box_xform(mb, o, yaw,  1.92f, 1.35f, 0.65f, 0.26f, 2.75f, 0.26f, 0.30f, 0.20f, 0.12f, 0.0f);
-        mb_box_xform(mb, o, yaw,  0.0f,  2.72f, 0.65f, 4.35f, 0.28f, 0.28f, 0.30f, 0.20f, 0.12f, 0.0f);
-
-        /* Flanking iron wall torches with tapered flickering flames */
+        /* Flanking tall torch posts outside mouth (`layCamp` L2057-2062: 2.1 m round wooden poles + flames) */
         for (int s = -1; s <= 1; s += 2) {
-            float sx = (float)s * 2.22f;
-            mb_box_xform(mb, o, yaw, sx, 1.95f, 1.15f, 0.11f, 0.68f, 0.11f, 0.18f, 0.14f, 0.10f, 0.0f);
-            mb_box_xform(mb, o, yaw, sx, 2.34f, 1.18f, 0.22f, 0.12f, 0.22f, 0.16f, 0.16f, 0.18f, 0.0f);
-            /* Tapered flame spire */
-            hm_vec3 ft0 = toWorld(o, sx - 0.10f, 2.40f, 1.18f);
-            hm_vec3 ft1 = toWorld(o, sx + 0.10f, 2.40f, 1.18f);
-            hm_vec3 ft2 = toWorld(o, sx,         2.40f, 1.08f);
-            hm_vec3 ft3 = toWorld(o, sx,         2.40f, 1.28f);
-            hm_vec3 ftip = toWorld(o, sx,        2.84f, 1.18f);
-            mb_tri(mb, ft0, ft1, ftip, 1.00f, 0.54f, 0.12f, 2.4f);
-            mb_tri(mb, ft1, ft0, ftip, 1.00f, 0.64f, 0.18f, 2.4f);
-            mb_tri(mb, ft2, ft3, ftip, 1.00f, 0.54f, 0.12f, 2.4f);
-            mb_tri(mb, ft3, ft2, ftip, 1.00f, 0.64f, 0.18f, 2.4f);
+            float lx = (float)s * (CAVE_HW + 0.7f), lz = 0.9f;
+            hm_vec3 tp = cave_world(o, sy, cy, lx, 0.0f, lz);
+            tp.y = hm_slice_height(slice, tp.x, tp.z);
+            mb_cylinder(mb, hm_v3(tp.x, tp.y - 0.15f, tp.z), hm_v3(tp.x, tp.y + 2.10f, tp.z), 0.06f, 0.045f, 7, 0.34f, 0.22f, 0.13f, 0.0f);
+            mb_cylinder(mb, hm_v3(tp.x, tp.y + 2.10f, tp.z), hm_v3(tp.x, tp.y + 2.22f, tp.z), 0.10f, 0.12f, 8, 0.16f, 0.16f, 0.18f, 0.0f);
+            hm_vec3 ftip = hm_v3(tp.x, tp.y + 2.66f, tp.z);
+            mb_tri(mb, hm_v3(tp.x - 0.10f, tp.y + 2.22f, tp.z), hm_v3(tp.x + 0.10f, tp.y + 2.22f, tp.z), ftip, 1.0f, 0.56f, 0.14f, 2.4f);
+            mb_tri(mb, hm_v3(tp.x, tp.y + 2.22f, tp.z - 0.10f), hm_v3(tp.x, tp.y + 2.22f, tp.z + 0.10f), ftip, 1.0f, 0.64f, 0.20f, 2.4f);
         }
 
-        /* 3. Outdoor Camp Clearing (`camp_pos[i]`): Stone-Ringed Campfire with Tapered Flames, Side Ski Rack, Crates & Barrel! */
+        /* 4. Outdoor Camp Clearing (`camp_pos[i]` / `layCamp`): River-Stone Campfire, Round Log Benches, Wood Ski Rack & Billets! */
         hm_vec3 c = d->camp_pos[i];
-        c.y = hm_slice_height(slice, c.x, c.z) + 0.08f;
-        /* Packed ash firepit base + 10 natural river stones seated directly on local snow height */
-        mb_box_xform(mb, c, yaw, 0.0f, 0.04f, 0.0f, 1.55f, 0.12f, 1.55f, 0.10f, 0.09f, 0.09f, 0.0f);
-        for (int st = 0; st < 10; st++) {
-            float a = (float)st * (6.2831853f / 10.0f);
-            float sr = 0.86f + 0.08f * sinf((float)st * 2.7f);
-            hm_vec3 sp = toWorld(c, cosf(a) * sr, 0.0f, sinf(a) * sr);
-            sp.y = hm_slice_height(slice, sp.x, sp.z);
-            mb_box_xform(mb, sp, yaw + a * 1.3f, 0.0f, 0.14f, 0.0f,
-                         0.38f, 0.26f + 0.06f * (st % 2), 0.32f, 0.26f, 0.25f, 0.25f, 0.0f);
+        c.y = hm_slice_height(slice, c.x, c.z) + 0.02f;
+        /* Dark ash ember bed + 11 natural organic river stones seated cleanly in snow */
+        mb_cylinder(mb, hm_v3(c.x, c.y - 0.04f, c.z), hm_v3(c.x, c.y + 0.05f, c.z), 0.58f, 0.56f, 12, 0.10f, 0.09f, 0.09f, 0.0f);
+        mb_cylinder(mb, hm_v3(c.x, c.y + 0.04f, c.z), hm_v3(c.x, c.y + 0.10f, c.z), 0.30f, 0.24f, 10, 0.96f, 0.28f, 0.05f, 1.8f);
+        for (int st = 0; st < 11; st++) {
+            float a = (float)st * (6.2831853f / 11.0f);
+            float sr = 0.64f + 0.05f * sinf((float)st * 2.7f);
+            hm_vec3 sp = hm_v3(c.x + cosf(a) * sr, 0.0f, c.z + sinf(a) * sr);
+            sp.y = hm_slice_height(slice, sp.x, sp.z) + 0.04f;
+            float sc = 0.82f + 0.34f * cave_hash2((float)st, (float)i + 3.0f);
+            mb_stone(mb, sp, 0.17f * sc, 0.12f * sc, 0.15f * sc, a * 2.7f, (uint32_t)(st * 13 + i * 7), 0.28f, 0.27f, 0.27f);
         }
-        /* Crossed charred firewood logs + glowing red-orange ember bed */
-        mb_box_xform(mb, c, yaw + 0.45f, 0.0f, 0.19f, 0.0f, 1.08f, 0.15f, 0.16f, 0.22f, 0.13f, 0.07f, 0.0f);
-        mb_box_xform(mb, c, yaw - 0.55f, 0.0f, 0.23f, 0.0f, 1.05f, 0.15f, 0.16f, 0.20f, 0.12f, 0.07f, 0.0f);
-        mb_box_xform(mb, c, yaw + 1.40f, 0.0f, 0.27f, 0.0f, 0.92f, 0.14f, 0.15f, 0.18f, 0.11f, 0.06f, 0.0f);
-        mb_box_xform(mb, c, yaw, 0.0f, 0.18f, 0.0f, 0.72f, 0.10f, 0.72f, 0.95f, 0.26f, 0.04f, 1.8f);
-        /* Sculpted 3-tongue tapered campfire flame (no boxy yellow cube!) */
+        /* 5 round charred logs leaning inward into a teepee (`layCamp` L2037-2038) */
+        for (int lg = 0; lg < 5; lg++) {
+            float a = (float)lg * (6.2831853f / 5.0f);
+            hm_vec3 p_out = hm_v3(c.x + cosf(a) * 0.44f, c.y + 0.04f, c.z + sinf(a) * 0.44f);
+            hm_vec3 p_in  = hm_v3(c.x - cosf(a) * 0.06f, c.y + 0.48f, c.z - sinf(a) * 0.06f);
+            mb_cylinder(mb, p_out, p_in, 0.062f, 0.048f, 7, 0.23f, 0.14f, 0.08f, 0.0f);
+        }
+        /* Sculpted 3-tongue tapered campfire flame */
         for (int fl = 0; fl < 3; fl++) {
-            float ox = (fl == 0) ? 0.0f : ((fl == 1) ? -0.18f : 0.16f);
-            float oz = (fl == 0) ? 0.0f : ((fl == 1) ? 0.10f : -0.11f);
-            float fh = (fl == 0) ? 1.05f : ((fl == 1) ? 0.78f : 0.72f);
-            float fw = (fl == 0) ? 0.26f : 0.18f;
-            float fr = 1.00f, fg = (fl == 0) ? 0.62f : 0.42f, fb = (fl == 0) ? 0.14f : 0.06f;
-            hm_vec3 b0 = toWorld(c, ox - fw, 0.24f, oz);
-            hm_vec3 b1 = toWorld(c, ox + fw, 0.24f, oz);
-            hm_vec3 b2 = toWorld(c, ox, 0.24f, oz - fw);
-            hm_vec3 b3 = toWorld(c, ox, 0.24f, oz + fw);
-            hm_vec3 tip = toWorld(c, ox * 0.5f, 0.24f + fh, oz * 0.5f);
-            mb_tri(mb, b0, b1, tip, fr, fg, fb, 2.4f);
-            mb_tri(mb, b1, b0, tip, fr, fg, fb, 2.4f);
-            mb_tri(mb, b2, b3, tip, fr, fg, fb, 2.4f);
-            mb_tri(mb, b3, b2, tip, fr, fg, fb, 2.4f);
+            float flx = (fl == 0) ? 0.0f : ((fl == 1) ? -0.15f : 0.14f);
+            float flz = (fl == 0) ? 0.0f : ((fl == 1) ? 0.09f : -0.10f);
+            float fh = (fl == 0) ? 0.98f : ((fl == 1) ? 0.72f : 0.68f);
+            float fw = (fl == 0) ? 0.22f : 0.16f;
+            float fg = (fl == 0) ? 0.62f : 0.44f, fb = (fl == 0) ? 0.16f : 0.07f;
+            hm_vec3 tip = hm_v3(c.x + flx * 0.45f, c.y + 0.14f + fh, c.z + flz * 0.45f);
+            mb_tri(mb, hm_v3(c.x + flx - fw, c.y + 0.14f, c.z + flz), hm_v3(c.x + flx + fw, c.y + 0.14f, c.z + flz), tip, 1.0f, fg, fb, 2.4f);
+            mb_tri(mb, hm_v3(c.x + flx, c.y + 0.14f, c.z + flz - fw), hm_v3(c.x + flx, c.y + 0.14f, c.z + flz + fw), tip, 1.0f, fg, fb, 2.4f);
+        }
+        /* Two round timber log benches around the campfire (`layCamp` L2040-2042) */
+        for (int bn = 0; bn < 2; bn++) {
+            float blx = (bn == 0) ? 1.85f : 0.45f;
+            float blz = (bn == 0) ? -0.35f : -1.85f;
+            float byaw = (bn == 0) ? (yaw + 1.82f) : (yaw + 0.15f);
+            hm_vec3 bc = cave_world(o, sy, cy, blx, 0.0f, 7.0f + blz);
+            bc.y = hm_slice_height(slice, bc.x, bc.z) + 0.17f;
+            float bdx = cosf(byaw) * 0.95f, bdz = -sinf(byaw) * 0.95f;
+            mb_cylinder(mb, hm_v3(bc.x - bdx, bc.y, bc.z - bdz), hm_v3(bc.x + bdx, bc.y, bc.z + bdz), 0.19f, 0.20f, 9, 0.36f, 0.24f, 0.14f, 0.0f);
         }
 
-        /* Wooden A-frame Ski Rack cleanly off to the LEFT of the camp clearing (seated flush on terrain!) */
-        hm_vec3 rack_c = toWorld(c, -4.2f, 0.0f, 0.4f);
+        /* Round-post Wooden Ski Rack + leaning Skis + 6 Stacked Firewood Billets (`layCamp` L2045-2055) */
+        hm_vec3 rack_c = cave_world(o, sy, cy, -3.8f, 0.0f, 7.6f);
         rack_c.y = hm_slice_height(slice, rack_c.x, rack_c.z);
         float ryaw = yaw + 0.35f;
-        mb_box_xform(mb, rack_c, ryaw, -0.80f, 0.95f, 0.0f, 0.13f, 1.9f, 0.13f, 0.38f, 0.25f, 0.14f, 0.0f);
-        mb_box_xform(mb, rack_c, ryaw,  0.80f, 0.95f, 0.0f, 0.13f, 1.9f, 0.13f, 0.38f, 0.25f, 0.14f, 0.0f);
-        mb_box_xform(mb, rack_c, ryaw,  0.0f,  1.52f, 0.0f, 1.85f, 0.13f, 0.13f, 0.40f, 0.27f, 0.15f, 0.0f);
-        mb_box_xform(mb, rack_c, ryaw,  0.0f,  0.52f, 0.0f, 1.85f, 0.11f, 0.11f, 0.40f, 0.27f, 0.15f, 0.0f);
-        /* Two pairs of alpine skis parked neatly on the rack */
-        mb_box_xform(mb, rack_c, ryaw, -0.32f, 1.04f, 0.10f, 0.10f, 1.95f, 0.04f, 0.78f, 0.18f, 0.15f, 0.0f);
-        mb_box_xform(mb, rack_c, ryaw, -0.14f, 1.04f, 0.10f, 0.10f, 1.95f, 0.04f, 0.78f, 0.18f, 0.15f, 0.0f);
-        mb_box_xform(mb, rack_c, ryaw,  0.24f, 1.00f, 0.10f, 0.10f, 1.85f, 0.04f, 0.18f, 0.42f, 0.72f, 0.0f);
-        mb_box_xform(mb, rack_c, ryaw,  0.42f, 1.00f, 0.10f, 0.10f, 1.85f, 0.04f, 0.18f, 0.42f, 0.72f, 0.0f);
-
-        /* Supply crates & banded barrel cleanly to the RIGHT of the camp clearing (seated flush on terrain!) */
-        hm_vec3 sup_c = toWorld(c, 3.6f, 0.0f, 0.2f);
-        sup_c.y = hm_slice_height(slice, sup_c.x, sup_c.z);
-        mb_box_xform(mb, sup_c, yaw + 0.22f, -0.3f, 0.40f, 0.0f, 0.85f, 0.80f, 0.85f, 0.44f, 0.29f, 0.16f, 0.0f);
-        mb_box_xform(mb, sup_c, yaw - 0.18f, -0.2f, 1.10f, 0.05f, 0.64f, 0.60f, 0.64f, 0.46f, 0.31f, 0.18f, 0.0f);
-        mb_box_xform(mb, sup_c, yaw,          0.7f, 0.44f, 0.4f, 0.62f, 0.88f, 0.62f, 0.40f, 0.26f, 0.15f, 0.0f);
-        mb_box_xform(mb, sup_c, yaw,          0.7f, 0.22f, 0.4f, 0.66f, 0.07f, 0.66f, 0.18f, 0.20f, 0.22f, 0.0f);
-        mb_box_xform(mb, sup_c, yaw,          0.7f, 0.66f, 0.4f, 0.66f, 0.07f, 0.66f, 0.18f, 0.20f, 0.22f, 0.0f);
+        float rsy = sinf(ryaw), rcy = cosf(ryaw);
+        hm_vec3 rL = cave_world(rack_c, rsy, rcy, -0.88f, rack_c.y, 0.0f);
+        hm_vec3 rR = cave_world(rack_c, rsy, rcy,  0.88f, rack_c.y, 0.0f);
+        rL.y = hm_slice_height(slice, rL.x, rL.z);
+        rR.y = hm_slice_height(slice, rR.x, rR.z);
+        mb_cylinder(mb, hm_v3(rL.x, rL.y - 0.15f, rL.z), hm_v3(rL.x, rL.y + 1.45f, rL.z), 0.06f, 0.05f, 7, 0.38f, 0.25f, 0.14f, 0.0f);
+        mb_cylinder(mb, hm_v3(rR.x, rR.y - 0.15f, rR.z), hm_v3(rR.x, rR.y + 1.45f, rR.z), 0.06f, 0.05f, 7, 0.38f, 0.25f, 0.14f, 0.0f);
+        mb_cylinder(mb, hm_v3(rL.x, rL.y + 1.32f, rL.z), hm_v3(rR.x, rR.y + 1.32f, rR.z), 0.042f, 0.042f, 7, 0.40f, 0.27f, 0.15f, 0.0f);
+        /* Two pairs of alpine skis leaning gently against the rack bar */
+        for (int sk = 0; sk < 4; sk++) {
+            float sx = -0.34f + (float)sk * 0.22f + (sk >= 2 ? 0.08f : 0.0f);
+            float sr = (sk < 2) ? 0.78f : 0.18f, sg = (sk < 2) ? 0.18f : 0.42f, sb = (sk < 2) ? 0.15f : 0.72f;
+            mb_box_xform(mb, rack_c, ryaw, sx, 0.98f, 0.10f, 0.095f, 1.92f, 0.032f, sr, sg, sb, 0.0f);
+        }
+        /* Stacked 3+2+1 firewood billets next to the rack */
+        for (int b_i = 0; b_i < 6; b_i++) {
+            int row = (b_i < 3) ? 0 : ((b_i < 5) ? 1 : 2);
+            int k = (b_i < 3) ? b_i : ((b_i < 5) ? (b_i - 3) : 0);
+            float bx = -1.65f + (float)k * 0.18f + (float)row * 0.09f;
+            float by = rack_c.y + 0.085f + (float)row * 0.155f;
+            hm_vec3 b0 = cave_world(rack_c, rsy, rcy, bx, by, -0.38f);
+            hm_vec3 b1 = cave_world(rack_c, rsy, rcy, bx, by,  0.38f);
+            mb_cylinder(mb, b0, b1, 0.085f, 0.080f, 7, 0.36f, 0.24f, 0.14f, 0.0f);
+        }
     }
 }
 
@@ -1665,6 +1896,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) id<MTLRenderPipelineState> boulderPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> polePipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> staticPipe;
+@property (nonatomic, strong) id<MTLRenderPipelineState> lakeIcePipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> skierPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> ghostPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> foePipe;
@@ -1679,6 +1911,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) id<MTLRenderPipelineState> boulderShadowPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> staticShadowPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> skierShadowPipe;
+@property (nonatomic, strong) id<MTLRenderPipelineState> terrainShadowPipe;
 
 /* Post-FX Pipelines (TAA Resolve + Selective Bloom + ACES/AgX/Neutral + FXAA 3.11 Composite) */
 @property (nonatomic, strong) id<MTLRenderPipelineState> taaResolvePipe;
@@ -1725,6 +1958,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) id<MTLBuffer> patchIB;
 @property (nonatomic, assign) NSUInteger patchIndexCount;
 @property (nonatomic, strong) id<MTLBuffer> patchInstanceBuf;
+@property (nonatomic, strong) id<MTLBuffer> terrainShadowInstanceBuf;
 
 /* 3-Tier Tree Geometry (`whole` w/ 3D boughSprig, `simple` mid, `painted` farTrees + contact shadow discs) */
 @property (nonatomic, strong) NSArray<id<MTLBuffer>> *treeVBs;         /* 8 near wood VBs (0..3 Spruce, 4..7 Pine) */
@@ -1755,6 +1989,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
 
 @property (nonatomic, strong) id<MTLBuffer> staticWorldVB;
 @property (nonatomic, assign) NSUInteger staticWorldVertCount;
+@property (nonatomic, strong) id<MTLBuffer> lakeIceVB;
+@property (nonatomic, assign) NSUInteger lakeIceVertCount;
 @property (nonatomic, strong) id<MTLBuffer> kickerSnowVB;
 @property (nonatomic, assign) NSUInteger kickerSnowVertCount;
 @property (nonatomic, strong) id<MTLBuffer> kickerDyeVB;
@@ -2249,6 +2485,26 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.staticPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.staticPipe) return NO;
 
+        {
+            MTLVertexDescriptor *ivd = [[MTLVertexDescriptor alloc] init];
+            ivd.attributes[0].format = MTLVertexFormatFloat3; ivd.attributes[0].offset = 0;                 ivd.attributes[0].bufferIndex = 0;
+            ivd.attributes[1].format = MTLVertexFormatFloat2; ivd.attributes[1].offset = sizeof(float) * 3; ivd.attributes[1].bufferIndex = 0;
+            ivd.layouts[0].stride = sizeof(hm_ice_vert);
+
+            MTLRenderPipelineDescriptor *ipd = [[MTLRenderPipelineDescriptor alloc] init];
+            ipd.vertexFunction = [lib newFunctionWithName:@"lake_ice_vertex"];
+            ipd.fragmentFunction = [lib newFunctionWithName:@"lake_ice_fragment"];
+            ipd.vertexDescriptor = ivd;
+            ipd.rasterSampleCount = samples;
+            ipd.colorAttachments[0].pixelFormat = hdrFmt;
+            ipd.colorAttachments[0].blendingEnabled = YES;
+            ipd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            ipd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            ipd.depthAttachmentPixelFormat = sceneDepthFmt;
+            self.lakeIcePipe = [device newRenderPipelineStateWithDescriptor:ipd error:outError];
+            if (!self.lakeIcePipe) return NO;
+        }
+
         pd.vertexFunction = [lib newFunctionWithName:@"boulder_vertex"];
         pd.fragmentFunction = [lib newFunctionWithName:@"boulder_fragment"];
         self.boulderPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
@@ -2297,9 +2553,10 @@ static void build_boulder_mesh(mesh_buf *mb) {
     /* Alpha-Blended Carved Ski Tracks & Snow/Spray/Smoke Particles */
     {
         MTLVertexDescriptor *vd = [[MTLVertexDescriptor alloc] init];
-        vd.attributes[0].format = MTLVertexFormatFloat3; vd.attributes[0].offset = 0;                 vd.attributes[0].bufferIndex = 0;
-        vd.attributes[1].format = MTLVertexFormatFloat;  vd.attributes[1].offset = sizeof(float) * 3; vd.attributes[1].bufferIndex = 0;
-        vd.attributes[2].format = MTLVertexFormatFloat;  vd.attributes[2].offset = sizeof(float) * 4; vd.attributes[2].bufferIndex = 0;
+        vd.attributes[0].format = MTLVertexFormatFloat3; vd.attributes[0].offset = 0;                  vd.attributes[0].bufferIndex = 0;
+        vd.attributes[1].format = MTLVertexFormatFloat3; vd.attributes[1].offset = sizeof(float) * 3;  vd.attributes[1].bufferIndex = 0;
+        vd.attributes[2].format = MTLVertexFormatFloat4; vd.attributes[2].offset = sizeof(float) * 6;  vd.attributes[2].bufferIndex = 0;
+        vd.attributes[3].format = MTLVertexFormatFloat2; vd.attributes[3].offset = sizeof(float) * 10; vd.attributes[3].bufferIndex = 0;
         vd.layouts[0].stride = sizeof(hm_track_vert);
 
         MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
@@ -2402,6 +2659,19 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.staticShadowPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.staticShadowPipe) return nil;
 
+        {
+            MTLVertexDescriptor *patchVD = [[MTLVertexDescriptor alloc] init];
+            patchVD.attributes[0].format = MTLVertexFormatFloat2;
+            patchVD.attributes[0].offset = 0;
+            patchVD.attributes[0].bufferIndex = 0;
+            patchVD.layouts[0].stride = sizeof(float) * 2;
+            pd.vertexDescriptor = patchVD;
+            pd.vertexFunction = [lib newFunctionWithName:@"terrain_shadow_vertex"];
+            self.terrainShadowPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+            if (!self.terrainShadowPipe) return nil;
+            pd.vertexDescriptor = meshVD;
+        }
+
         pd.vertexDescriptor = skinVD;
         pd.vertexFunction = [lib newFunctionWithName:@"skier_shadow_vertex"];
         self.skierShadowPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
@@ -2459,7 +2729,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
     self.snowTex      = [self uploadFloatGrid:&game->slice.snow];
     self.nearTex      = [self uploadFloatGrid:&game->slice.near_grid];
     self.farTex       = [self uploadFloatGrid:&game->slice.far_grid];
-    self.pisteTex     = [self uploadRGBA8:game->slice.piste_rgba w:game->slice.near_grid.nx h:game->slice.near_grid.nz];
+    self.pisteTex     = [self uploadRGBA8:game->slice.piste_rgba w:game->slice.piste_nx h:game->slice.piste_nz];
     self.ridgeNearTex = [self uploadMaskR8:game->slice.ridge_near w:game->slice.near_grid.nx h:game->slice.near_grid.nz];
     self.ridgeFarTex  = [self uploadMaskR8:game->slice.ridge_far  w:game->slice.far_grid.nx  h:game->slice.far_grid.nz];
     self.coverTex     = [self uploadMaskR8:game->slice.cover      w:game->slice.far_grid.nx  h:game->slice.far_grid.nz];
@@ -2496,6 +2766,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.patchIndexCount = (NSUInteger)icount;
         free(idx);
         self.patchInstanceBuf = [device newBufferWithLength:HM_CDLOD_MAX_VISIBLE * sizeof(hm_cdlod_patch) options:MTLResourceStorageModeShared];
+        self.terrainShadowInstanceBuf = [device newBufferWithLength:HM_CDLOD_MAX_VISIBLE * sizeof(hm_cdlod_patch) options:MTLResourceStorageModeShared];
     }
 
     /* Build 8 Uniquely Grown Conifer Prototypes (4 Spruce + 4 Mountain Pine) × 2 Detail Tiers (`whole` 3D boughSprig + `simple` mid)
@@ -2625,6 +2896,39 @@ static void build_boulder_mesh(mesh_buf *mb) {
             self.staticWorldVertCount = (NSUInteger)mb.count;
         }
         free(mb.data);
+    }
+    if (game->world.lake.valid) {
+        const hm_lake *lk = &game->world.lake;
+        const int segs = 48, rings = 12;
+        size_t maxv = (size_t)(segs * (1 + (rings - 1) * 2) * 3);
+        hm_ice_vert *iv = (hm_ice_vert *)calloc(maxv, sizeof(hm_ice_vert));
+        if (iv) {
+            float co = cosf(lk->turn), si = sinf(lk->turn);
+            float ly = lk->level + 0.08f;
+            float inv_r = lk->has_rink ? (1.0f / fmaxf(lk->rink_r, 1.0f)) : 0.0f;
+            hm_ice_vert center = make_ice_vert(lk, 0.0f, 0.0f, co, si, ly, inv_r);
+            size_t cnt = 0;
+            for (int r = 0; r < rings; r++) {
+                float f0 = (float)r / (float)rings, f1 = (float)(r + 1) / (float)rings;
+                for (int s = 0; s < segs; s++) {
+                    float a0 = (float)s * 6.2831853f / (float)segs;
+                    float a1 = (float)((s + 1) % segs) * 6.2831853f / (float)segs;
+                    if (r == 0) {
+                        iv[cnt++] = center;
+                        iv[cnt++] = make_ice_vert(lk, f1, a0, co, si, ly, inv_r);
+                        iv[cnt++] = make_ice_vert(lk, f1, a1, co, si, ly, inv_r);
+                    } else {
+                        hm_ice_vert p00 = make_ice_vert(lk, f0, a0, co, si, ly, inv_r), p10 = make_ice_vert(lk, f0, a1, co, si, ly, inv_r);
+                        hm_ice_vert p01 = make_ice_vert(lk, f1, a0, co, si, ly, inv_r), p11 = make_ice_vert(lk, f1, a1, co, si, ly, inv_r);
+                        iv[cnt++] = p00; iv[cnt++] = p01; iv[cnt++] = p10;
+                        iv[cnt++] = p10; iv[cnt++] = p01; iv[cnt++] = p11;
+                    }
+                }
+            }
+            self.lakeIceVB = [device newBufferWithBytes:iv length:cnt * sizeof(hm_ice_vert) options:MTLResourceStorageModeShared];
+            self.lakeIceVertCount = (NSUInteger)cnt;
+            free(iv);
+        }
     }
     {
         foliage_buf kSnow = { 0 }, kDye = { 0 }, kFlag = { 0 };
@@ -2780,6 +3084,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
     u.near_size     = (hm_vec4){ (float)g->slice.near_grid.nx, (float)g->slice.near_grid.nz, 0.0f, 0.0f };
     u.far_meta      = (hm_vec4){ g->slice.far_grid.x0, g->slice.far_grid.z0, 1.0f / g->slice.far_grid.cell, 0.0f };
     u.far_size      = (hm_vec4){ (float)g->slice.far_grid.nx, (float)g->slice.far_grid.nz, 0.0f, 0.0f };
+    u.piste_meta    = (hm_vec4){ g->slice.piste_x0, g->slice.piste_z0, 1.0f / fmaxf(g->slice.piste_cell, 0.25f), 0.0f };
+    u.piste_size    = (hm_vec4){ (float)g->slice.piste_nx, (float)g->slice.piste_nz, 0.0f, 0.0f };
     u.flags         = (hm_vec4){ g->lod_heatmap ? 1.0f : 0.0f, 480.0f, 5600.0f, (float)HM_CDLOD_PATCH_RES };
     float valleyY   = g->world.lake.valid ? g->world.lake.level : 215.0f;
     u.fx_flags      = (hm_vec4){ g->shadows_on ? 1.0f : 0.0f, g->weather_on ? 1.0f : 0.0f, g->cam_yaw, valleyY };
@@ -3016,6 +3322,44 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [senc setVertexBytes:&su length:sizeof(su) atIndex:1];
             [senc setVertexBuffer:self.boneBuf offset:0 atIndex:2];
             [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:activeRiderCount];
+        }
+        if (g->cdlod.visible_count > 0 && self.terrainShadowPipe) {
+            hm_vec3 focus;
+            if (g->cam_mode == HM_CAM_FREE) {
+                hm_vec3 dir = hm_v3_norm(hm_v3_sub(g->cam_target, g->cam_pos));
+                focus = hm_v3_add(g->cam_pos, hm_v3_scale(dir, 45.0f));
+            } else {
+                focus = hm_v3(g->skier.x + sinf(g->skier.heading) * 28.0f, g->skier.y, g->skier.z + cosf(g->skier.heading) * 28.0f);
+            }
+            float fx = floorf(focus.x), fz = floorf(focus.z);
+            hm_cdlod_patch *dst = (hm_cdlod_patch *)self.terrainShadowInstanceBuf.contents;
+            int scnt = 0;
+            for (int i = 0; i < g->cdlod.visible_count; i++) {
+                const hm_cdlod_patch *p = &g->cdlod.visible[i];
+                if (p->lod_level > 3.5f) continue;
+                if (p->x0 + p->size < fx - 105.0f || p->x0 > fx + 105.0f) continue;
+                if (p->z0 + p->size < fz - 105.0f || p->z0 > fz + 105.0f) continue;
+                dst[scnt++] = *p;
+            }
+            if (scnt > 0) {
+                [senc setDepthBias:2.8f slopeScale:3.2f clamp:0.035f];
+                [senc setRenderPipelineState:self.terrainShadowPipe];
+                [senc setCullMode:MTLCullModeBack];
+                [senc setFrontFacingWinding:MTLWindingCounterClockwise];
+                [senc setVertexBuffer:self.patchVB offset:0 atIndex:0];
+                [senc setVertexBytes:&u length:sizeof(u) atIndex:1];
+                [senc setVertexBuffer:self.terrainShadowInstanceBuf offset:0 atIndex:2];
+                [senc setVertexTexture:self.snowTex  atIndex:0];
+                [senc setVertexTexture:self.nearTex  atIndex:1];
+                [senc setVertexTexture:self.farTex   atIndex:2];
+                [senc setVertexTexture:self.pisteTex atIndex:3];
+                [senc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                 indexCount:self.patchIndexCount
+                                  indexType:MTLIndexTypeUInt16
+                                indexBuffer:self.patchIB
+                          indexBufferOffset:0
+                              instanceCount:(NSUInteger)scnt];
+            }
         }
         [senc endEncoding];
     }
@@ -3348,6 +3692,19 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [enc setFragmentTexture:self.shadowMapTex atIndex:7];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.staticWorldVertCount];
         }
+        if (self.lakeIceVertCount > 0) {
+            [enc setRenderPipelineState:self.lakeIcePipe];
+            [enc setDepthStencilState:self.depthReadOnlyState];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:self.lakeIceVB offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc setVertexTexture:self.ridgeNearTex atIndex:4];
+            [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.lakeIceVertCount];
+            [enc setDepthStencilState:self.depthWriteState];
+        }
 
         /* 5b. Living Threewaters NPCs (Keepers, Villagers & Freed Captives) */
         if (g->village.gpu_npc_count > 0) {
@@ -3553,6 +3910,10 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [enc setCullMode:MTLCullModeNone];
             [enc setVertexBuffer:self.trackVB offset:0 atIndex:0];
             [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc setVertexTexture:self.ridgeNearTex atIndex:4];
+            [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:(NSUInteger)g->world.track_vert_count];
         }
 
@@ -3575,6 +3936,10 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [enc setCullMode:MTLCullModeNone];
             [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
             [enc setVertexBuffer:self.particleBuf offset:0 atIndex:2];
+            [enc setVertexTexture:self.ridgeNearTex atIndex:4];
+            [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentTexture:self.shadowMapTex atIndex:7];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
                   instanceCount:(NSUInteger)g->world.gpu_particle_count];
         }
@@ -4918,7 +5283,7 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
 
 static int run_self_test(const char *slope_path, const char *village_path, NSString *shader_path, NSString *bake_path) {
     printf("=== Grand Horse Mountain Native C11 + Metal Full-Parity Self-Test ===\n");
-    hm_game game;
+    static hm_game game;
     char err[256] = { 0 };
 
     uint64_t t0 = mach_absolute_time();
@@ -5276,7 +5641,7 @@ static bool save_bgra_texture_png(id<MTLTexture> tex, NSString *path) {
 
 static int run_snap_capture(const char *out_dir, const char *slope_path, const char *village_path,
                             NSString *shader_path, NSString *bake_path) {
-    hm_game game;
+    static hm_game game;
     char err[256] = { 0 };
     if (!hm_game_init(&game, slope_path, village_path, err, sizeof(err))) {
         fprintf(stderr, "SNAP FAIL: %s\n", err);

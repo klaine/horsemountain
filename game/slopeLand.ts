@@ -822,13 +822,26 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // (And over several metres, as snow lies on a slope and not on each knob of it: from the next points, the snow's edges ran along
       // the grid's triangles.)
       const s = g.cell < 2 ? 3 : 2;
+      const span = (i: number, j: number, step: number, y: number): [number, number] => {
+        const l = H(i - step, j), r = H(i + step, j), u = H(i, j - step), d = H(i, j + step);
+        return [
+          ((Number.isNaN(r) ? y : r) - (Number.isNaN(l) ? y : l)) / ((Number.isNaN(r) || Number.isNaN(l) ? 1 : 2) * step * g.cell),
+          ((Number.isNaN(d) ? y : d) - (Number.isNaN(u) ? y : u)) / ((Number.isNaN(d) || Number.isNaN(u) ? 1 : 2) * step * g.cell),
+        ];
+      };
       const nrm = (i: number, j: number, onPath: boolean): [number, number, number, number] => {
-        const y = H(i, j), l = H(i - s, j), r = H(i + s, j), u = H(i, j - s), d = H(i, j + s);
-        let gx = ((Number.isNaN(r) ? y : r) - (Number.isNaN(l) ? y : l)) / ((Number.isNaN(r) || Number.isNaN(l) ? 1 : 2) * s * g.cell);
-        let gz = ((Number.isNaN(d) ? y : d) - (Number.isNaN(u) ? y : u)) / ((Number.isNaN(d) || Number.isNaN(u) ? 1 : 2) * s * g.cell);
+        const y = H(i, j);
+        let [gx, gz] = span(i, j, s, y);
         // (And how nearly level the ground itself lies there, as it is drawn: for the rock, which is drawn as a face only where it
         // stands as one, `cragOf`.)
         const lies = 1 / Math.hypot(gx, 1, gz);
+        // Blend 70% fine (2 m span) with 30% macro (6 m span) on groomed pistes and gentle snow rolls so 1-2 m features stay crisp
+        // without faceting steep off-piste rock borders.
+        if (g.cell < 2 && (onPath || lies > 0.78)) {
+          const [fx, fz] = span(i, j, 1, y);
+          gx = fx * 0.7 + gx * 0.3;
+          gz = fz * 0.7 + gz * 0.3;
+        }
         if (!onPath) { const k = worldSlope(y); gx *= k; gz *= k; }
         const nl = Math.hypot(gx, 1, gz);
         return [-gx / nl, 1 / nl, -gz / nl, lies];

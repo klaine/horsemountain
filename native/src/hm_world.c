@@ -277,12 +277,11 @@ static uint8_t sample_cover(const hm_slice *s, float x, float z) {
 }
 
 static uint8_t sample_piste(const hm_slice *s, float x, float z) {
-    if (!s->piste_rgba) return 0;
-    const hm_grid *ng = &s->near_grid;
-    int i = (int)floorf((x - ng->x0) / ng->cell + 0.5f);
-    int j = (int)floorf((z - ng->z0) / ng->cell + 0.5f);
-    if (i < 0 || j < 0 || i >= ng->nx || j >= ng->nz) return 0;
-    return s->piste_rgba[((size_t)j * (size_t)ng->nx + (size_t)i) * 4];
+    if (!s->piste_rgba || s->piste_nx <= 0 || s->piste_nz <= 0) return 0;
+    int i = (int)floorf((x - s->piste_x0) / s->piste_cell + 0.5f);
+    int j = (int)floorf((z - s->piste_z0) / s->piste_cell + 0.5f);
+    if (i < 0 || j < 0 || i >= s->piste_nx || j >= s->piste_nz) return 0;
+    return s->piste_rgba[((size_t)j * (size_t)s->piste_nx + (size_t)i) * 4];
 }
 
 static bool near_village_or_lake(const hm_world *w, float x, float z, float extra_margin) {
@@ -1011,15 +1010,19 @@ void hm_world_reset_tracks(hm_world *w) {
 
 static void push_track_quad(hm_world *w,
                             hm_vec3 a0, hm_vec3 a1, hm_vec3 b0, hm_vec3 b1,
-                            float age0, float age1) {
+                            hm_vec3 n0, hm_vec3 n1,
+                            float age0, float age1,
+                            float skid0, float skid1,
+                            float deep0, float deep1,
+                            float ax0, float az0, float ax1, float az1) {
     if (w->track_vert_count + 6 > HM_TRACK_MAX_SEGMENTS * 24) return;
     hm_track_vert *v = &w->track_verts[w->track_vert_count];
-    v[0] = (hm_track_vert){ a0.x, a0.y, a0.z, age0, 0.0f, 0, 0, 0 };
-    v[1] = (hm_track_vert){ b0.x, b0.y, b0.z, age1, 0.0f, 0, 0, 0 };
-    v[2] = (hm_track_vert){ a1.x, a1.y, a1.z, age0, 1.0f, 0, 0, 0 };
-    v[3] = (hm_track_vert){ a1.x, a1.y, a1.z, age0, 1.0f, 0, 0, 0 };
-    v[4] = (hm_track_vert){ b0.x, b0.y, b0.z, age1, 0.0f, 0, 0, 0 };
-    v[5] = (hm_track_vert){ b1.x, b1.y, b1.z, age1, 1.0f, 0, 0, 0 };
+    v[0] = (hm_track_vert){ a0.x, a0.y, a0.z, n0.x, n0.y, n0.z, age0, 0.0f, skid0, deep0, ax0, az0 };
+    v[1] = (hm_track_vert){ b0.x, b0.y, b0.z, n1.x, n1.y, n1.z, age1, 0.0f, skid1, deep1, ax1, az1 };
+    v[2] = (hm_track_vert){ a1.x, a1.y, a1.z, n0.x, n0.y, n0.z, age0, 1.0f, skid0, deep0, ax0, az0 };
+    v[3] = (hm_track_vert){ a1.x, a1.y, a1.z, n0.x, n0.y, n0.z, age0, 1.0f, skid0, deep0, ax0, az0 };
+    v[4] = (hm_track_vert){ b0.x, b0.y, b0.z, n1.x, n1.y, n1.z, age1, 0.0f, skid1, deep1, ax1, az1 };
+    v[5] = (hm_track_vert){ b1.x, b1.y, b1.z, n1.x, n1.y, n1.z, age1, 1.0f, skid1, deep1, ax1, az1 };
     w->track_vert_count += 6;
 }
 
@@ -1036,15 +1039,18 @@ void hm_world_update_fx(hm_world *w,
                         float dt,
                         float time_sec) {
     for (int i = 0; i < w->track_count; i++) {
-        w->track_ring[i].age += dt * 0.025f;
+        w->track_ring[i].age += dt * 0.008f;
     }
+
+    float deep = 1.0f - (float)sample_piste(slice, skier_pos.x, skier_pos.z) / 255.0f;
+    float skid_clamped = hm_clampf(skier_skid, 0.0f, 1.0f);
 
     if (skier_airborne) {
         w->track_active = false;
     } else {
         float ddx = skier_pos.x - w->last_track_x;
         float ddz = skier_pos.z - w->last_track_z;
-        if (!w->track_active || ddx * ddx + ddz * ddz > 0.85f * 0.85f) {
+        if (!w->track_active || ddx * ddx + ddz * ddz > 0.45f * 0.45f) {
             float rx = cosf(skier_heading), rz = -sinf(skier_heading);
             float lx = skier_pos.x - rx * 0.22f, lz = skier_pos.z - rz * 0.22f;
             float rpx = skier_pos.x + rx * 0.22f, rpz = skier_pos.z + rz * 0.22f;
@@ -1054,6 +1060,10 @@ void hm_world_update_fx(hm_world *w,
             node.rx = rpx; node.rz = rpz; node.ry = hm_slice_height(slice, rpx, rpz) + 0.055f;
             node.heading = skier_heading;
             node.age = 0.0f;
+            node.half_w = 0.055f + 0.42f * skid_clamped + 0.09f * deep;
+            node.skid = skid_clamped;
+            node.deep = deep;
+            node.norm = hm_slice_normal(slice, skier_pos.x, skier_pos.z);
             node.connected = w->track_active;
 
             w->track_ring[w->track_head] = node;
@@ -1075,21 +1085,24 @@ void hm_world_update_fx(hm_world *w,
         const hm_track_node *n1 = &w->track_ring[i1];
         if (!n1->connected || n0->age >= 1.0f) continue;
 
-        float r0x = cosf(n0->heading) * 0.11f, r0z = -sinf(n0->heading) * 0.11f;
-        float r1x = cosf(n1->heading) * 0.11f, r1z = -sinf(n1->heading) * 0.11f;
+        float ax0 = cosf(n0->heading), az0 = -sinf(n0->heading);
+        float ax1 = cosf(n1->heading), az1 = -sinf(n1->heading);
+        float r0x = ax0 * n0->half_w, r0z = az0 * n0->half_w;
+        float r1x = ax1 * n1->half_w, r1z = az1 * n1->half_w;
+        float age0 = hm_clampf(n0->age, 0.0f, 1.0f), age1 = hm_clampf(n1->age, 0.0f, 1.0f);
 
         push_track_quad(w,
             hm_v3(n0->lx - r0x, n0->ly, n0->lz - r0z),
             hm_v3(n0->lx + r0x, n0->ly, n0->lz + r0z),
             hm_v3(n1->lx - r1x, n1->ly, n1->lz - r1z),
             hm_v3(n1->lx + r1x, n1->ly, n1->lz + r1z),
-            hm_clampf(n0->age, 0.0f, 1.0f), hm_clampf(n1->age, 0.0f, 1.0f));
+            n0->norm, n1->norm, age0, age1, n0->skid, n1->skid, n0->deep, n1->deep, ax0, az0, ax1, az1);
         push_track_quad(w,
             hm_v3(n0->rx - r0x, n0->ry, n0->rz - r0z),
             hm_v3(n0->rx + r0x, n0->ry, n0->rz + r0z),
             hm_v3(n1->rx - r1x, n1->ry, n1->rz - r1z),
             hm_v3(n1->rx + r1x, n1->ry, n1->rz + r1z),
-            hm_clampf(n0->age, 0.0f, 1.0f), hm_clampf(n1->age, 0.0f, 1.0f));
+            n0->norm, n1->norm, age0, age1, n0->skid, n1->skid, n0->deep, n1->deep, ax0, az0, ax1, az1);
     }
 
     int spawn = 0;
@@ -1116,6 +1129,29 @@ void hm_world_update_fx(hm_world *w,
         p->life = 0.0f;
         p->max_life = 0.45f + wrng_f(&w->rng_state) * 0.55f;
         p->size = 0.32f + wrng_f(&w->rng_state) * 0.45f;
+    }
+
+    int grain_spawn = 0;
+    if (!skier_airborne && skier_speed > 4.0f) {
+        grain_spawn = (int)((skier_speed * 0.12f + skid_clamped * 7.0f + deep * 3.5f) * (dt * 60.0f));
+        if (grain_spawn > 10) grain_spawn = 10;
+    }
+    if (land_impulse > 0.15f) grain_spawn += (int)(land_impulse * 20.0f);
+    for (int s = 0; s < grain_spawn; s++) {
+        hm_grain_part *gp = &w->grains[w->grain_cursor];
+        w->grain_cursor = (w->grain_cursor + 1) % HM_MAX_GRAIN_PARTS;
+        float side = (wrng_f(&w->rng_state) > 0.5f ? 1.0f : -1.0f) * (0.20f + wrng_f(&w->rng_state) * 0.30f);
+        gp->x = skier_pos.x + rx * side - fx * (0.4f + wrng_f(&w->rng_state) * 0.55f);
+        gp->y = skier_pos.y + 0.12f + wrng_f(&w->rng_state) * 0.28f;
+        gp->z = skier_pos.z + rz * side - fz * (0.4f + wrng_f(&w->rng_state) * 0.55f);
+        float lat_kick = (wrng_f(&w->rng_state) - 0.5f) * (3.2f + skid_clamped * 6.0f);
+        gp->vx = -fx * (skier_speed * 0.14f) + rx * lat_kick;
+        gp->vy = 1.6f + wrng_f(&w->rng_state) * (2.6f + skier_speed * 0.11f + land_impulse * 4.5f);
+        gp->vz = -fz * (skier_speed * 0.14f) + rz * lat_kick;
+        gp->life = 0.0f;
+        gp->max_life = 0.40f + wrng_f(&w->rng_state) * 0.55f;
+        gp->size = 0.035f + wrng_f(&w->rng_state) * 0.040f;
+        gp->phase = wrng_f(&w->rng_state) * 6.2831853f;
     }
 
     w->gpu_particle_count = 0;
@@ -1152,7 +1188,7 @@ void hm_world_update_fx(hm_world *w,
         };
     }
 
-    for (int i = 0; i < HM_MAX_SPRAY_PARTS; i++) {
+    for (int i = 0; i < HM_MAX_SPRAY_PARTS && w->gpu_particle_count < HM_MAX_TOTAL_PARTS; i++) {
         hm_spray_part *p = &w->spray[i];
         if (p->max_life <= 0.0f || p->life >= p->max_life) continue;
         p->life += dt;
@@ -1167,6 +1203,24 @@ void hm_world_update_fx(hm_world *w,
         float alpha = (1.0f - t) * (1.0f - t) * 0.65f;
         w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
             p->x, p->y, p->z, p->size * (1.0f + t * 2.2f), alpha, 1.0f, 0.0f, 0.0f
+        };
+    }
+
+    for (int i = 0; i < HM_MAX_GRAIN_PARTS && w->gpu_particle_count < HM_MAX_TOTAL_PARTS; i++) {
+        hm_grain_part *gp = &w->grains[i];
+        if (gp->max_life <= 0.0f || gp->life >= gp->max_life) continue;
+        gp->life += dt;
+        gp->x += gp->vx * dt;
+        gp->y += gp->vy * dt;
+        gp->z += gp->vz * dt;
+        gp->vy -= 6.2f * dt;
+        gp->vx *= expf(-1.6f * dt);
+        gp->vz *= expf(-1.6f * dt);
+
+        float t = gp->life / gp->max_life;
+        float alpha = (1.0f - t) * 0.92f;
+        w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
+            gp->x, gp->y, gp->z, gp->size * (1.0f - t * 0.35f), alpha, 3.0f, gp->phase, 0.0f
         };
     }
 

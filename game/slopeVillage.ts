@@ -24,7 +24,7 @@
  */
 import { BufferAttribute, BufferGeometry, CanvasTexture, Color, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh, Material, Matrix4, Mesh, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3, Vector4 } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
-import { attribute, float, fract, mix, positionWorld, select, sin, smoothstep, texture, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { abs, attribute, cameraPosition, clamp, cos, dot, float, floor, fract, length, max, min, mix, normalize, positionWorld, pow, select, sin, smoothstep, texture, transformNormalToView, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 import { dealChapel, footprintOf, planTimber, TIMBER, timberFloor, timberStair } from '../src/core/building';
 import { clearOfWays, type GivenWay, type GrowLand, type GrowOptions, growWays, lineWays, type Pt } from '../src/core/grown';
 import { Rng } from '../src/core/rng';
@@ -36,7 +36,7 @@ import { buildBuilding } from '../src/render/buildings';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import { placeHouse } from '../src/render/housePlacing';
 import type { Colour } from '../src/render/planting';
-import { snowUniforms } from '../src/render/siteMaterial';
+import { glinting, snowGlints, snowUniforms } from '../src/render/siteMaterial';
 import { generateTextureSet, type TextureSet } from '../src/render/textures';
 import type { Branch } from './slopeLand';
 
@@ -911,6 +911,11 @@ export class VillageLook {
     this.group.add(trodden(paths, sq, ground, kitOf(texSize).textures));
     const wood = mesh('wood'), metal = mesh('metal'), glow: [number, number, number][] = [];
     if (lake) {
+      const fl = frozenLake(lake, ground, ox, oz);
+      if (fl) {
+        this.geometries.push(fl.geometry);
+        this.group.add(fl.mesh);
+      }
       const lk = laidLakeside(lake, ground, wood, metal, glow);
       // (And by the boathouse, its boats: one drawn up on the ice before its doors, one upturned on trestles beside it, its slipway.)
       for (const b of this.houses) if (b.role === 'boathouse') boatsBy(b, lake.level, ground, wood);
@@ -1185,6 +1190,150 @@ function trodden(ways: { points: Pt[]; wide: number }[], sq: VillageSquare | nul
   mesh.name = 'village ground';
   mesh.renderOrder = 1;
   return mesh;
+}
+
+/**
+ * Glacial frozen alpine tarn & swept skating rink ice: two-layer refracted parallax fracture cracks and frozen air-bubble clusters
+ * suspended inside clear dark blue-teal winter ice (`ior = 1.31`), with criss-cross skate-blade swirls on the swept rink and
+ * wind-blown snow feathering along the shoreline and rink snowbank rim.
+ */
+function frozenLake(lake: Lakeside, ground: (x: number, z: number) => number, ox: number, oz: number): { mesh: Mesh; geometry: BufferGeometry } | null {
+  const pos: number[] = [], shoreAttr: number[] = [], rinkAttr: number[] = [], idx: number[] = [];
+  const y = lake.level + 0.05;
+  const [rx0, rz0, rinkR] = lake.rink;
+  const invRink = 1 / Math.max(rinkR, 1);
+
+  if (lake.made) {
+    const cx = lake.made.at[0] - ox, cz = lake.made.at[1] - oz;
+    const ax = lake.made.long * 0.5, bz = lake.made.broad * 0.5;
+    const co = Math.cos(lake.made.turn), si = Math.sin(lake.made.turn);
+    const segs = 48, rings = 12;
+    pos.push(cx, y, cz);
+    shoreAttr.push(0);
+    rinkAttr.push(Math.hypot(cx - rx0, cz - rz0) * invRink);
+    for (let r = 1; r <= rings; r++) {
+      const f = r / rings;
+      for (let s = 0; s < segs; s++) {
+        const a = (s * Math.PI * 2) / segs;
+        const u = Math.cos(a) * ax * f, v = Math.sin(a) * bz * f;
+        const wx = cx + u * co - v * si, wz = cz + u * si + v * co;
+        pos.push(wx, y, wz);
+        shoreAttr.push(f);
+        rinkAttr.push(Math.hypot(wx - rx0, wz - rz0) * invRink);
+      }
+    }
+    for (let s = 0; s < segs; s++) idx.push(0, 1 + ((s + 1) % segs), 1 + s);
+    for (let r = 1; r < rings; r++) {
+      const b0 = 1 + (r - 1) * segs, b1 = 1 + r * segs;
+      for (let s = 0; s < segs; s++) {
+        const s1 = (s + 1) % segs;
+        idx.push(b0 + s, b0 + s1, b1 + s, b0 + s1, b1 + s1, b1 + s);
+      }
+    }
+  } else {
+    const pts: Pt[] = [...(lake.shore ?? []), ...lake.bridge, ...lake.jetty, ...lake.huts, [rx0, rz0]];
+    if (!pts.length) return null;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const [px, pz] of pts) {
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+    const pad = 28, step = 2.0;
+    const x0 = Math.floor((minX - pad) / step) * step, x1 = Math.ceil((maxX + pad) / step) * step;
+    const z0 = Math.floor((minZ - pad) / step) * step, z1 = Math.ceil((maxZ + pad) / step) * step;
+    const nx = Math.max(2, Math.round((x1 - x0) / step) + 1), nz = Math.max(2, Math.round((z1 - z0) / step) + 1);
+    const gh = new Float32Array(nx * nz);
+    const vid = new Int32Array(nx * nz).fill(-1);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) gh[j * nx + i] = ground(x0 + i * step, z0 + j * step);
+    const addV = (i: number, j: number): number => {
+      const k = j * nx + i;
+      if (vid[k] >= 0) return vid[k];
+      const wx = x0 + i * step, wz = z0 + j * step;
+      const v = pos.length / 3;
+      vid[k] = v;
+      pos.push(wx, y, wz);
+      shoreAttr.push(Math.max(0, Math.min(1, (gh[k] - (lake.level - 0.15)) / 0.45)));
+      rinkAttr.push(Math.hypot(wx - rx0, wz - rz0) * invRink);
+      return v;
+    };
+    for (let j = 0; j + 1 < nz; j++) for (let i = 0; i + 1 < nx; i++) {
+      const k00 = j * nx + i, k10 = k00 + 1, k01 = k00 + nx, k11 = k01 + 1;
+      if (Math.min(gh[k00], gh[k10], gh[k01], gh[k11]) <= lake.level + 0.3) {
+        const a = addV(i, j), b = addV(i + 1, j), c = addV(i, j + 1), d = addV(i + 1, j + 1);
+        idx.push(a, c, b, b, c, d);
+      }
+    }
+  }
+  if (!idx.length) return null;
+
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('aShore', new BufferAttribute(new Float32Array(shoreAttr), 1));
+  g.setAttribute('aRink', new BufferAttribute(new Float32Array(rinkAttr), 1));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+
+  const iceHash = (p: N): N => fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453123));
+  const iceNoise = (p: N): N => {
+    const i: N = floor(p), f: N = fract(p), u: N = f.mul(f).mul(float(3).sub(f.mul(2)));
+    return mix(mix(iceHash(i), iceHash(i.add(vec2(1, 0))), u.x), mix(iceHash(i.add(vec2(0, 1))), iceHash(i.add(vec2(1, 1))), u.x), u.y);
+  };
+  const ridgeCrack = (p: N): N => smoothstep(0.92, 0.99, float(1).sub(abs(iceNoise(p).mul(2).sub(1))));
+  const bubbleCluster = (p: N): N => {
+    const c: N = floor(p), f: N = fract(p);
+    const seed: N = iceHash(c.add(vec2(19.3, 41.7)));
+    const center: N = vec2(fract(seed.mul(13.7)).mul(0.5).add(0.25), fract(seed.mul(29.3)).mul(0.5).add(0.25));
+    return smoothstep(0.22, 0.04, length(f.sub(center))).mul(smoothstep(0.45, 0.75, seed));
+  };
+
+  const P = positionWorld as N;
+  const shore = attribute('aShore', 'float') as N;
+  const rink = attribute('aRink', 'float') as N;
+  const V: N = normalize((cameraPosition as N).sub(P));
+  // Snell refraction (ior = 1.31) off flat ice sheet into sub-surface parallax crack & bubble layers.
+  const sinT2: N = max(float(0), float(1).sub(V.y.mul(V.y))).div(1.7161);
+  const cosT: N = max(pow(max(float(0.0625), float(1).sub(sinT2)), 0.5), 0.25);
+  const refrSlope: N = V.xz.negate().div(float(1.31).mul(cosT));
+  const p1 = P.xz.add(refrSlope.mul(0.28)), p2 = P.xz.add(refrSlope.mul(0.72));
+
+  const crack1 = ridgeCrack(p1.mul(0.55)).mul(0.85).add(ridgeCrack(p1.mul(1.9).add(4.2)).mul(0.45));
+  const crack2 = ridgeCrack(p2.mul(0.42).add(9.1)).mul(0.65).add(ridgeCrack(p2.mul(1.35).add(2.7)).mul(0.32));
+  const cracks = clamp(crack1.add(crack2.mul(0.62)), 0, 1);
+  const bubbles = clamp(bubbleCluster(p1.mul(4.5)).mul(0.65).add(bubbleCluster(p2.mul(2.8).add(7.1)).mul(0.45)), 0, 1);
+
+  const deepCol = mix(vec3(0.05, 0.16, 0.25), vec3(0.16, 0.34, 0.44), clamp(shore.mul(0.85), 0, 1));
+  const iceInterior = deepCol.add(vec3(0.28, 0.46, 0.56).mul(cracks.mul(0.55))).add(vec3(0.64, 0.78, 0.88).mul(bubbles.mul(0.55)));
+
+  const rinkMask = smoothstep(1.04, 0.86, rink);
+  const swirl = abs(sin(rink.mul(36).add(iceNoise(P.xz.mul(1.6)).mul(4.2)))).mul(0.5)
+    .add(abs(sin((P.x.add(P.z)).mul(7.5).add(iceNoise(P.xz.mul(2.9)).mul(2.4)))).mul(0.5));
+  const skateMarks = smoothstep(0.72, 0.98, swirl).mul(rinkMask);
+  const rinkRimSnow = smoothstep(0.90, 0.99, rink).mul(smoothstep(1.12, 1.01, rink)).mul(0.88);
+  const shoreDrift = iceNoise(P.xz.mul(0.22)).mul(0.6).add(iceNoise(P.xz.mul(0.85)).mul(0.4));
+  const snowMask = clamp(smoothstep(0.62, 0.96, shore.add(shoreDrift.sub(0.5).mul(0.26))).mul(float(1).sub(rinkMask.mul(0.85))).add(rinkRimSnow), 0, 1);
+
+  const fresnel = pow(max(float(0), float(1).sub(max(V.y, 0))), 4);
+  const skyTint = vec3(0.56, 0.72, 0.94);
+  const iceSurface = mix(iceInterior.sub(vec3(0.02, 0.03, 0.03).mul(rinkMask)).add(vec3(0.26, 0.31, 0.36).mul(skateMarks.mul(0.42))), skyTint, fresnel.mul(0.58));
+
+  // Subtle surface ripple + swept rink skate-cut normal perturbation transformed cleanly to view space.
+  const nPert = vec2(iceNoise(P.xz.mul(0.9).add(vec2(0.15, 0))).sub(iceNoise(P.xz.mul(0.9).sub(vec2(0.15, 0)))), iceNoise(P.xz.mul(0.9).add(vec2(0, 0.15))).sub(iceNoise(P.xz.mul(0.9).sub(vec2(0, 0.15)))));
+  const surfN = normalize(vec3(nPert.x.mul(-0.18), 1, nPert.y.mul(-0.18)));
+
+  const m = new MeshStandardNodeMaterial({ roughness: 0.14, metalness: 0.04, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  m.normalNode = transformNormalToView(surfN);
+  m.colorNode = vec4(mix(iceSurface, vec3(0.92, 0.95, 0.99), snowMask), 1);
+  m.roughnessNode = mix(clamp(float(0.12).add(skateMarks.mul(0.16)).sub(rinkMask.mul(0.03)), 0.08, 0.34), float(0.78), snowMask);
+  m.opacityNode = smoothstep(1.0, 0.86, shore).mul(mix(0.94, 0.98, snowMask));
+  glinting(m, snowGlints(mix(float(0.14), float(0.42), snowMask)));
+
+  const mesh = new Mesh(g, m);
+  mesh.receiveShadow = true;
+  mesh.name = 'village frozen lake';
+  mesh.renderOrder = 1;
+  return { mesh, geometry: g };
 }
 
 /** The bridge's measures: half its deck's breadth, its rails' height, how often its posts and its trestles stand, how high it arches. */

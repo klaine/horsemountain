@@ -1738,12 +1738,17 @@ async function start() {
     const across = normalize(cA.mul(dFdx(tu)).add(cB.mul(dFdy(tu))).div(det).add(vec3(1e-5, 0, 0)));
     const trough = tx.mul(smoothstep(0.95, 0.45, ax)).mul(1.05);
     const berm = sign(tx).mul(smoothstep(0.5, 0.74, ax)).mul(smoothstep(0.98, 0.78, ax)).mul(-0.62);
-    m.normalNode = normalize(nv.sub(across.mul(trough.add(berm).mul(0.65))));
+    // Subtle inner carve-rail sub-groove and lengthwise edge chatter so skids & carves catch light differently.
+    const rail = sign(tx).mul(smoothstep(0.18, 0.34, ax)).mul(smoothstep(0.5, 0.34, ax)).mul(0.28);
+    const chatter = sin(uv().y.mul(18)).mul(0.06).mul(smoothstep(0.15, 0.65, ax));
+    m.normalNode = normalize(nv.sub(across.mul(trough.add(berm).add(rail).add(chatter).mul(0.65))));
     // Subtle trough darkening and slightly brighter sunlit berm, modulated by materialColor so overcast/night pale adjustment holds.
     const grooveAo = mix(0.84, 1.07, smoothstep(0.32, 0.78, ax));
     m.colorNode = vec4(materialColor.rgb.mul(vertexColor().rgb).mul(grooveAo), 1);
     m.roughnessNode = mix(0.46, 0.82, smoothstep(0.28, 0.82, ax));
     m.opacityNode = float(opacity).mul(smoothstep(1.0, 0.72, ax));
+    const bermMask = smoothstep(0.52, 0.76, ax).mul(smoothstep(0.98, 0.78, ax));
+    glinting(m, snowGlints(bermMask.mul(0.48)));
     return m;
   };
   const trackPaint = makeTrackMaterial(0.9);

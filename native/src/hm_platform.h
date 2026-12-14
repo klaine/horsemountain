@@ -23,6 +23,8 @@ typedef struct {
     hm_vec4 near_size;        /* nx, nz, 0, 0 */
     hm_vec4 far_meta;         /* x0, z0, inv_cell, pad */
     hm_vec4 far_size;         /* nx, nz, 0, 0 */
+    hm_vec4 piste_meta;       /* x0, z0, inv_cell, pad (2 m mask) */
+    hm_vec4 piste_size;       /* nx, nz, 0, 0 */
     hm_vec4 flags;            /* x = lod_heatmap, y = fog_near, z = fog_far, w = patch_res */
     hm_vec4 fx_flags;         /* x = shadows_on, y = weather_on, z = cam_yaw, w = valley_y */
     hm_vec4 mat_params;       /* x = squash_above, y = inv_squash_keep, z = ultra_materials, w = proj_scale_y */

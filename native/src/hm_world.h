@@ -28,10 +28,11 @@
 #define HM_MAX_GATES              512
 #define HM_MAX_KICKERS            256
 #define HM_MAX_HOUSES             128
-#define HM_TRACK_MAX_SEGMENTS     384
+#define HM_TRACK_MAX_SEGMENTS    1024
 #define HM_MAX_SNOW_FLAKES       2400
 #define HM_MAX_SPRAY_PARTS        768
-#define HM_MAX_TOTAL_PARTS     (HM_MAX_SNOW_FLAKES + HM_MAX_SPRAY_PARTS)
+#define HM_MAX_GRAIN_PARTS        512
+#define HM_MAX_TOTAL_PARTS     (HM_MAX_SNOW_FLAKES + HM_MAX_SPRAY_PARTS + HM_MAX_GRAIN_PARTS)
 
 typedef struct {
     float x, y, z;
@@ -123,9 +124,9 @@ typedef struct {
 
 typedef struct {
     float x, y, z;
-    float age;
-    float side;
-    float pad0, pad1, pad2;
+    float nx, ny, nz;
+    float age, side, skid, deep;
+    float across_x, across_z;
 } hm_track_vert;
 
 typedef struct {
@@ -133,6 +134,10 @@ typedef struct {
     float rx, ry, rz;
     float heading;
     float age;
+    float half_w;
+    float skid;
+    float deep;
+    hm_vec3 norm;
     bool connected;
 } hm_track_node;
 
@@ -150,6 +155,14 @@ typedef struct {
     float life, max_life;
     float size;
 } hm_spray_part;
+
+typedef struct {
+    float x, y, z;
+    float vx, vy, vz;
+    float life, max_life;
+    float size;
+    float phase;
+} hm_grain_part;
 
 typedef struct {
     bool  hit;
@@ -221,6 +234,8 @@ typedef struct {
     float snow_offsets[HM_MAX_SNOW_FLAKES * 4];
     hm_spray_part spray[HM_MAX_SPRAY_PARTS];
     int spray_cursor;
+    hm_grain_part grains[HM_MAX_GRAIN_PARTS];
+    int grain_cursor;
     hm_gpu_particle gpu_particles[HM_MAX_TOTAL_PARTS];
     int gpu_particle_count;
     uint32_t rng_state;

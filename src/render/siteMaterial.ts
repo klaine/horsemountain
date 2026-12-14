@@ -233,10 +233,10 @@ const glintFlash = (data: N, g: Glints): void => {
   const facet: N = transformNormalToView(g.facet), half: N = normalize(data.lightDirection.add(positionViewDirection));
   // Softly capped so motion-blurred glints still streak crisply for speed without clipping into broad rectangular white bars.
   const flash: N = min(pow(max(dot(facet, half), 0), 400).mul(max(dot(facet, data.lightDirection), 0)).mul(g.amount).mul(52), float(34));
-  data.reflectedLight.directSpecular.addAssign(data.lightColor.mul(flash));
+  data.reflectedLight.directSpecular.addAssign(data.lightColor.mul(flash).mul(g.tint));
 };
 /** Where grains of ice lie on snow and which way each faces (`snowGlints`). */
-export interface Glints { amount: N; facet: N }
+export interface Glints { amount: N; facet: N; tint: N }
 
 class BakedLighting extends (PhysicalLightingModel as N) {
   constructor(private readonly o: { irradiance: N; sun?: N; sky?: N; gleam?: N; glint?: Glints; snowSss?: N }) {
@@ -248,12 +248,13 @@ class BakedLighting extends (PhysicalLightingModel as N) {
     if (this.o.sun && sunlit) data = { ...data, lightColor: data.lightColor.mul(this.o.sun) };
     super.direct(data, builder);
     if (this.o.snowSss && sunlit) {
-      // Subsurface light transport in snow: sunlight wraps softly past the terminator with a cool icy-blue tint, and low sun
-      // forward-scatters warmly along grazing drift crests so snow reads as powdery depth rather than flat matte paint.
+      // Subsurface light transport in snow + grazing powder asperity sheen: sunlight wraps softly past the terminator with a cool icy-blue
+      // tint, low sun forward-scatters warmly along drift crests, and fine surface grains catch light in a grazing powder sheen.
       const ndotl: N = dot(normalView, data.lightDirection);
       const wrap: N = max(max(ndotl.add(0.24), 0).div(1.24).sub(max(ndotl, 0)), 0);
       const rim: N = pow(max(dot(positionViewDirection.negate(), data.lightDirection), 0), 3).mul(pow(one(max(dot(normalView, positionViewDirection), 0)), 2));
-      const sss: N = vec3(0.76, 0.87, 1.0).mul(wrap.mul(0.14 / Math.PI)).add(vec3(1.0, 0.96, 0.9).mul(rim.mul(0.22 / Math.PI)));
+      const sheen: N = pow(one(max(dot(normalView, positionViewDirection), 0)), 3.2).mul(max(ndotl, 0)).mul(0.16 / Math.PI);
+      const sss: N = vec3(0.68, 0.84, 1.0).mul(wrap.mul(0.17 / Math.PI)).add(vec3(1.0, 0.96, 0.9).mul(rim.mul(0.22 / Math.PI))).add(vec3(0.95, 0.98, 1.0).mul(sheen));
       data.reflectedLight.directDiffuse.addAssign(data.lightColor.mul(sss).mul(this.o.snowSss));
     }
     if (this.o.glint && sunlit) glintFlash(data, this.o.glint);
@@ -291,7 +292,9 @@ export const snowGlints = (share: N): Glints => {
   const spot: N = one(smoothstep(0.13, 0.34, length(fract(P).sub(0.5))));
   const amount: N = step(one(share), hash([12.9898, 78.233, 37.719], 43758.5453)).mul(spot).mul(one(smoothstep(12, 26, length(positionView))));
   const lean: N = vec3(hash([39.3468, 11.135, 83.155], 24634.6345).sub(0.5), 0, hash([73.156, 52.235, 9.151], 43758.5453).sub(0.5)).mul(4.2);
-  return { amount, facet: normalize(normalWorld.add(lean)) };
+  const h: N = hash([91.7, 23.4, 61.9], 19283.7).mul(6.2831853);
+  const prism: N = vec3(float(1).add(cos(h).mul(0.24)), float(1).add(cos(h.add(2.094395)).mul(0.24)), float(1).add(cos(h.add(4.18879)).mul(0.24)));
+  return { amount, facet: normalize(normalWorld.add(lean)), tint: mix(vec3(1), prism, 0.55) };
 };
 class GlintLighting extends (PhysicalLightingModel as N) {
   constructor(private readonly g: Glints) {
@@ -1279,46 +1282,115 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
   const grain: N = grainOf(far, abs(dot(normalize(cameraPosition.sub(P)), n0))).toVar();
   const crag = cragOf({ P, n0, under: n0, base: vertexColor().rgb.mul(vec3(0.5, 0.5, 0.505)).mul(macro.mul(0.3).add(0.84)).mul(mid.mul(0.22).add(0.89)), grain, weight: sstep(0.95, 0.74, up), shown: one(snowy), away: far, lie: o.lies ? select(abs(f.w).greaterThan(0.001), abs(f.w), n0.y) : undefined, dust: snowUniforms.uSnow as N, deep: o.fine !== false, rock: o.rock ?? scree });
   const stones: N = crag.colour;
-  // Groomed: lanes some five metres broad across the way the machines went, each its own shade; and in each the corduroy, a ridge
-  // every six centimetres.
+  // Groomed: lanes some five metres broad across the way the machines went, each its own shade; snowcat pass seams between them;
+  // churned till-ball berms along piste borders; skied-out scraped wear in high-traffic lanes; and 6 cm corduroy.
   const groomed: N = clamp(f.x, 0, 1).toVar();
-  const way: N = vec2(f.y, f.z), across: N = vec2(way.y.negate(), way.x);
-  const lanePos: N = dot(at0, across).div(4.8), lane: N = farHash(vec2(floor(lanePos), 7)).toVar();
-  const ridgePos: N = dot(at0, across).div(0.06);
+  const way: N = normalize(vec2(f.y, f.z).add(vec2(0, 1e-4))).toVar(), across: N = vec2(way.y.negate(), way.x).toVar();
+  const alongP: N = dot(at0, way), acrossP: N = dot(at0, across);
+  const lanePos: N = acrossP.div(4.8), lane: N = farHash(vec2(floor(lanePos), 7)).toVar();
+  const ridgePos: N = acrossP.div(0.06);
   // (Let go of well before a ridge is as small as a point of the picture: nearer that, they beat against the points in broad stripes.)
   const ridgeSeen: N = one(smoothstep(0.08, 0.22, fwidth(ridgePos))).toVar();
-  const ridges: N = sin(fract(ridgePos).mul(Math.PI * 2)).mul(ridgeSeen).toVar();
-  const snowColour: N = vec3(...SNOW).mul(mix(0.94, 1.04, macro)).mul(mix(1, lane.mul(0.05).add(0.975).add(ridges.mul(0.015)), groomed));
+  const seamFade: N = one(smoothstep(0.03, 0.14, fwidth(lanePos))).mul(groomed).toVar();
+  const seamX: N = fract(lanePos.add(0.5)).sub(0.5).div(0.026).toVar();
+  const seamBell: N = exp(seamX.mul(seamX).negate()).mul(seamFade).toVar();
+  const seamSlope: N = clamp(seamX.negate().mul(exp(seamX.mul(seamX).negate())), -0.45, 0.45).mul(0.24).mul(seamFade);
+  // Skied-out traffic wear: elongated down-piste scrape streaks soften corduroy and polish packed snow.
+  const skiedNoise: N = farNoise(vec2(acrossP.mul(1.35).add(sin(alongP.mul(0.04)).mul(1.2)), alongP.mul(0.075)).add(19.3)).mul(0.65)
+    .add(farNoise(vec2(acrossP.mul(3.1), alongP.mul(0.19)).add(7.1)).mul(0.35)).toVar();
+  const skiedWear: N = smoothstep(0.42, 0.78, skiedNoise).mul(smoothstep(0.6, 0.92, groomed)).toVar();
+  const cordAmp: N = one(skiedWear.mul(0.45)).toVar();
+  const ridges: N = sin(fract(ridgePos).mul(Math.PI * 2)).mul(ridgeSeen).mul(cordAmp).toVar();
+  // Churned till-ball berm along the piste-to-powder boundary (`groomed` 0.05..0.95).
+  const edgeZone: N = smoothstep(0.05, 0.45, groomed).mul(smoothstep(0.95, 0.45, groomed)).toVar();
+  const edgeFade: N = edgeZone.mul(one(smoothstep(18, 75, far))).toVar();
+  const bermOut: N = Fn(() => {
+    const res: N = vec3(0.5, 0, 0).toVar();
+    If(edgeFade.greaterThan(0.005), () => {
+      const cA: N = farNoiseBoth(at0.mul(2.1).add(3.7)).toVar();
+      const cB: N = farNoiseBoth(at0.mul(5.2).add(11.3)).toVar();
+      res.assign(vec3(cA.x.mul(0.65).add(cB.x.mul(0.35)), cA.yz.mul(2.1 * 0.65 * 0.14).add(cB.yz.mul(5.2 * 0.35 * 0.06))));
+    });
+    return res;
+  })().toVar();
+  const bermAo: N = mix(1, mix(0.89, 1.05, bermOut.x), edgeFade).toVar();
+  const pisteCol: N = lane.mul(0.05).add(0.975).add(ridges.mul(0.015)).mul(mix(vec3(1), vec3(0.94, 0.97, 1.02), skiedWear.mul(0.55)));
+  const snowColour: N = vec3(...SNOW).mul(mix(0.94, 1.04, macro)).mul(mix(vec3(1), pisteCol, groomed));
   // Sharpen the snow-to-rock border using the rock's own hollows so snow settles into crevices first and leaves a subtle contact
   // shadow along the lip where snow overhangs bare stone, instead of a soft grey crossfade.
   const snowCover: N = select(snowy.greaterThan(0.001).and(snowy.lessThan(0.999)), smoothstep(0.18, 0.82, snowy.add(one(crag.cavity).sub(0.35).mul(0.45))), snowy).toVar();
   const lipAo: N = one(snowCover.mul(one(snowCover)).mul(0.34)).toVar();
-  m.colorNode = vec4(mix(stones, snowColour, snowCover).mul(lipAo), 1);
-  {
-    // Snow the wind has worked, as the ground's material draws it: low ripples across the way it blows, broader drifts, and near the
-    // eye ripples a hand apart; none on what is groomed, where instead the corduroy's ridges tilt the light across the lane.
-    // (Each size's slope worked out exactly, not from the noise a step either way: three samples of noise for the twelve it took.)
-    const rip = (k: number): N => farNoiseSlope(vec2(at0.x.mul(0.8).add(at0.y.mul(0.35)), at0.y.mul(2.6).sub(at0.x.mul(0.5))).mul(k));
-    // (Worked out only where they can be seen, within ninety metres: twelve samples of noise, the most of what this material does,
-    // and nothing of them shows further off.)
-    const drifted: N = Fn(() => {
-      const d: N = vec2(0, 0).toVar();
-      If(far.lessThan(90), () => {
-        d.assign(rip(0.9).mul(0.16).add(rip(0.16).mul(0.35)).add(rip(2.7).mul(0.05).mul(one(smoothstep(6, 18, far)))).mul(one(smoothstep(20, 90, far))));
-      });
-      return d;
-    })().toVar();
-    const corduroy: N = across.mul(cos(fract(ridgePos).mul(Math.PI * 2)).mul(0.12).mul(ridgeSeen));
-    const tilt: N = mix(drifted, corduroy, groomed).mul(snowCover).add(vec2(mid.sub(0.5).mul(0.15)).mul(one(snowCover)));
-    // (And the rock's own relief where the snow does not lie.)
-    m.normalNode = normalize(mix(transformNormalToView(crag.normal), normalMap(vec3(tilt, 1).mul(0.5).add(0.5)), snowCover));
-  }
-  m.roughnessNode = mix(crag.rough, mix(0.66, 0.58, groomed), snowCover);
-  // (And the sun flashing off grains of ice in it, more on loose snow than packed: `snowGlints`.)
-  // (The sky's light, and the snow's thrown back, `bounceOf`, on the rock by the way its own relief faces, `crag.normal`: by the
-  // ground's, a face out of the sun was lit all alike, its blocks and gullies lost but for how deep each lies.)
-  const lightN: N = normalize(mix(crag.normal, normalWorldGeometry, snowCover)).toVar();
-  lit(m, { irradiance: irradianceOf(lightN, bk).add(bounceOf(lightN)).mul(mix(mix(1, crag.cavity, 0.8), 1, snowCover)).mul(lipAo), sun: one(underHill(bk)).mul(mix(crag.sun, 1, snowCover)), sky: mix(0.3, smoothstep(0, 0.5, bk.x), uBake), gleam: mix(0.12, 0.55, snowCover), glint: snowGlints(mix(0.45, 0.28, groomed).mul(snowCover)), snowSss: snowCover });
+  // Asymmetric wind-sculpted sastrugi (long windward ramps, steep undercut leeward crests) + <11 m snow-grain micro-normals.
+  const windQ0: N = vec2(at0.x.mul(0.8).add(at0.y.mul(0.35)), at0.y.mul(2.6).sub(at0.x.mul(0.5))).toVar();
+  const sasOut: N = Fn(() => {
+    const res: N = vec3(0.5, 0, 0).toVar();
+    If(far.lessThan(95).and(groomed.lessThan(0.98)).and(snowCover.greaterThan(0.01)), () => {
+      const sasScale = (k: number, w: number): N => {
+        const q: N = windQ0.mul(k).toVar();
+        const nA: N = farNoiseBoth(q).toVar();
+        const d: N = vec2(0.38, 0.22);
+        const nB: N = farNoiseBoth(q.sub(d.mul(nA.x.sub(0.5)))).toVar();
+        const gq: N = nB.yz.sub(nA.yz.mul(clamp(dot(nB.yz, d), -0.65, 0.65))).toVar();
+        // Chain rule from windQ0 = (0.8*x + 0.35*z, -0.5*x + 2.6*z) to world XZ gradient.
+        const gxz: N = vec2(gq.x.mul(0.8).sub(gq.y.mul(0.5)), gq.x.mul(0.35).add(gq.y.mul(2.6))).mul(k * w);
+        return vec3(nB.x, gxz);
+      };
+      const sMacro: N = sasScale(0.16, 0.24).toVar(), sMid: N = sasScale(0.88, 0.11).toVar();
+      const fineMicro: N = farNoiseSlope(turned.mul(4.6)).mul(0.032).mul(one(smoothstep(3, 11, far))).toVar();
+      const fadeSas: N = one(smoothstep(22, 95, far));
+      const h: N = mix(0.5, sMacro.x.mul(0.62).add(sMid.x.mul(0.38)), fadeSas);
+      res.assign(vec3(h, sMacro.yz.add(sMid.yz).mul(fadeSas).add(fineMicro)));
+    });
+    return res;
+  })().toVar();
+  const sasH: N = sasOut.x, drifted: N = sasOut.yz;
+  const crust: N = smoothstep(0.36, 0.74, macro.mul(0.55).add(mid.mul(0.25)).add(sasH.mul(0.2))).toVar();
+  const snowTint: N = mix(vec3(1.01, 1.01, 1.0), vec3(0.95, 0.98, 1.03), crust.mul(one(groomed)));
+  const sasAo: N = mix(1, mix(0.9, 1.04, smoothstep(0.18, 0.82, sasH)), one(smoothstep(22, 95, far))).toVar();
+  const cordAo: N = mix(0.96, 1.02, ridges.mul(0.5).add(0.5)).mul(one(seamBell.mul(0.055)));
+  const driftAo: N = mix(sasAo, cordAo, groomed).mul(bermAo).toVar();
+  const corduroy: N = across.mul(cos(fract(ridgePos).mul(Math.PI * 2)).mul(0.12).mul(ridgeSeen).mul(cordAmp).add(seamSlope)).toVar();
+  const snowTilt: N = mix(drifted, corduroy, groomed).add(bermOut.yz.mul(edgeFade)).toVar();
+  // Cliff-foot talus / scree aprons: clustered frost-shattered cobbles confined to steep (>=40 deg) talus fans.
+  const talusPatch: N = farNoiseBoth(turned.mul(0.09).add(4.1)).x.mul(0.6).add(one(drift).mul(0.4));
+  const screeBand: N = smoothstep(0.77, 0.66, up).mul(smoothstep(0.5, 0.62, up)).mul(one(smoothstep(0, 0.08, groomed)))
+    .mul(smoothstep(0.15, 0.45, snowCover)).mul(smoothstep(0.54, 0.78, talusPatch)).toVar();
+  const screeOut: N = Fn(() => {
+    const res: N = vec4(0, 0.5, 0, 0).toVar();
+    If(screeBand.greaterThan(0.005).and(grain.lessThan(0.75)), () => {
+      const qS: N = turned.add(vec2(farNoiseBoth(turned.mul(0.42).add(1.3)).x, farNoiseBoth(turned.yx.mul(0.42).add(6.7)).x).mul(1.15)).toVar();
+      const qS2: N = vec2(qS.x.mul(0.866).sub(qS.y.mul(0.5)), qS.x.mul(0.5).add(qS.y.mul(0.866))).toVar();
+      const pA: N = farNoiseBoth(qS.mul(1.35).add(2.7)).toVar();
+      const pB: N = farNoiseBoth(qS2.mul(3.8).add(8.3)).toVar();
+      const cobbleH: N = pA.x.mul(0.62).add(pB.x.mul(0.38));
+      const pebbles: N = smoothstep(0.64, 0.78, cobbleH.add(screeBand.mul(0.1)).sub(0.08)).mul(screeBand).mul(one(smoothstep(0.12, 0.65, grain)));
+      const gA: N = vec2(pA.y.mul(0.8).add(pA.z.mul(0.6)), pA.y.mul(-0.6).add(pA.z.mul(0.8))).mul(1.35 * 0.62);
+      const gB: N = vec2(pB.y.mul(0.866).add(pB.z.mul(0.5)), pB.y.mul(-0.5).add(pB.z.mul(0.866))).mul(3.8 * 0.38);
+      res.assign(vec4(pebbles, pB.x, gA.add(gB)));
+    });
+    return res;
+  })().toVar();
+  const screeAmt: N = screeOut.x, screeTone: N = screeOut.y, screeGrad: N = screeOut.zw;
+  const screeCol: N = vec3(0.32, 0.33, 0.35).mul(mix(0.75, 1.18, screeTone));
+  const screeLip: N = one(screeAmt.mul(one(screeAmt)).mul(0.32));
+  const snowWithScree: N = mix(snowColour.mul(snowTint).mul(mix(1, driftAo, 0.45)), screeCol, screeAmt).mul(screeLip);
+  m.colorNode = vec4(mix(stones, snowWithScree, snowCover).mul(lipAo), 1);
+  const snowBaseN: N = normalize(n0.add(vec3(snowTilt.x.negate(), 0, snowTilt.y.negate()).mul(0.7)));
+  const screeN: N = normalize(n0.sub(vec3(screeGrad.x, 0, screeGrad.y).mul(0.55)));
+  const snowWorldN: N = normalize(mix(snowBaseN, screeN, screeAmt)).toVar();
+  m.normalNode = normalize(mix(transformNormalToView(crag.normal), transformNormalToView(snowWorldN), snowCover));
+  const pisteRough: N = mix(mix(0.58, 0.42, skiedWear), 0.84, edgeZone.mul(0.7));
+  const snowRough: N = mix(mix(mix(0.76, 0.44, crust), pisteRough, groomed), 0.93, screeAmt);
+  m.roughnessNode = mix(crag.rough, snowRough, snowCover);
+  // Grazing-sun micro-horizon self-shadowing in leeward sastrugi troughs and corduroy valleys.
+  const sunDir: N = paveUniforms.uSun as N;
+  const lowSun: N = smoothstep(0.62, 0.18, sunDir.y);
+  const sasOcc: N = clamp(one(sasH).mul(0.55).add(max(dot(n0, sunDir).sub(dot(snowWorldN, sunDir)), 0).mul(1.4)), 0, 1);
+  const cordOcc: N = clamp(max(dot(vec3(corduroy.x, 0, corduroy.y).negate(), sunDir), 0).mul(0.65).mul(ridgeSeen), 0, 1);
+  const microSun: N = one(lowSun.mul(mix(sasOcc, cordOcc, groomed)).mul(0.24)).toVar();
+  // Feed perturbed snow normals + trough AO into sky/bounce irradiance so drifts stay sculpted in shade and overcast weather.
+  const lightN: N = normalize(mix(crag.normal, normalize(mix(n0, snowWorldN, 0.82)), snowCover)).toVar();
+  lit(m, { irradiance: irradianceOf(lightN, bk).add(bounceOf(lightN)).mul(mix(mix(1, crag.cavity, 0.8), driftAo.mul(screeLip), snowCover)).mul(lipAo), sun: one(underHill(bk)).mul(mix(crag.sun, microSun, snowCover)), sky: mix(0.3, smoothstep(0, 0.5, bk.x), uBake), gleam: mix(0.12, mix(0.55, 0.14, screeAmt), snowCover), glint: snowGlints(mix(mix(0.56, 0.3, crust), 0.28, groomed).mul(one(screeAmt)).mul(snowCover)), snowSss: snowCover.mul(one(screeAmt)) });
   if (o.edge) nearEdgeCut(m);
   return m;
 }
@@ -2285,7 +2357,7 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
     });
     return out;
   })() : step(0.7, bed).mul(smoothstep(0.42, 0.56, fine.add(broad.sub(0.5).mul(0.8))));
-  const lodged: N = max(hollow, 0).mul(0.5).add(max(run.negate(), 0).mul(3).mul(sloping).mul(smoothstep(0.32, 0.62, broad.add(fine.sub(0.5).mul(0.3))))).add(ledgeSnow.mul(cragged ? 0.7 : 0.42).mul(steep)).toVar();
+  const lodged: N = max(hollow, 0).mul(0.65).sub(max(hollow.negate(), 0).mul(0.35)).add(max(run.negate(), 0).mul(3).mul(sloping).mul(smoothstep(0.32, 0.62, broad.add(fine.sub(0.5).mul(0.3))))).add(ledgeSnow.mul(cragged ? 0.7 : 0.42).mul(steep)).toVar();
   // (And in winter, everywhere that is not too steep to hold it, in the open: the woods stand dark out of it, and the snow is thinner
   // where the wind scours the crests.)
   // (And in a deep winter, `uFarDeep`, over all of the open ground, and on the woods too.)
@@ -2294,7 +2366,7 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
   // polygons of snow and rock, as broken glass.)
   const snowN: N = cragged ? cragged.broad : faceN;
   const lowSnow: N = (farUniforms.uFarSnow as N).mul(smoothstep(0.5, 0.78, snowN.y)).mul(one(wood.mul(mix(0.85, 0.42, deep)))).mul(mix(smoothstep(0.25, 0.55, broad.add(fine.sub(0.5).mul(0.4)).add(max(hollow, 0).mul(0.5)).add(0.15)), 1, deep));
-  const snow: N = max(smoothstep(0, 0.08, high.sub(0.6).add(hollow.mul(0.12)).add(ragged.mul(0.35))).mul(smoothstep(lodged.mul(-0.4).add(0.5), lodged.mul(-0.4).add(0.72), snowN.y)), lowSnow).toVar();
+  const snow: N = max(smoothstep(0, 0.08, high.sub(0.6).add(hollow.mul(0.22)).add(ragged.mul(0.35))).mul(smoothstep(lodged.mul(-0.4).add(0.5), lodged.mul(-0.4).add(0.72), snowN.y)), lowSnow).toVar();
   // (`snow`: as the winter ground's own snow, `makeSnowMaterial`, in colour and in sheen, for land that the far land meets and runs
   // on from, as the game's does. Its own is whiter than white, and matt: where the two met, the far land's was the brighter, by some
   // twenty to forty of the picture's 255 levels on the same ground in the same light, the most on slopes turned from the sun.)
@@ -2307,7 +2379,8 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
   m.normalNode = transformNormalToView(normalize(mix(cragged ? mix(faceN, snowN, snow) : faceN, vec3(0, 1, 0), water)));
   // (The sun is kept off what the land between it and the sun shades: the sheet says how far each point lies in that shadow, in the
   // field other materials use for damp. Sheets that do not reckon it say none.)
-  lit(m, { irradiance: mix(uFallback.mul(float(0.55).add(faceN.y.mul(0.45))), bakedAt(faceN), uBake).add(bounceOf(faceN)).mul(mix(1, cavity, 0.8)), sun: one(f.y), ...(o.snow ? { sky: mix(0.3, 1, uBake), snowSss: snow } : {}), gleam: mix(mix(0.08, o.snow ? 0.55 : 0.5, snow), 1.6, water) });
+  const gullyAo: N = one(max(hollow, 0).mul(0.16));
+  lit(m, { irradiance: mix(uFallback.mul(float(0.55).add(faceN.y.mul(0.45))), bakedAt(faceN), uBake).add(bounceOf(faceN)).mul(mix(1, cavity, 0.8)).mul(gullyAo), sun: one(f.y), ...(o.snow ? { sky: mix(0.3, 1, uBake), snowSss: snow } : {}), gleam: mix(mix(0.08, o.snow ? 0.55 : 0.5, snow), 1.6, water) });
   fadesAtNearEdge(m, 'far');
   // (About a valley, the near ground lies under the far land's first thirty metres, and the far land is let into it there in
   // patches, more of it the further out: its colours are not the near ground's, and where it began was a circle drawn round the
