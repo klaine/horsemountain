@@ -46,6 +46,7 @@ struct FrameUniforms {
     float4 foldAB;         // x = from_k, y = from_c, z = to_k, w = to_c (`slopeInvert.ts`)
     float4 foldWave;       // x = center_x, y = center_z, z = front_radius, w = width
     float4 foldFx;         // x = seam_glow, y = invert_tinge, z = active(0/1), w = pad
+    float4 dungeonLights[16]; // xyz = world pos, w = power (>0 warm firelight, <0 cool cyan glow)
 };
 
 struct DynPropInstance {
@@ -1850,30 +1851,32 @@ static inline float3 shadeKickerSurface(float3 P, float3 N, float3 albedo, float
                 + float3(0.95f, 0.98f, 1.00f) * sheen) * sunVis;
 
     float3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0f), 32.0f) * 0.38f * sunVis;
+    float spec = pow(max(dot(N, H), 0.0f), 34.0f) * 0.42f * sunVis;
     float3 glint = computeSnowGlint(P, N, L, V, farDist, glintAmt, ultra) * sunVis;
     float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f + sss) + evalTorchLight(P, N, u))
                + sunColor * (spec + glint);
     return applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
 }
 
-/* Exact port of `kickerParts.snow` (`game/slope.ts` L1427-1436): 6 cm groomed corduroy + macro sheen + ice glints */
+/* Exact port of `kickerParts.snow` (`game/slope.ts` + `siteMaterial.ts`): 6 cm groomed corduroy + macro sheen + ice glints */
 fragment float4 kicker_snow_fragment(KickerOut in [[stage_in]],
                                      constant FrameUniforms &u [[buffer(1)]],
-                                     depth2d<float, access::sample> shadowMap [[texture(7)]]) {
+                                     depth2d<float, access::sample> shadowMap [[texture(7)]],
+                                     texture2d<float, access::sample> turfMap [[texture(10)]]) {
+    constexpr sampler sWrap(filter::linear, mip_filter::linear, address::repeat);
     float3 P = in.worldPos;
     float kRidgePos = (in.uv.x * 9.0f) / 0.06f;
     float2 dr = float2(dfdx(kRidgePos), dfdy(kRidgePos));
     float kRidgeSeen = 1.0f - smoothstep(0.08f, 0.22f, length(dr));
     float kRidge = sin(fract(kRidgePos) * 6.2831853f) * kRidgeSeen;
-    float kMacro = sin(P.x * 0.09f + P.z * 0.07f) * 0.025f + 1.0f;
+    float kMacro = turfMap.sample(sWrap, P.xz / 41.0f + 0.37f).r;
 
-    /* Seamless match to groomed piste snow albedo in `terrain_fragment` (`0.78, 0.81, 0.86`) */
-    float3 albedo = float3(0.78f, 0.81f, 0.86f) * kMacro * (1.0f + kRidge * 0.018f);
-    float3 cordTilt = in.acrossDir * (cos(fract(kRidgePos) * 6.2831853f) * 0.14f * kRidgeSeen);
+    /* Seamless match to groomed piste snow albedo in `terrain_fragment` (`0.79, 0.83, 0.90`) */
+    float3 albedo = float3(0.79f, 0.83f, 0.90f) * mix(0.94f, 1.04f, kMacro) * (1.0f + kRidge * 0.015f);
+    float3 cordTilt = in.acrossDir * (cos(fract(kRidgePos) * 6.2831853f) * 0.10f * kRidgeSeen);
     float3 N = normalize(in.worldNormal + cordTilt);
 
-    float3 lit = shadeKickerSurface(P, N, albedo, 0.30f, in.ridgeLit, u, shadowMap);
+    float3 lit = shadeKickerSurface(P, N, albedo, 0.28f, in.ridgeLit, u, shadowMap);
     return float4(maybeToneMap(lit, u), 1.0f);
 }
 
@@ -2099,6 +2102,8 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
     /* Rich procedural architectural materials (`brick.ts`, `builtMaterials.ts`, `buildings.ts`)! */
     float3 baseCol = in.color;
     bool isSnowProp = false;
+    float dungWet = 0.0f;
+    float dungDamp = 0.0f;
     if (!isSplatter) {
         float3 gp = in.worldPos;
         if (in.emissive > 0.55f && baseCol.r > 0.72f && baseCol.g > 0.45f && baseCol.b < 0.65f && abs(N.y) < 0.45f) {
@@ -2121,8 +2126,8 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
                 float sGrain = farNoise(gp.xz * 1.6f) * 0.6f + farNoise(gp.xz * 5.2f) * 0.4f;
                 float2 sSlope = farNoiseSlope(gp.xz * 0.75f) * 0.16f + farNoiseSlope(gp.xz * 2.4f) * 0.06f;
                 N = normalize(N - float3(sSlope.x, 0.0f, sSlope.y));
-                baseCol = float3(0.78f, 0.81f, 0.86f) * mix(0.95f, 1.04f, sGrain);
-            } else if (abs(N.y) < 0.35f && baseCol.r > baseCol.b + 0.06f && baseCol.r < 0.65f) {
+                baseCol = float3(0.79f, 0.83f, 0.90f) * mix(0.95f, 1.04f, sGrain);
+            } else if (u.wxParams.w < 0.5f && abs(N.y) < 0.35f && baseCol.r > baseCol.b + 0.06f && baseCol.r < 0.65f) {
                 /* Warm horizontal Alpine timber logs & chinking (`builtMaterials.ts`) */
                 float logRow = fract(gp.y * 3.4f);
                 float seam = smoothstep(0.0f, 0.10f, logRow) * smoothstep(1.0f, 0.90f, logRow);
@@ -2130,26 +2135,62 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
                 float roundShade = 0.86f + 0.22f * sin(logRow * 3.14159f);
                 baseCol *= mix(0.58f, roundShade * (0.90f + 0.20f * grain), seam);
             } else if (abs(N.y) < 0.38f && sat < 0.14f && baseCol.r < 0.78f && (u.wxParams.w > 0.5f || (baseCol.r > 0.48f && baseCol.r < 0.72f))) {
-                /* Staggered running-bond stone masonry (dungeon walls & pale village stone foundations, never alpine cave rock!) */
-                float row = floor(gp.y * 2.6f);
-                float by = fract(gp.y * 2.6f);
-                float bx = fract(wallU * 1.45f + fmod(row, 2.0f) * 0.5f);
-                float mortar = smoothstep(0.03f, 0.085f, bx) * smoothstep(0.97f, 0.915f, bx)
-                             * smoothstep(0.05f, 0.12f, by)  * smoothstep(0.95f, 0.88f, by);
-                float blockHash = farHash(float2(floor(wallU * 1.45f + fmod(row, 2.0f) * 0.5f), row));
-                float pit = farNoise(float2(wallU * 9.0f, gp.y * 9.0f));
-                float3 stoneCol = baseCol * (0.84f + 0.28f * blockHash) * (0.92f + 0.16f * pit);
-                baseCol = mix(baseCol * 0.46f, stoneCol, mortar);
+                if (u.wxParams.w > 0.5f) {
+                    /* Sculpted ARPG Dungeon Ashlar Masonry: deep recessed mortar, chiseled bevels, damp moss & soot */
+                    float row = floor(gp.y * 2.4f);
+                    float by = fract(gp.y * 2.4f);
+                    float bu = wallU * 1.15f + fmod(row, 2.0f) * 0.5f;
+                    float bx = fract(bu);
+                    float mortar = smoothstep(0.03f, 0.085f, bx) * smoothstep(0.97f, 0.915f, bx)
+                                 * smoothstep(0.05f, 0.12f, by)  * smoothstep(0.95f, 0.88f, by);
+                    float blockHash = farHash(float2(floor(bu), row));
+                    float pit = farNoise(float2(wallU * 9.0f, gp.y * 9.0f));
+                    float bevelEdge = min(min(bx, 1.0f - bx), min(by, 1.0f - by));
+                    float bevelHi = smoothstep(0.06f, 0.12f, bevelEdge) * (1.0f - smoothstep(0.12f, 0.22f, bevelEdge));
+                    float3 blockTint = mix(float3(0.88f, 0.88f, 0.92f), float3(1.12f, 0.98f, 0.86f), blockHash);
+                    float3 stoneCol = baseCol * blockTint * (0.78f + 0.34f * blockHash) * (0.90f + 0.20f * pit) * (1.0f + bevelHi * 0.14f);
+                    baseCol = mix(baseCol * 0.22f, stoneCol, mortar);
+                    float footDamp = smoothstep(0.95f, 0.0f, gp.y);
+                    float wallMoss = footDamp * smoothstep(0.52f, 0.76f, farNoise(float2(wallU * 0.65f, gp.y * 0.8f) + 3.1f));
+                    baseCol = mix(baseCol * (1.0f - footDamp * 0.42f), float3(0.11f, 0.16f, 0.09f), wallMoss * 0.58f);
+                    baseCol *= (1.0f - smoothstep(2.4f, 3.6f, gp.y) * 0.26f);
+                    float3 tAxis = (abs(N.x) > abs(N.z)) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+                    float dbx = (smoothstep(0.085f, 0.03f, bx) - smoothstep(0.915f, 0.97f, bx)) * 0.45f;
+                    float dby = (smoothstep(0.12f, 0.05f, by)  - smoothstep(0.88f, 0.95f, by))  * 0.45f;
+                    float2 chG = farNoiseSlope(float2(wallU * 6.5f, gp.y * 6.5f)) * 0.28f;
+                    N = normalize(N - tAxis * (dbx + chG.x) - float3(0.0f, dby + chG.y, 0.0f));
+                } else {
+                    /* Staggered running-bond stone masonry (pale village stone foundations) */
+                    float row = floor(gp.y * 2.6f);
+                    float by = fract(gp.y * 2.6f);
+                    float bx = fract(wallU * 1.45f + fmod(row, 2.0f) * 0.5f);
+                    float mortar = smoothstep(0.03f, 0.085f, bx) * smoothstep(0.97f, 0.915f, bx)
+                                 * smoothstep(0.05f, 0.12f, by)  * smoothstep(0.95f, 0.88f, by);
+                    float blockHash = farHash(float2(floor(wallU * 1.45f + fmod(row, 2.0f) * 0.5f), row));
+                    float pit = farNoise(float2(wallU * 9.0f, gp.y * 9.0f));
+                    float3 stoneCol = baseCol * (0.84f + 0.28f * blockHash) * (0.92f + 0.16f * pit);
+                    baseCol = mix(baseCol * 0.46f, stoneCol, mortar);
+                }
             } else if (u.wxParams.w > 0.5f && N.y > 0.85f && sat < 0.14f) {
-                /* Dungeon stone flagstone floor pavers */
-                float2 tc = gp.xz * 0.65f;
+                /* Dungeon sculpted flagstones with deep dark seams, bevel edges & wet puddles */
+                float2 tc = gp.xz * 0.52f;
                 float2 fl = fract(tc);
                 float2 cell = floor(tc);
-                float seam = smoothstep(0.02f, 0.06f, fl.x) * smoothstep(0.98f, 0.94f, fl.x)
-                           * smoothstep(0.02f, 0.06f, fl.y) * smoothstep(0.98f, 0.94f, fl.y);
+                float seam = smoothstep(0.025f, 0.065f, fl.x) * smoothstep(0.975f, 0.935f, fl.x)
+                           * smoothstep(0.025f, 0.065f, fl.y) * smoothstep(0.975f, 0.935f, fl.y);
                 float hsh = farHash(cell);
-                float grain = farNoise(gp.xz * 3.5f);
-                baseCol *= mix(0.66f, (0.86f + 0.24f * hsh) * (0.92f + 0.16f * grain), seam);
+                float grain = farNoise(gp.xz * 4.2f);
+                float3 tileTint = mix(float3(0.86f, 0.88f, 0.94f), float3(1.12f, 0.98f, 0.85f), fract(hsh * 7.31f));
+                baseCol *= mix(0.24f, tileTint * (0.78f + 0.34f * hsh) * (0.90f + 0.20f * grain), seam);
+                float moist = fbm3(gp.xz * 0.18f + 1.7f) * 0.65f + farNoise(gp.xz * 0.42f + 4.3f) * 0.35f;
+                dungWet  = smoothstep(0.54f, 0.74f, moist);
+                dungDamp = smoothstep(0.42f, 0.64f, moist);
+                baseCol *= (1.0f - dungWet * 0.38f);
+                float2 bevelG = float2(smoothstep(0.065f, 0.025f, fl.x) - smoothstep(0.935f, 0.975f, fl.x),
+                                       smoothstep(0.065f, 0.025f, fl.y) - smoothstep(0.935f, 0.975f, fl.y)) * 0.32f;
+                float2 fG = farNoiseSlope(gp.xz * 5.2f) * 0.20f;
+                float3 dryN = normalize(N - float3(bevelG.x + fG.x, 0.0f, bevelG.y + fG.y));
+                N = normalize(mix(dryN, float3(0.0f, 1.0f, 0.0f), dungWet * 0.92f));
             } else if (u.wxParams.w < 0.5f && sat < 0.12f && baseCol.r <= 0.48f) {
                 /* Natural chiseled alpine granite with subtle dipping strata & normal bump (no cow spots!) */
                 float strata = fbm3(float2(wallU * 0.55f + gp.y * 0.20f, gp.y * 1.85f));
@@ -2202,9 +2243,9 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
         sunCol = mix(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
     }
     if (u.wxParams.w > 0.5f) {
-        /* Crisp readable isometric dungeon lighting: cool cavern sky-fill + soft overhead key + warm torch glow */
-        hemi = mix(float3(0.14f, 0.16f, 0.22f), float3(0.26f, 0.30f, 0.40f), N.y * 0.5f + 0.5f);
-        sunCol = float3(0.22f, 0.20f, 0.18f);
+        /* Atmospheric ARPG dungeon lighting: deep twilight-indigo cavern fill + warm flickering multi-torch pools */
+        hemi = mix(float3(0.032f, 0.044f, 0.075f), float3(0.055f, 0.078f, 0.130f), N.y * 0.5f + 0.5f);
+        sunCol = float3(0.045f, 0.055f, 0.085f);
     }
 
     float3 H = normalize(L + V);
@@ -2222,7 +2263,45 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
         glint = computeSnowGlint(in.worldPos, N, L, V, dist, 0.32f, ultra) * sunVis;
     }
 
-    float3 lit = baseCol * (hemi * 0.70f + sunCol * (ndl * sunVis * 1.02f + sss) + evalTorchLight(in.worldPos, N, u)) + sunCol * (spec + glint);
+    float3 lit;
+    if (u.wxParams.w > 0.5f) {
+        float3 dungDiff = float3(0.0f);
+        float3 dungSpec = float3(0.0f);
+        float specExp = mix(mix(20.0f, 44.0f, dungDamp), 96.0f, dungWet);
+        float specAmt = mix(mix(0.14f, 0.32f, dungDamp), 0.88f, dungWet);
+        /* Live specular glint from the explorer's carried lantern onto wet flagstones */
+        if (u.wxParams.z > 0.05f) {
+            float3 lVec = u.torchPos.xyz - in.worldPos;
+            float lDist = length(lVec);
+            float3 lDir = lVec / max(lDist, 1e-4f);
+            float lAtt = saturate(1.0f - lDist / max(u.torchPos.w, 10.0f));
+            lAtt *= lAtt;
+            float3 hL = normalize(lDir + V);
+            dungSpec += float3(1.85f, 1.32f, 0.72f) * (pow(max(dot(N, hL), 0.0f), specExp) * specAmt * lAtt * u.wxParams.z);
+        }
+        /* 16 nearest flickering wall torches, braziers & glowing cyan runes/crystals */
+        for (int li = 0; li < 16; li++) {
+            float pw = u.dungeonLights[li].w;
+            if (abs(pw) < 0.01f) continue;
+            float3 lv = u.dungeonLights[li].xyz - in.worldPos;
+            float d2 = dot(lv, lv);
+            if (d2 > 240.0f) continue;
+            float dist = sqrt(max(d2, 1e-4f));
+            float3 ld = lv / dist;
+            float att = (1.0f / (1.0f + 0.095f * d2)) * (1.0f - smoothstep(10.5f, 15.5f, dist));
+            float flick = 0.90f + 0.06f * sin(u.camPosTime.w * 7.3f + float(li) * 1.7f) + 0.04f * sin(u.camPosTime.w * 17.9f + float(li) * 3.1f);
+            float3 lc = (pw > 0.0f) ? float3(1.65f, 0.96f, 0.38f) : float3(0.38f, 0.92f, 1.35f);
+            float ndl_i = max(dot(N, ld), 0.10f);
+            float k = abs(pw) * att * flick;
+            dungDiff += lc * (ndl_i * k);
+            float3 h_i = normalize(ld + V);
+            dungSpec += lc * (pow(max(dot(N, h_i), 0.0f), specExp) * specAmt * k);
+        }
+        lit = baseCol * (hemi * 0.75f + sunCol * (ndl * 0.55f) + evalTorchLight(in.worldPos, N, u) + dungDiff)
+            + sunCol * (spec * 0.35f) + dungSpec;
+    } else {
+        lit = baseCol * (hemi * 0.70f + sunCol * (ndl * sunVis * 1.02f + sss) + evalTorchLight(in.worldPos, N, u)) + sunCol * (spec + glint);
+    }
     /* Warm glowing chalet windows, torches, flames, lightning beams, tracers & weapons shine brightly into HDR bloom! */
     float posEm = max(0.0f, in.emissive);
     lit += in.color * posEm * (1.55f + u.wxParams.x * 2.4f);
@@ -2231,7 +2310,7 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
         lit = applyAlpineFog(lit, in.worldPos, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
     } else {
         float dd = length(in.worldPos - u.camPosTime.xyz);
-        lit = mix(lit, float3(0.03f, 0.04f, 0.07f), smoothstep(25.0f, 110.0f, dd));
+        lit = mix(lit, float3(0.014f, 0.018f, 0.030f), smoothstep(24.0f, 92.0f, dd));
     }
     return float4(maybeToneMap(lit, u), 1.0f);
 }
@@ -2484,6 +2563,7 @@ vertex PropOut dyn_prop_vertex(MeshVertex in [[stage_in]],
 
 struct OrbOut {
     float4 position [[position]];
+    float3 worldPos;
     float2 uv;
     float3 color;
     float  emissive;
@@ -2506,6 +2586,7 @@ vertex OrbOut orb_vertex(uint vid [[vertex_id]],
 
     OrbOut out;
     out.position = u.viewProj * float4(wp, 1.0f);
+    out.worldPos = wp;
     out.uv = q;
     out.color = float3(o.r, o.g, o.b);
     out.emissive = o.emissive;
@@ -2514,8 +2595,63 @@ vertex OrbOut orb_vertex(uint vid [[vertex_id]],
 
 fragment float4 orb_fragment(OrbOut in [[stage_in]],
                              constant FrameUniforms &u [[buffer(1)]]) {
-    float r2 = dot(in.uv, in.uv);
+    float2 p = in.uv;
+    float r2 = dot(p, p);
     if (r2 > 1.0f) discard_fragment();
+    float t = u.camPosTime.w;
+
+    // 1. Turbulent oily black/grey smoke puff (`emissive < 0`: alpha = -emissive, zero white washout)
+    if (in.emissive < 0.0f) {
+        float n1 = farNoise(p * 2.6f + in.worldPos.xz * 0.45f - float2(0.0f, t * 1.4f));
+        float n2 = farNoise(p * 5.4f - in.worldPos.zx * 0.65f - float2(0.0f, t * 2.2f));
+        float wR = sqrt(r2) + (n1 - 0.5f) * 0.36f + (n2 - 0.5f) * 0.18f;
+        float alpha = smoothstep(0.98f, 0.18f, wR) * clamp(-in.emissive, 0.0f, 1.0f);
+        if (alpha < 0.01f) discard_fragment();
+        float3 sootCol = in.color * (0.75f + 0.35f * n1);
+        return float4(maybeToneMap(sootCol, u), alpha);
+    }
+
+    // 2. Turbulent black-body inferno flame tongue (hot fire hue: r > 0.85, b < 0.52)
+    if (in.color.r > 0.85f && in.color.b < 0.52f && in.emissive > 1.2f) {
+        float2 fp = p * 2.4f + float2(in.worldPos.x * 0.7f, in.worldPos.z * 0.7f);
+        float n1 = farNoise(fp - float2(0.0f, t * 6.8f));
+        float n2 = farNoise(fp * 2.3f - float2(t * 1.5f, t * 11.5f));
+        float turb = (n1 - 0.5f) * 0.52f + (n2 - 0.5f) * 0.26f;
+        float wR = sqrt(r2) + turb;
+        float body = clamp(1.0f - wR, 0.0f, 1.0f);
+        if (body < 0.02f) discard_fragment();
+        // Black-body ramp: crimson edge -> molten orange -> solar yellow -> blinding HDR white-hot core
+        float heat = clamp(body * 1.22f * clamp(in.emissive * 0.28f, 0.45f, 1.25f), 0.0f, 1.0f);
+        float3 crimson  = float3(0.72f, 0.05f, 0.01f);
+        float3 molten   = float3(1.45f, 0.42f, 0.03f);
+        float3 solar    = float3(2.20f, 1.45f, 0.28f);
+        float3 whiteHot = float3(3.80f, 3.30f, 2.30f);
+        float3 col = mix(crimson, molten, smoothstep(0.08f, 0.40f, heat));
+        col = mix(col, solar, smoothstep(0.40f, 0.74f, heat));
+        col = mix(col, whiteHot, smoothstep(0.74f, 0.98f, heat));
+        float alpha = smoothstep(0.02f, 0.30f, body);
+        return float4(maybeToneMap(col, u), alpha);
+    }
+
+    // 3. Shocking electric plasma starburst corona (high-voltage blue/cyan hue: b > 0.82, r < 0.72)
+    if (in.color.b > 0.82f && in.color.r < 0.72f && in.emissive > 1.2f) {
+        float dist = sqrt(r2);
+        float fall = clamp(1.0f - dist, 0.0f, 1.0f);
+        float ang = atan2(p.y, p.x);
+        float r1 = abs(sin(ang * 7.0f + t * 24.0f + in.worldPos.x));
+        float r2s = abs(sin(ang * 13.0f - t * 31.0f + in.worldPos.z));
+        float spikes = pow(r1 * 0.6f + r2s * 0.4f, 2.4f);
+        float corona = pow(fall, 2.2f) + pow(fall, 2.6f) * spikes * 1.65f;
+        float3 elecBlue = float3(0.26f, 0.62f, 2.60f);
+        float3 cyan     = float3(0.45f, 0.90f, 3.20f);
+        float3 coreW    = float3(3.40f, 3.80f, 4.80f);
+        float3 col = mix(elecBlue, cyan, smoothstep(0.15f, 0.58f, fall));
+        col = mix(col, coreW, pow(fall, 2.4f));
+        col *= (0.75f + 0.35f * clamp(in.emissive * 0.35f, 0.4f, 1.8f));
+        return float4(maybeToneMap(col, u), clamp(corona * 0.95f, 0.0f, 1.0f));
+    }
+
+    // 4. Default soft emissive orb / loot / flash
     float core = pow(1.0f - r2, 1.6f);
     float3 col = mix(in.color, float3(1.0f), core * 0.55f) * in.emissive;
     return float4(maybeToneMap(col, u), core);

@@ -161,6 +161,12 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
 
     hm_world_build(&g->world, &g->slice, village_path);
 
+    /* Place cave mouths at steep natural rock cliffsides and carve camp pads + open tunnel throats before ridge-shade & CDLOD! */
+    hm_dungeon_init(&g->dungeon, &g->slice);
+    for (int ci = 0; ci < g->dungeon.mouth_count; ci++) {
+        hm_slice_carve_cave(&g->slice, g->dungeon.mouth_pos[ci], g->dungeon.mouth_yaw[ci], g->dungeon.camp_pos[ci]);
+    }
+
     /* Exact browser sun direction (`sunFrom = (-0.55, 0.75, -0.35).normalize()` in `game/slope.ts` L661!) */
     g->sun_dir = hm_v3_norm((hm_vec3){ -0.55f, 0.75f, -0.35f });
     hm_slice_build_ridge_shade(&g->slice, g->sun_dir);
@@ -174,7 +180,6 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
 
     hm_score_init(&g->score);
     hm_combat_init(&g->combat);
-    hm_dungeon_init(&g->dungeon, &g->slice);
     hm_village_init(&g->village, &g->world, &g->slice);
     hm_anim_init(&g->anim);
     hm_spectacle_init(&g->spectacle);

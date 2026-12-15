@@ -35,6 +35,7 @@ typedef struct {
     hm_vec4 fold_ab;          /* World-Inversion Fold (`slopeInvert.ts`): x=from_k, y=from_c, z=to_k, w=to_c */
     hm_vec4 fold_wave;        /* x=center_x, y=center_z, z=front_radius, w=width */
     hm_vec4 fold_fx;          /* x=seam_glow, y=invert_tinge, z=active(0/1), w=pad */
+    hm_vec4 dungeon_lights[16]; /* xyz = world pos, w = power (>0 warm torch/fire, <0 cool cyan crystal/runestone) */
 } hm_gpu_frame_uniforms;
 
 typedef struct {

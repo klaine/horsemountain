@@ -107,9 +107,18 @@ static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
             memset(&h, 0, sizeof(h));
             h.w = 7.0f; h.d = 6.0f; h.storeys = 2;
             h.r = 0.78f; h.g = 0.66f; h.b = 0.48f;
+            h.style = HM_STYLE_TIMBER;
             h.role = HM_HOUSE_PLAIN;
+            h.jetty = 0.38f;
+            h.gable = true;
+            h.door = 0.5f;
+            h.basement = 1.1f;
+            h.end_door = 1;
+            h.dormers = 0;
+            h.seed = w->house_count;
+            for (int hi = 0; hi < 4; hi++) h.heights[hi] = 2.7f;
 
-            float fx = 0, fz = 0, fy = 0, st = 2;
+            float fx = 0, fz = 0, fy = 0, st = 2, bays_f = 0, ed_f = 1, dorm_f = 0;
             if (!parse_num_at(find_key(obj_start, obj_end, "x"), obj_end, &fx)) continue;
             if (!parse_num_at(find_key(obj_start, obj_end, "z"), obj_end, &fz)) continue;
             h.x = fx; h.z = fz;
@@ -119,19 +128,40 @@ static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
             parse_num_at(find_key(obj_start, obj_end, "d"), obj_end, &h.d);
             parse_num_at(find_key(obj_start, obj_end, "turn"), obj_end, &h.turn);
             if (parse_num_at(find_key(obj_start, obj_end, "storeys"), obj_end, &st)) h.storeys = (int)st;
-            h.h = 2.6f * (float)(h.storeys > 0 ? h.storeys : 2) + 0.6f;
+            if (h.storeys < 1) h.storeys = 1;
+            if (h.storeys > 4) h.storeys = 4;
+            h.bays = (h.w > 7.4f) ? 3 : 2;
+            if (parse_num_at(find_key(obj_start, obj_end, "bays"), obj_end, &bays_f)) h.bays = (int)bays_f;
+            parse_num_at(find_key(obj_start, obj_end, "jetty"), obj_end, &h.jetty);
+            parse_num_at(find_key(obj_start, obj_end, "door"), obj_end, &h.door);
+            parse_num_at(find_key(obj_start, obj_end, "basement"), obj_end, &h.basement);
+            if (parse_num_at(find_key(obj_start, obj_end, "endDoor"), obj_end, &ed_f)) h.end_door = (ed_f < 0.0f) ? -1 : 1;
+            if (parse_num_at(find_key(obj_start, obj_end, "dormers"), obj_end, &dorm_f)) h.dormers = (int)dorm_f;
+            const char *gb_s = find_key(obj_start, obj_end, "gable");
+            if (gb_s && gb_s + 5 <= obj_end && memcmp(gb_s, "false", 5) == 0) h.gable = false;
+            else if (gb_s && gb_s + 4 <= obj_end && memcmp(gb_s, "true", 4) == 0) h.gable = true;
 
+            h.h = 0.0f;
             const char *hp_arr = find_key(obj_start, obj_end, "heights");
             if (hp_arr && *hp_arr == '[') {
                 float sum = 0.0f;
+                int hi = 0;
                 const char *q = hp_arr + 1;
                 while (q < obj_end && *q != ']') {
                     char *ep = NULL;
                     double v = strtod(q, &ep);
-                    if (ep > q) { sum += (float)v; q = ep; }
-                    else q++;
+                    if (ep > q) {
+                        if (hi < 4) h.heights[hi++] = (float)v;
+                        sum += (float)v;
+                        q = ep;
+                    } else q++;
                 }
                 if (sum > 2.0f) h.h = sum;
+            }
+            if (h.h <= 0.1f) {
+                float sum = 0.0f;
+                for (int hi = 0; hi < h.storeys; hi++) sum += h.heights[hi];
+                h.h = sum;
             }
 
             const char *cp = find_key(obj_start, obj_end, "colour");
@@ -149,9 +179,16 @@ static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
             }
 
             const char *st_s = find_key(obj_start, obj_end, "style");
-            if (st_s && st_s + 8 < obj_end && memcmp(st_s, "\"chapel\"", 8) == 0) {
-                h.is_chapel = true;
-                h.role = HM_HOUSE_CHAPEL;
+            if (st_s && st_s < obj_end) {
+                if (st_s + 8 <= obj_end && memcmp(st_s, "\"chapel\"", 8) == 0) {
+                    h.style = HM_STYLE_CHAPEL;
+                    h.is_chapel = true;
+                    h.role = HM_HOUSE_CHAPEL;
+                } else if (st_s + 8 <= obj_end && memcmp(st_s, "\"wooden\"", 8) == 0) {
+                    h.style = HM_STYLE_WOODEN;
+                } else {
+                    h.style = HM_STYLE_TIMBER;
+                }
             }
             const char *ro_s = find_key(obj_start, obj_end, "role");
             if (ro_s && ro_s < obj_end) {
@@ -257,6 +294,37 @@ static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
                 const char *next = NULL;
                 if (!parse_vec2_at(p, he, &pt, &next)) break;
                 w->lake.huts[w->lake.hut_count++] = pt;
+                p = next;
+            }
+        }
+        const char *shp = find_key(lp, le, "shore");
+        if (shp && *shp == '[') {
+            const char *se = skip_braced(shp, le, '[', ']');
+            const char *p = shp + 1;
+            while (p < se && w->lake.shore_count < 64) {
+                hm_vec2 pt;
+                const char *next = NULL;
+                if (!parse_vec2_at(p, se, &pt, &next)) break;
+                w->lake.shore[w->lake.shore_count++] = pt;
+                p = next;
+            }
+        }
+    }
+
+    /* 5. Parse first village lane (`"lanes":[[[x,z],...],...]`) as main street for street lamps */
+    const char *lnp = find_key(buf, end, "lanes");
+    if (lnp && *lnp == '[') {
+        const char *lne = skip_braced(lnp, end, '[', ']');
+        const char *first = lnp + 1;
+        while (first < lne && *first != '[') first++;
+        if (first < lne && *first == '[') {
+            const char *fe = skip_braced(first, lne, '[', ']');
+            const char *p = first + 1;
+            while (p < fe && w->lake.street_count < 64) {
+                hm_vec2 pt;
+                const char *next = NULL;
+                if (!parse_vec2_at(p, fe, &pt, &next)) break;
+                w->lake.street[w->lake.street_count++] = pt;
                 p = next;
             }
         }

@@ -12,6 +12,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Rng } from '../src/core/rng';
+import { buildSpectacleWasm } from '../src/procgen/wasm';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const UP = new Vector3(0, 1, 0);
@@ -224,18 +225,8 @@ export class Parachute {
   private static readonly STRAPS = 4;
 
   constructor() {
-    const g = new SphereGeometry(1, Parachute.GORES * 2, 8, 0, Math.PI * 2, 0.09, Parachute.EDGE - 0.09).toNonIndexed();
-    // (Each triangle the colour of the gore its middle lies in, so that the gores' seams are sharp.)
-    const pos = g.getAttribute('position'), colours = new Float32Array(pos.count * 3);
-    const orange = new Color(0xe9531b), white = new Color(0xf3efe4), blue = new Color(0x1f4f93);
-    for (let i = 0; i < pos.count; i += 3) {
-      const x = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3, z = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
-      const gore = Math.floor(((Math.atan2(z, x) / (Math.PI * 2) + 1) % 1) * Parachute.GORES), c = gore === 4 || gore === 12 ? blue : gore % 2 ? white : orange;
-      for (let j = 0; j < 3; j++) c.toArray(colours, (i + j) * 3);
-    }
-    g.setAttribute('color', new BufferAttribute(colours, 3));
-    g.deleteAttribute('uv');
-    g.computeVertexNormals();
+    // 16-gore striped parachute canopy via shared C11 -> WASM `hm_proc_build_parachute`.
+    const g = buildSpectacleWasm(4);
     this.canopy = new Mesh(g, new MeshStandardMaterial({ vertexColors: true, roughness: 0.75, side: DoubleSide }));
     this.canopy.castShadow = true;
     const n = (Parachute.GORES + Parachute.STRAPS) * 2;

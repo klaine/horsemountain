@@ -1,5 +1,8 @@
 #include "hm_models.h"
 #include "hm_anim.h"
+#include "procgen/hm_proc_mesh.h"
+#include "procgen/hm_proc_props.h"
+#include "procgen/hm_proc_models.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1283,86 +1286,26 @@ void hm_models_build_horse(hm_skin_mesh *out, const char *glb_path, bool with_ri
     }
 }
 
-/* Exact 7-Tier Weapon Models from `game/slopeArms.ts` + `game/slopeGun.ts`!
+/* Exact 7-Tier Weapon Models via shared C11 `hm_proc_build_weapon` (identical mesh across Native & Browser WASM!)
    0 = Sword, 1 = Pistol, 2 = Shotgun, 3 = Flamethrower, 4 = Tommy gun, 5 = Lightning gun, 6 = Bazooka */
 void hm_models_build_weapon(hm_skin_mesh *out, int weapon_kind, bool mounted) {
     memset(out, 0, sizeof(*out));
     const float b = (float)HM_BONE_FARM_R;
     const float hx = -0.34f, hy = mounted ? 1.54f : 0.96f, hz = 0.44f;
-    const float BORE = 0.065f, TUBE = 0.12f;
-    const hm_vec3 STEEL  = hex_rgb(0x24262b);
-    const hm_vec3 BLADE  = hex_rgb(0xb8bcc4);
-    const hm_vec3 WOOD   = hex_rgb(0x5c3317);
-    const hm_vec3 GRIP   = hex_rgb(0x24190f);
-    const hm_vec3 DRUM   = hex_rgb(0x2c3036);
-    const hm_vec3 TANK   = hex_rgb(0x6b2a1a);
-    const hm_vec3 BRASS  = hex_rgb(0xb08a3a);
-    const hm_vec3 COPPER = hex_rgb(0xb8643a);
-    const hm_vec3 DRAB   = hex_rgb(0x4a5236);
-    const hm_vec3 WARHD  = hex_rgb(0x6d6a52);
-
-    if (weapon_kind == 0) {
-        loft_ring blade[3] = {
-            { hm_v3(hx, hy, hz + 0.06f), 0.036f, 0.013f, BLADE.x, BLADE.y, BLADE.z },
-            { hm_v3(hx, hy, hz + 0.65f), 0.026f, 0.010f, BLADE.x, BLADE.y, BLADE.z },
-            { hm_v3(hx, hy, hz + 1.12f), 0.006f, 0.004f, BLADE.x, BLADE.y, BLADE.z }
+    hm_proc_geom pg;
+    hm_pg_init(&pg);
+    hm_proc_build_weapon(weapon_kind, &pg);
+    for (int i = 0; i < pg.count; i++) {
+        const hm_proc_vert *v = &pg.data[i];
+        hm_skin_vert sv = {
+            v->px + hx, v->py + hy, v->pz + hz,
+            v->nx, v->ny, v->nz,
+            v->r, v->g, v->b, v->emissive,
+            b, b, 1.0f, 0.0f
         };
-        add_skin_loft(out, blade, 3, 4, true, b, b);
-        add_skin_box_rot(out, hm_v3(hx, hy, hz + 0.055f), hm_v3(0.27f, 0.028f, 0.032f), 0, 0, 0, BLADE, 0, b, b, 1, 0);
-        loft_ring gr[2] = { { hm_v3(hx, hy, hz - 0.21f), 0.018f, 0.018f, GRIP.x, GRIP.y, GRIP.z }, { hm_v3(hx, hy, hz + 0.045f), 0.018f, 0.018f, GRIP.x, GRIP.y, GRIP.z } };
-        add_skin_loft(out, gr, 2, 8, true, b, b);
-        add_skin_ellipsoid(out, hm_v3(hx, hy, hz - 0.23f), hm_v3(0.030f, 0.030f, 0.030f), 6, 8, BLADE.x, BLADE.y, BLADE.z, 0, b);
-    } else if (weapon_kind == 1) {
-        add_skin_box_rot(out, hm_v3(hx, hy + BORE, hz + 0.08f), hm_v3(0.032f, 0.036f, 0.21f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
-        add_skin_box_rot(out, hm_v3(hx, hy - 0.005f, hz + 0.03f), hm_v3(0.010f, 0.012f, 0.055f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
-        add_skin_box_rot(out, hm_v3(hx, hy - 0.01f, hz - 0.01f), hm_v3(0.028f, 0.11f, 0.040f), 0.28f, 0, 0, WOOD, 0, b, b, 1, 0);
-    } else if (weapon_kind == 2) {
-        add_skin_box_rot(out, hm_v3(hx, hy + BORE - 0.004f, hz + 0.04f), hm_v3(0.044f, 0.060f, 0.22f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
-        loft_ring brl[2] = { { hm_v3(hx, hy + BORE + 0.012f, hz + 0.14f), 0.014f, 0.014f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + BORE + 0.012f, hz + 0.78f), 0.014f, 0.014f, STEEL.x, STEEL.y, STEEL.z } };
-        loft_ring mag[2] = { { hm_v3(hx, hy + BORE - 0.016f, hz + 0.14f), 0.011f, 0.011f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + BORE - 0.016f, hz + 0.66f), 0.011f, 0.011f, STEEL.x, STEEL.y, STEEL.z } };
-        loft_ring pmp[2] = { { hm_v3(hx, hy + BORE - 0.016f, hz + 0.30f), 0.022f, 0.022f, WOOD.x, WOOD.y, WOOD.z }, { hm_v3(hx, hy + BORE - 0.016f, hz + 0.46f), 0.022f, 0.022f, WOOD.x, WOOD.y, WOOD.z } };
-        add_skin_loft(out, brl, 2, 8, true, b, b); add_skin_loft(out, mag, 2, 8, true, b, b); add_skin_loft(out, pmp, 2, 8, true, b, b);
-        add_skin_box_rot(out, hm_v3(hx, hy + BORE - 0.05f, hz - 0.24f), hm_v3(0.040f, 0.075f, 0.32f), -0.14f, 0, 0, WOOD, 0, b, b, 1, 0);
-        add_skin_box_rot(out, hm_v3(hx, hy - 0.012f, hz - 0.012f), hm_v3(0.034f, 0.10f, 0.040f), 0.26f, 0, 0, WOOD, 0, b, b, 1, 0);
-    } else if (weapon_kind == 3) {
-        add_skin_box_rot(out, hm_v3(hx, hy + BORE - 0.005f, hz + 0.04f), hm_v3(0.050f, 0.070f, 0.24f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
-        loft_ring tb[2]  = { { hm_v3(hx, hy + BORE, hz + 0.16f), 0.016f, 0.016f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + BORE, hz + 0.60f), 0.016f, 0.016f, STEEL.x, STEEL.y, STEEL.z } };
-        loft_ring shr[2] = { { hm_v3(hx, hy + BORE, hz + 0.50f), 0.030f, 0.030f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + BORE, hz + 0.66f), 0.030f, 0.030f, STEEL.x, STEEL.y, STEEL.z } };
-        loft_ring tnk[2] = { { hm_v3(hx, hy + BORE - 0.10f, hz + 0.07f), 0.060f, 0.060f, TANK.x, TANK.y, TANK.z }, { hm_v3(hx, hy + BORE - 0.10f, hz + 0.37f), 0.060f, 0.060f, TANK.x, TANK.y, TANK.z } };
-        add_skin_loft(out, tb, 2, 8, true, b, b); add_skin_loft(out, shr, 2, 10, true, b, b); add_skin_loft(out, tnk, 2, 12, true, b, b);
-        add_skin_ellipsoid(out, hm_v3(hx, hy + BORE - 0.10f, hz + 0.10f), hm_v3(0.065f, 0.065f, 0.010f), 5, 10, BRASS.x, BRASS.y, BRASS.z, 0, b);
-        add_skin_ellipsoid(out, hm_v3(hx, hy + BORE - 0.10f, hz + 0.34f), hm_v3(0.065f, 0.065f, 0.010f), 5, 10, BRASS.x, BRASS.y, BRASS.z, 0, b);
-        add_skin_ellipsoid(out, hm_v3(hx, hy + BORE, hz + 0.68f), hm_v3(0.016f, 0.016f, 0.030f), 6, 8, 0.45f, 0.72f, 1.0f, 2.2f, b);
-    } else if (weapon_kind == 4) {
-        add_skin_box_rot(out, hm_v3(hx, hy + 0.069f, hz + 0.04f), hm_v3(0.046f, 0.066f, 0.24f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
-        loft_ring brl[2] = { { hm_v3(hx, hy + 0.075f, hz + 0.16f), 0.013f, 0.013f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + 0.075f, hz + 0.53f), 0.019f, 0.019f, STEEL.x, STEEL.y, STEEL.z } };
-        add_skin_loft(out, brl, 2, 10, true, b, b);
-        for (int k = 0; k < 8; k++) add_skin_ellipsoid(out, hm_v3(hx, hy + 0.075f, hz + 0.18f + (float)k * 0.019f), hm_v3(0.025f, 0.025f, 0.005f), 4, 8, STEEL.x, STEEL.y, STEEL.z, 0, b);
-        add_skin_box_rot(out, hm_v3(hx, hy + 0.025f, hz - 0.23f), hm_v3(0.040f, 0.075f, 0.30f), -0.14f, 0, 0, WOOD, 0, b, b, 1, 0);
-        add_skin_box_rot(out, hm_v3(hx, hy - 0.012f, hz - 0.012f), hm_v3(0.034f, 0.11f, 0.042f), 0.26f, 0, 0, WOOD, 0, b, b, 1, 0);
-        add_skin_box_rot(out, hm_v3(hx, hy + 0.005f, hz + 0.30f), hm_v3(0.034f, 0.10f, 0.040f), 0.10f, 0, 0, WOOD, 0, b, b, 1, 0);
-        add_skin_ellipsoid(out, hm_v3(hx, hy - 0.030f, hz + 0.085f), hm_v3(0.088f, 0.088f, 0.032f), 8, 12, DRUM.x, DRUM.y, DRUM.z, 0, b);
-    } else if (weapon_kind == 5) {
-        add_skin_box_rot(out, hm_v3(hx, hy + BORE - 0.004f, hz + 0.03f), hm_v3(0.050f, 0.070f, 0.22f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
-        loft_ring brl[2] = { { hm_v3(hx, hy + BORE + 0.01f, hz + 0.14f), 0.013f, 0.013f, STEEL.x, STEEL.y, STEEL.z }, { hm_v3(hx, hy + BORE + 0.01f, hz + 0.56f), 0.013f, 0.013f, STEEL.x, STEEL.y, STEEL.z } };
-        add_skin_loft(out, brl, 2, 8, true, b, b);
-        for (int k = 0; k < 9; k++) add_skin_ellipsoid(out, hm_v3(hx, hy + BORE + 0.01f, hz + 0.18f + (float)k * 0.042f), hm_v3(0.034f, 0.034f, 0.009f), 5, 10, COPPER.x, COPPER.y, COPPER.z, 0, b);
-        add_skin_box_rot(out, hm_v3(hx, hy + BORE - 0.05f, hz - 0.20f), hm_v3(0.040f, 0.075f, 0.26f), -0.14f, 0, 0, STEEL, 0, b, b, 1, 0);
-        add_skin_ellipsoid(out, hm_v3(hx, hy + BORE + 0.01f, hz + 0.60f), hm_v3(0.038f, 0.038f, 0.038f), 8, 10, 0.35f, 0.72f, 1.0f, 2.4f, b);
-    } else {
-        loft_ring bzk[3] = {
-            { hm_v3(hx, hy + TUBE, hz - 0.67f), 0.064f, 0.064f, DRAB.x, DRAB.y, DRAB.z },
-            { hm_v3(hx, hy + TUBE, hz - 0.52f), 0.049f, 0.049f, DRAB.x, DRAB.y, DRAB.z },
-            { hm_v3(hx, hy + TUBE, hz + 0.65f), 0.049f, 0.049f, DRAB.x, DRAB.y, DRAB.z }
-        };
-        add_skin_loft(out, bzk, 3, 12, true, b, b);
-        const float rzs[3] = { -0.28f, 0.10f, 0.52f };
-        for (int k = 0; k < 3; k++) add_skin_ellipsoid(out, hm_v3(hx, hy + TUBE, hz + rzs[k]), hm_v3(0.056f, 0.056f, 0.012f), 5, 10, STEEL.x, STEEL.y, STEEL.z, 0, b);
-        add_skin_box_rot(out, hm_v3(hx, hy + 0.03f, hz + 0.00f), hm_v3(0.030f, 0.10f, 0.050f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
-        add_skin_box_rot(out, hm_v3(hx, hy + 0.03f, hz + 0.34f), hm_v3(0.030f, 0.10f, 0.045f), 0, 0, 0, STEEL, 0, b, b, 1, 0);
-        loft_ring wh[2] = { { hm_v3(hx, hy + TUBE, hz + 0.64f), 0.042f, 0.042f, WARHD.x, WARHD.y, WARHD.z }, { hm_v3(hx, hy + TUBE, hz + 0.78f), 0.006f, 0.006f, WARHD.x, WARHD.y, WARHD.z } };
-        add_skin_loft(out, wh, 2, 10, true, b, b);
+        sm_push(out, sv);
     }
+    hm_pg_free(&pg);
 }
 
 /* ---------------- 6 Distinct Sculpted 3D Foe Archetypes (`game/slopeFoes.ts`) + NPC ---------------- */
@@ -1898,208 +1841,92 @@ static void add_mesh_box(hm_mesh *m, hm_vec3 c, hm_vec3 h, float r, float g, flo
     }
 }
 
+static void append_proc_to_mesh(hm_mesh *out, const hm_proc_geom *g,
+                                float sx, float sy, float sz,
+                                float ox, float oy, float oz) {
+    for (int i = 0; i < g->count; i++) {
+        const hm_proc_vert *v = &g->data[i];
+        hm_mesh_vert mv = {
+            v->px * sx + ox, v->py * sy + oy, v->pz * sz + oz,
+            v->nx, v->ny, v->nz,
+            v->r, v->g, v->b, v->emissive
+        };
+        m_push(out, mv);
+    }
+}
+
+static void append_proc_to_skin(hm_skin_mesh *out, const hm_proc_geom *g,
+                                int bone, float extra_emissive) {
+    for (int i = 0; i < g->count; i++) {
+        const hm_proc_vert *v = &g->data[i];
+        hm_skin_vert sv = {
+            v->px, v->py, v->pz,
+            v->nx, v->ny, v->nz,
+            v->r, v->g, v->b, v->emissive + extra_emissive,
+            (float)bone, (float)bone, 1.0f, 0.0f
+        };
+        sm_push(out, sv);
+    }
+}
+
 void hm_models_build_spectacle(hm_mesh *out, int kind) {
     memset(out, 0, sizeof(*out));
+    hm_proc_geom pg;
+    hm_pg_init(&pg);
     if (kind == 0) {
-        /* 0: Vintage Alpine Biplane (`slopePlane.ts`) */
-        loft_ring fuse[5] = {
-            { hm_v3(0, 0, -2.9f), 0.14f, 0.18f, 0.78f, 0.16f, 0.14f },
-            { hm_v3(0, 0, -1.2f), 0.36f, 0.42f, 0.84f, 0.18f, 0.14f },
-            { hm_v3(0, 0,  0.6f), 0.46f, 0.50f, 0.88f, 0.20f, 0.15f },
-            { hm_v3(0, 0,  2.2f), 0.42f, 0.44f, 0.92f, 0.88f, 0.74f },
-            { hm_v3(0, 0,  2.8f), 0.16f, 0.16f, 0.24f, 0.26f, 0.30f }
-        };
-        add_loft_tube(out, fuse, 5, 12, true);
-        add_mesh_box(out, hm_v3(0,  0.68f, 0.45f), hm_v3(3.6f, 0.06f, 0.65f), 0.92f, 0.88f, 0.76f, 0.0f);
-        add_mesh_box(out, hm_v3(0, -0.22f, 0.35f), hm_v3(3.2f, 0.06f, 0.58f), 0.86f, 0.20f, 0.16f, 0.0f);
-        for (int s = -1; s <= 1; s += 2) {
-            add_mesh_box(out, hm_v3((float)s * 2.1f, 0.22f, 0.40f), hm_v3(0.05f, 0.46f, 0.05f), 0.32f, 0.24f, 0.16f, 0.0f);
-            add_mesh_box(out, hm_v3((float)s * 0.65f, -0.68f, 0.8f), hm_v3(0.12f, 0.08f, 0.95f), 0.26f, 0.20f, 0.14f, 0.0f);
-        }
-        add_mesh_box(out, hm_v3(0, 0.10f, -2.65f), hm_v3(1.15f, 0.04f, 0.35f), 0.86f, 0.20f, 0.16f, 0.0f);
-        add_mesh_box(out, hm_v3(0, 0.48f, -2.65f), hm_v3(0.05f, 0.52f, 0.38f), 0.86f, 0.20f, 0.16f, 0.0f);
-        add_mesh_box(out, hm_v3(0, 0.0f, 2.95f), hm_v3(0.95f, 0.08f, 0.04f), 0.18f, 0.18f, 0.20f, 0.0f);
-        add_mesh_box(out, hm_v3(0, 0.0f, 2.95f), hm_v3(0.08f, 0.95f, 0.04f), 0.18f, 0.18f, 0.20f, 0.0f);
+        /* 0: High-Wing Cessna Airplane (`hm_proc_build_plane`, exact match to `slopePlane.ts`) */
+        hm_proc_build_plane(&pg);
+        append_proc_to_mesh(out, &pg, 0.62f, 0.62f, 0.62f, 0.0f, 0.0f, 0.0f);
     } else if (kind == 1) {
-        /* 1: Metallic UFO Flying Saucer (`slopeSaucer.ts`) with glowing cyan tractor rim! */
-        add_ellipsoid(out, hm_v3(0, 0.0f, 0), hm_v3(3.4f, 0.55f, 3.4f), 10, 20, 0.62f, 0.68f, 0.76f, 0.15f);
-        add_ellipsoid(out, hm_v3(0, 0.55f, 0), hm_v3(1.45f, 0.82f, 1.45f), 8, 16, 0.34f, 0.90f, 0.98f, 1.6f);
-        add_ellipsoid(out, hm_v3(0, -0.35f, 0), hm_v3(1.1f, 0.25f, 1.1f), 6, 12, 0.25f, 1.0f, 0.72f, 2.8f);
-        for (int i = 0; i < 10; i++) {
-            float a = (float)i * (6.2831853f / 10.0f);
-            add_ellipsoid(out, hm_v3(cosf(a) * 3.15f, 0.05f, sinf(a) * 3.15f),
-                          hm_v3(0.24f, 0.16f, 0.24f), 5, 6, 0.30f, 0.95f, 1.0f, 2.6f);
-        }
+        /* 1: Metallic UFO Flying Saucer (`hm_proc_build_saucer`, exact match to `slopeSaucer.ts`) */
+        hm_proc_build_saucer(&pg);
+        append_proc_to_mesh(out, &pg, 0.42f, 0.42f, 0.42f, 0.0f, 0.0f, 0.0f);
     } else if (kind == 2) {
-        /* 2: Timber Alpine Minecart (`slopeCart.ts`) */
-        add_mesh_box(out, hm_v3(0, 0.45f, 0), hm_v3(1.1f, 0.08f, 1.7f), 0.34f, 0.22f, 0.14f, 0.0f);
-        add_mesh_box(out, hm_v3(-1.05f, 0.95f, 0), hm_v3(0.08f, 0.48f, 1.7f), 0.42f, 0.28f, 0.16f, 0.0f);
-        add_mesh_box(out, hm_v3( 1.05f, 0.95f, 0), hm_v3(0.08f, 0.48f, 1.7f), 0.42f, 0.28f, 0.16f, 0.0f);
-        add_mesh_box(out, hm_v3(0, 0.95f, -1.65f), hm_v3(1.1f, 0.48f, 0.08f), 0.42f, 0.28f, 0.16f, 0.0f);
-        add_mesh_box(out, hm_v3(0, 0.95f,  1.65f), hm_v3(1.1f, 0.48f, 0.08f), 0.42f, 0.28f, 0.16f, 0.0f);
-        for (int sx = -1; sx <= 1; sx += 2) {
-            for (int sz = -1; sz <= 1; sz += 2) {
-                add_ellipsoid(out, hm_v3((float)sx * 1.15f, 0.32f, (float)sz * 1.1f),
-                              hm_v3(0.10f, 0.34f, 0.34f), 6, 10, 0.22f, 0.24f, 0.28f, 0.0f);
-            }
-        }
-        add_ellipsoid(out, hm_v3(0, 1.15f, 0), hm_v3(0.85f, 0.42f, 1.25f), 6, 10, 0.94f, 0.76f, 0.22f, 0.7f);
+        /* 2: Red Rocket Cart (`hm_proc_build_rocket_cart`, exact match to `slopeCart.ts`) */
+        hm_proc_build_rocket_cart(3, &pg);
+        append_proc_to_mesh(out, &pg, 2.0f, 1.0f, 2.4f, 0.0f, 0.42f, 0.0f);
     } else if (kind == 3) {
-        /* 3: Giant Rolling Snowman (`slopeSnowman.ts`) with carrot nose, coal buttons & top hat! */
-        add_ellipsoid(out, hm_v3(0, 1.15f, 0), hm_v3(1.25f, 1.18f, 1.25f), 10, 16, 0.93f, 0.96f, 1.0f, 0.0f);
-        add_ellipsoid(out, hm_v3(0, 2.75f, 0), hm_v3(0.92f, 0.88f, 0.92f), 10, 14, 0.94f, 0.97f, 1.0f, 0.0f);
-        add_ellipsoid(out, hm_v3(0, 3.92f, 0), hm_v3(0.62f, 0.60f, 0.62f), 8, 12, 0.95f, 0.98f, 1.0f, 0.0f);
-        add_ellipsoid(out, hm_v3(0, 3.42f, 0), hm_v3(0.68f, 0.16f, 0.68f), 6, 12, 0.86f, 0.14f, 0.14f, 0.0f);
-        loft_ring nose[2] = {
-            { hm_v3(0, 3.92f, 0.58f), 0.10f, 0.10f, 0.96f, 0.46f, 0.08f },
-            { hm_v3(0, 3.88f, 1.15f), 0.015f, 0.015f, 0.98f, 0.52f, 0.10f }
-        };
-        add_loft_tube(out, nose, 2, 8, true);
-        add_ellipsoid(out, hm_v3(-0.22f, 4.10f, 0.54f), hm_v3(0.08f, 0.08f, 0.08f), 5, 6, 0.10f, 0.10f, 0.12f, 0.0f);
-        add_ellipsoid(out, hm_v3( 0.22f, 4.10f, 0.54f), hm_v3(0.08f, 0.08f, 0.08f), 5, 6, 0.10f, 0.10f, 0.12f, 0.0f);
-        for (int b = 0; b < 3; b++) {
-            add_ellipsoid(out, hm_v3(0, 2.35f + (float)b * 0.34f, 0.88f), hm_v3(0.09f, 0.09f, 0.09f), 5, 6, 0.10f, 0.10f, 0.12f, 0.0f);
-        }
-        add_ellipsoid(out, hm_v3(0, 4.46f, 0), hm_v3(0.75f, 0.07f, 0.75f), 5, 12, 0.12f, 0.12f, 0.15f, 0.0f);
-        loft_ring hat[2] = {
-            { hm_v3(0, 4.48f, 0), 0.48f, 0.48f, 0.14f, 0.14f, 0.18f },
-            { hm_v3(0, 5.12f, 0), 0.52f, 0.52f, 0.16f, 0.16f, 0.20f }
-        };
-        add_loft_tube(out, hat, 2, 12, true);
+        /* 3: Giant Snowman (`hm_proc_build_snowman`, exact match to `slopeSnowman.ts`) */
+        hm_proc_build_snowman(42u, &pg);
+        append_proc_to_mesh(out, &pg, 0.28f, 0.28f, 0.28f, 0.0f, 0.0f, 0.0f);
     } else if (kind == 4) {
         /* 4: Glacial Crystal Catapult / Launch Tower (`slopeInvert.ts`) */
         add_mesh_box(out, hm_v3(0, 0.35f, 0), hm_v3(1.6f, 0.32f, 2.2f), 0.36f, 0.24f, 0.14f, 0.0f);
         add_mesh_box(out, hm_v3(0, 1.65f, 0.65f), hm_v3(0.28f, 1.55f, 0.35f), 0.42f, 0.82f, 1.0f, 1.4f);
         add_ellipsoid(out, hm_v3(0, 3.25f, 0.75f), hm_v3(0.65f, 0.65f, 0.65f), 8, 12, 0.55f, 0.94f, 1.0f, 2.2f);
     } else {
-        /* 5: Craggy Rolling Avalanche Boulder */
-        add_ellipsoid(out, hm_v3(0, 1.5f, 0), hm_v3(1.65f, 1.48f, 1.58f), 10, 14, 0.84f, 0.90f, 0.96f, 0.0f);
-        add_ellipsoid(out, hm_v3(0.6f, 1.9f, 0.4f), hm_v3(0.95f, 0.85f, 0.90f), 8, 10, 0.72f, 0.78f, 0.85f, 0.0f);
-        add_ellipsoid(out, hm_v3(-0.7f, 1.1f, -0.5f), hm_v3(0.90f, 0.80f, 0.88f), 8, 10, 0.90f, 0.94f, 0.98f, 0.0f);
+        /* 5: Shared Frost-Shattered Avalanche Boulder (`hm_proc_build_boulder`) */
+        hm_proc_build_boulder(0x524F4C4Cu, &pg);
+        append_proc_to_mesh(out, &pg, 1.65f, 1.65f, 1.65f, 0.0f, 1.4f, 0.0f);
     }
+    hm_pg_free(&pg);
 }
 
-/* ---------------- 60 m Crystalline Ice Ski-Jump Tower & In-Run (`game/slopeIce.ts`) ---------------- */
-
-static void add_mesh_quad(hm_mesh *m, hm_vec3 a, hm_vec3 b, hm_vec3 c, hm_vec3 d,
-                          float r, float g, float bl, float em) {
-    hm_vec3 n = hm_v3_norm(hm_v3_cross(hm_v3_sub(b, a), hm_v3_sub(c, a)));
-    hm_mesh_vert va = { a.x, a.y, a.z, n.x, n.y, n.z, r, g, bl, em };
-    hm_mesh_vert vb = { b.x, b.y, b.z, n.x, n.y, n.z, r, g, bl, em };
-    hm_mesh_vert vc = { c.x, c.y, c.z, n.x, n.y, n.z, r, g, bl, em };
-    hm_mesh_vert vd = { d.x, d.y, d.z, n.x, n.y, n.z, r, g, bl, em };
-    m_push(m, va); m_push(m, vb); m_push(m, vc);
-    m_push(m, va); m_push(m, vc); m_push(m, vd);
-}
+/* ---------------- 60 m Crystalline Ice Ski-Jump Tower & In-Run (`hm_proc_build_ice_jump`) ---------------- */
 
 void hm_models_build_ice_jump(hm_mesh *out) {
     memset(out, 0, sizeof(*out));
-    const float tall = 58.0f;
-    const float steep = 33.0f * (float)M_PI / 180.0f;
-    const float table = -14.0f * (float)M_PI / 180.0f;
-    const float half_deck = 2.8f;
-
-    /* 1. Towering faceted crystalline blue ice main column (-26m underground up to +58m launch deck!) */
-    loft_ring col[5] = {
-        { hm_v3(0, -26.0f, 0.0f), 4.6f, 4.6f, 0.42f, 0.72f, 0.92f },
-        { hm_v3(0,   0.0f, 0.0f), 4.2f, 4.2f, 0.56f, 0.84f, 0.98f },
-        { hm_v3(0,  28.0f, 0.0f), 3.6f, 3.6f, 0.66f, 0.88f, 1.00f },
-        { hm_v3(0,  54.0f, 0.0f), 3.2f, 3.2f, 0.74f, 0.92f, 1.00f },
-        { hm_v3(0,  tall,  0.0f), 3.4f, 3.4f, 0.84f, 0.95f, 1.00f }
-    };
-    add_loft_tube(out, col, 5, 10, true);
-    /* Start platform deck */
-    add_mesh_box(out, hm_v3(0, tall - 0.35f, -0.4f), hm_v3(3.4f, 0.45f, 3.4f), 0.90f, 0.95f, 1.00f, 0.15f);
-
-    /* 2. Exact curved in-run track (`inrun=55m` @ 33 deg -> `curve=20m` -> `flat=6m` @ -14 deg upturned lip!) */
-    const int N_PTS = 82;
-    hm_vec3 pts[82];
-    hm_vec3 cur = hm_v3(0.0f, tall, 0.4f);
-    pts[0] = cur;
-    for (int i = 1; i < N_PTS; i++) {
-        float a;
-        if (i <= 55) a = steep;
-        else if (i <= 75) {
-            float u = (float)(i - 55) / 20.0f;
-            float s = u * u * (3.0f - 2.0f * u);
-            a = steep + (table - steep) * s;
-        } else a = table;
-        cur.y -= sinf(a);
-        cur.z += cosf(a);
-        pts[i] = cur;
-    }
-
-    for (int i = 0; i < N_PTS - 1; i++) {
-        hm_vec3 p0 = pts[i], p1 = pts[i + 1];
-        /* Snow deck with twin carved tracks */
-        add_mesh_quad(out,
-            hm_v3(-half_deck, p0.y, p0.z), hm_v3( half_deck, p0.y, p0.z),
-            hm_v3( half_deck, p1.y, p1.z), hm_v3(-half_deck, p1.y, p1.z),
-            0.94f, 0.97f, 1.00f, 0.08f);
-        /* Carved icy-blue twin ski tracks along center */
-        for (int s = -1; s <= 1; s += 2) {
-            float tx = (float)s * 0.34f;
-            add_mesh_quad(out,
-                hm_v3(tx - 0.14f, p0.y + 0.04f, p0.z), hm_v3(tx + 0.14f, p0.y + 0.04f, p0.z),
-                hm_v3(tx + 0.14f, p1.y + 0.04f, p1.z), hm_v3(tx - 0.14f, p1.y + 0.04f, p1.z),
-                0.62f, 0.78f, 0.94f, 0.12f);
-        }
-        /* Translucent crystalline blue ice rails + underside ice girder */
-        for (int s = -1; s <= 1; s += 2) {
-            float rx = (float)s * (half_deck + 0.25f);
-            add_mesh_quad(out,
-                hm_v3(rx - 0.18f, p0.y + 0.85f, p0.z), hm_v3(rx + 0.18f, p0.y + 0.85f, p0.z),
-                hm_v3(rx + 0.18f, p1.y + 0.85f, p1.z), hm_v3(rx - 0.18f, p1.y + 0.85f, p1.z),
-                0.52f, 0.86f, 1.00f, 0.45f);
-            add_mesh_quad(out,
-                hm_v3(rx, p0.y - 1.6f, p0.z), hm_v3(rx, p0.y + 0.85f, p0.z),
-                hm_v3(rx, p1.y + 0.85f, p1.z), hm_v3(rx, p1.y - 1.6f, p1.z),
-                0.42f, 0.76f, 0.98f, 0.38f);
-        }
-        /* Support ice columns descending into the mountain every 14 m */
-        if (i > 6 && (i % 14 == 0 || i == N_PTS - 2)) {
-            loft_ring pil[2] = {
-                { hm_v3(0, -28.0f, p0.z), 1.7f, 1.7f, 0.44f, 0.74f, 0.96f },
-                { hm_v3(0, p0.y - 0.4f, p0.z), 1.3f, 1.3f, 0.68f, 0.90f, 1.00f }
-            };
-            add_loft_tube(out, pil, 2, 8, false);
-        }
-    }
+    hm_proc_geom pg;
+    hm_pg_init(&pg);
+    hm_proc_build_ice_jump(58.0f, 1u, &pg);
+    append_proc_to_mesh(out, &pg, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f);
+    hm_pg_free(&pg);
 }
 
-/* ---------------- Sculpted Striped Alpine Parachute Canopy (`game/slopeArm.ts`) ---------------- */
+/* ---------------- Sculpted 16-Gore Striped Alpine Parachute (`hm_proc_build_parachute`) ---------------- */
 
 void hm_models_build_parachute(hm_mesh *out) {
     memset(out, 0, sizeof(*out));
-    const int segs = 12;
-    const int rings = 4;
-    const float rad = 3.4f;
-    const float top_y = 5.4f;
-    const float drop_h = 1.65f;
+    hm_proc_geom pg;
+    hm_pg_init(&pg);
+    hm_proc_build_parachute(&pg);
+    const float rad = 3.4f, deep = 2.6f, top_y = 5.4f;
+    append_proc_to_mesh(out, &pg, rad, deep, rad, 0.0f, top_y - deep, 0.0f);
+    hm_pg_free(&pg);
 
-    /* Striped crimson & summit-gold curved alpine dome */
-    for (int r = 0; r < rings; r++) {
-        float phi0 = ((float)r / (float)rings) * 1.15f;
-        float phi1 = ((float)(r + 1) / (float)rings) * 1.15f;
-        float rr0 = sinf(phi0) * rad, y0 = top_y - (1.0f - cosf(phi0)) * drop_h;
-        float rr1 = sinf(phi1) * rad, y1 = top_y - (1.0f - cosf(phi1)) * drop_h;
-        for (int s = 0; s < segs; s++) {
-            float a0 = (float)s * (6.2831853f / (float)segs);
-            float a1 = (float)(s + 1) * (6.2831853f / (float)segs);
-            bool alt = ((s % 2) == 0);
-            float cr = alt ? 0.92f : 0.96f;
-            float cg = alt ? 0.22f : 0.84f;
-            float cb = alt ? 0.16f : 0.24f;
-            hm_vec3 p0 = hm_v3(cosf(a0) * rr0, y0, sinf(a0) * rr0);
-            hm_vec3 p1 = hm_v3(cosf(a1) * rr0, y0, sinf(a1) * rr0);
-            hm_vec3 p2 = hm_v3(cosf(a1) * rr1, y1, sinf(a1) * rr1);
-            hm_vec3 p3 = hm_v3(cosf(a0) * rr1, y1, sinf(a0) * rr1);
-            add_mesh_quad(out, p0, p1, p2, p3, cr, cg, cb, 0.18f);
-        }
-    }
     /* 8 taut rigging suspension cords converging from canopy skirt down to rider's shoulder harness (y=1.45) */
-    float rim_r = sinf(1.15f) * rad;
-    float rim_y = top_y - (1.0f - cosf(1.15f)) * drop_h;
+    float rim_r = sinf(1.18f) * rad;
+    float rim_y = top_y - deep + cosf(1.18f) * deep;
     for (int i = 0; i < 8; i++) {
         float a = (float)i * (6.2831853f / 8.0f);
         hm_vec3 top = hm_v3(cosf(a) * rim_r, rim_y, sinf(a) * rim_r);
@@ -2112,85 +1939,45 @@ void hm_models_build_parachute(hm_mesh *out) {
     }
 }
 
-/* ---------------- Playable Red Rocket Sled Cart (`game/slopeCart.ts`) ---------------- */
+/* ---------------- Playable Red Rocket Sled Cart (`hm_proc_build_rocket_cart`) ---------------- */
 
 void hm_models_build_rocket_cart(hm_mesh *out) {
     memset(out, 0, sizeof(*out));
-    const float D = 0.42f;
-    /* Red-painted deck + yellow front trim + dark front bumper */
-    add_mesh_box(out, hm_v3(0.0f, D - 0.03f, 0.0f),  hm_v3(0.58f, 0.05f, 1.25f), 0.78f, 0.20f, 0.16f, 0.0f);
-    add_mesh_box(out, hm_v3(0.0f, D - 0.02f, 1.24f), hm_v3(0.60f, 0.05f, 0.06f), 0.94f, 0.72f, 0.12f, 0.0f);
-    add_mesh_box(out, hm_v3(0.0f, D - 0.14f, 1.32f), hm_v3(0.64f, 0.06f, 0.06f), 0.18f, 0.19f, 0.22f, 0.0f);
-    /* Twin curled steel ski runners & dark struts */
-    for (int s = -1; s <= 1; s += 2) {
-        float sx = (float)s * 0.46f;
-        add_mesh_box(out, hm_v3(sx, 0.03f, 0.0f),  hm_v3(0.04f, 0.03f, 1.28f), 0.62f, 0.66f, 0.70f, 0.0f);
-        add_mesh_box(out, hm_v3(sx, 0.14f, 1.36f), hm_v3(0.04f, 0.04f, 0.22f), 0.62f, 0.66f, 0.70f, 0.0f);
-        add_mesh_box(out, hm_v3(sx, D * 0.5f, -0.78f), hm_v3(0.04f, D * 0.48f, 0.04f), 0.18f, 0.19f, 0.22f, 0.0f);
-        add_mesh_box(out, hm_v3(sx, D * 0.5f,  0.78f), hm_v3(0.04f, D * 0.48f, 0.04f), 0.18f, 0.19f, 0.22f, 0.0f);
-    }
-    /* Tail rocket engine cylinder + red nose cone + 4 stabilizer fins + dark exhaust nozzle */
-    loft_ring eng[4] = {
-        { hm_v3(0.0f, D + 0.18f, -1.55f), 0.18f, 0.18f, 0.20f, 0.21f, 0.24f },
-        { hm_v3(0.0f, D + 0.18f, -1.30f), 0.24f, 0.24f, 0.64f, 0.68f, 0.74f },
-        { hm_v3(0.0f, D + 0.18f, -0.55f), 0.24f, 0.24f, 0.64f, 0.68f, 0.74f },
-        { hm_v3(0.0f, D + 0.18f, -0.22f), 0.03f, 0.03f, 0.82f, 0.18f, 0.14f }
-    };
-    add_loft_tube(out, eng, 4, 14, true);
-    /* 4 Rocket Tail Fins */
-    add_mesh_box(out, hm_v3(0.0f, D + 0.18f, -1.25f), hm_v3(0.54f, 0.025f, 0.24f), 0.82f, 0.18f, 0.14f, 0.0f);
-    add_mesh_box(out, hm_v3(0.0f, D + 0.18f, -1.25f), hm_v3(0.025f, 0.54f, 0.24f), 0.82f, 0.18f, 0.14f, 0.0f);
+    hm_proc_geom pg;
+    hm_pg_init(&pg);
+    hm_proc_build_rocket_cart(1, &pg);
+    append_proc_to_mesh(out, &pg, 2.0f, 1.0f, 2.4f, 0.0f, 0.42f, 0.0f);
+    hm_pg_reset(&pg);
+    hm_proc_build_rocket_cart(2, &pg);
+    append_proc_to_mesh(out, &pg, 1.2f, 1.2f, 1.2f, 0.0f, 0.62f, -1.08f);
+    hm_pg_free(&pg);
 }
 
-/* ---------------- Hooded & Robed Dungeon Folk (`game/slopeFolk.ts`: Hermit, Captive, Tomb Spirit) ---------------- */
+/* ---------------- Hooded & Robed Dungeon Folk (`hm_proc_build_folk`: Hermit, Captive, Tomb Spirit) ---------------- */
 
 void hm_models_build_folk(hm_skin_mesh *out, int pose_kind) {
     memset(out, 0, sizeof(*out));
-    /* pose_kind: 0=Seated Hermit (brown robe), 1=Kneeling Captive (slate blue robe), 2=Tomb Spirit (glowing frost robe) */
-    bool stand = (pose_kind == 2);
-    float seat = (pose_kind == 0) ? 0.42f : (pose_kind == 1 ? 0.24f : 0.0f);
-    float tall = stand ? 1.42f : 0.74f;
-    float rr = (pose_kind == 0) ? 0.44f : (pose_kind == 1 ? 0.24f : 0.68f);
-    float rg = (pose_kind == 0) ? 0.32f : (pose_kind == 1 ? 0.44f : 0.88f);
-    float rb = (pose_kind == 0) ? 0.22f : (pose_kind == 1 ? 0.64f : 0.98f);
-    float em = (pose_kind == 2) ? 0.75f : 0.0f;
-
-    loft_ring robe[6] = {
-        { hm_v3(0, seat + 0.00f, 0), 0.34f, 0.32f, rr * 0.82f, rg * 0.82f, rb * 0.82f },
-        { hm_v3(0, seat + tall * 0.28f, 0), 0.28f, 0.26f, rr * 0.92f, rg * 0.92f, rb * 0.92f },
-        { hm_v3(0, seat + tall * 0.56f, 0), 0.22f, 0.20f, rr, rg, rb },
-        { hm_v3(0, seat + tall * 0.78f, 0), 0.25f, 0.22f, rr * 1.04f, rg * 1.04f, rb * 1.04f },
-        { hm_v3(0, seat + tall * 0.94f, 0), 0.19f, 0.18f, rr * 0.90f, rg * 0.90f, rb * 0.90f },
-        { hm_v3(0, seat + tall + 0.02f, 0), 0.09f, 0.09f, rr * 0.78f, rg * 0.78f, rb * 0.78f }
-    };
-    add_skin_loft(out, robe, 6, 12, true, HM_BONE_TORSO, HM_BONE_TORSO);
-
-    /* Seated / kneeling lap & draped knees */
-    if (!stand) {
-        add_skin_ellipsoid(out, hm_v3(0, seat + 0.08f, 0.24f), hm_v3(0.25f, 0.13f, 0.28f), 6, 10, rr, rg, rb, em, HM_BONE_PELVIS);
-        if (pose_kind == 0) {
-            loft_ring knees[2] = {
-                { hm_v3(0, 0.02f, 0.42f), 0.24f, 0.18f, rr * 0.78f, rg * 0.78f, rb * 0.78f },
-                { hm_v3(0, seat + 0.04f, 0.40f), 0.22f, 0.18f, rr * 0.92f, rg * 0.92f, rb * 0.92f }
-            };
-            add_skin_loft(out, knees, 2, 10, true, HM_BONE_PELVIS, HM_BONE_PELVIS);
-        }
+    /* pose_kind: 0=Seated Hermit (0x3d4a3a robe, 0x7a3328 hood), 1=Kneeling Captive (0x6c675c), 2=Tomb Spirit (glowing frost) */
+    hm_proc_folk_desc fd;
+    memset(&fd, 0, sizeof(fd));
+    fd.pose = (pose_kind == 0) ? HM_FOLK_SIT : (pose_kind == 1 ? HM_FOLK_KNEEL : HM_FOLK_STAND);
+    fd.part_mask = 3;
+    if (pose_kind == 0) {
+        fd.robe_r = 0.24f; fd.robe_g = 0.29f; fd.robe_b = 0.23f;
+        fd.hood_r = 0.48f; fd.hood_g = 0.20f; fd.hood_b = 0.16f;
+        fd.skin_r = 0.73f; fd.skin_g = 0.55f; fd.skin_b = 0.44f;
+    } else if (pose_kind == 1) {
+        fd.robe_r = 0.42f; fd.robe_g = 0.40f; fd.robe_b = 0.36f;
+        fd.hood_r = 0.35f; fd.hood_g = 0.33f; fd.hood_b = 0.30f;
+        fd.skin_r = 0.78f; fd.skin_g = 0.63f; fd.skin_b = 0.53f;
+    } else {
+        fd.robe_r = 0.68f; fd.robe_g = 0.88f; fd.robe_b = 0.98f;
+        fd.hood_r = 0.56f; fd.hood_g = 0.78f; fd.hood_b = 0.94f;
+        fd.skin_r = 0.78f; fd.skin_g = 0.94f; fd.skin_b = 1.00f;
     }
-
-    /* Folded sleeves & warm hands held forward */
-    float hy = seat + tall * 0.62f;
-    for (int s = -1; s <= 1; s += 2) {
-        add_skin_ellipsoid(out, hm_v3((float)s * 0.17f, hy, 0.20f), hm_v3(0.08f, 0.09f, 0.11f), 6, 8, rr * 0.9f, rg * 0.9f, rb * 0.9f, em, HM_BONE_TORSO);
-        add_skin_ellipsoid(out, hm_v3((float)s * 0.07f, hy - 0.02f, 0.28f), hm_v3(0.045f, 0.045f, 0.045f), 5, 6, 0.78f, 0.62f, 0.52f, em, HM_BONE_TORSO);
-    }
-
-    /* Deep shadowed cowl hood + dark mysterious face oval (+ glowing eyes on Tomb Spirit!) */
-    float head_y = seat + tall + 0.14f;
-    add_skin_ellipsoid(out, hm_v3(0, head_y, -0.02f), hm_v3(0.18f, 0.20f, 0.20f), 8, 12, rr * 0.76f, rg * 0.76f, rb * 0.76f, em, HM_BONE_HEAD);
-    add_skin_ellipsoid(out, hm_v3(0, head_y - 0.02f, 0.06f), hm_v3(0.11f, 0.13f, 0.09f), 6, 8, 0.06f, 0.05f, 0.05f, 0.0f, HM_BONE_HEAD);
-    if (pose_kind == 2) {
-        for (int s = -1; s <= 1; s += 2) {
-            add_skin_ellipsoid(out, hm_v3((float)s * 0.036f, head_y + 0.01f, 0.14f), hm_v3(0.018f, 0.014f, 0.014f), 4, 6, 0.55f, 0.96f, 1.0f, 3.0f, HM_BONE_HEAD);
-        }
-    }
+    hm_proc_geom pg;
+    hm_pg_init(&pg);
+    hm_proc_build_folk(&fd, &pg);
+    append_proc_to_skin(out, &pg, HM_BONE_TORSO, (pose_kind == 2) ? 0.75f : 0.0f);
+    hm_pg_free(&pg);
 }

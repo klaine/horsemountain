@@ -63,6 +63,7 @@ import { type Arm, armAfter, type ArmKind, Bolts, Flames, LADDER, Rockets, Spark
 import { Drops, type Item, kindOf, linesOf, LootCard, type Maps, type Mods, NO_MODS, Pack, packView, RARITY, rollLoot, type Slot, type Source, WARD_COLOUR, WardRing } from './slopeLoot';
 import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
+import { initProcgen } from '../src/procgen/wasm';
 import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageCheer, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
 import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
 import { paintNearer } from './slopeTrees';
@@ -95,7 +96,7 @@ import { Deeps, planDeeps } from './slopeDeeps';
 import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
 import { doneGenerating, generateTextureSet } from '../src/render/textures';
-import { farUniforms, glinting, makeFarMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
+import { farUniforms, glinting, makeFarMaterial, makeKickerSnowMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // (Begun: the page's own watch for a program that never begins, `game.html`, has nothing to say.)
@@ -107,7 +108,7 @@ const say = (el: HTMLElement, text: string) => { if (saidOn.get(el) !== text) { 
 
 const G = 9.81, UP = new Vector3(0, 1, 0);
 /** The sky's light, which no bake brings here: on level ground, from all of the sky (`uFallback` in the materials). */
-const SKY_LIGHT: [number, number, number] = [0.5, 0.65, 0.95];
+const SKY_LIGHT: [number, number, number] = [0.64, 0.78, 1.08];
 /**
  * How much of what a face looks out on below it is snow in the sun, for the light thrown back onto it (`bounceOf` in the materials);
  * `?bounce=` another, 0 for none.
@@ -434,6 +435,7 @@ const fetchCounted = (url: string): Promise<ArrayBuffer> => {
 interface Now { down: number; left: number; speed: number; way: number; ski: number; skid: number; tuck: number; brake: number; deep?: number }
 
 async function start() {
+  await initProcgen();
   // The files the run is made of, all asked for at once from the first, and counted as they come in: the slice of the world's land (when
   // the run is to be on it), the figures' clips and the skier's body. (Not where the page carries them in itself.)
   const win = window as unknown as { __figureBase?: string; __figureFiles?: object; __slopeBase?: string; __slopeFiles?: Record<string, string> };
@@ -629,7 +631,7 @@ async function start() {
   // (`?tone=agx` or `neutral` and `?exposure=`, for trying another: ACES at 0.92 kept the snow in sun white and its shading readable
   // where AgX went flat and grey, the neutral curve greyer, and more light washed out the snow facing the sun.)
   renderer.toneMapping = query.get('tone') === 'agx' ? AgXToneMapping : query.get('tone') === 'neutral' ? NeutralToneMapping : ACESFilmicToneMapping;
-  const EXPOSURE = Number(query.get('exposure')) || 0.92;
+  const EXPOSURE = Number(query.get('exposure')) || 1.02;
   renderer.toneMappingExposure = EXPOSURE;
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.shadowMap.enabled = true;
@@ -641,7 +643,7 @@ async function start() {
   // every lit thing's shaders are made for, and a pair of each cave's own, come with each run and gone as the land was turned inside out,
   // had every shader in the scene made again each time.
   // (And the lights that move, `Cave.glows`: two, set where what matters most near the one on foot is, `placeGlows`.)
-  const caveLights = { lantern: new PointLight(0xffc690, 0, 20, 1.6), fire: new PointLight(0xff9440, 0, 24, 2), glows: [new PointLight(0xffffff, 0, 16, 1.8), new PointLight(0xffffff, 0, 16, 1.8)] };
+  const caveLights = { lantern: new PointLight(0xffc690, 0, 20, 1.6), fire: new PointLight(0xff9440, 0, 24, 2), glows: [new PointLight(0xffffff, 0, 16, 1.8), new PointLight(0xffffff, 0, 16, 1.8), new PointLight(0xffffff, 0, 16, 1.8), new PointLight(0xffffff, 0, 16, 1.8)] };
   scene.add(caveLights.lantern, caveLights.fire, ...caveLights.glows);
   const camera = new PerspectiveCamera(50, 1, 0.1, 1200);
   const controls = new OrbitControls(camera, canvas);
@@ -654,10 +656,10 @@ async function start() {
   // sky's own strength, the skier seen from behind against the sun, an orc or a wolf coming up the run toward it, had been all but black
   // shapes on the white. It falls only on what faces down or across, so the snow, which faces up, is lit as it was; the game's own snow
   // and far land light themselves. `?bounce=` another strength, 1 as it was.)
-  const sky = new HemisphereLight(0xc2d6ff, 0xfff4e8, 1.15);
+  const sky = new HemisphereLight(0xc2d6ff, 0xfff4e8, 1.3);
   sky.groundColor.multiplyScalar(Number(query.get('bounce')) || 1.8);
   scene.add(sky);
-  const sun = new DirectionalLight(0xffecd8, 2.7);
+  const sun = new DirectionalLight(0xffecd8, 3.25);
   const sunFrom = new Vector3(-0.55, 0.75, -0.35).normalize();
   // Environment reflections of the alpine sky and the snow below: without one, steel (tack, weapons, ski poles, dungeon iron),
   // window glass, ice, horse eyes and the horse's coat throw back nothing of the sky or the sunlit snow around them, and dark metals
@@ -1422,18 +1424,8 @@ async function start() {
     const flag = new BufferGeometry();
     flag.setAttribute('position', new BufferAttribute(new Float32Array([0, 1.68, 0, 0, 1.28, 0, 0, 1.48, -0.55]), 3));
     flag.computeVertexNormals();
-    // Match the piste's snow material (`SNOW = [0.78, 0.81, 0.86]`, groomed corduroy, ice glints) so kickers read as built from the
-    // slope's own snow rather than a bright flat white mesh pasted on top.
-    const snow = new MeshStandardNodeMaterial({ roughness: 0.6, metalness: 0 });
-    const kCoord = uv().mul(9), kRidgePos = kCoord.x.div(0.06);
-    const kRidgeSeen = float(1).sub(smoothstep(0.08, 0.22, length(vec2(dFdx(kRidgePos), dFdy(kRidgePos)))));
-    const kRidge = sin(fract(kRidgePos).mul(Math.PI * 2)).mul(kRidgeSeen);
-    const kMacro = sin(positionWorld.x.mul(0.09).add(positionWorld.z.mul(0.07))).mul(0.025).add(1);
-    // Match the piste's snow tone under hemisphere + IBL lighting (`makeSnowMaterial` uses `BakedLighting` without hemisphere fill,
-    // so a slightly lower linear albedo keeps kickers seamlessly matched to the groomed slope).
-    snow.colorNode = vec4(vec3(0.66, 0.70, 0.76).mul(kMacro).mul(kRidge.mul(0.015).add(1)), 1);
-    snow.normalNode = normalMap(vec3(cos(fract(kRidgePos).mul(Math.PI * 2)).mul(0.1).mul(kRidgeSeen), float(0), float(1)).mul(0.5).add(0.5));
-    glinting(snow, snowGlints(float(0.3)));
+    // Match the piste's snow material (`makeSnowMaterial`) so kickers blend seamlessly with surrounding groomed snow.
+    const snow = makeKickerSnowMaterial();
     // Lip dye as sprayed alpine blue food-colouring soaked into snow: feathered edges, mottled grain, and snow glints through it.
     const dye = new MeshStandardNodeMaterial({ roughness: 0.64, metalness: 0, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     const duv = uv(), sprayN = fract(sin(dot(floor(positionWorld.xz.mul(18)), vec2(12.9898, 78.233))).mul(43758.5453));
@@ -4917,7 +4909,7 @@ async function start() {
   /** The weather as it is drawn this frame, come round to `weather` over some seconds (`stepWeather`). */
   const wx = { sun: 1, sky: 1, over: 0, night: 0, near: 1e6, far: 1e6, lit: 1, laid: null as Land | null };
   const SUN_COLOR = sun.color.clone(), MOON_COLOR = new Color(0.62, 0.74, 1), SKY_COLOR = sky.color.clone(), CLOUD_COLOR = new Color(0.9, 0.92, 0.96);
-  const LAND_SKY = new Vector3(0.5, 0.65, 0.95), LAND_CLOUD = new Vector3(0.9, 0.93, 1);
+  const LAND_SKY = new Vector3(0.64, 0.78, 1.08), LAND_CLOUD = new Vector3(1.05, 1.08, 1.15);
   const stepWeather = (dt: number) => {
     const w = WEATHER[weather], k = wx.laid === null ? 1 : 1 - Math.exp(-dt / 2.2);
     wx.sun += (w.sun - wx.sun) * k; wx.sky += (w.sky - wx.sky) * k; wx.over += (w.over - wx.over) * k; wx.night += (w.night - wx.night) * k; wx.lit += (w.lit - wx.lit) * k;
@@ -7607,7 +7599,7 @@ async function start() {
    */
   const pourFire = (arm: Arm, dt: number) => {
     const { from, dir } = muzzleOf(arm);
-    flames.pour(from, dir, Math.max(1, Math.round(dt * 260)));
+    flames.pour(from, dir, Math.max(2, Math.round(dt * 340)));
     kick = Math.max(kick, gunRng.range(0.4, 1));
     if ((flameSaid -= dt) <= 0) { flameSaid = 0.12; gunSound.hear('flame'); }
     const inFire = new Set<number>();
@@ -7712,9 +7704,9 @@ async function start() {
       struck.add(met);
       const at = horde.middle(met);
       through.push(at);
-      // (Arcs crackling over each it strikes a while after, sparks thrown off it.)
-      const big = horde.kindOf(met)?.titles ? 1.15 : 0.6;
-      bolts.crackle(at, big, 0.75); zapSparks.add(at, 14, 7);
+      // (Arcs crackling violently over each it strikes a while after, electric sparks thrown off it.)
+      const big = horde.kindOf(met)?.titles ? 1.35 : 0.78;
+      bolts.crackle(at, big, 0.95); zapSparks.add(at, 24, 9);
       // (Each leap the weaker, `LEAP`.)
       const b = first && struck.size === 1 ? { dmg: first.dmg, crit: first.crit } : rollBlow(diceRng, 'lightning', LEAP ** (struck.size - 1));
       const hurt = horde.strike(met, new Vector3(0, 3, 0).addScaledVector(dir, 1.5), b.dmg / HP, false);
@@ -7731,7 +7723,14 @@ async function start() {
       let near = ZAP.leap;
       for (const o of horde.near(at, ZAP.leap)) { if (struck.has(o.orc)) continue; const d = o.at.distanceTo(at); if (d < near) { near = d; met = o.orc; } }
     }
-    if (through.length === 1) { const end = from.clone().addScaledVector(dir, Number.isFinite(snowAt) ? Math.min(snowAt, 30) : 30); through.push(end); burst(end, 2, 8); }
+    if (through.length === 1) {
+      const end = from.clone().addScaledVector(dir, Number.isFinite(snowAt) ? Math.min(snowAt, 30) : 30);
+      through.push(end);
+      burst(end, 3, 10);
+      bolts.crackle(end, 1.35, 0.55);
+      zapSparks.add(end, 20, 9);
+    }
+    bolts.crackle(from, 0.32, 0.16);
     bolts.strike(through);
     flashScreen('zap', Math.min(1, 0.35 + 0.18 * struck.size));
     gunSound.hear('zap');

@@ -6,56 +6,32 @@
  * two hands out of the sleeves. One shape of all its parts, coloured by its vertices, for the caller to give a material that lights
  * it as where it stands is lit; posed sitting, standing or kneeling, and stirred a little as it breathes (`Folk.update`).
  */
-import { BufferAttribute, type BufferGeometry, Color, Euler, Group, LatheGeometry, Matrix4, Mesh, type Material, Quaternion, SphereGeometry, Vector2, Vector3 } from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { type BufferGeometry, Color, Group, Mesh, type Material, Vector3 } from 'three';
+import { buildFolkWasm } from '../src/procgen/wasm';
 
 export type FolkPose = 'sit' | 'stand' | 'kneel';
 /** What a figure wears: its robe's colour, its hood's (a shade of the robe's, unless given), its skin's. */
 export interface FolkLook { robe: number; hood?: number; skin?: number }
 
-const placed = (g: BufferGeometry, at: [number, number, number], turn: [number, number, number] = [0, 0, 0], scale: [number, number, number] = [1, 1, 1]) =>
-  g.applyMatrix4(new Matrix4().compose(new Vector3(...at), new Quaternion().setFromEuler(new Euler(...turn)), new Vector3(...scale)));
-const tinted = (g: BufferGeometry, hex: number) => {
-  const flat = g.index ? g.toNonIndexed() : g, n = flat.getAttribute('position').count, c = new Float32Array(n * 3), col = new Color(hex);
-  for (let i = 0; i < n; i++) c.set([col.r, col.g, col.b], i * 3);
-  flat.setAttribute('color', new BufferAttribute(c, 3));
-  // (Merged with the rest, which carry no uvs of their own.)
-  flat.deleteAttribute('uv');
-  return flat;
-};
-
 /**
- * A figure's shape, standing on the floor at its origin and facing +z: its body (robe, hood, the dark of its face, its hands) as one,
- * and its head (the hood and the face) as another, so that it may turn to look at whoever comes near. Sitting, the robe is shorter and
- * set on a seat 0.45 m up, the knees out before it; kneeling, lower still.
+ * A figure's shape built via shared C11 -> WASM `hm_proc_build_folk`: identical hooded & robed body and head across Browser and Native.
  */
 export function folkShapes(look: FolkLook, pose: FolkPose): { body: BufferGeometry; head: BufferGeometry; headAt: number } {
-  const robe = look.robe, hood = look.hood ?? new Color(robe).multiplyScalar(0.8).getHex(), skin = look.skin ?? 0xc8a088;
-  const seat = pose === 'sit' ? 0.45 : pose === 'kneel' ? 0.25 : 0, tall = pose === 'stand' ? 1.42 : 0.72;
-  // (The robe: wide at its hem, in at the waist, out to the shoulders, round to the neck.)
-  const outline: [number, number][] = pose === 'stand'
-    ? [[0, 0], [0.34, 0], [0.3, 0.3], [0.24, 0.75], [0.2, 1.0], [0.24, 1.22], [0.2, 1.38], [0.08, 1.44], [0, 1.44]]
-    : [[0, 0], [0.3, 0], [0.26, 0.25], [0.21, 0.5], [0.24, 0.62], [0.2, 0.7], [0.08, 0.74], [0, 0.74]];
-  const parts: BufferGeometry[] = [tinted(placed(new LatheGeometry(outline.map(([r, y]) => new Vector2(r, y)), 14), [0, seat, 0]), robe)];
-  if (pose !== 'stand') {
-    // (The lap and knees out before it, and the hem falling from them to the floor.)
-    parts.push(tinted(placed(new SphereGeometry(0.2, 10, 6), [0, seat + 0.06, 0.24], [0, 0, 0], [1.25, 0.6, 1.5]), robe));
-    if (pose === 'sit') parts.push(tinted(placed(new LatheGeometry([[0, 0], [0.26, 0], [0.22, 0.45], [0, 0.45]].map(([r, y]) => new Vector2(r, y)), 10), [0, 0, 0.42], [0, 0, 0], [1, 1, 0.8]), robe));
-  }
-  // (Hands out of the sleeves, held together before it.)
-  const handsY = seat + tall * 0.62;
-  for (const s of [-1, 1]) {
-    parts.push(tinted(placed(new SphereGeometry(0.075, 8, 6), [s * 0.17, handsY, 0.2], [0, 0, 0], [1, 1.2, 1.4]), robe));
-    parts.push(tinted(placed(new SphereGeometry(0.045, 8, 6), [s * 0.07, handsY - 0.02, 0.27]), skin));
-  }
+  const robeC = new Color(look.robe);
+  const hoodC = look.hood !== undefined ? new Color(look.hood) : robeC.clone().multiplyScalar(0.8);
+  const skinC = new Color(look.skin ?? 0xc8a088);
+  const poseIdx: 0 | 1 | 2 = pose === 'sit' ? 1 : pose === 'kneel' ? 2 : 0;
+  const seat = pose === 'sit' ? 0.45 : pose === 'kneel' ? 0.25 : 0;
+  const tall = pose === 'stand' ? 1.42 : 0.72;
   const headAt = seat + tall + 0.02;
-  // (The hood, drawn about the head, deep enough that the face is in its shadow; the face a dark oval under it.)
-  const head = mergeGeometries([
-    tinted(placed(new SphereGeometry(0.17, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.72), [0, 0.13, 0], [-0.2, 0, 0], [1, 1.15, 1.1]), hood),
-    tinted(placed(new SphereGeometry(0.12, 12, 8), [0, 0.11, 0.05], [0, 0, 0], [0.85, 1.05, 0.7]), 0x0e0b0a),
-    tinted(placed(new SphereGeometry(0.035, 6, 4), [0, 0.06, 0.15]), skin),
-  ])!;
-  return { body: mergeGeometries(parts)!, head, headAt };
+  const robeRgb: [number, number, number] = [robeC.r, robeC.g, robeC.b];
+  const hoodRgb: [number, number, number] = [hoodC.r, hoodC.g, hoodC.b];
+  const skinRgb: [number, number, number] = [skinC.r, skinC.g, skinC.b];
+  return {
+    body: buildFolkWasm(poseIdx, robeRgb, hoodRgb, skinRgb, 1),
+    head: buildFolkWasm(poseIdx, robeRgb, hoodRgb, skinRgb, 2),
+    headAt,
+  };
 }
 
 /**

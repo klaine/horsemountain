@@ -16,30 +16,142 @@ static inline float drng_f(uint32_t *s) {
     return (float)(drng_next(s) & 0x00FFFFFFu) / 16777216.0f;
 }
 
+static float cave_site_eval(const hm_slice *slice, float mx, float mz, float ax, float az,
+                            float *out_y0, float *out_cx, float *out_cz, float *out_hole_to) {
+    /* Exact `trySite` natural cliffside bank scorer (`game/slopeDungeon.ts` L260-305):
+     * prefers a flat camp pad `7.0 m` in front of the mouth AND a steep natural rock cliff rising
+     * rapidly over the cave tunnel roof behind `t = 0`! */
+    float cx = mx - ax * 7.0f, cz = mz - az * 7.0f;
+    float hs[121];
+    int hn = 0;
+    for (float u = -7.5f; u <= 7.5f; u += 1.875f) {
+        for (float v = -7.5f; v <= 7.5f; v += 1.875f) {
+            if (u * u + v * v > 7.5f * 7.5f) continue;
+            float gx = cx + u, gz = cz + v;
+            float s_h = hm_grid_sample(&slice->snow, gx, gz);
+            if (isnan(s_h)) return -1e9f;
+            if (hn < 121) hs[hn++] = s_h;
+        }
+    }
+    if (hn < 9) return -1e9f;
+    /* Insertion sort for exact median camp height `y0` */
+    for (int i = 1; i < hn; i++) {
+        float key = hs[i];
+        int j = i - 1;
+        while (j >= 0 && hs[j] > key) { hs[j + 1] = hs[j]; j--; }
+        hs[j + 1] = key;
+    }
+    float y0 = hs[hn / 2];
+    float sum = 0.0f;
+    for (int i = 0; i < hn; i++) sum += fabsf(hs[i] - y0);
+    float levelling = sum / (float)hn;
+
+    /* Check where hillside rises cleanly above tunnel roof (`tall=4.4 + rough=0.7 + cover=0.8 = 5.9 m`) */
+    float lx = az, lz = -ax;
+    const float hole_half = 3.7f;
+    float hole_to = 18.0f;
+    for (float t = 18.0f; t >= 4.0f; t -= 0.5f) {
+        float floor_t = y0 - fmaxf(0.0f, t - 2.5f) * 0.25f;
+        float roof = floor_t + 5.9f;
+        bool ok = true;
+        static const float lats[5] = { -4.7f, -1.85f, 0.0f, 1.85f, 4.7f };
+        for (int li = 0; li < 5; li++) {
+            float px = mx + ax * t + lx * lats[li];
+            float pz = mz + az * t + lz * lats[li];
+            float sh = hm_grid_sample(&slice->snow, px, pz);
+            if (isnan(sh) || sh < roof) { ok = false; break; }
+        }
+        if (!ok) break;
+        hole_to = t;
+    }
+    if (hole_to > 15.5f) return -1e9f;
+    float h_back = hm_slice_height(slice, mx + ax * (hole_to + 3.0f), mz + az * (hole_to + 3.0f));
+    float cliff_rise = fmaxf(0.0f, h_back - y0);
+    (void)hole_half;
+
+    *out_y0 = y0;
+    *out_cx = cx;
+    *out_cz = cz;
+    *out_hole_to = hole_to;
+    /* Favor steep dramatic cliffs (short `hole_to` + tall cliff face) with flat camp ground */
+    return -3.0f * levelling - 0.85f * hole_to + 0.12f * fminf(cliff_rise, 25.0f);
+}
+
 void hm_dungeon_init(hm_dungeon *d, const hm_slice *slice) {
     memset(d, 0, sizeof(*d));
     d->mouth_count = slice->run_count < 16 ? slice->run_count : 16;
 
+    static const float turns_deg[5] = { -40.0f, -20.0f, 0.0f, 20.0f, 40.0f };
     for (int ri = 0; ri < d->mouth_count; ri++) {
         const hm_run *r = &slice->runs[ri];
-        int k = r->count / 2;
-        if (k < 4) k = 4;
-        if (k >= r->count - 2) k = r->count - 2;
-        hm_vec2 p0 = r->points[k], p1 = r->points[k + 1];
-        float dx = p1.x - p0.x, dz = p1.y - p0.y;
-        float seg = sqrtf(dx * dx + dz * dz);
-        float tx = seg > 1e-4f ? dx / seg : 0.0f;
-        float tz = seg > 1e-4f ? dz / seg : 1.0f;
-        float lx = tz, lz = -tx;
-        float w_right = fabsf(r->piste[k].x) + 4.5f;
-        float mx = p0.x - lx * w_right;
-        float mz = p0.y - lz * w_right;
-        d->mouth_pos[ri] = hm_v3(mx, hm_slice_height(slice, mx, mz), mz);
-        d->mouth_yaw[ri] = atan2f(lx, lz);
-        /* Camp clearing (`CAVE.campR = 7.5 m`) sits 7.0 m out in front of the mouth toward the piste! */
-        float cx = mx + lx * 7.0f;
-        float cz = mz + lz * 7.0f;
-        d->camp_pos[ri]  = hm_v3(cx, hm_slice_height(slice, cx, cz), cz);
+        float best_score = -1e9f;
+        hm_vec3 best_mouth = hm_v3(0, 0, 0), best_camp = hm_v3(0, 0, 0);
+        float best_yaw = 0.0f;
+
+        int k_from = (int)((float)r->count * 0.40f);
+        int k_to   = (int)((float)r->count * 0.60f);
+        if (k_from < 4) k_from = 4;
+        if (k_to >= r->count - 2) k_to = r->count - 2;
+
+        for (int k = k_from; k <= k_to; k += 2) {
+            hm_vec2 p0 = r->points[k], p1 = r->points[k + 1];
+            float dx = p1.x - p0.x, dz = p1.y - p0.y;
+            float seg = sqrtf(dx * dx + dz * dz);
+            if (seg < 1e-4f) continue;
+            float tx = dx / seg, tz = dz / seg;
+            float frac = (float)k / (float)r->count;
+
+            for (int side = -1; side <= 1; side += 2) {
+                /* Lateral vector pointing OUTWARD from piste centerline into that side's bank:
+                 * left (+1) = (+tz, -tx), right (-1) = (-tz, +tx). */
+                float edge = (side > 0) ? r->piste[k].y : r->piste[k].x;
+                float lat_out = edge + (float)side * 2.5f;
+                float mx = p0.x + tz * lat_out;
+                float mz = p0.y - tx * lat_out;
+                float lx = tz * (float)side, lz = -tx * (float)side;
+
+                for (int ti = 0; ti < 5; ti++) {
+                    float a = turns_deg[ti] * (3.14159265f / 180.0f);
+                    float ax = lx * cosf(a) + tx * sinf(a);
+                    float az = lz * cosf(a) + tz * sinf(a);
+                    float y0, cx, cz, hole_to;
+                    float sc = cave_site_eval(slice, mx, mz, ax, az, &y0, &cx, &cz, &hole_to);
+                    if (sc < -1e8f) continue;
+                    sc -= 25.0f * fabsf(frac - 0.5f) + 0.02f * fabsf(turns_deg[ti]);
+                    if (sc > best_score) {
+                        best_score = sc;
+                        best_mouth = hm_v3(mx, y0, mz);
+                        best_camp  = hm_v3(cx, y0, cz);
+                        /* `cave_world(o, sy, cy, lat, y, -t)` sends inward (+t) along (-sy, -cy), so yaw = atan2(-ax, -az). */
+                        best_yaw   = atan2f(-ax, -az);
+                    }
+                }
+            }
+        }
+
+        if (best_score > -1e8f) {
+            d->mouth_pos[ri] = best_mouth;
+            d->mouth_yaw[ri] = best_yaw;
+            d->camp_pos[ri]  = best_camp;
+        } else {
+            int k = r->count / 2;
+            if (k < 4) k = 4;
+            if (k >= r->count - 2) k = r->count - 2;
+            hm_vec2 p0 = r->points[k], p1 = r->points[k + 1];
+            float dx = p1.x - p0.x, dz = p1.y - p0.y;
+            float seg = sqrtf(dx * dx + dz * dz);
+            float tx = seg > 1e-4f ? dx / seg : 0.0f;
+            float tz = seg > 1e-4f ? dz / seg : 1.0f;
+            float lx = tz, lz = -tx;
+            float w_right = fabsf(r->piste[k].x) + 4.5f;
+            float mx = p0.x - lx * w_right;
+            float mz = p0.y - lz * w_right;
+            d->mouth_pos[ri] = hm_v3(mx, hm_slice_height(slice, mx, mz), mz);
+            d->mouth_yaw[ri] = atan2f(lx, lz);
+            float cx = mx + lx * 7.0f;
+            float cz = mz + lz * 7.0f;
+            d->camp_pos[ri]  = hm_v3(cx, hm_slice_height(slice, cx, cz), cz);
+        }
     }
     d->iso_yaw = 0.78539816f; /* 45 deg diagonal isometric lattice view (`isoYaw()` in `slope.ts`) */
 }

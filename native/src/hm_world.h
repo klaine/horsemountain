@@ -96,12 +96,28 @@ typedef enum {
     HM_HOUSE_CHAPEL    = 6
 } hm_house_role;
 
+typedef enum {
+    HM_STYLE_TIMBER = 0,
+    HM_STYLE_WOODEN = 1,
+    HM_STYLE_CHAPEL = 2
+} hm_house_style;
+
 typedef struct {
     float x, y, z;
     float w, d, h;
+    float heights[4];
     float turn;       /* exact `Building.turn` bearing from `slopeVillage.ts` */
     float r, g, b;
     int   storeys;
+    int   bays;
+    float jetty;
+    bool  gable;
+    float door;
+    float basement;
+    int   end_door;
+    int   dormers;
+    int   seed;
+    hm_house_style style;
     hm_house_role role;
     bool  is_chapel;
     bool  is_inn;
@@ -120,6 +136,10 @@ typedef struct {
     float rink_x, rink_z, rink_r;
     int   hut_count;
     hm_vec2 huts[8];
+    int   shore_count;
+    hm_vec2 shore[64];
+    int   street_count;
+    hm_vec2 street[64];
 } hm_lake;
 
 typedef struct {

@@ -28,6 +28,12 @@
 #include "hm_game.h"
 #include "hm_models.h"
 #include "hm_platform.h"
+#include "procgen/hm_proc_mesh.h"
+#include "procgen/hm_proc_trees.h"
+#include "procgen/hm_proc_buildings.h"
+#include "procgen/hm_proc_dungeon.h"
+#include "procgen/hm_proc_props.h"
+#include "procgen/hm_proc_models.h"
 
 #define HM_MAX_GPU_DYN_PROPS 1200
 
@@ -107,6 +113,14 @@ static void mb_push(mesh_buf *mb, mesh_vert v) {
         mb->cap = next;
     }
     mb->data[mb->count++] = v;
+}
+
+static void mb_append_proc_geom(mesh_buf *mb, const hm_proc_geom *g) {
+    if (!mb || !g) return;
+    for (int32_t i = 0; i < g->count; i++) {
+        const hm_proc_vert *v = &g->data[i];
+        mb_push(mb, (mesh_vert){ v->px, v->py, v->pz, v->nx, v->ny, v->nz, v->r, v->g, v->b, v->emissive });
+    }
 }
 
 static void mb_tri(mesh_buf *mb, hm_vec3 a, hm_vec3 b, hm_vec3 c,
@@ -198,98 +212,7 @@ static void fb_quad(foliage_buf *fb,
     fb_push(fb, vs_out[0]); fb_push(fb, vs_out[2]); fb_push(fb, vs_out[3]);
 }
 
-/* ---------------- Exact 1:1 Conifer Growth (`planting.ts` `growConifer`/`growPine` + `vegetation.ts` `boughSprig`) ---------------- */
-
-typedef struct { uint32_t s; } tree_rng;
-
-static inline float tr_next(tree_rng *r) {
-    r->s = r->s * 1664525u + 1013904223u;
-    return (float)(r->s >> 8) * (1.0f / 16777216.0f);
-}
-static inline float tr_range(tree_rng *r, float a, float b) { return a + (b - a) * tr_next(r); }
-static inline int   tr_int(tree_rng *r, int a, int b) { return a + (int)(tr_next(r) * (float)(b - a + 1) * 0.9999f); }
-static inline bool  tr_chance(tree_rng *r, float p) { return tr_next(r) < p; }
-
-/* Exact `layLimb` (`src/render/planting.ts` L271-330): tapered seamless-UV bark tube with flutes, ovality, lumps & branch-scar knots */
-static void lay_limb_textured(foliage_buf *wood_fb,
-                              const hm_vec3 *pts, const float *rad, int count,
-                              int sides, float br, float bg, float bb,
-                              float along0, float inv_scale,
-                              bool lumpy, float flute_amp, int flute_lobes, float flute_phase,
-                              float open_base, float open_top, uint32_t lump_seed) {
-    if (count < 2) return;
-    float total_len = 0.0f;
-    for (int j = 1; j < count; j++) total_len += hm_v3_len(hm_v3_sub(pts[j], pts[j - 1]));
-    if (total_len < 1e-5f) return;
-
-    float r0_m = rad[0] / fmaxf(inv_scale, 1e-4f);
-    int wraps = (int)floorf((6.2831853f * r0_m) / 0.7f + 0.5f);
-    if (wraps < 1) wraps = 1;
-
-    hm_vec3 side = hm_v3(1, 0, 0), fore = hm_v3(0, 0, 1);
-    int ring_stride = sides + 1;
-    hm_vec3 *ring_p = (hm_vec3 *)malloc((size_t)(count * ring_stride) * sizeof(hm_vec3));
-    hm_vec3 *ring_n = (hm_vec3 *)malloc((size_t)(count * ring_stride) * sizeof(hm_vec3));
-    float   *ring_v = (float   *)malloc((size_t)count * sizeof(float));
-    if (!ring_p || !ring_n || !ring_v) { free(ring_p); free(ring_n); free(ring_v); return; }
-
-    float v_coord = along0, run = 0.0f;
-    for (int j = 0; j < count; j++) {
-        int j0 = j > 0 ? j - 1 : 0;
-        int j1 = j + 1 < count ? j + 1 : count - 1;
-        hm_vec3 dir = hm_v3_norm(hm_v3_sub(pts[j1], pts[j0]));
-        if (j == 0) {
-            hm_vec3 ref = (fabsf(dir.y) > 0.9f) ? hm_v3(1, 0, 0) : hm_v3(0, 1, 0);
-            side = hm_v3_norm(hm_v3_cross(dir, ref));
-        } else {
-            side = hm_v3_norm(hm_v3_sub(side, hm_v3_scale(dir, hm_v3_dot(side, dir))));
-        }
-        fore = hm_v3_cross(dir, side);
-        if (j > 0) {
-            float step = hm_v3_len(hm_v3_sub(pts[j], pts[j - 1]));
-            v_coord += step / fmaxf(inv_scale, 1e-4f) * 0.5f;
-            run += step;
-        }
-        ring_v[j] = v_coord;
-        float t = run / total_len;
-        float fade = fmaxf(0.0f, 1.0f - t / 0.5f);
-
-        for (int i = 0; i <= sides; i++) {
-            float a = ((float)(i % sides) / (float)sides) * 6.2831853f;
-            float ca = cosf(a), sa = sinf(a);
-            hm_vec3 out = hm_v3_add(hm_v3_scale(side, ca), hm_v3_scale(fore, sa));
-            float swell = 1.0f + flute_amp * fade * cosf((float)flute_lobes * a + flute_phase);
-            if (lumpy) {
-                float ln = sinf(ca * 3.1f + t * 9.0f + (float)(lump_seed & 31u))
-                         * cosf(sa * 3.7f - t * 7.0f + (float)((lump_seed >> 5) & 31u));
-                swell += 0.045f * ln;
-            }
-            float rr = rad[j] * swell;
-            ring_p[j * ring_stride + i] = hm_v3_add(pts[j], hm_v3_scale(out, rr));
-            ring_n[j * ring_stride + i] = out;
-        }
-    }
-
-    for (int j = 0; j < count - 1; j++) {
-        float t0 = (float)j / (float)(count - 1);
-        float t1 = (float)(j + 1) / (float)(count - 1);
-        float op0 = hm_lerpf(open_base, open_top, t0);
-        float op1 = hm_lerpf(open_base, open_top, t1);
-        for (int i = 0; i < sides; i++) {
-            float u0 = ((float)i / (float)sides) * (float)wraps;
-            float u1 = ((float)(i + 1) / (float)sides) * (float)wraps;
-            int a = j * ring_stride + i, b = a + 1;
-            int c = (j + 1) * ring_stride + i, d = c + 1;
-            foliage_vert va = { ring_p[a].x, ring_p[a].y, ring_p[a].z, ring_n[a].x, ring_n[a].y, ring_n[a].z, br, bg, bb, u0, ring_v[j], op0 };
-            foliage_vert vb = { ring_p[b].x, ring_p[b].y, ring_p[b].z, ring_n[b].x, ring_n[b].y, ring_n[b].z, br, bg, bb, u1, ring_v[j], op0 };
-            foliage_vert vc = { ring_p[c].x, ring_p[c].y, ring_p[c].z, ring_n[c].x, ring_n[c].y, ring_n[c].z, br, bg, bb, u0, ring_v[j + 1], op1 };
-            foliage_vert vd = { ring_p[d].x, ring_p[d].y, ring_p[d].z, ring_n[d].x, ring_n[d].y, ring_n[d].z, br, bg, bb, u1, ring_v[j + 1], op1 };
-            fb_push(wood_fb, va); fb_push(wood_fb, vc); fb_push(wood_fb, vd);
-            fb_push(wood_fb, va); fb_push(wood_fb, vd); fb_push(wood_fb, vb);
-        }
-    }
-    free(ring_p); free(ring_n); free(ring_v);
-}
+/* ---------------- Shared C11 Conifer Expansion (`native/src/procgen/hm_proc_trees.c`) ---------------- */
 
 /* Emit a creased 2-panel card (`shapeGeometry('card', folded=true)` in `vegetation.ts` L614-620) */
 static void emit_creased_card(foliage_buf *fb, hm_vec3 center,
@@ -321,7 +244,7 @@ static void emit_bough_sprig_3d(foliage_buf *fb, hm_vec3 center,
                                 hm_vec3 crown_c,
                                 float r, float g, float b,
                                 float face_up, uint32_t seed) {
-    __block tree_rng rng = { seed ^ 0x23D5u };
+    __block hm_prng rng = { seed ^ 0x23D5u };
     hm_vec3 (^toTree)(float, float, float) = ^hm_vec3(float lx, float ly, float lz) {
         return hm_v3_add(center,
                          hm_v3_add(hm_v3_scale(bx, lx * sx),
@@ -335,7 +258,7 @@ static void emit_bough_sprig_3d(foliage_buf *fb, hm_vec3 center,
         hm_vec3 s0 = hm_v3_norm(hm_v3_cross(dir, ref));
         hm_vec3 s1 = hm_v3_cross(dir, s0);
         float w_world = wide_l * sx;
-        float turn = tr_next(&rng) * 3.14159265f;
+        float turn = hm_prng_next(&rng) * 3.14159265f;
         for (int q = 0; q < 2; q++) {
             float an = turn + (float)q * 1.5707963f;
             hm_vec3 side = hm_v3_scale(hm_v3_add(hm_v3_scale(s0, cosf(an)), hm_v3_scale(s1, sinf(an))), w_world);
@@ -343,326 +266,80 @@ static void emit_bough_sprig_3d(foliage_buf *fb, hm_vec3 center,
             hm_vec3 p1 = hm_v3_add(wa, side);
             hm_vec3 p2 = hm_v3_add(wb, side);
             hm_vec3 p3 = hm_v3_sub(wb, side);
-            /* Map along U (0.01..0.49) across V (0.51..0.99) of Bottom-Left `single` shoot quadrant */
             fb_quad(fb, p0, p3, p2, p1, crown_c, r * tone, g * tone, b * tone, 0.01f, 0.51f, 0.49f, 0.99f, face_up);
         }
     };
-    float bow = (tr_next(&rng) - 0.5f) * 0.16f;
+    float bow = (hm_prng_next(&rng) - 0.5f) * 0.16f;
     hm_vec3 top = hm_v3(0, 0.48f, 0), mid = hm_v3(0, 0, bow), tip = hm_v3(0, -0.48f, 0);
     shoot(top, mid, 0.145f, 0.82f);
     shoot(mid, tip, 0.145f, 1.00f);
-    /* 8 pairs of full 3D drooping side shoots (18 crossed shoots = 36 quads per sprig — lush full spruce boughs!) */
     for (int k = 0; k < 8; k++) {
         float f = 0.10f + 0.82f * ((float)k / 7.5f);
         float y = 0.48f - 0.96f * f;
         float reach = 0.20f + 0.34f * f;
         float z0 = bow * (1.0f - fabsf(y) / 0.48f);
         for (int si = -1; si <= 1; si += 2) {
-            float out = reach * (0.85f + 0.25f * tr_next(&rng));
-            float fall = reach * (0.42f + 0.28f * tr_next(&rng));
-            float hang = reach * (tr_next(&rng) - 0.5f) * 0.85f;
-            float tone = 0.80f + 0.28f * f * tr_next(&rng);
+            float out = reach * (0.85f + 0.25f * hm_prng_next(&rng));
+            float fall = reach * (0.42f + 0.28f * hm_prng_next(&rng));
+            float hang = reach * (hm_prng_next(&rng) - 0.5f) * 0.85f;
+            float tone = 0.80f + 0.28f * f * hm_prng_next(&rng);
             shoot(hm_v3(0, y, z0), hm_v3((float)si * out, y - fall, z0 + hang), 0.115f, tone);
         }
     }
 }
 
-/* Exact `growPine` recursive crooked ascending limb + brush tufts (`src/render/planting.ts` L653-782) */
-static void grow_pine_limb(foliage_buf *wood_fb, foliage_buf *fol_fb, tree_rng *rng,
-                           hm_vec3 from, float az, float rise, float length, float thick,
-                           int level, float f, bool rich, float inv_scale,
-                           hm_vec3 heart, float R,
-                           float br, float bg, float bb,
-                           float nr, float ng, float nb) {
-    int steps = (level == 0) ? 4 : (level == 1 ? 3 : 2);
-    hm_vec3 pts[6], ways[6];
-    float rads[6];
-    pts[0] = from;
-    rads[0] = thick;
-    hm_vec3 d = hm_v3(cosf(az) * cosf(rise), sinf(rise), sinf(az) * cosf(rise));
-    ways[0] = d;
-    hm_vec3 p = from;
-    for (int s = 1; s <= steps; s++) {
-        float jitter = (level == 0) ? 0.13f : 0.20f;
-        d.x += tr_range(rng, -1.0f, 1.0f) * jitter;
-        d.y += tr_range(rng, -0.5f, 0.5f) * jitter + ((level == 0) ? 0.03f : 0.16f) + ((level == 0) ? 0.13f : 0.20f) * ((float)s / (float)steps);
-        d.z += tr_range(rng, -1.0f, 1.0f) * jitter;
-        d = hm_v3_norm(d);
-        p = hm_v3_add(p, hm_v3_scale(d, length / (float)steps));
-        pts[s] = p;
-        rads[s] = thick * (1.0f - 0.62f * ((float)s / (float)steps));
-        ways[s] = d;
-    }
-    int sides = (level == 0) ? (rich ? 6 : 4) : (level == 1 ? 4 : 3);
-    lay_limb_textured(wood_fb, pts, rads, steps + 1, sides, br, bg, bb,
-                      tr_range(rng, 0.0f, 3.0f), inv_scale, false, 0.0f, 3, 0.0f,
-                      0.70f, 0.85f, rng->s);
-
-    bool last = (level >= (rich ? 2 : 1));
-    if (!last) {
-        int n = (level == 0) ? tr_int(rng, 3, 5) : tr_int(rng, 2, 3);
-        for (int k = 0; k < n; k++) {
-            float t = 0.34f + 0.60f * (((float)k + tr_range(rng, 0.1f, 0.9f)) / (float)n);
-            float g = fminf((float)steps - 1e-4f, t * (float)steps);
-            int idx = (int)g;
-            hm_vec3 bp = hm_v3_add(hm_v3_scale(pts[idx], 1.0f - (g - (float)idx)), hm_v3_scale(pts[idx + 1], g - (float)idx));
-            hm_vec3 bw = ways[idx + 1];
-            float side = ((k % 2) ? 1.0f : -1.0f) * tr_range(rng, 0.55f, 1.15f);
-            float n_az = atan2f(bw.z, bw.x) + side;
-            float n_rise = asinf(hm_clampf(bw.y, -0.9f, 0.9f)) + tr_range(rng, 0.05f, 0.35f);
-            grow_pine_limb(wood_fb, fol_fb, rng, bp, n_az, n_rise,
-                           length * tr_range(rng, 0.42f, 0.58f) * (1.0f - 0.28f * t),
-                           thick * (0.52f - 0.15f * t), level + 1, f, rich, inv_scale,
-                           heart, R, br, bg, bb, nr, ng, nb);
-        }
-    }
-
-    /* Emit pine needle brush tufts (`brush()` in `planting.ts` L686-699) at twig tip & along terminal twigs */
-    void (^emitBrush)(hm_vec3, hm_vec3, float, float) = ^(hm_vec3 at, hm_vec3 way, float bsz, float light) {
-        hm_vec3 by = hm_v3_norm(hm_v3_add(hm_v3_scale(way, 0.7f), hm_v3(0, 1, 0)));
-        hm_vec3 ref = (fabsf(by.y) > 0.95f) ? hm_v3(1, 0, 0) : hm_v3(0, 1, 0);
-        hm_vec3 bx = hm_v3_norm(hm_v3_cross(by, ref));
-        hm_vec3 bz = hm_v3_cross(bx, by);
-        hm_vec3 cc = hm_v3((at.x + heart.x) * 0.5f, fminf(at.y, heart.y) - 0.10f, (at.z + heart.z) * 0.5f);
-        float tvar = tr_range(rng, 0.75f, 1.22f);
-        float cr = nr * tvar * light, cg = ng * tvar * tr_range(rng, 0.93f, 1.07f) * light, cb = nb * tvar * light;
-        float face_up = hm_clampf(fmaxf(fabsf(by.y), fabsf(bz.y)), 0.0f, 1.0f);
-        /* 3 crossed creased fans per pine brush so the Mountain Pine crown reads lush, full & organic */
-        float a0 = tr_range(rng, 0.0f, 3.14159f);
-        for (int q = 0; q < 3; q++) {
-            float a = a0 + (float)q * (3.14159265f / 3.0f);
-            hm_vec3 rbx = hm_v3_add(hm_v3_scale(bx, cosf(a)), hm_v3_scale(bz, sinf(a)));
-            hm_vec3 rbz = hm_v3_sub(hm_v3_scale(bz, cosf(a)), hm_v3_scale(bx, sinf(a)));
-            hm_vec3 cpos = hm_v3_sub(at, hm_v3_scale(by, bsz * 0.12f));
-            emit_creased_card(fol_fb, cpos, rbx, by, rbz, bsz * 1.24f, bsz * 1.28f, bsz * 1.15f,
-                              cc, cr, cg, cb, 0.51f, 0.01f, 0.99f, 0.49f, face_up);
-        }
-    };
-
-    hm_vec3 end = pts[steps];
-    float bsz = 0.95f * inv_scale * tr_range(rng, 0.85f, 1.20f) * (rich ? 1.0f : 1.45f);
-    float depth = fminf(1.0f, hm_v3_len(hm_v3_sub(end, heart)) / fmaxf(R * 1.1f, 0.05f));
-    float light = (0.55f + 0.50f * depth) * (end.y < heart.y ? 0.85f : 1.0f) * (0.90f + 0.20f * f);
-    emitBrush(end, ways[steps], bsz, light);
-    if (last) {
-        int extra = rich ? 3 : 2;
-        for (int k = 0; k < extra; k++) {
-            float t = tr_range(rng, 0.30f, 0.90f);
-            float g = fminf((float)steps - 1e-4f, t * (float)steps);
-            int idx = (int)g;
-            hm_vec3 bp = hm_v3_add(hm_v3_scale(pts[idx], 1.0f - (g - (float)idx)), hm_v3_scale(pts[idx + 1], g - (float)idx));
-            hm_vec3 any = hm_v3_norm(hm_v3_add(hm_v3_scale(hm_v3_norm(hm_v3(tr_range(rng, -1, 1), tr_range(rng, 0, 0.8f), tr_range(rng, -1, 1))), 0.8f), ways[idx + 1]));
-            emitBrush(hm_v3_add(bp, hm_v3_scale(any, bsz * 0.2f)), any, bsz * tr_range(rng, 0.75f, 1.0f), light * 0.9f);
-        }
-    }
-}
-
-/* Build 1 normalized-height (y in [0..1]) conifer prototype (`is_pine = 0` Spruce, `1` Pine; `variant = 0..3`; `whole = true/false`) */
+/* Build 1 normalized-height (y in [0..1]) conifer prototype using the shared C11 `hm_proc_trees.c` generator! */
 static void build_conifer_proto(foliage_buf *wood_fb, foliage_buf *fol_fb, int is_pine, int variant, bool whole) {
-    /* Reference height H = 12 m normalized into [0..1] (`inv_scale = 1 / 12`) so all `planting.ts` metric constants stay exact! */
     const float H = 12.0f;
-    const float inv_s = 1.0f / H;
-    tree_rng rng = { (uint32_t)(0x51A7u + is_pine * 1931 + variant * 7919) };
+    uint32_t seed = (uint32_t)(0x51A7u + is_pine * 1931 + variant * 7919);
     float detail = whole ? 0.75f : 0.25f;
     float own = (float)variant * 0.25f + 0.12f;
-    float girth = (0.18f + 0.10f * own) * inv_s;
+    float girth = 0.18f + 0.10f * own;
 
-    if (is_pine) {
-        /* Exact `growPine` (`src/render/planting.ts` L653-782) */
-        const float br = 0.98f, bg = 0.60f, bb = 0.42f; /* exact `slopeTrees.ts` L182 pine bark */
-        const float nr = 0.068f, ng = 0.155f, nb = 0.068f;
-        float radius = (3.0f + 0.5f * own) * inv_s;
-        float R = fmaxf(radius * 1.25f, 0.27f);
-        float leanAt = tr_range(&rng, 0, 6.2831853f), lean = tr_range(&rng, 0.0f, 0.05f);
-        float bowAt = leanAt + tr_range(&rng, -1.0f, 1.0f), bow = tr_range(&rng, -0.3f, 0.3f) * inv_s;
-        hm_vec3 (^axis)(float) = ^hm_vec3(float t) {
-            return hm_v3(cosf(leanAt) * lean * t + cosf(bowAt) * bow * sinf(t * 3.14159265f) * 0.5f,
-                         t,
-                         sinf(leanAt) * lean * t + sinf(bowAt) * bow * sinf(t * 3.14159265f) * 0.5f);
-        };
-        float (^thickAt)(float) = ^float(float t) { return girth * (1.0f - 0.8f * powf(t, 1.15f)) + 0.014f * inv_s; };
-        hm_vec3 stem[11]; float rads[11];
-        stem[0] = axis(0.0f); stem[0].y = -0.4f * inv_s; rads[0] = thickAt(0.0f) * 1.5f;
-        stem[1] = axis(0.02f); rads[1] = thickAt(0.0f) * 1.12f;
-        for (int k = 1; k <= 8; k++) {
-            float tk = ((float)k / 8.0f) * 0.97f;
-            stem[k + 1] = axis(tk); rads[k + 1] = thickAt(tk);
-        }
-        lay_limb_textured(wood_fb, stem, rads, 10, whole ? 12 : 5, br, bg, bb,
-                          tr_range(&rng, 0, 3), inv_s, whole, whole ? tr_range(&rng, 0.05f, 0.14f) : 0.0f,
-                          tr_int(&rng, 3, 5), tr_range(&rng, 0, 6), 0.92f, 0.52f, rng.s);
+    hm_proc_tree_out tout;
+    hm_pt_init(&tout);
+    /* `apply_winter_snow = false` because `foliage_fragment` blends winter snow using `face_up` dynamically! */
+    hm_proc_grow_tree(seed, is_pine, 0.0f, 0.0f, 0.0f, H, girth, own, detail, true, false, &tout);
 
-        float crownFrom = tr_range(&rng, 0.30f, 0.40f);
-        hm_vec3 heart = axis(crownFrom + (0.97f - crownFrom) * 0.45f);
-        float lbr = br * 0.92f, lbg = bg * 0.90f, lbb = bb * 0.90f;
-        float spacing = 1.05f / fmaxf(0.5f, detail);
-        int whorls = (int)floorf((H * (0.96f - crownFrom)) / spacing + 0.5f);
-        if (whorls < 3) whorls = 3;
-        float turn = tr_range(&rng, 0, 6.2831853f);
-        for (int w = 0; w < whorls; w++) {
-            float f = ((float)w + 0.5f) / (float)whorls;
-            float tw = crownFrom + (0.96f - crownFrom) * f;
-            hm_vec3 from = axis(tw);
-            int around = tr_int(&rng, 2, 4);
-            turn += tr_range(&rng, 0.9f, 2.2f);
-            for (int k = 0; k < around; k++) {
-                float az = turn + ((float)k / (float)around) * 6.2831853f + tr_range(&rng, -0.4f, 0.4f);
-                float len = R * (0.34f + 0.76f * sinf(3.14159265f * (0.15f + 0.75f * f))) * tr_range(&rng, 0.75f, 1.15f);
-                float rise = -0.12f + 0.60f * f + tr_range(&rng, -0.15f, 0.15f);
-                grow_pine_limb(wood_fb, fol_fb, &rng, from, az, rise, len,
-                               thickAt(tw) * tr_range(&rng, 0.34f, 0.50f), 0, f, whole, inv_s,
-                               heart, R, lbr, lbg, lbb, nr, ng, nb);
+    for (int32_t i = 0; i < tout.wood.count; i++) {
+        const hm_proc_vert *v = &tout.wood.data[i];
+        foliage_vert fv = { v->px, v->py, v->pz, v->nx, v->ny, v->nz, v->r, v->g, v->b, v->u, v->v, v->open };
+        fb_push(wood_fb, fv);
+    }
+
+    for (int32_t i = 0; i < tout.card_count; i++) {
+        const hm_proc_card *c = &tout.cards[i];
+        hm_vec3 c0 = hm_v3(c->m[0], c->m[1], c->m[2]);
+        hm_vec3 c1 = hm_v3(c->m[4], c->m[5], c->m[6]);
+        hm_vec3 c2 = hm_v3(c->m[8], c->m[9], c->m[10]);
+        float sx = hm_v3_len(c0), sy = hm_v3_len(c1), sz = hm_v3_len(c2);
+        if (sx < 1e-5f || sy < 1e-5f || sz < 1e-5f) continue;
+        hm_vec3 bx = hm_v3_scale(c0, 1.0f / sx);
+        hm_vec3 by = hm_v3_scale(c1, 1.0f / sy);
+        hm_vec3 bz = hm_v3_scale(c2, 1.0f / sz);
+        hm_vec3 pos = hm_v3(c->m[12], c->m[13], c->m[14]);
+        hm_vec3 crown_c = hm_v3(c->cx, c->cy, c->cz);
+        int kind = (int)(c->kind + 0.5f);
+
+        if (kind == 1) {
+            /* Pine brush: 3 crossed creased fans around local +Y for lush multi-angle silhouette */
+            float psx = sx * 1.45f, psy = sy * 1.28f, psz = sz * 1.35f;
+            for (int q = 0; q < 3; q++) {
+                float a = (float)q * (3.14159265f / 3.0f);
+                hm_vec3 rbx = hm_v3_add(hm_v3_scale(bx, cosf(a)), hm_v3_scale(bz, sinf(a)));
+                hm_vec3 rbz = hm_v3_sub(hm_v3_scale(bz, cosf(a)), hm_v3_scale(bx, sinf(a)));
+                emit_creased_card(fol_fb, pos, rbx, by, rbz, psx, psy, psz,
+                                  crown_c, c->r, c->g, c->b, 0.51f, 0.01f, 0.99f, 0.49f, c->face_up);
             }
-        }
-        /* Leader crown tufts at top */
-        hm_vec3 top = axis(0.97f);
-        for (int k = 0; k < 3; k++) {
-            hm_vec3 at = hm_v3_add(top, hm_v3(tr_range(&rng, -0.3f, 0.3f) * inv_s, tr_range(&rng, -0.1f, 0.3f) * inv_s, tr_range(&rng, -0.3f, 0.3f) * inv_s));
-            hm_vec3 by = hm_v3_norm(hm_v3(tr_range(&rng, -0.6f, 0.6f), 1.0f, tr_range(&rng, -0.6f, 0.6f)));
-            hm_vec3 bx = hm_v3_norm(hm_v3_cross(by, hm_v3(1, 0, 0)));
-            hm_vec3 bz = hm_v3_cross(bx, by);
-            float bsz = 0.85f * inv_s;
-            emit_creased_card(fol_fb, at, bx, by, bz, bsz, bsz, bsz, heart, nr * 1.05f, ng * 1.05f, nb * 1.05f,
-                              0.51f, 0.01f, 0.99f, 0.49f, 0.92f);
-        }
-        /* Shed stubs & dead lower limbs on bare trunk (`planting.ts` L772-780) */
-        if (whole) {
-            int nstub = tr_int(&rng, 4, 7);
-            for (int k = 0; k < nstub; k++) {
-                float t = tr_range(&rng, 0.14f, crownFrom + 0.05f);
-                hm_vec3 from = axis(t);
-                float az = tr_range(&rng, 0, 6.2831853f);
-                bool is_long = tr_chance(&rng, 0.30f);
-                float len = (is_long ? tr_range(&rng, 1.2f, 2.6f) : tr_range(&rng, 0.25f, 0.8f)) * inv_s;
-                hm_vec3 out = hm_v3_norm(hm_v3(cosf(az), tr_range(&rng, -0.25f, 0.05f), sinf(az)));
-                hm_vec3 mid = hm_v3_add(from, hm_v3_scale(out, len * 0.55f));
-                hm_vec3 end = hm_v3_add(hm_v3_add(mid, hm_v3_scale(out, len * 0.45f)),
-                                        hm_v3(0, -len * tr_range(&rng, 0.1f, 0.3f), 0));
-                hm_vec3 sp[3] = { from, mid, end };
-                float sr[3] = { thickAt(t) * (is_long ? 0.20f : 0.16f), thickAt(t) * 0.10f, 0.012f * inv_s };
-                lay_limb_textured(wood_fb, sp, sr, 3, 3, br * 0.5f, bg * 0.56f, bb * 0.62f, (float)k, inv_s,
-                                  false, 0.0f, 3, 0.0f, 0.85f, 0.85f, rng.s);
-            }
-        }
-        return;
-    }
-
-    /* Exact `growConifer` Spruce (`src/render/planting.ts` L558-641) */
-    const float br = 0.62f, bg = 0.50f, bb = 0.42f; /* exact `slopeTrees.ts` L181 fir bark */
-    const float nr = 0.048f, ng = 0.135f, nb = 0.048f;
-    float radius = (2.5f + 0.7f * own) * inv_s;
-    float leanX = tr_range(&rng, -0.02f, 0.02f), leanZ = tr_range(&rng, -0.02f, 0.02f);
-    float bow = tr_range(&rng, -0.25f, 0.25f) * inv_s, bowAt = tr_range(&rng, 0, 6.2831853f);
-    hm_vec3 (^axis)(float) = ^hm_vec3(float t) {
-        return hm_v3(leanX * t + cosf(bowAt) * bow * sinf(t * 3.14159265f) * 0.5f,
-                     t,
-                     leanZ * t + sinf(bowAt) * bow * sinf(t * 3.14159265f) * 0.5f);
-    };
-    hm_vec3 stem[8]; float rads[8];
-    stem[0] = axis(0.0f); stem[0].y = -0.4f * inv_s; rads[0] = girth * 1.5f;
-    stem[1] = axis(0.02f); rads[1] = girth * 1.12f;
-    for (int k = 1; k <= 6; k++) {
-        float fk = (float)k / 6.0f;
-        stem[k + 1] = axis(fk * 0.97f);
-        rads[k + 1] = girth * (1.0f - 0.9f * fk) + 0.012f * inv_s;
-    }
-    lay_limb_textured(wood_fb, stem, rads, 8, whole ? 10 : 5, br, bg, bb,
-                      tr_range(&rng, 0, 3), inv_s, whole, whole ? 0.03f : 0.0f,
-                      3, tr_range(&rng, 0, 6), 0.90f, 0.45f, rng.s);
-
-    float crownFrom = tr_range(&rng, 0.08f, 0.20f);
-    float spacing = (0.42f + H * 0.012f) / fmaxf(0.45f, detail);
-    int whorls = (int)floorf((H * (0.97f - crownFrom)) / spacing + 0.5f);
-    if (whorls < 4) whorls = 4;
-    float turn = tr_range(&rng, 0, 6.2831853f);
-    for (int w = 0; w < whorls; w++) {
-        float f = ((float)w + 0.5f) / (float)whorls;
-        hm_vec3 from = axis(crownFrom + (0.97f - crownFrom) * f);
-        int around = whole ? 5 : 4;
-        turn += 0.63f;
-        for (int k = 0; k < around; k++) {
-            if (tr_chance(&rng, 0.08f)) continue;
-            float az = turn + ((float)k / (float)around) * 6.2831853f + tr_range(&rng, -0.3f, 0.3f);
-            float length = radius * (powf(1.0f - f, 0.9f) * 0.95f + 0.07f) * tr_range(&rng, 0.80f, 1.12f);
-            float rise = -0.42f + 0.72f * f + tr_range(&rng, -0.10f, 0.10f);
-            float thick = (0.014f + 0.030f * (1.0f - f)) * (girth / (0.20f * inv_s)) * inv_s;
-
-            hm_vec3 dir = hm_v3(cosf(az) * cosf(rise), sinf(rise), sinf(az) * cosf(rise));
-            hm_vec3 mid = hm_v3_add(from, hm_v3_scale(dir, length * 0.55f));
-            hm_vec3 tip_dir = hm_v3(cosf(az) * cosf(rise + 0.4f), sinf(rise + 0.4f), sinf(az) * cosf(rise + 0.4f));
-            hm_vec3 end = hm_v3_add(mid, hm_v3_scale(tip_dir, length * 0.45f));
-
-            if (whole && thick > 0.012f * inv_s) {
-                hm_vec3 bp[3] = { from, mid, end };
-                float brd[3] = { thick, thick * 0.6f, thick * 0.2f };
-                lay_limb_textured(wood_fb, bp, brd, 3, 3, br * 0.7f, bg * 0.7f, bb * 0.7f, f * 9.0f, inv_s,
-                                  false, 0.0f, 3, 0.0f, 0.54f, 0.32f, rng.s);
-            }
-
-            /* Sprays of needles along each bough (`planting.ts` L595-612):
-             * Near (`whole`): genuine 3D `boughSprig()` crossed shoots! Mid (`simple`): creased `needle` cards! */
-            int sprays = (int)floorf((length / (0.55f * inv_s)) * fminf(1.0f, 0.45f + detail * 0.6f) + 0.5f);
-            if (sprays < 2) sprays = 2;
-            if (whole && sprays > 6) sprays = 6;
-            hm_vec3 crown_c = hm_v3(0.0f, from.y - 0.8f * inv_s - length * 0.5f, 0.0f);
-            for (int si = 0; si < sprays; si++) {
-                float t = ((float)si + 0.35f + 0.50f * tr_next(&rng)) / (float)sprays;
-                hm_vec3 at = (t < 0.55f)
-                    ? hm_v3_add(hm_v3_scale(from, 1.0f - t / 0.55f), hm_v3_scale(mid, t / 0.55f))
-                    : hm_v3_add(hm_v3_scale(mid, 1.0f - fminf(1.1f, (t - 0.55f) / 0.45f)),
-                                hm_v3_scale(end, fminf(1.1f, (t - 0.55f) / 0.45f)));
-                hm_vec3 along = (t < 0.55f) ? dir : tip_dir;
-                hm_vec3 by = hm_v3_scale(along, -1.0f);
-                hm_vec3 bx = hm_v3_norm(hm_v3_cross(by, hm_v3(0, 1, 0)));
-                hm_vec3 bz = hm_v3_cross(bx, by);
-                /* Alternating flat & hanging curtain twigs on spruce (`roll` in `planting.ts` L605) */
-                float roll = (si % 2 == 1)
-                    ? tr_range(&rng, 0.90f, 1.35f) * (tr_chance(&rng, 0.5f) ? 1.0f : -1.0f)
-                    : tr_range(&rng, -0.45f, 0.45f);
-                float cr_r = cosf(roll), sr_r = sinf(roll);
-                hm_vec3 rbx = hm_v3_add(hm_v3_scale(bx, cr_r), hm_v3_scale(bz, sr_r));
-                hm_vec3 rbz = hm_v3_sub(hm_v3_scale(bz, cr_r), hm_v3_scale(bx, sr_r));
-                float sz = (0.50f + 0.65f * sinf(3.14159265f * fminf(1.0f, t * 0.9f + 0.1f)))
-                         * fminf(1.5f, 0.55f + (length * H) * 0.42f) * (whole ? 1.0f : 1.5f) * inv_s;
-                if (fabsf(roll) > 0.8f) at.y -= sz * 0.22f;
-
-                float tvar = tr_range(&rng, 0.75f, 1.22f);
-                float light = (0.50f + 0.50f * t) * (0.85f + 0.30f * f);
-                float cr = nr * tvar * light, cg = ng * tvar * tr_range(&rng, 0.93f, 1.07f) * light, cb = nb * tvar * light;
-                float face_up = hm_clampf(fmaxf(fabsf(by.y), fabsf(rbz.y)), 0.0f, 1.0f);
-                if (whole) {
-                    emit_bough_sprig_3d(fol_fb, at, rbx, by, rbz, sz * 0.95f, sz * 1.15f, sz, crown_c, cr, cg, cb, face_up, rng.s);
-                } else {
-                    emit_creased_card(fol_fb, at, rbx, by, rbz, sz * 0.95f, sz * 1.15f, sz, crown_c,
-                                      cr, cg, cb, 0.01f, 0.01f, 0.49f, 0.49f, face_up);
-                }
-            }
+        } else if (whole && pos.y < 0.94f) {
+            emit_bough_sprig_3d(fol_fb, pos, bx, by, bz, sx, sy, sz,
+                                crown_c, c->r, c->g, c->b, c->face_up, seed ^ (uint32_t)(i * 2654435761u));
+        } else {
+            emit_creased_card(fol_fb, pos, bx, by, bz, sx, sy, sz,
+                              crown_c, c->r, c->g, c->b, 0.01f, 0.01f, 0.49f, 0.49f, c->face_up);
         }
     }
-    /* Dead lower twigs under spruce skirt (`planting.ts` L628-633) */
-    if (whole) {
-        for (int k = 0; k < 3; k++) {
-            float t = tr_range(&rng, 0.04f, crownFrom + 0.03f);
-            hm_vec3 from = axis(t);
-            float az = tr_range(&rng, 0, 6.2831853f);
-            float len = tr_range(&rng, 0.3f, 1.4f) * inv_s;
-            hm_vec3 sp[2] = { from, hm_v3_add(from, hm_v3(cosf(az) * len, tr_range(&rng, -0.15f, 0.1f) * len, sinf(az) * len)) };
-            float sr[2] = { girth * 0.14f, girth * 0.05f };
-            lay_limb_textured(wood_fb, sp, sr, 2, 3, br * 0.6f, bg * 0.6f, bb * 0.6f, (float)k, inv_s,
-                              false, 0.0f, 3, 0.0f, 0.85f, 0.85f, rng.s);
-        }
-    }
-    /* Upright crossed spire leader at very top (`planting.ts` L635-639) — sized cleanly to match spruce taper */
-    hm_vec3 top = axis(0.97f);
-    hm_vec3 apex_c = hm_v3(0.0f, 0.60f, 0.0f);
-    for (int s = 0; s < 2; s++) {
-        float a = turn + (float)s * 1.5707963f;
-        hm_vec3 lbx = hm_v3(cosf(a), 0, sinf(a));
-        hm_vec3 lbz = hm_v3(-sinf(a), 0, cosf(a));
-        float tvar = tr_range(&rng, 0.85f, 1.15f);
-        emit_creased_card(fol_fb, top, lbx, hm_v3(0, 1, 0), lbz, radius * 0.34f, 0.11f, radius * 0.34f,
-                          apex_c, nr * tvar, ng * tvar, nb * tvar, 0.01f, 0.01f, 0.49f, 0.49f, 0.45f);
-    }
+    hm_pt_free(&tout);
 }
 
 /* Crossed `farTrees` distant conifer billboard (`slopeTrees.ts` L222: w = 0.42 * tall, h = tall, Bottom-Right `fir` tile) */
@@ -709,38 +386,6 @@ static void build_pole_mesh(mesh_buf *mb) {
     }
 }
 
-/* Exact `turnedPoint` basis from `game/slopeVillage.ts`. */
-static inline hm_vec3 house_pt(hm_vec3 origin, float turn, float lx, float ly, float lz) {
-    float fx = cosf(turn), fz = sinf(turn);
-    return hm_v3(origin.x + fz * lx + fx * lz, origin.y + ly, origin.z - fx * lx + fz * lz);
-}
-
-static void mb_box_house(mesh_buf *mb,
-                         hm_vec3 origin, float turn,
-                         float cx, float cy, float cz,
-                         float sx, float sy, float sz,
-                         float r, float g, float bl, float emissive) {
-    float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
-    static const float faces[6][4][3] = {
-        { { -1, -1,  1 }, {  1, -1,  1 }, {  1,  1,  1 }, { -1,  1,  1 } },
-        { {  1, -1, -1 }, { -1, -1, -1 }, { -1,  1, -1 }, {  1,  1, -1 } },
-        { {  1, -1,  1 }, {  1, -1, -1 }, {  1,  1, -1 }, {  1,  1,  1 } },
-        { { -1, -1, -1 }, { -1, -1,  1 }, { -1,  1,  1 }, { -1,  1, -1 } },
-        { { -1,  1,  1 }, {  1,  1,  1 }, {  1,  1, -1 }, { -1,  1, -1 } },
-        { { -1, -1, -1 }, {  1, -1, -1 }, {  1, -1,  1 }, { -1, -1,  1 } }
-    };
-    for (int f = 0; f < 6; f++) {
-        hm_vec3 pts[4];
-        for (int k = 0; k < 4; k++) {
-            float lx = cx + faces[f][k][0] * hx;
-            float ly = cy + faces[f][k][1] * hy;
-            float lz = cz + faces[f][k][2] * hz;
-            pts[k] = house_pt(origin, turn, lx, ly, lz);
-        }
-        mb_quad(mb, pts[0], pts[1], pts[2], pts[3], r, g, bl, emissive);
-    }
-}
-
 typedef struct {
     float x, y, z;
     float shore, rink;
@@ -757,146 +402,53 @@ static hm_ice_vert make_ice_vert(const hm_lake *lk, float f, float ang, float co
 
 /* Batched Threewaters village (walkable interiors!), tarn, finish arches, fork signposts, gate dye & kickers. */
 static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_slice *slice) {
-    /* 1. Threewaters Village Houses, Walkable Interiors (Inn/Shop/Lodge) & Mountain Chapel */
+    /* 1. Threewaters Village Houses via shared C11 `hm_proc_buildings.c` (same code compiled to WASM for Browser!) */
+    hm_proc_geom pg;
+    hm_pg_init(&pg);
     for (int i = 0; i < w->house_count; i++) {
         const hm_house *h = &w->houses[i];
-        hm_vec3 orig = hm_v3(h->x, h->y - 1.5f, h->z);
-        float wall_h = h->h + 1.5f;
-        bool walkable = (h->role == HM_HOUSE_INN || h->role == HM_HOUSE_SHOP || h->role == HM_HOUSE_LODGE);
-
-        /* Stone plinth foundation */
-        mb_box_house(mb, orig, h->turn, 0.0f, 0.72f, 0.0f, h->w + 0.35f, 1.48f, h->d + 0.35f,
-                     0.36f, 0.36f, 0.39f, 0.0f);
-
-        if (walkable) {
-            /* Hollow Walkable Interior Room (`seeThrough.room` cuts off the roof above `h->y + 3.6m`!) */
-            float wt = 0.36f;
-            float hw = h->w * 0.5f, hd = h->d * 0.5f;
-            float wy = 1.5f + h->h * 0.5f;
-            /* Warm timber plank floor */
-            mb_box_house(mb, orig, h->turn, 0.0f, 1.54f, 0.0f, h->w - 0.3f, 0.14f, h->d - 0.3f,
-                         0.44f, 0.29f, 0.18f, 0.0f);
-            /* Back wall, Left wall, Right wall */
-            mb_box_house(mb, orig, h->turn, 0.0f, wy, -hd + wt * 0.5f, h->w, h->h, wt, h->r, h->g, h->b, 0.0f);
-            mb_box_house(mb, orig, h->turn, -hw + wt * 0.5f, wy, 0.0f, wt, h->h, h->d, h->r, h->g, h->b, 0.0f);
-            mb_box_house(mb, orig, h->turn,  hw - wt * 0.5f, wy, 0.0f, wt, h->h, h->d, h->r, h->g, h->b, 0.0f);
-            /* Front wall with wide 2.3m open doorway! */
-            float side_w = fmaxf(0.8f, (h->w - 2.3f) * 0.5f);
-            mb_box_house(mb, orig, h->turn, -(hw - side_w * 0.5f), wy, hd - wt * 0.5f, side_w, h->h, wt, h->r, h->g, h->b, 0.0f);
-            mb_box_house(mb, orig, h->turn,  (hw - side_w * 0.5f), wy, hd - wt * 0.5f, side_w, h->h, wt, h->r, h->g, h->b, 0.0f);
-            if (h->h > 2.6f) {
-                float lintel_h = h->h - 2.5f;
-                mb_box_house(mb, orig, h->turn, 0.0f, 1.5f + 2.5f + lintel_h * 0.5f, hd - wt * 0.5f,
-                             2.4f, lintel_h, wt, h->r, h->g, h->b, 0.0f);
-            }
-            /* Interior furnishings: Counter, Hearth Fire, Tables & Warm Interior Lanterns */
-            mb_box_house(mb, orig, h->turn, 0.0f, 2.08f, -hd * 0.45f, fminf(h->w * 0.62f, 4.6f), 1.05f, 0.85f,
-                         0.36f, 0.22f, 0.13f, 0.0f); /* oak bar / shop counter */
-            mb_box_house(mb, orig, h->turn, -hw * 0.65f, 2.35f, -hd * 0.62f, 1.5f, 1.6f, 1.1f,
-                         0.32f, 0.31f, 0.33f, 0.0f); /* stone hearth */
-            mb_box_house(mb, orig, h->turn, -hw * 0.65f, 1.95f, -hd * 0.52f, 0.9f, 0.65f, 0.45f,
-                         1.0f, 0.58f, 0.14f, 2.0f); /* glowing hearth fire! */
-            mb_box_house(mb, orig, h->turn,  hw * 0.42f, 1.92f,  hd * 0.15f, 1.6f, 0.72f, 1.0f,
-                         0.46f, 0.30f, 0.18f, 0.0f); /* tavern table */
-            mb_box_house(mb, orig, h->turn,  0.0f, 3.2f, -hd * 0.42f, 0.35f, 0.42f, 0.35f,
-                         1.0f, 0.82f, 0.42f, 1.7f); /* hanging lantern */
-        } else {
-            mb_box_house(mb, orig, h->turn, 0.0f, 1.5f + h->h * 0.5f, 0.0f, h->w, h->h, h->d,
-                         h->r, h->g, h->b, 0.0f);
-            mb_box_house(mb, orig, h->turn, 0.0f, 1.5f + 1.15f, h->d * 0.5f + 0.05f,
-                         1.15f, 2.3f, 0.12f, 0.24f, 0.15f, 0.09f, 0.0f);
-        }
-
-        /* Dark Alpine half-timber corner posts & horizontal eaves beam */
         float hw = h->w * 0.5f, hd = h->d * 0.5f;
-        for (int cx = -1; cx <= 1; cx += 2) {
-            for (int cz = -1; cz <= 1; cz += 2) {
-                mb_box_house(mb, orig, h->turn, cx * (hw + 0.03f), 1.5f + h->h * 0.5f, cz * (hd + 0.03f),
-                             0.24f, h->h, 0.24f, 0.24f, 0.16f, 0.11f, 0.0f);
-            }
+        float fx = cosf(h->turn), fz = sinf(h->turn);
+        float min_y = h->y;
+        static const float crn[4][2] = { {-1,-1}, {1,-1}, {1,1}, {-1,1} };
+        for (int k = 0; k < 4; k++) {
+            float lx = crn[k][0] * (hw + 0.3f), lz = crn[k][1] * (hd + 0.3f);
+            float gy = hm_slice_height(slice, h->x + fz * lx + fx * lz, h->z - fx * lx + fz * lz);
+            if (gy < min_y) min_y = gy;
         }
-        mb_box_house(mb, orig, h->turn, 0.0f, wall_h - 0.14f,  hd + 0.05f, h->w + 0.3f, 0.24f, 0.24f, 0.24f, 0.16f, 0.11f, 0.0f);
-        mb_box_house(mb, orig, h->turn, 0.0f, wall_h - 0.14f, -hd - 0.05f, h->w + 0.3f, 0.24f, 0.24f, 0.24f, 0.16f, 0.11f, 0.0f);
+        hm_proc_house_desc desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.style    = (h->style == HM_STYLE_WOODEN) ? HM_PROC_STYLE_WOODEN : (h->style == HM_STYLE_CHAPEL ? HM_PROC_STYLE_CHAPEL : HM_PROC_STYLE_TIMBER);
+        desc.role     = (int32_t)h->role;
+        desc.storeys  = h->storeys;
+        desc.bays     = h->bays;
+        desc.dormers  = h->dormers;
+        desc.end_door = h->end_door;
+        desc.gable    = h->gable ? 1 : 0;
+        desc.walkable = (h->role == HM_HOUSE_INN || h->role == HM_HOUSE_SHOP || h->role == HM_HOUSE_LODGE) ? 1 : 0;
+        desc.seed     = (uint32_t)(i * 2654435761u + 17u);
+        desc.x = h->x; desc.y = h->y; desc.z = h->z;
+        desc.w = h->w; desc.d = h->d; desc.turn = h->turn;
+        desc.drop     = fmaxf(0.8f, (h->y - min_y) + 0.7f);
+        desc.basement = h->basement;
+        desc.jetty    = h->jetty;
+        desc.door     = h->door;
+        for (int s = 0; s < 4; s++) desc.heights[s] = h->heights[s];
+        desc.r = h->r; desc.g = h->g; desc.b = h->b;
+        desc.chapel_tower_w = 4.6f;
+        desc.chapel_tower_h = 14.9f;
+        desc.chapel_spire_h = 10.3f;
+        desc.chapel_choir_d = 3.7f;
 
-        /* Warm glowing amber windows on front & back facades */
-        int rows = h->storeys > 0 ? h->storeys : 2;
-        if (rows > 3) rows = 3;
-        int cols = (int)fmaxf(2.0f, floorf(h->w / 3.0f));
-        if (cols > 4) cols = 4;
-        for (int r = 0; r < rows; r++) {
-            float wy = 2.7f + (float)r * (h->h / (float)rows);
-            for (int c = 0; c < cols; c++) {
-                float wx = -h->w * 0.36f + (cols > 1 ? ((float)c / (float)(cols - 1)) * (h->w * 0.72f) : 0.0f);
-                if (r == 0 && fabsf(wx) < 1.35f) continue;
-                mb_box_house(mb, orig, h->turn, wx, wy,  h->d * 0.5f + 0.04f, 0.85f, 1.05f, 0.08f, 1.0f, 0.78f, 0.38f, 1.05f);
-                mb_box_house(mb, orig, h->turn, wx, wy, -h->d * 0.5f - 0.04f, 0.85f, 1.05f, 0.08f, 1.0f, 0.78f, 0.38f, 1.05f);
-            }
-        }
-
-        /* Rich Walkable Interiors (`slopeTown.ts` / `interior.ts`) & Outdoor Smithy Forge + Anvil! */
-        if (h->role == HM_HOUSE_INN || h->role == HM_HOUSE_SHOP || h->role == HM_HOUSE_LODGE) {
-            /* Polished wooden floor, keeper counter bar, crackling stone hearth, tavern tables & warm lantern */
-            mb_box_house(mb, orig, h->turn, 0.0f, 0.08f, 0.0f, h->w - 0.4f, 0.14f, h->d - 0.4f, 0.46f, 0.30f, 0.18f, 0.0f);
-            mb_box_house(mb, orig, h->turn, 0.0f, 0.52f, -h->d * 0.22f, h->w * 0.56f, 1.02f, 0.65f, 0.38f, 0.24f, 0.14f, 0.0f);
-            /* Glowing stone fireplace hearth on the side wall */
-            mb_box_house(mb, orig, h->turn, h->w * 0.36f, 0.95f, -h->d * 0.12f, 0.95f, 1.9f, 1.35f, 0.34f, 0.33f, 0.35f, 0.0f);
-            mb_box_house(mb, orig, h->turn, h->w * 0.30f, 0.42f, -h->d * 0.12f, 0.48f, 0.48f, 0.72f, 1.0f, 0.54f, 0.14f, 2.2f);
-            /* Tavern tables & benches */
-            mb_box_house(mb, orig, h->turn, -h->w * 0.24f, 0.42f,  h->d * 0.12f, 1.45f, 0.12f, 0.85f, 0.48f, 0.32f, 0.18f, 0.0f);
-            mb_box_house(mb, orig, h->turn, -h->w * 0.24f, 0.22f,  h->d * 0.12f - 0.62f, 1.35f, 0.38f, 0.28f, 0.40f, 0.26f, 0.14f, 0.0f);
-            /* Warm interior hanging ceiling lamp */
-            mb_box_house(mb, orig, h->turn, 0.0f, 2.35f, 0.0f, 0.36f, 0.38f, 0.36f, 1.0f, 0.82f, 0.38f, 2.2f);
-        } else if (h->role == HM_HOUSE_SMITHY) {
-            /* Outdoor Smithy Stone Forge with blazing coals & Iron Anvil (`slopeTown.ts`) */
-            mb_box_house(mb, orig, h->turn,  1.2f, 0.55f, h->d * 0.5f + 1.5f, 1.25f, 1.10f, 1.15f, 0.32f, 0.32f, 0.35f, 0.0f);
-            mb_box_house(mb, orig, h->turn,  1.2f, 1.12f, h->d * 0.5f + 1.5f, 0.72f, 0.25f, 0.72f, 1.0f, 0.42f, 0.08f, 2.5f);
-            mb_box_house(mb, orig, h->turn, -0.6f, 0.44f, h->d * 0.5f + 1.7f, 0.48f, 0.88f, 0.48f, 0.36f, 0.24f, 0.14f, 0.0f);
-            mb_box_house(mb, orig, h->turn, -0.6f, 0.96f, h->d * 0.5f + 1.7f, 0.78f, 0.28f, 0.34f, 0.22f, 0.24f, 0.28f, 0.0f);
-        }
-
-        /* Steep overhanging snow-covered gable roof */
-        float eave_x = h->w * 0.5f + 0.65f;
-        float eave_z = h->d * 0.5f + 0.75f;
-        float roof_y = wall_h;
-        float ridge_y = roof_y + fmaxf(2.4f, h->d * 0.44f);
-        if (h->is_chapel) ridge_y += 2.2f;
-
-        hm_vec3 pts[6] = {
-            house_pt(orig, h->turn, -eave_x, roof_y,  eave_z),
-            house_pt(orig, h->turn,  eave_x, roof_y,  eave_z),
-            house_pt(orig, h->turn, -eave_x, roof_y, -eave_z),
-            house_pt(orig, h->turn,  eave_x, roof_y, -eave_z),
-            house_pt(orig, h->turn, -eave_x, ridge_y, 0.0f),
-            house_pt(orig, h->turn,  eave_x, ridge_y, 0.0f)
-        };
-        mb_quad(mb, pts[0], pts[1], pts[5], pts[4], 0.90f, 0.93f, 0.97f, 0.0f);
-        mb_quad(mb, pts[3], pts[2], pts[4], pts[5], 0.90f, 0.93f, 0.97f, 0.0f);
-        mb_tri(mb, pts[2], pts[0], pts[4], h->r * 0.78f, h->g * 0.75f, h->b * 0.72f, 0.0f);
-        mb_tri(mb, pts[1], pts[3], pts[5], h->r * 0.78f, h->g * 0.75f, h->b * 0.72f, 0.0f);
-
-        /* Stone chimney */
-        mb_box_house(mb, orig, h->turn, h->w * 0.25f, ridge_y - 0.3f, -h->d * 0.18f,
-                     0.85f, 2.6f, 0.85f, 0.34f, 0.32f, 0.33f, 0.0f);
-
-        /* Chapel bell tower & alpine spire */
-        if (h->is_chapel) {
-            float tw = 3.2f, th = wall_h + 7.5f;
-            mb_box_house(mb, orig, h->turn, -h->w * 0.38f, th * 0.5f, 0.0f, tw, th, tw,
-                         0.62f, 0.60f, 0.58f, 0.0f);
-            hm_vec3 apex = house_pt(orig, h->turn, -h->w * 0.38f, th + 6.5f, 0.0f);
-            float sr = tw * 0.62f;
-            hm_vec3 sb[4];
-            static const float offs[4][2] = { {-1,-1}, {1,-1}, {1,1}, {-1,1} };
-            for (int k = 0; k < 4; k++) {
-                sb[k] = house_pt(orig, h->turn, -h->w * 0.38f + offs[k][0] * sr, th, offs[k][1] * sr);
-            }
-            for (int k = 0; k < 4; k++) {
-                mb_tri(mb, sb[k], sb[(k + 1) & 3], apex, 0.22f, 0.26f, 0.32f, 0.0f);
-            }
-        }
+        hm_pg_reset(&pg);
+        hm_proc_build_house(&desc, &pg);
+        mb_append_proc_geom(mb, &pg);
     }
+    hm_pg_free(&pg);
 
-    /* 1b. Village Square trodden stone/snow floor + 4 glowing corner lanterns */
+    /* 1b. Village Square trodden stone/snow floor + lamps + well + brazier + benches + notice board (shared C11 `hm_proc_props.c`) */
+    hm_proc_geom ppg;
+    hm_pg_init(&ppg);
     if (w->square.valid) {
         const hm_level_square *sq = &w->square;
         float sy = sq->y + 0.06f;
@@ -906,75 +458,182 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
         hm_vec3 c2 = hm_v3(sq->x + sq->ax * ( al) - sq->az * ( ac), sy, sq->z + sq->az * ( al) + sq->ax * ( ac));
         hm_vec3 c3 = hm_v3(sq->x + sq->ax * (-al) - sq->az * ( ac), sy, sq->z + sq->az * (-al) + sq->ax * ( ac));
         mb_quad(mb, c0, c1, c2, c3, 0.56f, 0.58f, 0.62f, 0.0f);
-        hm_vec3 lc[4] = { c0, c1, c2, c3 };
-        for (int i = 0; i < 4; i++) {
-            mb_box_xform(mb, lc[i], 0.0f, 0, 1.6f, 0, 0.16f, 3.2f, 0.16f, 0.22f, 0.18f, 0.14f, 0.0f);
-            mb_box_xform(mb, lc[i], 0.0f, 0, 3.35f, 0, 0.34f, 0.42f, 0.34f, 1.0f, 0.80f, 0.40f, 1.8f);
-        }
-        /* Threewaters Bounty Notice Board + Town Ski Rack in Square (`slopeTown.ts`) */
         float sq_yaw = atan2f(sq->ax, sq->az);
-        hm_vec3 bp = hm_v3(sq->x + sq->ax * 4.2f - sq->az * 3.5f, sy, sq->z + sq->az * 4.2f + sq->ax * 3.5f);
-        mb_box_xform(mb, bp, sq_yaw, -0.95f, 1.25f, 0, 0.14f, 2.5f, 0.14f, 0.36f, 0.24f, 0.14f, 0.0f);
-        mb_box_xform(mb, bp, sq_yaw,  0.95f, 1.25f, 0, 0.14f, 2.5f, 0.14f, 0.36f, 0.24f, 0.14f, 0.0f);
-        mb_box_xform(mb, bp, sq_yaw,  0.00f, 1.62f, 0, 1.92f, 1.15f, 0.10f, 0.44f, 0.30f, 0.17f, 0.0f);
-        mb_box_xform(mb, bp, sq_yaw,  0.00f, 2.38f, 0, 2.25f, 0.22f, 0.55f, 0.90f, 0.93f, 0.97f, 0.0f); /* snowy board cap */
-        /* Pinned cream parchment bounty notices */
-        mb_box_xform(mb, bp, sq_yaw, -0.52f, 1.72f,  0.07f, 0.42f, 0.52f, 0.03f, 0.95f, 0.90f, 0.76f, 0.25f);
-        mb_box_xform(mb, bp, sq_yaw,  0.02f, 1.56f,  0.07f, 0.44f, 0.48f, 0.03f, 0.96f, 0.88f, 0.70f, 0.25f);
-        mb_box_xform(mb, bp, sq_yaw,  0.54f, 1.68f,  0.07f, 0.38f, 0.46f, 0.03f, 0.94f, 0.91f, 0.80f, 0.25f);
 
-        /* Town Ski Rack with leaning alpine skis */
-        hm_vec3 rp = hm_v3(sq->x - sq->ax * 4.6f + sq->az * 3.2f, sy, sq->z - sq->az * 4.6f - sq->ax * 3.2f);
-        mb_box_xform(mb, rp, sq_yaw, -1.1f, 0.65f, 0, 0.12f, 1.3f, 0.12f, 0.36f, 0.24f, 0.14f, 0.0f);
-        mb_box_xform(mb, rp, sq_yaw,  1.1f, 0.65f, 0, 0.12f, 1.3f, 0.12f, 0.36f, 0.24f, 0.14f, 0.0f);
-        mb_box_xform(mb, rp, sq_yaw,  0.0f, 1.05f, 0, 2.3f, 0.10f, 0.10f, 0.40f, 0.27f, 0.16f, 0.0f);
-        mb_box_xform(mb, rp, sq_yaw, -0.55f, 0.92f, 0.12f, 0.11f, 1.85f, 0.04f, 0.86f, 0.18f, 0.16f, 0.0f);
-        mb_box_xform(mb, rp, sq_yaw, -0.35f, 0.92f, 0.12f, 0.11f, 1.85f, 0.04f, 0.86f, 0.18f, 0.16f, 0.0f);
-        mb_box_xform(mb, rp, sq_yaw,  0.35f, 0.92f, 0.12f, 0.11f, 1.85f, 0.04f, 0.16f, 0.56f, 0.88f, 0.0f);
-        mb_box_xform(mb, rp, sq_yaw,  0.55f, 0.92f, 0.12f, 0.11f, 1.85f, 0.04f, 0.16f, 0.56f, 0.88f, 0.0f);
+        /* 6 lamps around the square (corners + side midpoints, exact `slopeVillage.ts` `lamps`) */
+        static const float sq_lp[6][2] = { {-1,-1}, {1,-1}, {1,1}, {-1,1}, {0,-1}, {0,1} };
+        for (int i = 0; i < 6; i++) {
+            float lx = sq->x + sq->ax * sq_lp[i][0] * (al - 0.6f) - sq->az * sq_lp[i][1] * (ac - 0.6f);
+            float lz = sq->z + sq->az * sq_lp[i][0] * (al - 0.6f) + sq->ax * sq_lp[i][1] * (ac - 0.6f);
+            hm_proc_lamp_desc ld = { lx, hm_slice_height(slice, lx, lz), lz, atan2f(-(lx - sq->x), -(lz - sq->z)), 1 };
+            hm_pg_reset(&ppg); hm_proc_build_lamp(&ld, &ppg); mb_append_proc_geom(mb, &ppg);
+        }
+        /* Notice board, stone well, gathering brazier + 3 benches, firewood & barrels (`slopeTown.ts`) */
+        {
+            float bx = sq->x + sq->ax * (-al + 2.5f) - sq->az * (ac - 3.0f);
+            float bz = sq->z + sq->az * (-al + 2.5f) + sq->ax * (ac - 3.0f);
+            hm_proc_town_prop_desc nb = { HM_TOWN_PROP_NOTICE, bx, hm_slice_height(slice, bx, bz), bz, sq_yaw + 3.1415926f, 1.0f };
+            hm_pg_reset(&ppg); hm_proc_build_town_prop(&nb, &ppg); mb_append_proc_geom(mb, &ppg);
+
+            float wx = sq->x + sq->ax * (-5.0f) - sq->az * (-6.0f);
+            float wz = sq->z + sq->az * (-5.0f) + sq->ax * (-6.0f);
+            hm_proc_town_prop_desc wl = { HM_TOWN_PROP_WELL, wx, hm_slice_height(slice, wx, wz), wz, sq_yaw, 1.2f };
+            hm_pg_reset(&ppg); hm_proc_build_town_prop(&wl, &ppg); mb_append_proc_geom(mb, &ppg);
+
+            float fx = sq->x + sq->ax * 6.0f - sq->az * 5.5f;
+            float fz = sq->z + sq->az * 6.0f + sq->ax * 5.5f;
+            hm_proc_town_prop_desc br = { HM_TOWN_PROP_BRAZIER, fx, hm_slice_height(slice, fx, fz), fz, 0.0f, 1.5f };
+            hm_pg_reset(&ppg); hm_proc_build_town_prop(&br, &ppg); mb_append_proc_geom(mb, &ppg);
+
+            static const float ba[3] = { 0.0f, 2.1f, 4.2f };
+            for (int k = 0; k < 3; k++) {
+                float px = fx + sinf(ba[k]) * 2.6f, pz = fz + cosf(ba[k]) * 2.6f;
+                hm_proc_town_prop_desc bn = { HM_TOWN_PROP_BENCH, px, hm_slice_height(slice, px, pz), pz, ba[k] + 1.5708f, 1.0f };
+                hm_pg_reset(&ppg); hm_proc_build_town_prop(&bn, &ppg); mb_append_proc_geom(mb, &ppg);
+            }
+            static const float fw[3][2] = { {-12.0f, -8.5f}, {11.0f, 8.5f}, {12.0f, -8.8f} };
+            for (int k = 0; k < 3; k++) {
+                float px = sq->x + sq->ax * fw[k][0] - sq->az * fw[k][1];
+                float pz = sq->z + sq->az * fw[k][0] + sq->ax * fw[k][1];
+                hm_proc_town_prop_desc fd = { HM_TOWN_PROP_FIREWOOD, px, hm_slice_height(slice, px, pz), pz, sq_yaw, 1.0f };
+                hm_pg_reset(&ppg); hm_proc_build_town_prop(&fd, &ppg); mb_append_proc_geom(mb, &ppg);
+                float px2 = px + sq->ax * 1.6f, pz2 = pz + sq->az * 1.6f;
+                hm_proc_town_prop_desc bl = { HM_TOWN_PROP_BARREL, px2, hm_slice_height(slice, px2, pz2), pz2, (float)k * 1.7f, 1.0f };
+                hm_pg_reset(&ppg); hm_proc_build_town_prop(&bl, &ppg); mb_append_proc_geom(mb, &ppg);
+            }
+        }
     }
 
-    /* 2. Bridge, Jetty & Ice-Fishers' Huts (lake & rink ice rendered with dedicated glacial ice shader!) */
+    /* 1c. Street lamps every 21m along village street (`slopeVillage.ts` `lamps`) */
+    if (w->lake.street_count > 1) {
+        float s = 0.0f, next = 6.0f;
+        int side = 1;
+        for (int k = 0; k + 1 < w->lake.street_count; k++) {
+            float ax = w->lake.street[k].x, az = w->lake.street[k].y;
+            float bx = w->lake.street[k + 1].x, bz = w->lake.street[k + 1].y;
+            float l = hypotf(bx - ax, bz - az);
+            if (l < 0.1f) continue;
+            float dx = (bx - ax) / l, dz = (bz - az) / l;
+            while (next <= s + l) {
+                float a = next - s;
+                float lx = ax + dx * a - dz * (float)side * 3.1f;
+                float lz = az + dz * a + dx * (float)side * 3.1f;
+                bool in_sq = false;
+                if (w->square.valid) {
+                    const hm_level_square *sq = &w->square;
+                    float du = fabsf((lx - sq->x) * sq->ax + (lz - sq->z) * sq->az);
+                    float dv = fabsf(-(lx - sq->x) * sq->az + (lz - sq->z) * sq->ax);
+                    in_sq = (du < sq->along + 3.0f && dv < sq->across + 3.0f);
+                }
+                if (!in_sq) {
+                    hm_proc_lamp_desc ld = { lx, hm_slice_height(slice, lx, lz), lz, atan2f(dz * (float)side, -dx * (float)side), 1 };
+                    hm_pg_reset(&ppg); hm_proc_build_lamp(&ld, &ppg); mb_append_proc_geom(mb, &ppg);
+                }
+                next += 21.0f;
+                side = -side;
+            }
+            s += l;
+        }
+    }
+
+    /* 2. Lakeside (shared C11 `hm_proc_buildings.c` + `hm_proc_props.c`): Arched Bridge, Jetty, Huts, Boats, Shore Lamps, Rink & Skaters */
     if (w->lake.valid) {
         if (w->lake.has_bridge) {
             hm_vec2 a = w->lake.bridge[0], b = w->lake.bridge[1];
-            float dx = b.x - a.x, dz = b.y - a.y, len = sqrtf(dx * dx + dz * dz);
-            if (len > 1.0f) {
-                float yaw = atan2f(dx, dz);
-                const int bsegs = 10;
-                for (int s = 0; s < bsegs; s++) {
-                    float t = ((float)s + 0.5f) / (float)bsegs;
-                    float arch = sinf(t * (float)M_PI) * 1.35f;
-                    hm_vec3 o = hm_v3(hm_lerpf(a.x, b.x, t), w->lake.level + 0.65f + arch, hm_lerpf(a.y, b.y, t));
-                    float slen = len / (float)bsegs + 0.15f;
-                    mb_box_xform(mb, o, yaw, 0.0f, 0.0f, 0.0f, 2.8f, 0.22f, slen, 0.42f, 0.28f, 0.17f, 0.0f);
-                    mb_box_xform(mb, o, yaw, -1.32f, 0.85f, 0.0f, 0.12f, 0.12f, slen, 0.36f, 0.24f, 0.14f, 0.0f);
-                    mb_box_xform(mb, o, yaw,  1.32f, 0.85f, 0.0f, 0.12f, 0.12f, slen, 0.36f, 0.24f, 0.14f, 0.0f);
-                    if (s % 2 == 0) {
-                        mb_box_xform(mb, o, yaw, -1.28f, -0.35f, 0.0f, 0.20f, 2.4f, 0.20f, 0.30f, 0.20f, 0.12f, 0.0f);
-                        mb_box_xform(mb, o, yaw,  1.28f, -0.35f, 0.0f, 0.20f, 2.4f, 0.20f, 0.30f, 0.20f, 0.12f, 0.0f);
-                    }
+            hm_proc_bridge_desc bd = {
+                a.x, a.y, b.x, b.y,
+                hm_slice_height(slice, a.x, a.y) + 0.25f,
+                hm_slice_height(slice, b.x, b.y) + 0.25f,
+                w->lake.level, 1.3f, 1.05f, 1.2f
+            };
+            hm_pg_reset(&ppg); hm_proc_build_bridge(&bd, &ppg); mb_append_proc_geom(mb, &ppg);
+            /* Bridge end lamps (exact `laidLakeside`: at(t, 1.7) for t in {0, 1}) */
+            float blen = hypotf(b.x - a.x, b.y - a.y);
+            if (blen > 0.5f) {
+                float dx = (b.x - a.x) / blen, dz = (b.y - a.y) / blen;
+                for (int ti = 0; ti < 2; ti++) {
+                    float px = (ti == 0 ? a.x : b.x) - dz * 1.7f;
+                    float pz = (ti == 0 ? a.y : b.y) + dx * 1.7f;
+                    hm_proc_lamp_desc ld = { px, hm_slice_height(slice, px, pz), pz, 0.0f, 1 };
+                    hm_pg_reset(&ppg); hm_proc_build_lamp(&ld, &ppg); mb_append_proc_geom(mb, &ppg);
                 }
             }
         }
         if (w->lake.has_jetty) {
             hm_vec2 a = w->lake.jetty[0], b = w->lake.jetty[1];
-            float dx = b.x - a.x, dz = b.y - a.y, len = sqrtf(dx * dx + dz * dz);
-            if (len > 1.0f) {
-                float yaw = atan2f(dx, dz);
-                hm_vec3 mid = hm_v3(0.5f * (a.x + b.x), w->lake.level + 0.38f, 0.5f * (a.y + b.y));
-                mb_box_xform(mb, mid, yaw, 0, 0, 0, 2.2f, 0.18f, len, 0.40f, 0.27f, 0.17f, 0.0f);
-                mb_box_xform(mb, hm_v3(b.x, w->lake.level + 1.0f, b.y), yaw, 0.9f, 0.0f, 0.0f, 0.18f, 2.0f, 0.18f, 0.28f, 0.19f, 0.12f, 0.0f);
-                mb_box_xform(mb, hm_v3(b.x, w->lake.level + 2.1f, b.y), yaw, 0.9f, 0.0f, 0.0f, 0.30f, 0.34f, 0.30f, 1.0f, 0.80f, 0.40f, 1.6f);
-            }
+            hm_proc_jetty_desc jd = { a.x, a.y, b.x, b.y, hm_slice_height(slice, a.x, a.y), w->lake.level, 1 };
+            hm_pg_reset(&ppg); hm_proc_build_jetty(&jd, &ppg); mb_append_proc_geom(mb, &ppg);
         }
         for (int i = 0; i < w->lake.hut_count; i++) {
-            hm_vec3 o = hm_v3(w->lake.huts[i].x, w->lake.level + 0.08f, w->lake.huts[i].y);
-            float yaw = (float)i * 1.15f;
-            mb_box_xform(mb, o, yaw, 0, 1.1f, 0, 2.5f, 2.2f, 2.5f, 0.48f, 0.32f, 0.20f, 0.0f);
-            mb_box_xform(mb, o, yaw, 0, 2.35f, 0, 2.9f, 0.55f, 2.9f, 0.90f, 0.93f, 0.97f, 0.0f);
-            mb_box_xform(mb, o, yaw, 0, 1.25f, 1.28f, 0.65f, 0.65f, 0.08f, 1.0f, 0.78f, 0.35f, 1.2f);
-            mb_box_xform(mb, o, yaw, 0.7f, 2.9f, -0.4f, 0.20f, 1.1f, 0.20f, 0.20f, 0.20f, 0.22f, 0.0f);
+            hm_proc_ice_hut_desc hd = { w->lake.huts[i].x, w->lake.huts[i].y, w->lake.level, i };
+            hm_pg_reset(&ppg); hm_proc_build_ice_hut(&hd, &ppg); mb_append_proc_geom(mb, &ppg);
+        }
+        /* Boathouse slipway, ice-bound rowboat, trestles & upturned red rowboat (`slopeVillage.ts` `boatsBy`) */
+        for (int i = 0; i < w->house_count; i++) {
+            if (w->houses[i].role != HM_HOUSE_BOATHOUSE) continue;
+            const hm_house *bh = &w->houses[i];
+            float fx = cosf(bh->turn), fz = sinf(bh->turn);
+            float bx = bh->x + fz * (-0.6f) - fx * (-4.6f);
+            float bz = bh->z - fx * (-0.6f) - fz * (-4.6f);
+            float ux = bh->x + fz * (bh->w * 0.5f + 1.6f) - fx * 1.2f;
+            float uz = bh->z - fx * (bh->w * 0.5f + 1.6f) - fz * 1.2f;
+            hm_proc_boathouse_boats_desc bbd = {
+                bh->x, bh->y, bh->z, bh->w, bh->d, bh->turn,
+                w->lake.level,
+                fmaxf(w->lake.level, hm_slice_height(slice, bx, bz)),
+                hm_slice_height(slice, ux, uz)
+            };
+            hm_pg_reset(&ppg); hm_proc_build_boathouse_boats(&bbd, &ppg); mb_append_proc_geom(mb, &ppg);
+        }
+        /* Shore lamps every 24m along the lakeside path (`slopeVillage.ts` `shoreLamps`) */
+        if (w->lake.shore_count > 1) {
+            float s = 0.0f, next = 10.0f;
+            for (int k = 0; k + 1 < w->lake.shore_count; k++) {
+                float ax = w->lake.shore[k].x, az = w->lake.shore[k].y;
+                float bx = w->lake.shore[k + 1].x, bz = w->lake.shore[k + 1].y;
+                float l = hypotf(bx - ax, bz - az);
+                if (l < 0.1f) continue;
+                float dx = (bx - ax) / l, dz = (bz - az) / l;
+                while (next <= s + l) {
+                    float a = next - s, mx = ax + dx * a, mz = az + dz * a;
+                    float h_pos = hm_slice_height(slice, mx - dz * 3.0f, mz + dx * 3.0f);
+                    float h_neg = hm_slice_height(slice, mx + dz * 3.0f, mz - dx * 3.0f);
+                    int side = (h_pos >= h_neg) ? 1 : -1;
+                    float lx = mx - dz * (float)side * 2.2f, lz = mz + dx * (float)side * 2.2f;
+                    float ly = hm_slice_height(slice, lx, lz);
+                    if (ly > w->lake.level + 0.3f) {
+                        hm_proc_lamp_desc ld = { lx, ly, lz, atan2f(dz * (float)side, -dx * (float)side), 1 };
+                        hm_pg_reset(&ppg); hm_proc_build_lamp(&ld, &ppg); mb_append_proc_geom(mb, &ppg);
+                    }
+                    next += 24.0f;
+                }
+                s += l;
+            }
+        }
+        /* Swept Skating Rink snow bank + 4 flaming standing torches + 3 hooded skaters (`slopeTown.ts` L250-262) */
+        if (w->lake.has_rink) {
+            float ry = fmaxf(w->lake.level, hm_slice_height(slice, w->lake.rink_x, w->lake.rink_z)) + 0.10f;
+            hm_proc_rink_desc rd = { w->lake.rink_x, w->lake.rink_z, w->lake.rink_r, ry, 1 };
+            hm_pg_reset(&ppg); hm_proc_build_rink(&rd, &ppg); mb_append_proc_geom(mb, &ppg);
+
+            static const float sk_col[3][6] = {
+                { 0.54f, 0.16f, 0.16f, 0.91f, 0.88f, 0.82f },
+                { 0.16f, 0.29f, 0.48f, 0.85f, 0.75f, 0.56f },
+                { 0.29f, 0.42f, 0.23f, 0.54f, 0.23f, 0.16f }
+            };
+            for (int si = 0; si < 3; si++) {
+                float rad = w->lake.rink_r * (0.35f + 0.20f * (float)si);
+                float ang = 0.7f + (float)si * 2.1f;
+                hm_proc_folk_desc fd = {
+                    HM_FOLK_STAND, 3,
+                    w->lake.rink_x + cosf(ang) * rad, ry, w->lake.rink_z + sinf(ang) * rad,
+                    ang + 1.5708f,
+                    sk_col[si][0], sk_col[si][1], sk_col[si][2],
+                    sk_col[si][3], sk_col[si][4], sk_col[si][5],
+                    0.78f, 0.63f, 0.53f
+                };
+                hm_pg_reset(&ppg); hm_proc_build_folk(&fd, &ppg); mb_append_proc_geom(mb, &ppg);
+            }
         }
     }
 
@@ -995,32 +654,28 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
         mb_quad(mb, a, b, c, d, cr, cg, cb, 0.0f);
     }
 
-    /* 2g. Finish Line Arches & Banners + Wooden Alpine Trail Fork Signposts! */
+    /* 2g. Finish Line Gates & Resort Trail Fork Signposts via shared C11 `hm_proc_props.c` */
     for (int ri = 0; ri < slice->run_count; ri++) {
         const hm_run *r = &slice->runs[ri];
         if (r->count < 8) continue;
-        /* Finish arch near end of run */
         int fi = r->count - 4;
         float fx = r->points[fi].x, fz = r->points[fi].y;
         float dx = r->points[fi + 1].x - r->points[fi - 1].x;
         float dz = r->points[fi + 1].y - r->points[fi - 1].y;
         float dl = hypotf(dx, dz);
         if (dl > 1e-4f) { dx /= dl; dz /= dl; } else { dx = 0.0f; dz = 1.0f; }
-        float fy = hm_slice_height(slice, fx, fz);
-        float yaw = atan2f(dx, dz);
+        float lx = dz, lz = -dx;
         float lo = -10.0f, hi = 10.0f;
         hm_run_edges(r, (float)fi * r->step, &lo, &hi);
-        hm_vec3 fo = hm_v3(fx, fy, fz);
-        float span = fmaxf(12.0f, (hi - lo) * 0.65f);
-        mb_box_xform(mb, fo, yaw, -span * 0.5f, 3.0f, 0.0f, 0.42f, 6.2f, 0.42f, 0.88f, 0.18f, 0.16f, 0.0f);
-        mb_box_xform(mb, fo, yaw,  span * 0.5f, 3.0f, 0.0f, 0.42f, 6.2f, 0.42f, 0.88f, 0.18f, 0.16f, 0.0f);
-        mb_box_xform(mb, fo, yaw, 0.0f, 5.45f, 0.0f, span + 0.8f, 1.35f, 0.24f, 0.96f, 0.80f, 0.20f, 0.55f);
-        for (int b = -3; b <= 3; b++) {
-            float br = (b & 1) ? 0.10f : 0.96f;
-            mb_box_xform(mb, fo, yaw, (float)b * (span * 0.12f), 5.45f, 0.14f, span * 0.10f, 0.72f, 0.06f, br, br, br, 0.0f);
-        }
+        float px0 = fx + lx * (hi + 1.8f), pz0 = fz + lz * (hi + 1.8f);
+        float px1 = fx + lx * (lo - 1.8f), pz1 = fz + lz * (lo - 1.8f);
+        hm_proc_finish_gate_desc fgd = {
+            px0, hm_slice_height(slice, px0, pz0), pz0,
+            px1, hm_slice_height(slice, px1, pz1), pz1,
+            dx, dz, 1
+        };
+        hm_pg_reset(&ppg); hm_proc_build_finish_gate(&fgd, &ppg); mb_append_proc_geom(mb, &ppg);
 
-        /* Wooden Trail Signposts at summit start and mid-slope fork */
         const float sign_fracs[2] = { 0.03f, 0.42f };
         for (int si = 0; si < 2; si++) {
             int idx = (int)((float)(r->count - 2) * sign_fracs[si]);
@@ -1031,26 +686,15 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
             float sdz = r->points[idx + 1].y - r->points[idx - 1].y;
             float sdl = hypotf(sdx, sdz);
             if (sdl > 1e-4f) { sdx /= sdl; sdz /= sdl; } else { sdx = 0.0f; sdz = 1.0f; }
-            float lx = sdz, lz = -sdx;
+            float slx = sdz, slz = -sdx;
             float slo = -10.0f, shi = 10.0f;
             hm_run_edges(r, (float)idx * r->step, &slo, &shi);
-            float wx = sx + lx * (shi + 1.8f);
-            float wz = sz + lz * (shi + 1.8f);
-            float wy = hm_slice_height(slice, wx, wz);
-            float syaw = atan2f(sdx, sdz);
-            hm_vec3 so = hm_v3(wx, wy, wz);
-            /* Authentic Resort Trail Fork Sign (`slopeSign.ts`: timber post + #1f4a35 green boards w/ #f4f1e6 cream border & arrows!) */
-            mb_box_xform(mb, so, syaw, 0, 1.60f, 0, 0.16f, 3.25f, 0.16f, 0.36f, 0.25f, 0.18f, 0.0f);
-            /* Upper left-pointing fork board */
-            mb_box_xform(mb, so, syaw, -0.35f, 2.78f, 0.00f, 2.30f, 0.46f, 0.06f, 0.96f, 0.94f, 0.90f, 0.0f);
-            mb_box_xform(mb, so, syaw, -0.35f, 2.78f, 0.02f, 2.16f, 0.36f, 0.06f, 0.12f, 0.29f, 0.21f, 0.0f);
-            mb_box_xform(mb, so, syaw, -1.18f, 2.78f, 0.04f, 0.36f, 0.12f, 0.05f, 0.96f, 0.94f, 0.90f, 0.15f);
-            /* Lower right-pointing fork board */
-            mb_box_xform(mb, so, syaw,  0.35f, 2.22f, 0.00f, 2.30f, 0.46f, 0.06f, 0.96f, 0.94f, 0.90f, 0.0f);
-            mb_box_xform(mb, so, syaw,  0.35f, 2.22f, 0.02f, 2.16f, 0.36f, 0.06f, 0.12f, 0.29f, 0.21f, 0.0f);
-            mb_box_xform(mb, so, syaw,  1.18f, 2.22f, 0.04f, 0.36f, 0.12f, 0.05f, 0.96f, 0.94f, 0.90f, 0.15f);
+            float wx = sx + slx * (shi + 1.8f), wz = sz + slz * (shi + 1.8f);
+            hm_proc_fork_sign_desc fsd = { wx, hm_slice_height(slice, wx, wz), wz, atan2f(-sdx, -sdz) };
+            hm_pg_reset(&ppg); hm_proc_build_fork_sign(&fsd, &ppg); mb_append_proc_geom(mb, &ppg);
         }
     }
+    hm_pg_free(&ppg);
 
     /* 3. Flanking Kicker Lip Marker Poles (`0x23262b`, 1.7m, `slope.ts` L1421-1470); animated orange flags built in `build_kickers_mesh` */
     for (int i = 0; i < w->kicker_count; i++) {
@@ -1136,6 +780,16 @@ static void append_kicker_grid(foliage_buf *fb, const hm_kicker *k, const hm_sli
         }
     }
     for (int idx = 0; idx < total; idx++) nrm[idx] = hm_v3_norm(nrm[idx]);
+    if (!norm_uv) {
+        for (int i = 0; i < nu; i++) {
+            for (int j = 0; j < nx; j++) {
+                if (i == 0 || i == nu - 1 || j == 0 || j == nx - 1) {
+                    int idx = i * nx + j;
+                    nrm[idx] = hm_slice_normal(slice, pos[idx].x, pos[idx].z);
+                }
+            }
+        }
+    }
 
     for (int i = 1; i < nu; i++) {
         for (int j = 1; j < nx; j++) {
@@ -1224,150 +878,19 @@ static void build_kickers_mesh(foliage_buf *snow_fb, foliage_buf *dye_fb, foliag
     }
 }
 
-static float cave_hash2(float ix, float iz) {
-    float d = ix * 127.1f + iz * 311.7f;
-    float s = sinf(d) * 43758.5453123f;
-    return s - floorf(s);
-}
-
-static float cave_noise2(float x, float z) {
-    float ix = floorf(x), iz = floorf(z);
-    float fx = x - ix, fz = z - iz;
-    float ux = fx * fx * (3.0f - 2.0f * fx);
-    float uz = fz * fz * (3.0f - 2.0f * fz);
-    float a = cave_hash2(ix, iz), b = cave_hash2(ix + 1.0f, iz);
-    float c = cave_hash2(ix, iz + 1.0f), d = cave_hash2(ix + 1.0f, iz + 1.0f);
-    return hm_lerpf(hm_lerpf(a, b, ux), hm_lerpf(c, d, ux), uz);
-}
-
-static inline float cave_smooth(float t) {
-    float u = hm_clampf(t, 0.0f, 1.0f);
-    return u * u * (3.0f - 2.0f * u);
-}
-
-static void mb_tri_smooth(mesh_buf *mb,
-                          hm_vec3 a, hm_vec3 na, hm_vec3 ca,
-                          hm_vec3 b, hm_vec3 nb, hm_vec3 cb,
-                          hm_vec3 c, hm_vec3 nc, hm_vec3 cc,
-                          float emissive) {
-    mb_push(mb, (mesh_vert){ a.x, a.y, a.z, na.x, na.y, na.z, ca.x, ca.y, ca.z, emissive });
-    mb_push(mb, (mesh_vert){ b.x, b.y, b.z, nb.x, nb.y, nb.z, cb.x, cb.y, cb.z, emissive });
-    mb_push(mb, (mesh_vert){ c.x, c.y, c.z, nc.x, nc.y, nc.z, cc.x, cc.y, cc.z, emissive });
-}
-
-static void mb_cylinder(mesh_buf *mb, hm_vec3 p0, hm_vec3 p1, float r0, float r1, int sides,
-                        float r, float g, float bl, float emissive) {
-    hm_vec3 axis = hm_v3_sub(p1, p0);
-    float len = hm_v3_len(axis);
-    if (len < 1e-5f || sides < 3) return;
-    hm_vec3 dir = hm_v3_scale(axis, 1.0f / len);
-    hm_vec3 ref = (fabsf(dir.y) > 0.9f) ? hm_v3(1.0f, 0.0f, 0.0f) : hm_v3(0.0f, 1.0f, 0.0f);
-    hm_vec3 side = hm_v3_norm(hm_v3_cross(dir, ref));
-    hm_vec3 fore = hm_v3_cross(dir, side);
-    hm_vec3 col = hm_v3(r, g, bl);
-
-    for (int i = 0; i < sides; i++) {
-        float a0 = ((float)i / (float)sides) * 6.2831853f;
-        float a1 = ((float)((i + 1) % sides) / (float)sides) * 6.2831853f;
-        hm_vec3 n0 = hm_v3_add(hm_v3_scale(side, cosf(a0)), hm_v3_scale(fore, sinf(a0)));
-        hm_vec3 n1 = hm_v3_add(hm_v3_scale(side, cosf(a1)), hm_v3_scale(fore, sinf(a1)));
-        hm_vec3 b0 = hm_v3_add(p0, hm_v3_scale(n0, r0));
-        hm_vec3 b1 = hm_v3_add(p0, hm_v3_scale(n1, r0));
-        hm_vec3 t0 = hm_v3_add(p1, hm_v3_scale(n0, r1));
-        hm_vec3 t1 = hm_v3_add(p1, hm_v3_scale(n1, r1));
-        mb_tri_smooth(mb, b0, n0, col, b1, n1, col, t1, n1, col, emissive);
-        mb_tri_smooth(mb, b0, n0, col, t1, n1, col, t0, n0, col, emissive);
-        if (r0 > 1e-4f) mb_tri(mb, p0, b1, b0, r * 0.92f, g * 0.92f, bl * 0.92f, emissive);
-        if (r1 > 1e-4f) mb_tri(mb, p1, t0, t1, r * 0.96f, g * 0.96f, bl * 0.96f, emissive);
-    }
-}
-
-static void mb_stone(mesh_buf *mb, hm_vec3 center, float rx, float ry, float rz, float yaw, uint32_t seed,
-                     float r, float g, float bl) {
-    enum { STONE_SEGS = 8, STONE_RINGS = 5 };
-    float co = cosf(yaw), si = sinf(yaw);
-    hm_vec3 pts[(STONE_RINGS + 1) * (STONE_SEGS + 1)];
-    for (int ri = 0; ri <= STONE_RINGS; ri++) {
-        float phi = ((float)ri / (float)STONE_RINGS) * (float)M_PI;
-        float sp = sinf(phi), cp = cosf(phi);
-        for (int si_i = 0; si_i <= STONE_SEGS; si_i++) {
-            float th = ((float)(si_i % STONE_SEGS) / (float)STONE_SEGS) * 6.2831853f;
-            float dx = sp * cosf(th), dy = cp, dz = sp * sinf(th);
-            float n = 0.84f + 0.28f * sinf(dx * 3.7f + (float)seed * 1.9f) * cosf(dz * 4.1f - dy * 2.9f);
-            float lx = dx * rx * n, ly = dy * ry * n, lz = dz * rz * n;
-            pts[ri * (STONE_SEGS + 1) + si_i] = hm_v3(center.x + lx * co + lz * si, center.y + ly, center.z - lx * si + lz * co);
-        }
-    }
-    for (int ri = 0; ri < STONE_RINGS; ri++) {
-        for (int si_i = 0; si_i < STONE_SEGS; si_i++) {
-            int k = ri * (STONE_SEGS + 1) + si_i;
-            float sh = 0.88f + 0.16f * sinf((float)si_i * 1.7f + (float)ri * 2.1f + (float)seed);
-            if (ri > 0) mb_tri(mb, pts[k], pts[k + 1], pts[k + STONE_SEGS + 1], r * sh, g * sh, bl * sh, 0.0f);
-            if (ri + 1 < STONE_RINGS) mb_tri(mb, pts[k + 1], pts[k + STONE_SEGS + 2], pts[k + STONE_SEGS + 1], r * sh, g * sh, bl * sh, 0.0f);
-        }
-    }
-}
-
 static inline hm_vec3 cave_world(hm_vec3 base, float sy, float cy, float lat, float y_val, float z_out) {
     return hm_v3(base.x + lat * cy + z_out * sy, y_val, base.z - lat * sy + z_out * cy);
 }
 
-/* Uniform-arclength parabolic arch (`arch` / `archSteps` in `game/slopeDungeon.ts`) */
-static void cave_arch_pt(float phi, float hw, float tall, float *out_lat, float *out_h) {
-    *out_lat = -hw * cosf(phi);
-    *out_h = tall * sqrtf(fmaxf(sinf(phi), 0.0f));
-}
-
-static void cave_arch_steps(int K, float hw, float tall, float *phis) {
-    const int fine = 240;
-    float len[241];
-    len[0] = 0.0f;
-    float p_lat = 0.0f, p_h = 0.0f;
-    cave_arch_pt(0.0f, hw, tall, &p_lat, &p_h);
-    for (int i = 1; i <= fine; i++) {
-        float phi = ((float)i / (float)fine) * (float)M_PI;
-        float cl, ch;
-        cave_arch_pt(phi, hw, tall, &cl, &ch);
-        len[i] = len[i - 1] + hypotf(cl - p_lat, ch - p_h);
-        p_lat = cl; p_h = ch;
-    }
-    for (int j = 0; j <= K; j++) {
-        float want = (len[fine] * (float)j) / (float)K;
-        int i = 1;
-        while (i < fine && len[i] < want) i++;
-        float denom = fmaxf(len[i] - len[i - 1], 1e-5f);
-        float f = (want - len[i - 1]) / denom;
-        phis[j] = (((float)(i - 1) + f) / (float)fine) * (float)M_PI;
-    }
-}
-
-static float cave_mound_height(const hm_slice *slice, hm_vec3 o, float sy, float cy,
-                               int run_idx, float t, float lat,
-                               float hole_half, float mound_half, float t_hole,
-                               float cave_tall, float cave_rough) {
-    hm_vec3 wp = cave_world(o, sy, cy, lat, o.y, -t);
-    float b = hm_slice_height(slice, wp.x, wp.z);
-    float e_lat = (fabsf(lat) - (hole_half + 0.8f)) / (mound_half - hole_half - 0.8f);
-    float e_t = (t - (t_hole - 0.5f)) / 2.5f;
-    float edge = hm_clampf(fmaxf(e_lat, e_t), 0.0f, 1.0f);
-    float w = hole_half + 1.4f;
-    float floor_t = o.y - fmaxf(0.0f, t - 2.5f) * 0.25f;
-    float dome = (t <= t_hole + 2.0f && fabsf(lat) < w)
-               ? floor_t + (cave_tall + cave_rough + 0.8f) * sqrtf(fmaxf(0.0f, 1.0f - (lat / w) * (lat / w)))
-               : -1e6f;
-    float lump = 0.45f * (cave_noise2(t * 0.6f + 2.1f, lat * 0.6f + (float)run_idx * 3.1f) - 0.4f) * (1.0f - cave_smooth(edge));
-    return fmaxf(b + 0.30f - 0.95f * cave_smooth(edge), dome) + lump;
-}
-
-/* Browser-aligned Cave Mound + Smooth Lofted Craggy Rock Face + Recessed Arch + Natural Camp (`slopeDungeon.ts` `layMound` + `layCamp`)! */
+/* Shared C11 Cave Mound + Smooth Lofted Craggy Rock Face + Recessed Arch (`hm_proc_dungeon.c`) + Natural Camp! */
 static void append_cave_mouths(mesh_buf *mb, const hm_dungeon *d, const hm_slice *slice) {
     const float CAVE_HW = 2.3f, CAVE_TALL = 4.4f, CAVE_ROUGH = 0.7f;
-    const float HOLE_HALF = CAVE_HW + CAVE_ROUGH + 0.7f; /* 3.7 m */
-    const float MOUND_HALF = HOLE_HALF + 3.0f;            /* 6.7 m */
+    const float HOLE_HALF = CAVE_HW + CAVE_ROUGH + 0.7f;
+    const float MOUND_HALF = HOLE_HALF + 3.0f;
     const float T_HOLE = 11.5f;
 
-    float phis[29];
-    cave_arch_steps(28, CAVE_HW, CAVE_TALL, phis);
+    hm_proc_geom pg;
+    hm_pg_init(&pg);
 
     for (int i = 0; i < d->mouth_count; i++) {
         hm_vec3 o = d->mouth_pos[i];
@@ -1375,497 +898,92 @@ static void append_cave_mouths(mesh_buf *mb, const hm_dungeon *d, const hm_slice
         float sy = sinf(yaw), cy = cosf(yaw);
         float y0 = o.y;
 
-        /* 1. Smooth snow-draped hillside mound (`mound` in `layMound`): 21 across x 24 rows along t */
-        const int W = 21, ROWS = 24;
+        hm_proc_cave_desc cd;
+        memset(&cd, 0, sizeof(cd));
+        cd.ox = o.x; cd.oy = o.y; cd.oz = o.z;
+        cd.yaw = yaw;
+        cd.cave_hw = CAVE_HW;
+        cd.cave_tall = CAVE_TALL;
+        cd.cave_rough = CAVE_ROUGH;
+        cd.hole_to = T_HOLE;
+        cd.seed = i;
+        cd.z_into_pos = 0;
+        cd.include_tunnel = 1;
         float t_end = T_HOLE + 2.5f;
-        hm_vec3 m_pos[25 * 21];
-        hm_vec3 m_nrm[25 * 21];
-        float   m_top[21];
-        for (int c_i = 0; c_i < W; c_i++) m_top[c_i] = -MOUND_HALF + (2.0f * MOUND_HALF * (float)c_i) / (float)(W - 1);
-        for (int r_i = 0; r_i <= ROWS; r_i++) {
-            float t = (t_end * (float)r_i) / (float)ROWS;
-            for (int c_i = 0; c_i < W; c_i++) {
-                float lat = m_top[c_i];
-                float my = cave_mound_height(slice, o, sy, cy, i, t, lat, HOLE_HALF, MOUND_HALF, T_HOLE, CAVE_TALL, CAVE_ROUGH);
-                m_pos[r_i * W + c_i] = cave_world(o, sy, cy, lat, my, -t);
-                m_nrm[r_i * W + c_i] = hm_v3(0.0f, 0.0f, 0.0f);
-            }
-        }
-        for (int r_i = 0; r_i < ROWS; r_i++) {
-            for (int c_i = 0; c_i < W - 1; c_i++) {
-                int a = r_i * W + c_i, b = a + 1, c_v = a + W, d_v = c_v + 1;
-                hm_vec3 n1 = hm_v3_cross(hm_v3_sub(m_pos[b], m_pos[a]), hm_v3_sub(m_pos[c_v], m_pos[a]));
-                m_nrm[a] = hm_v3_add(m_nrm[a], n1); m_nrm[b] = hm_v3_add(m_nrm[b], n1); m_nrm[c_v] = hm_v3_add(m_nrm[c_v], n1);
-                hm_vec3 n2 = hm_v3_cross(hm_v3_sub(m_pos[d_v], m_pos[b]), hm_v3_sub(m_pos[c_v], m_pos[b]));
-                m_nrm[b] = hm_v3_add(m_nrm[b], n2); m_nrm[d_v] = hm_v3_add(m_nrm[d_v], n2); m_nrm[c_v] = hm_v3_add(m_nrm[c_v], n2);
-            }
-        }
-        hm_vec3 m_col[25 * 21];
-        for (int idx = 0; idx <= ROWS * W + (W - 1); idx++) {
-            hm_vec3 n = hm_v3_norm(m_nrm[idx]);
-            m_nrm[idx] = n;
-            float sn = cave_smooth((n.y - 0.42f) / 0.28f) * (0.78f + 0.22f * cave_noise2(m_pos[idx].x * 0.8f, m_pos[idx].z * 0.8f));
-            m_col[idx] = hm_v3(hm_lerpf(0.36f, 0.94f, sn), hm_lerpf(0.36f, 0.96f, sn), hm_lerpf(0.38f, 0.99f, sn));
-        }
-        for (int r_i = 0; r_i < ROWS; r_i++) {
-            for (int c_i = 0; c_i < W - 1; c_i++) {
-                int a = r_i * W + c_i, b = a + 1, c_v = a + W, d_v = c_v + 1;
-                mb_tri_smooth(mb, m_pos[a], m_nrm[a], m_col[a], m_pos[c_v], m_nrm[c_v], m_col[c_v], m_pos[b], m_nrm[b], m_col[b], 0.0f);
-                mb_tri_smooth(mb, m_pos[b], m_nrm[b], m_col[b], m_pos[c_v], m_nrm[c_v], m_col[c_v], m_pos[d_v], m_nrm[d_v], m_col[d_v], 0.0f);
-            }
-        }
-
-        /* 2. Smooth lofted granite rock cliff face (`face` in `layMound`): 31 inner arch pts -> 31 mound perimeter pts over 7 rings! */
-        const int N_ARCH = 31, J_RINGS = 7;
-        float in_lat[31], in_y[31], out_lat[31], out_y[31];
-        in_lat[0] = -CAVE_HW; in_y[0] = y0 - 1.4f;
-        for (int k = 0; k <= 28; k++) {
-            float al, ah;
-            cave_arch_pt(phis[k], CAVE_HW, CAVE_TALL, &al, &ah);
-            in_lat[1 + k] = al;
-            in_y[1 + k] = y0 + ah;
-        }
-        in_lat[30] = CAVE_HW; in_y[30] = y0 - 1.4f;
-
-        float topL  = cave_mound_height(slice, o, sy, cy, i, 0.0f, -MOUND_HALF, HOLE_HALF, MOUND_HALF, T_HOLE, CAVE_TALL, CAVE_ROUGH);
-        float footL = fminf(y0 - 1.4f, topL - 0.6f);
-        for (int k = 0; k < 5; k++) {
-            out_lat[k] = -MOUND_HALF;
-            out_y[k] = footL + (topL - footL) * ((float)k / 5.0f);
-        }
-        for (int c_i = 0; c_i < W; c_i++) {
-            out_lat[5 + c_i] = m_top[c_i];
-            out_y[5 + c_i] = cave_mound_height(slice, o, sy, cy, i, 0.0f, m_top[c_i], HOLE_HALF, MOUND_HALF, T_HOLE, CAVE_TALL, CAVE_ROUGH);
-        }
-        float topR  = cave_mound_height(slice, o, sy, cy, i, 0.0f, MOUND_HALF, HOLE_HALF, MOUND_HALF, T_HOLE, CAVE_TALL, CAVE_ROUGH);
-        float footR = fminf(y0 - 1.4f, topR - 0.6f);
-        for (int k = 0; k < 5; k++) {
-            out_lat[26 + k] = MOUND_HALF;
-            out_y[26 + k] = footR + (topR - footR) * ((float)(4 - k) / 5.0f);
-        }
-
-        hm_vec3 f_pos[8 * 31];
-        hm_vec3 f_nrm[8 * 31];
-        hm_vec3 f_col[8 * 31];
-        for (int j = 0; j <= J_RINGS; j++) {
-            float s = powf((float)j / (float)J_RINGS, 1.15f);
-            for (int k = 0; k < N_ARCH; k++) {
-                float lat = hm_lerpf(in_lat[k], out_lat[k], s);
-                float vy  = hm_lerpf(in_y[k], out_y[k], s);
-                float bulge = 0.78f * sinf((float)M_PI * s) * (0.28f + 0.72f * cave_noise2((float)k * 0.35f + 1.4f, (float)j * 0.6f + (float)i));
-                f_pos[j * N_ARCH + k] = cave_world(o, sy, cy, lat, vy, bulge);
-                f_nrm[j * N_ARCH + k] = hm_v3(0.0f, 0.0f, 0.0f);
-            }
-        }
-        for (int j = 0; j < J_RINGS; j++) {
-            for (int k = 0; k < N_ARCH - 1; k++) {
-                int a = j * N_ARCH + k, b = a + 1, c_v = a + N_ARCH, d_v = c_v + 1;
-                hm_vec3 n1 = hm_v3_cross(hm_v3_sub(f_pos[b], f_pos[a]), hm_v3_sub(f_pos[c_v], f_pos[a]));
-                f_nrm[a] = hm_v3_add(f_nrm[a], n1); f_nrm[b] = hm_v3_add(f_nrm[b], n1); f_nrm[c_v] = hm_v3_add(f_nrm[c_v], n1);
-                hm_vec3 n2 = hm_v3_cross(hm_v3_sub(f_pos[d_v], f_pos[b]), hm_v3_sub(f_pos[c_v], f_pos[b]));
-                f_nrm[b] = hm_v3_add(f_nrm[b], n2); f_nrm[d_v] = hm_v3_add(f_nrm[d_v], n2); f_nrm[c_v] = hm_v3_add(f_nrm[c_v], n2);
-            }
-        }
-        for (int j = 0; j <= J_RINGS; j++) {
-            float s = powf((float)j / (float)J_RINGS, 1.15f);
-            float rim_snow = cave_smooth((s - 0.68f) / 0.32f);
-            for (int k = 0; k < N_ARCH; k++) {
-                int idx = j * N_ARCH + k;
-                hm_vec3 n = hm_v3_norm(f_nrm[idx]);
-                f_nrm[idx] = n;
-                float sn_face = cave_smooth((n.y - 0.32f) / 0.28f);
-                float sn_rim  = rim_snow * cave_smooth((n.y - 0.05f) / 0.35f);
-                float sn = hm_clampf(fmaxf(sn_face, sn_rim), 0.0f, 1.0f);
-                f_col[idx] = hm_v3(hm_lerpf(0.36f, 0.94f, sn), hm_lerpf(0.36f, 0.96f, sn), hm_lerpf(0.38f, 0.99f, sn));
-            }
-        }
-        for (int j = 0; j < J_RINGS; j++) {
-            for (int k = 0; k < N_ARCH - 1; k++) {
-                int a = j * N_ARCH + k, b = a + 1, c_v = a + N_ARCH, d_v = c_v + 1;
-                mb_tri_smooth(mb, f_pos[a], f_nrm[a], f_col[a], f_pos[b], f_nrm[b], f_col[b], f_pos[c_v], f_nrm[c_v], f_col[c_v], 0.0f);
-                mb_tri_smooth(mb, f_pos[b], f_nrm[b], f_col[b], f_pos[d_v], f_nrm[d_v], f_col[d_v], f_pos[c_v], f_nrm[c_v], f_col[c_v], 0.0f);
-            }
-        }
-
-        /* 3. Smooth Recessed Rocky Tunnel Opening + Terrain-Conforming Dark Floor & Arched Black Seal */
-        const int T_STEPS = 7;
-        float t_depths[7] = { -0.05f, 0.45f, 0.95f, 1.45f, 1.95f, 2.35f, 2.55f };
-        hm_vec3 tun_p[7 * 31], tun_n[7 * 31], tun_c[7 * 31];
-        for (int ti = 0; ti < T_STEPS; ti++) {
-            float t = t_depths[ti];
-            float fade = hm_clampf(1.0f - (float)ti / 5.0f, 0.03f, 1.0f);
-            for (int k = 0; k < N_ARCH; k++) {
-                float rough = (ti > 0 && ti + 1 < T_STEPS && k > 1 && k < 29)
-                            ? (cave_noise2(t * 1.4f, (float)k * 0.6f) - 0.5f) * 0.32f : 0.0f;
-                float lat = in_lat[k] * (1.0f + rough * 0.14f);
-                float vy  = in_y[k] + rough * 0.16f;
-                tun_p[ti * N_ARCH + k] = cave_world(o, sy, cy, lat, vy, -t);
-                tun_n[ti * N_ARCH + k] = hm_v3(0.0f, 0.0f, 0.0f);
-                float shade = 0.015f + 0.14f * fade;
-                tun_c[ti * N_ARCH + k] = hm_v3(shade, shade, shade + 0.012f);
-            }
-        }
-        for (int ti = 0; ti < T_STEPS - 1; ti++) {
-            for (int k = 0; k < N_ARCH - 1; k++) {
-                int a = ti * N_ARCH + k, b = a + 1, c_v = a + N_ARCH, d_v = c_v + 1;
-                hm_vec3 n1 = hm_v3_cross(hm_v3_sub(tun_p[c_v], tun_p[a]), hm_v3_sub(tun_p[b], tun_p[a]));
-                tun_n[a] = hm_v3_add(tun_n[a], n1); tun_n[c_v] = hm_v3_add(tun_n[c_v], n1); tun_n[b] = hm_v3_add(tun_n[b], n1);
-                hm_vec3 n2 = hm_v3_cross(hm_v3_sub(tun_p[c_v], tun_p[b]), hm_v3_sub(tun_p[d_v], tun_p[b]));
-                tun_n[b] = hm_v3_add(tun_n[b], n2); tun_n[c_v] = hm_v3_add(tun_n[c_v], n2); tun_n[d_v] = hm_v3_add(tun_n[d_v], n2);
-            }
-        }
-        for (int idx = 0; idx < T_STEPS * N_ARCH; idx++) tun_n[idx] = hm_v3_norm(tun_n[idx]);
-        for (int ti = 0; ti < T_STEPS - 1; ti++) {
-            for (int k = 0; k < N_ARCH - 1; k++) {
-                int a = ti * N_ARCH + k, b = a + 1, c_v = a + N_ARCH, d_v = c_v + 1;
-                mb_tri_smooth(mb, tun_p[a], tun_n[a], tun_c[a], tun_p[c_v], tun_n[c_v], tun_c[c_v], tun_p[b], tun_n[b], tun_c[b], 0.0f);
-                mb_tri_smooth(mb, tun_p[b], tun_n[b], tun_c[b], tun_p[c_v], tun_n[c_v], tun_c[c_v], tun_p[d_v], tun_n[d_v], tun_c[d_v], 0.0f);
-            }
-        }
-        /* Terrain-conforming dark stone tunnel floor (prevents rising hillside snow from poking inside mouth) */
-        const int FL_NX = 9, FL_NZ = 6;
-        hm_vec3 fl_p[6 * 9], fl_c[6 * 9];
-        hm_vec3 fl_up = hm_v3(0.0f, 1.0f, 0.0f);
-        for (int fz = 0; fz < FL_NZ; fz++) {
-            float ft = (float)fz / (float)(FL_NZ - 1);
-            float t = -0.10f + ft * 2.60f;
-            float fs = 0.015f + 0.145f * powf(1.0f - ft, 1.4f);
-            for (int fx = 0; fx < FL_NX; fx++) {
-                float lat = -CAVE_HW - 0.15f + ((float)fx / (float)(FL_NX - 1)) * (2.0f * CAVE_HW + 0.30f);
+        for (int ri = 0; ri <= HM_PROC_MOUND_ROWS; ri++) {
+            float t = (t_end * (float)ri) / (float)HM_PROC_MOUND_ROWS;
+            for (int ci = 0; ci < HM_PROC_MOUND_W; ci++) {
+                float lat = -MOUND_HALF + (2.0f * MOUND_HALF * (float)ci) / (float)(HM_PROC_MOUND_W - 1);
                 hm_vec3 wp = cave_world(o, sy, cy, lat, y0, -t);
-                float sh = hm_slice_height(slice, wp.x, wp.z);
-                wp.y = fmaxf(y0 - 0.02f, sh + 0.07f);
-                fl_p[fz * FL_NX + fx] = wp;
-                fl_c[fz * FL_NX + fx] = hm_v3(fs, fs, fs + 0.015f);
+                cd.ground_grid[ri * HM_PROC_MOUND_W + ci] = hm_slice_height(slice, wp.x, wp.z);
             }
         }
-        for (int fz = 0; fz < FL_NZ - 1; fz++) {
-            for (int fx = 0; fx < FL_NX - 1; fx++) {
-                int a = fz * FL_NX + fx, b = a + 1, c_v = a + FL_NX, d_v = c_v + 1;
-                mb_tri_smooth(mb, fl_p[a], fl_up, fl_c[a], fl_p[c_v], fl_up, fl_c[c_v], fl_p[b], fl_up, fl_c[b], 0.0f);
-                mb_tri_smooth(mb, fl_p[b], fl_up, fl_c[b], fl_p[c_v], fl_up, fl_c[c_v], fl_p[d_v], fl_up, fl_c[d_v], 0.0f);
-            }
-        }
-        /* Recessed pitch-black arched backdrop sealing the cave mouth depth cleanly */
-        {
-            hm_vec3 bk_ctr = cave_world(o, sy, cy, 0.0f, y0 + 1.2f, -2.35f);
-            hm_vec3 bk_nrm = hm_v3(sy, 0.0f, cy);
-            hm_vec3 bk_col = hm_v3(0.012f, 0.012f, 0.018f);
-            for (int k = 0; k < N_ARCH - 1; k++) {
-                hm_vec3 p0 = cave_world(o, sy, cy, in_lat[k],     in_y[k],     -2.35f);
-                hm_vec3 p1 = cave_world(o, sy, cy, in_lat[k + 1], in_y[k + 1], -2.35f);
-                mb_tri_smooth(mb, bk_ctr, bk_nrm, bk_col, p0, bk_nrm, bk_col, p1, bk_nrm, bk_col, 0.0f);
-            }
-            hm_vec3 bL = cave_world(o, sy, cy, in_lat[0],  in_y[0],  -2.35f);
-            hm_vec3 bR = cave_world(o, sy, cy, in_lat[30], in_y[30], -2.35f);
-            mb_tri_smooth(mb, bk_ctr, bk_nrm, bk_col, bR, bk_nrm, bk_col, bL, bk_nrm, bk_col, 0.0f);
-        }
+        hm_pg_reset(&pg);
+        hm_proc_build_cave_mouth(&cd, &pg);
+        mb_append_proc_geom(mb, &pg);
 
-        /* Flanking tall torch posts outside mouth (`layCamp` L2057-2062: 2.1 m round wooden poles + flames) */
-        for (int s = -1; s <= 1; s += 2) {
-            float lx = (float)s * (CAVE_HW + 0.7f), lz = 0.9f;
-            hm_vec3 tp = cave_world(o, sy, cy, lx, 0.0f, lz);
-            tp.y = hm_slice_height(slice, tp.x, tp.z);
-            mb_cylinder(mb, hm_v3(tp.x, tp.y - 0.15f, tp.z), hm_v3(tp.x, tp.y + 2.10f, tp.z), 0.06f, 0.045f, 7, 0.34f, 0.22f, 0.13f, 0.0f);
-            mb_cylinder(mb, hm_v3(tp.x, tp.y + 2.10f, tp.z), hm_v3(tp.x, tp.y + 2.22f, tp.z), 0.10f, 0.12f, 8, 0.16f, 0.16f, 0.18f, 0.0f);
-            hm_vec3 ftip = hm_v3(tp.x, tp.y + 2.66f, tp.z);
-            mb_tri(mb, hm_v3(tp.x - 0.10f, tp.y + 2.22f, tp.z), hm_v3(tp.x + 0.10f, tp.y + 2.22f, tp.z), ftip, 1.0f, 0.56f, 0.14f, 2.4f);
-            mb_tri(mb, hm_v3(tp.x, tp.y + 2.22f, tp.z - 0.10f), hm_v3(tp.x, tp.y + 2.22f, tp.z + 0.10f), ftip, 1.0f, 0.64f, 0.20f, 2.4f);
-        }
-
-        /* 4. Outdoor Camp Clearing (`camp_pos[i]` / `layCamp`): River-Stone Campfire, Round Log Benches, Wood Ski Rack & Billets! */
-        hm_vec3 c = d->camp_pos[i];
-        c.y = hm_slice_height(slice, c.x, c.z) + 0.02f;
-        /* Dark ash ember bed + 11 natural organic river stones seated cleanly in snow */
-        mb_cylinder(mb, hm_v3(c.x, c.y - 0.04f, c.z), hm_v3(c.x, c.y + 0.05f, c.z), 0.58f, 0.56f, 12, 0.10f, 0.09f, 0.09f, 0.0f);
-        mb_cylinder(mb, hm_v3(c.x, c.y + 0.04f, c.z), hm_v3(c.x, c.y + 0.10f, c.z), 0.30f, 0.24f, 10, 0.96f, 0.28f, 0.05f, 1.8f);
-        for (int st = 0; st < 11; st++) {
-            float a = (float)st * (6.2831853f / 11.0f);
-            float sr = 0.64f + 0.05f * sinf((float)st * 2.7f);
-            hm_vec3 sp = hm_v3(c.x + cosf(a) * sr, 0.0f, c.z + sinf(a) * sr);
-            sp.y = hm_slice_height(slice, sp.x, sp.z) + 0.04f;
-            float sc = 0.82f + 0.34f * cave_hash2((float)st, (float)i + 3.0f);
-            mb_stone(mb, sp, 0.17f * sc, 0.12f * sc, 0.15f * sc, a * 2.7f, (uint32_t)(st * 13 + i * 7), 0.28f, 0.27f, 0.27f);
-        }
-        /* 5 round charred logs leaning inward into a teepee (`layCamp` L2037-2038) */
-        for (int lg = 0; lg < 5; lg++) {
-            float a = (float)lg * (6.2831853f / 5.0f);
-            hm_vec3 p_out = hm_v3(c.x + cosf(a) * 0.44f, c.y + 0.04f, c.z + sinf(a) * 0.44f);
-            hm_vec3 p_in  = hm_v3(c.x - cosf(a) * 0.06f, c.y + 0.48f, c.z - sinf(a) * 0.06f);
-            mb_cylinder(mb, p_out, p_in, 0.062f, 0.048f, 7, 0.23f, 0.14f, 0.08f, 0.0f);
-        }
-        /* Sculpted 3-tongue tapered campfire flame */
-        for (int fl = 0; fl < 3; fl++) {
-            float flx = (fl == 0) ? 0.0f : ((fl == 1) ? -0.15f : 0.14f);
-            float flz = (fl == 0) ? 0.0f : ((fl == 1) ? 0.09f : -0.10f);
-            float fh = (fl == 0) ? 0.98f : ((fl == 1) ? 0.72f : 0.68f);
-            float fw = (fl == 0) ? 0.22f : 0.16f;
-            float fg = (fl == 0) ? 0.62f : 0.44f, fb = (fl == 0) ? 0.16f : 0.07f;
-            hm_vec3 tip = hm_v3(c.x + flx * 0.45f, c.y + 0.14f + fh, c.z + flz * 0.45f);
-            mb_tri(mb, hm_v3(c.x + flx - fw, c.y + 0.14f, c.z + flz), hm_v3(c.x + flx + fw, c.y + 0.14f, c.z + flz), tip, 1.0f, fg, fb, 2.4f);
-            mb_tri(mb, hm_v3(c.x + flx, c.y + 0.14f, c.z + flz - fw), hm_v3(c.x + flx, c.y + 0.14f, c.z + flz + fw), tip, 1.0f, fg, fb, 2.4f);
-        }
-        /* Two round timber log benches around the campfire (`layCamp` L2040-2042) */
-        for (int bn = 0; bn < 2; bn++) {
-            float blx = (bn == 0) ? 1.85f : 0.45f;
-            float blz = (bn == 0) ? -0.35f : -1.85f;
-            float byaw = (bn == 0) ? (yaw + 1.82f) : (yaw + 0.15f);
-            hm_vec3 bc = cave_world(o, sy, cy, blx, 0.0f, 7.0f + blz);
-            bc.y = hm_slice_height(slice, bc.x, bc.z) + 0.17f;
-            float bdx = cosf(byaw) * 0.95f, bdz = -sinf(byaw) * 0.95f;
-            mb_cylinder(mb, hm_v3(bc.x - bdx, bc.y, bc.z - bdz), hm_v3(bc.x + bdx, bc.y, bc.z + bdz), 0.19f, 0.20f, 9, 0.36f, 0.24f, 0.14f, 0.0f);
-        }
-
-        /* Round-post Wooden Ski Rack + leaning Skis + 6 Stacked Firewood Billets (`layCamp` L2045-2055) */
-        hm_vec3 rack_c = cave_world(o, sy, cy, -3.8f, 0.0f, 7.6f);
-        rack_c.y = hm_slice_height(slice, rack_c.x, rack_c.z);
-        float ryaw = yaw + 0.35f;
-        float rsy = sinf(ryaw), rcy = cosf(ryaw);
-        hm_vec3 rL = cave_world(rack_c, rsy, rcy, -0.88f, rack_c.y, 0.0f);
-        hm_vec3 rR = cave_world(rack_c, rsy, rcy,  0.88f, rack_c.y, 0.0f);
-        rL.y = hm_slice_height(slice, rL.x, rL.z);
-        rR.y = hm_slice_height(slice, rR.x, rR.z);
-        mb_cylinder(mb, hm_v3(rL.x, rL.y - 0.15f, rL.z), hm_v3(rL.x, rL.y + 1.45f, rL.z), 0.06f, 0.05f, 7, 0.38f, 0.25f, 0.14f, 0.0f);
-        mb_cylinder(mb, hm_v3(rR.x, rR.y - 0.15f, rR.z), hm_v3(rR.x, rR.y + 1.45f, rR.z), 0.06f, 0.05f, 7, 0.38f, 0.25f, 0.14f, 0.0f);
-        mb_cylinder(mb, hm_v3(rL.x, rL.y + 1.32f, rL.z), hm_v3(rR.x, rR.y + 1.32f, rR.z), 0.042f, 0.042f, 7, 0.40f, 0.27f, 0.15f, 0.0f);
-        /* Two pairs of alpine skis leaning gently against the rack bar */
-        for (int sk = 0; sk < 4; sk++) {
-            float sx = -0.34f + (float)sk * 0.22f + (sk >= 2 ? 0.08f : 0.0f);
-            float sr = (sk < 2) ? 0.78f : 0.18f, sg = (sk < 2) ? 0.18f : 0.42f, sb = (sk < 2) ? 0.15f : 0.72f;
-            mb_box_xform(mb, rack_c, ryaw, sx, 0.98f, 0.10f, 0.095f, 1.92f, 0.032f, sr, sg, sb, 0.0f);
-        }
-        /* Stacked 3+2+1 firewood billets next to the rack */
-        for (int b_i = 0; b_i < 6; b_i++) {
-            int row = (b_i < 3) ? 0 : ((b_i < 5) ? 1 : 2);
-            int k = (b_i < 3) ? b_i : ((b_i < 5) ? (b_i - 3) : 0);
-            float bx = -1.65f + (float)k * 0.18f + (float)row * 0.09f;
-            float by = rack_c.y + 0.085f + (float)row * 0.155f;
-            hm_vec3 b0 = cave_world(rack_c, rsy, rcy, bx, by, -0.38f);
-            hm_vec3 b1 = cave_world(rack_c, rsy, rcy, bx, by,  0.38f);
-            mb_cylinder(mb, b0, b1, 0.085f, 0.080f, 7, 0.36f, 0.24f, 0.14f, 0.0f);
-        }
+        /* Outdoor Camp Clearing (`hm_proc_build_camp`: river-stone campfire, charred logs, bench logs, ski rack, firewood, mouth torches & seated Hermit!) */
+        hm_proc_camp_desc cmp = {
+            o.x, o.y, o.z,
+            -sy, -cy,
+            7.5f, CAVE_HW,
+            1, 1, (uint32_t)(i + 1)
+        };
+        hm_pg_reset(&pg);
+        hm_proc_build_camp(&cmp, &pg);
+        mb_append_proc_geom(mb, &pg);
     }
+    hm_pg_free(&pg);
 }
 
-/* Build dynamic procedural Dungeon / Church Crypt / Underground Deeps + Ice Escape Tunnel mesh from `hm_dungeon`. */
+/* Build dynamic procedural Dungeon / Church Crypt / Underground Deeps + Ice Escape Tunnel mesh via shared C11 `hm_proc_dungeon.c`. */
 static void build_procedural_dungeon_mesh(mesh_buf *mb, const hm_dungeon *d) {
-    hm_vec3 o = hm_v3(0, 0, 0);
-    if (d->mode == HM_CAVE_DEEPS) {
-        /* 130 m Vaulted Glowing Crystal Cavern (`slopeDeeps.ts`) */
-        for (int s = 0; s < 28; s++) {
-            float z0 = -6.0f + (float)s * 5.0f, z1 = z0 + 5.2f;
-            float w = 8.2f + sinf((float)s * 0.45f) * 2.2f;
-            mb_box_xform(mb, o, 0, 0, -0.4f, 0.5f * (z0 + z1), w * 2.0f, 0.8f, 5.2f, 0.20f, 0.24f, 0.30f, 0.0f);
-            /* Overhead cutaway for isometric camera (`Cave.overhead`): walls cut cleanly at y = 3.8 m with dark stone top caps! */
-            float cutH = 3.8f;
-            mb_box_xform(mb, o, 0, -w, cutH * 0.5f, 0.5f * (z0 + z1), 1.4f, cutH, 5.2f, 0.22f, 0.24f, 0.30f, 0.0f);
-            mb_box_xform(mb, o, 0,  w, cutH * 0.5f, 0.5f * (z0 + z1), 1.4f, cutH, 5.2f, 0.22f, 0.24f, 0.30f, 0.0f);
-            mb_box_xform(mb, o, 0, -w, cutH + 0.06f, 0.5f * (z0 + z1), 1.5f, 0.12f, 5.2f, 0.04f, 0.045f, 0.06f, 0.0f);
-            mb_box_xform(mb, o, 0,  w, cutH + 0.06f, 0.5f * (z0 + z1), 1.5f, 0.12f, 5.2f, 0.04f, 0.045f, 0.06f, 0.0f);
-            if (s % 2 == 0) {
-                /* Bioluminescent blue glacial crystals along cavern walls */
-                mb_box_xform(mb, o, 0.4f, -w + 1.0f, 2.2f, z0 + 2.0f, 0.6f, 2.4f, 0.6f, 0.28f, 0.78f, 1.0f, 1.5f);
-                mb_box_xform(mb, o, -0.4f,  w - 1.0f, 2.2f, z0 + 3.5f, 0.6f, 2.4f, 0.6f, 0.28f, 0.78f, 1.0f, 1.5f);
-            }
-        }
-        /* Bright snow portal at far end (z = 128) */
-        mb_box_xform(mb, o, 0, 0, 3.0f, 128.0f, 7.0f, 6.0f, 0.8f, 0.72f, 0.92f, 1.0f, 2.2f);
-        return;
+    hm_proc_dungeon_desc dd;
+    memset(&dd, 0, sizeof(dd));
+    dd.mode = (d->mode == HM_CAVE_DEEPS) ? 1 : 0;
+    dd.room_count = d->room_count > HM_PROC_MAX_ROOMS ? HM_PROC_MAX_ROOMS : d->room_count;
+    dd.torch_count = d->torch_count > HM_PROC_MAX_TORCH ? HM_PROC_MAX_TORCH : d->torch_count;
+    dd.braziers_lit = d->braziers_lit;
+    dd.door_unlocked = d->door_unlocked ? 1 : 0;
+    dd.has_key = d->has_key ? 1 : 0;
+    dd.captive_present = d->captive_present ? 1 : 0;
+    dd.captive_freed = d->captive_freed ? 1 : 0;
+    dd.chest_opened = d->chest_opened ? 1 : 0;
+    dd.include_escape_tunnel = 1;
+    dd.locked_door_z = d->locked_door_z;
+    dd.key_x = d->key_x; dd.key_z = d->key_z;
+    dd.captive_x = d->captive_x; dd.captive_z = d->captive_z;
+    dd.chest_x = d->chest_x; dd.chest_z = d->chest_z;
+    dd.hermit_x = d->hermit_x; dd.hermit_z = d->hermit_z;
+    for (int i = 0; i < 3; i++) dd.brazier_z[i] = d->brazier_z[i];
+    for (int i = 0; i < dd.room_count; i++) {
+        dd.rooms[i].x0 = d->rooms[i].x0;
+        dd.rooms[i].x1 = d->rooms[i].x1;
+        dd.rooms[i].z0 = d->rooms[i].z0;
+        dd.rooms[i].z1 = d->rooms[i].z1;
+        dd.rooms[i].floor_y = d->rooms[i].floor_y;
+        dd.rooms[i].tag = (int32_t)d->rooms[i].tag;
+    }
+    for (int i = 0; i < dd.torch_count; i++) {
+        dd.torch_xyz[i * 3 + 0] = d->torches[i].x;
+        dd.torch_xyz[i * 3 + 1] = d->torches[i].y;
+        dd.torch_xyz[i * 3 + 2] = d->torches[i].z;
     }
 
-    int rc = d->room_count > 0 ? d->room_count : 0;
-    for (int i = 0; i < rc; i++) {
-        const hm_droom *r = &d->rooms[i];
-        float w = r->x1 - r->x0, l = r->z1 - r->z0;
-        float cx = 0.5f * (r->x0 + r->x1), cz = 0.5f * (r->z0 + r->z1);
-        float fy = r->floor_y;
-
-        if (r->tag == HM_ROOM_CHASM) {
-            /* Narrow stone bridge over a deep shadowy chasm! */
-            mb_box_xform(mb, o, 0, cx, fy - 0.35f, cz, 4.2f, 0.7f, l + 0.6f, 0.30f, 0.30f, 0.33f, 0.0f);
-            mb_box_xform(mb, o, 0, cx - 2.0f, fy + 0.55f, cz, 0.25f, 0.8f, l, 0.26f, 0.26f, 0.28f, 0.0f);
-            mb_box_xform(mb, o, 0, cx + 2.0f, fy + 0.55f, cz, 0.25f, 0.8f, l, 0.26f, 0.26f, 0.28f, 0.0f);
-            mb_box_xform(mb, o, 0, cx, fy - 7.5f, cz, w + 1.0f, 0.8f, l, 0.05f, 0.07f, 0.11f, 0.0f);
-        } else {
-            mb_box_xform(mb, o, 0, cx, fy - 0.4f, cz, w + 1.0f, 0.8f, l + 0.5f, 0.24f, 0.25f, 0.28f, 0.0f);
-        }
-        if (r->tag == HM_ROOM_FLOODED) {
-            /* Glowing icy underground pool */
-            mb_box_xform(mb, o, 0, cx, fy + 0.08f, cz, w - 0.6f, 0.12f, l - 0.6f, 0.18f, 0.45f, 0.68f, 0.28f);
-        }
-        /* Isometric Overhead Cutaway (`Cave.overhead` in `slopeDungeon.ts` L1138): omit ceilings & cap walls at y=3.6 m! */
-        float cutY = fy + 3.6f;
-        if (r->tag == HM_ROOM_SHAFT) {
-            /* Open sky-shaft light beam pouring down from the mountain snow above! */
-            mb_box_xform(mb, o, 0, cx, fy + 2.2f, cz, 3.2f, 4.4f, 3.2f, 0.76f, 0.90f, 1.0f, 0.45f);
-        }
-
-        /* Side masonry walls cut cleanly at `cutY` with dark cutaway caps (`capMesh` in `slopeDungeon.ts`) */
-        mb_box_xform(mb, o, 0, r->x0 - 0.5f, 0.5f * (fy + cutY), cz, 1.0f, cutY - fy, l, 0.28f, 0.28f, 0.30f, 0.0f);
-        mb_box_xform(mb, o, 0, r->x1 + 0.5f, 0.5f * (fy + cutY), cz, 1.0f, cutY - fy, l, 0.28f, 0.28f, 0.30f, 0.0f);
-        mb_box_xform(mb, o, 0, r->x0 - 0.5f, cutY + 0.06f, cz, 1.15f, 0.12f, l + 0.2f, 0.04f, 0.045f, 0.06f, 0.0f);
-        mb_box_xform(mb, o, 0, r->x1 + 0.5f, cutY + 0.06f, cz, 1.15f, 0.12f, l + 0.2f, 0.04f, 0.045f, 0.06f, 0.0f);
-
-        /* Carved stone pillars (also cut cleanly at `cutY` for overhead clarity) */
-        if (w > 12.0f && r->tag != HM_ROOM_ALCOVE) {
-            mb_box_xform(mb, o, 0, r->x0 + 2.4f, 0.5f * (fy + cutY), cz - 4.0f, 1.2f, cutY - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
-            mb_box_xform(mb, o, 0, r->x1 - 2.4f, 0.5f * (fy + cutY), cz - 4.0f, 1.2f, cutY - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
-            mb_box_xform(mb, o, 0, r->x0 + 2.4f, 0.5f * (fy + cutY), cz + 4.0f, 1.2f, cutY - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
-            mb_box_xform(mb, o, 0, r->x1 - 2.4f, 0.5f * (fy + cutY), cz + 4.0f, 1.2f, cutY - fy, 1.2f, 0.32f, 0.32f, 0.35f, 0.0f);
-        }
-        if (r->tag == HM_ROOM_CAMP) {
-            /* Rich `slopeProps.ts` Camp furnishings: stone-ringed campfire, cauldron, iron-hooped barrels, crates & workbench! */
-            for (int st = 0; st < 8; st++) {
-                float a = (float)st * (6.2831853f / 8.0f);
-                mb_box_xform(mb, o, a, 2.2f + cosf(a) * 0.85f, 0.16f, 4.5f + sinf(a) * 0.85f, 0.34f, 0.30f, 0.32f, 0.36f, 0.35f, 0.34f, 0.0f);
-            }
-            mb_box_xform(mb, o, 0.4f, 2.2f, 0.32f, 4.5f, 0.95f, 0.45f, 0.95f, 1.0f, 0.56f, 0.12f, 2.4f);
-            mb_box_xform(mb, o, 0.0f, 2.2f, 0.95f, 4.5f, 0.58f, 0.46f, 0.58f, 0.16f, 0.17f, 0.19f, 0.0f); /* iron cauldron */
-            /* Stacked crates & iron-hooped supply barrels */
-            mb_box_xform(mb, o, 0.25f, -3.9f, 0.42f, 2.8f, 0.85f, 0.84f, 0.85f, 0.44f, 0.30f, 0.17f, 0.0f);
-            mb_box_xform(mb, o, -0.15f, -3.8f, 1.18f, 2.9f, 0.68f, 0.68f, 0.68f, 0.48f, 0.33f, 0.19f, 0.0f);
-            for (int bi = 0; bi < 3; bi++) {
-                float bx = -4.8f + (float)bi * 0.82f, bz = 5.4f + (bi == 1 ? 0.45f : 0.0f);
-                mb_box_xform(mb, o, 0.2f * (float)bi, bx, 0.44f, bz, 0.62f, 0.88f, 0.62f, 0.46f, 0.31f, 0.18f, 0.0f);
-                mb_box_xform(mb, o, 0.2f * (float)bi, bx, 0.22f, bz, 0.66f, 0.07f, 0.66f, 0.20f, 0.22f, 0.25f, 0.0f);
-                mb_box_xform(mb, o, 0.2f * (float)bi, bx, 0.66f, bz, 0.66f, 0.07f, 0.66f, 0.20f, 0.22f, 0.25f, 0.0f);
-            }
-            /* Hermit's wooden bench & lantern */
-            mb_box_xform(mb, o, 0.5f, d->hermit_x, 0.22f, d->hermit_z, 1.3f, 0.44f, 0.65f, 0.38f, 0.25f, 0.14f, 0.0f);
-            mb_box_xform(mb, o, 0.0f, d->hermit_x + 0.9f, 0.35f, d->hermit_z - 0.5f, 0.26f, 0.36f, 0.26f, 1.0f, 0.78f, 0.28f, 2.0f);
-        } else if (r->tag == HM_ROOM_FLOODED || r->tag == HM_ROOM_CHASM) {
-            /* Glowing cyan cave mushroom clusters, ancient runestone & minecart on rails (`slopeProps.ts`)! */
-            for (int mi = 0; mi < 6; mi++) {
-                float mx = (mi % 2 == 0 ? r->x0 + 1.4f : r->x1 - 1.4f) + ((float)(mi % 3) - 1.0f) * 0.45f;
-                float mz = r->z0 + 4.5f + (float)mi * 3.4f;
-                mb_box_xform(mb, o, 0, mx, 0.24f, mz, 0.14f, 0.48f, 0.14f, 0.72f, 0.80f, 0.85f, 0.2f);
-                mb_box_xform(mb, o, 0, mx, 0.54f, mz, 0.46f, 0.18f, 0.46f, 0.24f, 0.86f, 1.00f, 1.8f);
-            }
-            /* Ancient carved runestone monolith */
-            mb_box_xform(mb, o, 0.2f, r->x0 + 1.8f, 1.4f, cz, 0.75f, 2.8f, 0.45f, 0.30f, 0.33f, 0.38f, 0.0f);
-            mb_box_xform(mb, o, 0.2f, r->x0 + 1.8f, 1.6f, cz + 0.24f, 0.26f, 1.4f, 0.06f, 0.32f, 0.88f, 1.00f, 2.2f);
-            /* Abandoned wooden minecart + iron rails along east flank */
-            mb_box_xform(mb, o, 0, r->x1 - 2.1f, 0.06f, cz, 1.2f, 0.08f, 7.5f, 0.24f, 0.25f, 0.28f, 0.0f);
-            mb_box_xform(mb, o, 0, r->x1 - 2.1f, 0.65f, cz + 1.2f, 1.15f, 0.85f, 1.75f, 0.40f, 0.26f, 0.15f, 0.0f);
-            mb_box_xform(mb, o, 0, r->x1 - 2.1f, 1.12f, cz + 1.2f, 0.85f, 0.32f, 1.20f, 0.94f, 0.76f, 0.22f, 0.8f);
-        } else if (r->tag == HM_ROOM_TOMB) {
-            /* Great One's Tomb: stepped stone dais, carved sarcophagus, towering obelisks, crimson banners & gold/gem heaps! */
-            mb_box_xform(mb, o, 0, 0.0f, 0.24f, cz + 4.5f, 7.2f, 0.48f, 5.2f, 0.30f, 0.31f, 0.35f, 0.0f);
-            mb_box_xform(mb, o, 0, 0.0f, 0.95f, cz + 4.5f, 2.6f, 1.05f, 4.0f, 0.38f, 0.40f, 0.44f, 0.0f); /* sarcophagus */
-            mb_box_xform(mb, o, 0, 0.0f, 1.56f, cz + 4.5f, 2.8f, 0.22f, 4.2f, 0.46f, 0.48f, 0.52f, 0.0f);
-            for (int s = -1; s <= 1; s += 2) {
-                float sx = (float)s * 6.8f;
-                mb_box_xform(mb, o, 0, sx, 2.4f, cz + 2.0f, 1.1f, 4.8f, 1.1f, 0.26f, 0.28f, 0.34f, 0.0f); /* obelisk */
-                mb_box_xform(mb, o, 0, sx, 4.9f, cz + 2.0f, 0.55f, 0.65f, 0.55f, 0.42f, 0.88f, 1.00f, 1.9f);
-                /* Royal crimson wall banners */
-                mb_box_xform(mb, o, 0, (float)s * 10.2f, 4.2f, cz - 2.0f, 0.12f, 3.8f, 1.4f, 0.76f, 0.14f, 0.14f, 0.0f);
-                mb_box_xform(mb, o, 0, (float)s * 10.2f, 4.2f, cz + 6.0f, 0.12f, 3.8f, 1.4f, 0.76f, 0.14f, 0.14f, 0.0f);
-                /* Glittering gold coin & jewel piles beside the dais */
-                mb_box_xform(mb, o, 0.4f, (float)s * 4.2f, 0.24f, cz + 6.8f, 1.5f, 0.48f, 1.4f, 0.96f, 0.78f, 0.20f, 1.1f);
-                mb_box_xform(mb, o, -0.3f, (float)s * 4.5f, 0.52f, cz + 6.5f, 0.45f, 0.35f, 0.45f, 0.28f, 0.94f, 0.52f, 1.8f);
-            }
-        }
-    }
-    mb_box_xform(mb, o, 0, 0.0f, 3.1f, -4.5f, 16.0f, 6.4f, 1.0f, 0.26f, 0.26f, 0.28f, 0.0f);
-
-    /* Wall Torches */
-    for (int i = 0; i < d->torch_count; i++) {
-        hm_vec3 tp = d->torches[i];
-        mb_box_xform(mb, o, 0, tp.x, tp.y, tp.z, 0.42f, 0.55f, 0.42f, 1.0f, 0.62f, 0.18f, 1.9f);
-    }
-
-    /* 3 Ordered Puzzle Braziers (lit ones blaze brightly!) */
-    for (int i = 0; i < 3; i++) {
-        bool lit = (i < d->braziers_lit);
-        mb_box_xform(mb, o, 0, 0.0f, 0.6f, d->brazier_z[i], 0.95f, 1.2f, 0.95f, 0.22f, 0.22f, 0.25f, 0.0f);
-        mb_box_xform(mb, o, 0, 0.0f, 1.45f, d->brazier_z[i], 0.68f, 0.58f, 0.68f,
-                     lit ? 1.0f : 0.35f, lit ? 0.56f : 0.30f, lit ? 0.12f : 0.26f, lit ? 2.2f : 0.15f);
-    }
-
-    /* Locked Iron Portcullis Gate before Tomb (vanishes once unlocked!) */
-    if (!d->door_unlocked && d->locked_door_z > 1.0f) {
-        for (int b = -3; b <= 3; b++) {
-            mb_box_xform(mb, o, 0, (float)b * 0.95f, 3.2f, d->locked_door_z, 0.22f, 6.4f, 0.22f, 0.22f, 0.24f, 0.28f, 0.0f);
-        }
-        mb_box_xform(mb, o, 0, 0.0f, 2.2f, d->locked_door_z, 6.4f, 0.28f, 0.28f, 0.24f, 0.24f, 0.28f, 0.0f);
-        mb_box_xform(mb, o, 0, 0.0f, 4.4f, d->locked_door_z, 6.4f, 0.28f, 0.28f, 0.24f, 0.24f, 0.28f, 0.0f);
-    }
-
-    /* Glowing Golden Key Pedestal in Side Alcove */
-    if (!d->has_key) {
-        mb_box_xform(mb, o, 0, d->key_x, 0.55f, d->key_z, 0.9f, 1.1f, 0.9f, 0.32f, 0.32f, 0.36f, 0.0f);
-        mb_box_xform(mb, o, 0.4f, d->key_x, 1.45f, d->key_z, 0.55f, 0.22f, 0.22f, 1.0f, 0.85f, 0.18f, 2.2f);
-    }
-
-    /* Captive's Iron Cage in Alcove (opens when freed!) */
-    if (d->captive_present && !d->captive_freed) {
-        for (int b = -1; b <= 1; b++) {
-            mb_box_xform(mb, o, 0, d->captive_x + (float)b * 0.7f, 1.2f, d->captive_z - 0.9f, 0.10f, 2.4f, 0.10f, 0.26f, 0.28f, 0.32f, 0.0f);
-        }
-    }
-
-    /* Golden Treasure Chest at the Tomb altar */
-    mb_box_xform(mb, o, 0, d->chest_x, 0.65f, d->chest_z, 2.2f, 1.3f, 1.4f,
-                 d->chest_opened ? 0.55f : 0.96f, d->chest_opened ? 0.42f : 0.76f, 0.18f, d->chest_opened ? 0.15f : 1.4f);
-
-    /* 150 m Curved Glowing Blue Ice Escape Tunnel (z = 98 .. 255) */
-    for (int s = 0; s < 38; s++) {
-        float a0 = (float)s * 4.0f, a1 = a0 + 4.2f;
-        float x0 = sinf(a0 * 0.065f) * 6.0f, x1 = sinf(a1 * 0.065f) * 6.0f;
-        float y0 = -a0 * 0.16f, y1 = -a1 * 0.16f;
-        float z0 = 100.0f + a0, z1 = 100.0f + a1;
-        float hw = 4.6f, ch = 5.4f;
-        hm_vec3 fl0 = hm_v3(x0 - hw, y0, z0), fr0 = hm_v3(x0 + hw, y0, z0);
-        hm_vec3 fl1 = hm_v3(x1 - hw, y1, z1), fr1 = hm_v3(x1 + hw, y1, z1);
-        hm_vec3 cl0 = hm_v3(x0 - hw * 0.8f, y0 + ch, z0), cr0 = hm_v3(x0 + hw * 0.8f, y0 + ch, z0);
-        hm_vec3 cl1 = hm_v3(x1 - hw * 0.8f, y1 + ch, z1), cr1 = hm_v3(x1 + hw * 0.8f, y1 + ch, z1);
-        mb_quad(mb, fl0, fr0, fr1, fl1, 0.58f, 0.84f, 0.98f, 0.40f);
-        mb_quad(mb, fl0, fl1, cl1, cl0, 0.34f, 0.66f, 0.92f, 0.30f);
-        mb_quad(mb, fr1, fr0, cr0, cr1, 0.34f, 0.66f, 0.92f, 0.30f);
-        mb_quad(mb, cl0, cl1, cr1, cr0, 0.26f, 0.56f, 0.86f, 0.24f);
-    }
+    hm_proc_geom pg;
+    hm_pg_init(&pg);
+    hm_proc_build_dungeon(&dd, &pg);
+    mb_append_proc_geom(mb, &pg);
+    hm_pg_free(&pg);
 }
 
-/* Frost-shattered angular granite boulder. */
-static hm_vec3 boulder_sculpt(hm_vec3 v) {
-    v = hm_v3_norm(v);
-    float n1 = sinf(v.x * 3.1f + 0.7f) * cosf(v.y * 2.7f - 0.4f) * sinf(v.z * 3.5f + 1.2f);
-    float n2 = cosf(v.x * 6.3f - 1.1f) * sinf(v.z * 5.9f + 0.8f);
-    v = hm_v3_scale(v, 0.92f + n1 * 0.16f + n2 * 0.06f);
-    const hm_vec3 pn[4] = { { 0.74f, 0.48f, 0.47f }, { -0.78f, 0.35f, 0.52f }, { 0.22f, 0.62f, -0.75f }, { -0.35f, 0.28f, -0.89f } };
-    const float pd[4] = { 0.72f, 0.68f, 0.76f, 0.70f };
-    for (int p = 0; p < 4; p++) {
-        float dist = hm_v3_dot(v, pn[p]);
-        if (dist > pd[p]) v = hm_v3_sub(v, hm_v3_scale(pn[p], (dist - pd[p]) * 0.85f));
-    }
-    if (v.y < -0.25f) v.y = -0.25f + (v.y + 0.25f) * 0.4f;
-    v.y -= 0.12f;
-    return v;
-}
-
+/* Shared C11 Frost-Shattered Alpine Granite Boulder (`hm_proc_props.c`, exact match to Browser `slopeRocks.ts`) */
 static void build_boulder_mesh(mesh_buf *mb) {
-    const float t = (1.0f + sqrtf(5.0f)) * 0.5f;
-    const hm_vec3 iv[12] = {
-        {-1, t, 0}, { 1, t, 0}, {-1,-t, 0}, { 1,-t, 0},
-        { 0,-1, t}, { 0, 1, t}, { 0,-1,-t}, { 0, 1,-t},
-        { t, 0,-1}, { t, 0, 1}, {-t, 0,-1}, {-t, 0, 1}
-    };
-    const int idx[20][3] = {
-        {0,11,5}, {0,5,1}, {0,1,7}, {0,7,10}, {0,10,11},
-        {1,5,9}, {5,11,4}, {11,10,2}, {10,7,6}, {7,1,8},
-        {3,9,4}, {3,4,2}, {3,2,6}, {3,6,8}, {3,8,9},
-        {4,9,5}, {2,4,11}, {6,2,10}, {8,6,7}, {9,8,1}
-    };
-    for (int f = 0; f < 20; f++) {
-        hm_vec3 a = hm_v3_norm(iv[idx[f][0]]), b = hm_v3_norm(iv[idx[f][1]]), c = hm_v3_norm(iv[idx[f][2]]);
-        hm_vec3 ab = hm_v3_norm(hm_v3_add(a, b)), bc = hm_v3_norm(hm_v3_add(b, c)), ca = hm_v3_norm(hm_v3_add(c, a));
-        hm_vec3 sa = boulder_sculpt(a), sb = boulder_sculpt(b), sc = boulder_sculpt(c);
-        hm_vec3 sab = boulder_sculpt(ab), sbc = boulder_sculpt(bc), sca = boulder_sculpt(ca);
-        mb_tri(mb, sa,  sab, sca, 1, 1, 1, 0);
-        mb_tri(mb, sab, sb,  sbc, 1, 1, 1, 0);
-        mb_tri(mb, sca, sbc, sc,  1, 1, 1, 0);
-        mb_tri(mb, sab, sbc, sca, 1, 1, 1, 0);
-    }
+    hm_proc_geom pg;
+    hm_pg_init(&pg);
+    hm_proc_build_boulder(0x424F554Cu, &pg);
+    mb_append_proc_geom(mb, &pg);
+    hm_pg_free(&pg);
 }
 
 /* Forward declaration for UI controller callbacks */
@@ -2544,7 +1662,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
         pd.colorAttachments[0].pixelFormat = hdrFmt;
         pd.colorAttachments[0].blendingEnabled = YES;
         pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
         pd.depthAttachmentPixelFormat = sceneDepthFmt;
         self.orbPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.orbPipe) return NO;
@@ -3094,10 +2212,47 @@ static void build_boulder_mesh(mesh_buf *mb) {
     float invSqKeep = sqKeep > 0.05f ? (1.0f / sqKeep) : 1.0f;
     u.mat_params    = (hm_vec4){ sqAbove, invSqKeep, g->ultra_materials ? 1.0f : 0.0f, g->proj_scale_y };
     bool inDungeon  = (g->dungeon.mode != HM_CAVE_NONE);
-    float torchStr  = inDungeon ? 1.45f : (g->night_amt * 1.15f);
+    float torchStr  = inDungeon ? 0.72f : (g->night_amt * 1.15f);
     u.wx_params     = (hm_vec4){ g->night_amt, g->whiteout_amt, torchStr, inDungeon ? 1.0f : 0.0f };
+    memset(u.dungeon_lights, 0, sizeof(u.dungeon_lights));
     if (inDungeon) {
-        u.torch_pos = (hm_vec4){ g->dungeon.px, g->dungeon.py + 3.2f, g->dungeon.pz + 4.0f, 38.0f };
+        u.torch_pos = (hm_vec4){
+            g->dungeon.px + sinf(g->dungeon.pyaw) * 1.4f,
+            g->dungeon.py + 2.5f,
+            g->dungeon.pz + cosf(g->dungeon.pyaw) * 1.4f,
+            14.5f
+        };
+        /* Collect dungeon torches, braziers, campfire & cyan crystals and upload the 16 nearest */
+        hm_vec4 cands[96];
+        int nc = 0;
+        for (int ti = 0; ti < g->dungeon.torch_count && nc < 96; ti++) {
+            cands[nc++] = (hm_vec4){ g->dungeon.torches[ti].x, g->dungeon.torches[ti].y + 0.15f, g->dungeon.torches[ti].z, 1.15f };
+        }
+        if (g->dungeon.mode == HM_CAVE_INSIDE && nc + 4 < 96) {
+            cands[nc++] = (hm_vec4){ 2.2f, 0.9f, 4.5f, 1.65f }; /* Campfire */
+            cands[nc++] = (hm_vec4){ g->dungeon.hermit_x + 0.9f, 0.65f, g->dungeon.hermit_z - 0.5f, 0.75f };
+            for (int bi = 0; bi < g->dungeon.braziers_lit && bi < 3; bi++) {
+                cands[nc++] = (hm_vec4){ 0.0f, 1.75f, g->dungeon.brazier_z[bi], 1.45f };
+            }
+            for (int ri = 0; ri < g->dungeon.room_count && nc + 2 < 96; ri++) {
+                const hm_droom *rr = &g->dungeon.rooms[ri];
+                if (rr->tag == HM_ROOM_FLOODED || rr->tag == HM_ROOM_CHASM) {
+                    cands[nc++] = (hm_vec4){ rr->x0 + 1.8f, rr->floor_y + 1.6f, 0.5f * (rr->z0 + rr->z1), -0.85f };
+                }
+            }
+        }
+        for (int li = 0; li < 16 && nc > 0; li++) {
+            int best = li;
+            float best_d2 = 1e30f;
+            for (int j = li; j < nc; j++) {
+                float dx = cands[j].x - g->dungeon.px, dz = cands[j].z - g->dungeon.pz;
+                float d2 = dx * dx + dz * dz;
+                if (d2 < best_d2) { best_d2 = d2; best = j; }
+            }
+            if (best_d2 > 1e20f) break;
+            hm_vec4 tmp = cands[li]; cands[li] = cands[best]; cands[best] = tmp;
+            u.dungeon_lights[li] = cands[li];
+        }
     } else {
         u.torch_pos = (hm_vec4){ g->skier.x + sinf(g->skier.heading) * 6.0f, g->skier.y + 3.0f, g->skier.z + cosf(g->skier.heading) * 6.0f, 48.0f };
     }
@@ -3662,6 +2817,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [enc setVertexTexture:self.ridgeFarTex  atIndex:5];
             [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
             [enc setFragmentTexture:self.shadowMapTex atIndex:7];
+            [enc setFragmentTexture:self.turfMapTex   atIndex:10];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.kickerSnowVertCount];
 
             if (self.kickerDyeVertCount > 0) {

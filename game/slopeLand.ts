@@ -1074,7 +1074,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       },
     } : {}),
     // (Off the piste, as far out over the land about the run as it is drawn, short of its edge by thirty metres.)
-    roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, lodStats, fog: [380, 5200], sun: SUN, sky: 0.8, shade,
+    roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, lodStats, fog: [380, 5200], sun: SUN, sky: 1.0, shade,
     trees: woodsGrown ? (eye, seconds) => woodsGrown!.update(eye, seconds) : undefined,
     dispose: () => {
       // (Every shape it made, and the materials of its own; not those every land shares, the game's snow and far land and the poles'

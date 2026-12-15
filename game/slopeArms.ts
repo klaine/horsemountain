@@ -12,14 +12,15 @@
  */
 import {
   AdditiveBlending, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, DoubleSide, Group,
-  InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, type Scene, SphereGeometry, TorusGeometry,
+  InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, type Scene, SphereGeometry,
   Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
-import { attribute, clamp as clampNode, float, texture, uniform, uv, vec3 } from 'three/tsl';
+import { attribute, abs, clamp as clampNode, float, mix, mx_noise_float, sin, smoothstep, texture, time, uniform, uv, vec2, vec3 } from 'three/tsl';
 import type { Rng } from '../src/core/rng';
 import type { Stance } from '../src/figures/alpine';
+import { buildWeaponWasm } from '../src/procgen/wasm';
 import { FORE_GRIP, MUZZLE, tommyGun } from './slopeGun';
 
 /** How an arm is used: swung; fired a round at a time, a click each; fired while held, round after round; a stream; a bolt. */
@@ -61,108 +62,42 @@ export function armAfter(slain: number): { arm: Arm; next: Arm | null; left: num
   return { arm: LADDER[i], next, left: next ? at + next.after - slain : 0 };
 }
 
-const steelPaint = () => new MeshStandardMaterial({ color: 0x24262b, roughness: 0.38, metalness: 0.8 });
-const woodPaint = () => new MeshStandardMaterial({ color: 0x5c3317, roughness: 0.55 });
-/** A group of parts, each made of the pieces given it, merged, in its own paint. */
-function assemble(name: string, parts: [BufferGeometry[], MeshStandardMaterial][]): Group {
+/** Build one of the 7 held weapons via shared C11 -> WASM `hm_proc_build_weapon` (1:1 parity with Native). */
+function sharedWeapon(name: string, kind: number, roughness = 0.42, metalness = 0.55): Group {
   const g = new Group();
-  for (const [gs, m] of parts) {
-    if (!gs.length) continue;
-    const mesh = new Mesh(mergeGeometries(gs.map((x) => { x.deleteAttribute('uv'); return x; })), m);
-    mesh.castShadow = true;
-    g.add(mesh);
-  }
+  const mesh = new Mesh(
+    buildWeaponWasm(kind),
+    new MeshStandardMaterial({ vertexColors: true, roughness, metalness }),
+  );
+  mesh.castShadow = true;
+  g.add(mesh);
   g.name = name;
   return g;
 }
-const box = (into: BufferGeometry[], w: number, h: number, d: number, x: number, y: number, z: number, tilt = 0) => into.push(new BoxGeometry(w, h, d).rotateX(tilt).translate(x, y, z));
-const tube = (into: BufferGeometry[], r: number, from: number, to: number, y: number, sides = 10) => into.push(new CylinderGeometry(r, r, to - from, sides).rotateX(Math.PI / 2).translate(0, y, (from + to) / 2));
 
-/**
- * A long sword for both hands, as the one on the skier's back (asked: "make the sword a bit thicker and longer and slower to swing"):
- * the grip in the fist, the cross guard just ahead of it, the blade on along +z.
- */
-function sword(): Group {
-  const steel: BufferGeometry[] = [], grip: BufferGeometry[] = [];
-  // (A blade of a metre and more, broad and thick at the guard, narrowing to its point; a broad cross guard; the grip back from it,
-  // long enough for both hands, and a heavy round pommel.)
-  const blade = new CylinderGeometry(0.008, 0.036, 1.06, 4, 1).rotateY(Math.PI / 4).scale(1, 1, 0.34).rotateX(Math.PI / 2).translate(0, 0, 0.6);
-  steel.push(blade);
-  box(steel, 0.27, 0.028, 0.032, 0, 0, 0.055);
-  steel.push(new SphereGeometry(0.03, 12, 9).translate(0, 0, -0.23));
-  tube(grip, 0.018, -0.21, 0.045, 0);
-  return assemble('sword', [[steel, new MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.25, metalness: 0.9 })], [grip, new MeshStandardMaterial({ color: 0x24190f, roughness: 0.8 })]]);
-}
+function sword(): Group { return sharedWeapon('sword', 0, 0.28, 0.85); }
+function pistol(): Group { return sharedWeapon('pistol', 1, 0.42, 0.65); }
+function shotgun(): Group { return sharedWeapon('shotgun', 2, 0.44, 0.55); }
 
-/** A self-loading pistol: its slide over the grip, the grip raked back, the muzzle a hand's breadth ahead. */
-function pistol(): Group {
-  const steel: BufferGeometry[] = [], grip: BufferGeometry[] = [];
-  box(steel, 0.03, 0.034, 0.2, 0, BORE, 0.08);
-  box(steel, 0.008, 0.012, 0.05, 0, -0.005, 0.03);
-  box(grip, 0.028, 0.11, 0.04, 0, -0.01, -0.01, 0.28);
-  return assemble('pistol', [[steel, steelPaint()], [grip, new MeshStandardMaterial({ color: 0x3a2a1c, roughness: 0.6 })]]);
-}
-
-/** A pump shotgun: a long barrel over its magazine tube, the wooden pump under them, a wooden stock back from the grip. */
-function shotgun(): Group {
-  const steel: BufferGeometry[] = [], wood: BufferGeometry[] = [];
-  box(steel, 0.044, 0.06, 0.22, 0, BORE - 0.004, 0.04);
-  tube(steel, 0.013, 0.14, 0.78, BORE + 0.012);
-  tube(steel, 0.011, 0.14, 0.66, BORE - 0.016);
-  tube(wood, 0.022, 0.3, 0.46, BORE - 0.016, 12);
-  box(wood, 0.04, 0.075, 0.32, 0, BORE - 0.05, -0.24, -0.14);
-  box(wood, 0.034, 0.1, 0.04, 0, -0.012, -0.012, 0.26);
-  return assemble('shotgun', [[steel, steelPaint()], [wood, woodPaint()]]);
-}
-
-/** A flamethrower: its tube from the grip to the nozzle, a shroud about the nozzle, a fuel tank slung under it, a pilot flame at its mouth. */
+/** A flamethrower built via shared C11 -> WASM `hm_proc_build_weapon(3)`, with live blooming blue-white pilot flame at its nozzle. */
 function flamer(): Group {
-  const steel: BufferGeometry[] = [], tank: BufferGeometry[] = [], brass: BufferGeometry[] = [];
-  box(steel, 0.05, 0.07, 0.24, 0, BORE - 0.005, 0.04);
-  tube(steel, 0.016, 0.16, 0.6, BORE);
-  tube(steel, 0.03, 0.5, 0.66, BORE, 12);
-  tank.push(new CylinderGeometry(0.06, 0.06, 0.3, 16).rotateX(Math.PI / 2).translate(0, BORE - 0.1, 0.22));
-  for (const z of [0.1, 0.34]) brass.push(new TorusGeometry(0.061, 0.006, 6, 18).translate(0, BORE - 0.1, z));
-  box(steel, 0.034, 0.1, 0.04, 0, -0.012, -0.012, 0.26);
-  const g = assemble('flamethrower', [[steel, steelPaint()], [tank, new MeshStandardMaterial({ color: 0x6b2a1a, roughness: 0.5, metalness: 0.3 })], [brass, new MeshStandardMaterial({ color: 0xb08a3a, roughness: 0.35, metalness: 0.8 })]]);
+  const g = sharedWeapon('flamethrower', 3, 0.42, 0.60);
   const pilot = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending });
-  pilot.colorNode = vec3(0.5, 0.7, 1.4);
-  const flame = new Mesh(new SphereGeometry(0.012, 8, 6).scale(1, 1, 1.8).translate(0, BORE, 0.675), pilot);
-  g.add(flame);
+  pilot.colorNode = vec3(0.55, 0.82, 1.85);
+  g.add(new Mesh(new SphereGeometry(0.015, 8, 6).scale(1, 1, 2.0).translate(0, BORE, 0.675), pilot));
   return g;
 }
 
-/** A lightning gun, of no make anyone knows: copper coils wound along its barrel, a glass globe at its mouth glowing blue. */
+/** A lightning gun built via shared C11 -> WASM `hm_proc_build_weapon(5)`, with live pulsing electric-blue plasma globe & corona. */
 function lightningGun(): Group {
-  const steel: BufferGeometry[] = [], copper: BufferGeometry[] = [];
-  box(steel, 0.05, 0.07, 0.22, 0, BORE - 0.004, 0.03);
-  tube(steel, 0.012, 0.14, 0.56, BORE + 0.01);
-  for (let k = 0; k < 9; k++) copper.push(new TorusGeometry(0.03, 0.007, 6, 16).translate(0, BORE + 0.01, 0.18 + k * 0.042));
-  box(steel, 0.034, 0.1, 0.04, 0, -0.012, -0.012, 0.26);
-  box(steel, 0.04, 0.075, 0.26, 0, BORE - 0.05, -0.2, -0.14);
-  const g = assemble('lightning gun', [[steel, steelPaint()], [copper, new MeshStandardMaterial({ color: 0xb8643a, roughness: 0.3, metalness: 0.9 })]]);
+  const g = sharedWeapon('lightning gun', 5, 0.34, 0.78);
   const glow = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending });
-  glow.colorNode = vec3(0.45, 0.7, 1.6);
-  g.add(new Mesh(new SphereGeometry(0.034, 14, 10).translate(0, BORE + 0.01, 0.6), glow));
+  glow.colorNode = vec3(0.42, 0.78, 2.2);
+  g.add(new Mesh(new SphereGeometry(0.042, 14, 10).translate(0, BORE + 0.01, 0.6), glow));
   return g;
 }
 
-/**
- * A bazooka: a long tube laid on the shoulder, flared at its back, a sight on it, a grip and a trigger grip under it, and a rocket's
- * nose showing in its mouth.
- */
-function bazooka(): Group {
-  const drab: BufferGeometry[] = [], steel: BufferGeometry[] = [], warhead: BufferGeometry[] = [];
-  drab.push(new CylinderGeometry(0.048, 0.048, 1.18, 16, 1, true).rotateX(Math.PI / 2).translate(0, TUBE, 0.06));
-  drab.push(new CylinderGeometry(0.062, 0.048, 0.14, 16, 1, true).rotateX(Math.PI / 2).translate(0, TUBE, -0.6));
-  for (const z of [-0.28, 0.1, 0.52]) steel.push(new TorusGeometry(0.05, 0.007, 6, 18).translate(0, TUBE, z));
-  box(steel, 0.03, 0.1, 0.05, 0, 0.03, 0);
-  box(steel, 0.03, 0.1, 0.045, 0, 0.03, 0.34);
-  box(steel, 0.012, 0.05, 0.02, 0.035, TUBE + 0.06, 0.4);
-  box(drab, 0.07, 0.05, 0.16, 0, TUBE - 0.06, -0.2);
-  warhead.push(new ConeGeometry(0.04, 0.12, 12).rotateX(Math.PI / 2).translate(0, TUBE, 0.7));
-  return assemble('bazooka', [[drab, new MeshStandardMaterial({ color: 0x4a5236, roughness: 0.7, metalness: 0.25, side: DoubleSide })], [steel, steelPaint()], [warhead, new MeshStandardMaterial({ color: 0x6d6a52, roughness: 0.5, metalness: 0.5 })]]);
-}
+function bazooka(): Group { return sharedWeapon('bazooka', 6, 0.56, 0.38); }
 
 /** A soft round spot of light, brightest at its middle, painted once: what fire and lightning are drawn with. */
 function spot(inner: string, mid: string, outer: string): CanvasTexture {
@@ -204,66 +139,125 @@ interface Lick { p: Vector3; v: Vector3; age: number; life: number; size: number
 /** Fire left burning on the snow: where, how long it has burnt and will, how far across, and how far to its next tongue. */
 interface Pool { p: Vector3; age: number; life: number; r: number; due: number }
 
+interface Ember { p: Vector3; v: Vector3; age: number; life: number }
+
 /**
- * The flamethrower's fire, and fire where an orc burns (asked, of the flamethrower: "a bit more impressive, more pressure and more
- * devastating looking flame"). From the nozzle a jet of burning fuel thrown hard and narrow, white-hot, arcing down as it goes as a
- * liquid does; breaking up and swelling into rolling orange fire as it slows, and rising as it burns; dying into black smoke. Where it
- * comes down on the snow it splashes and runs on along it, and leaves fire burning there a few seconds (`pools`), as round an orc that
- * burns. Laid over the picture, not added to it: added, over snow lit by the sun, fire was white, not fire.
+ * The flamethrower's roaring pressurized inferno, and fire where an orc burns:
+ * - Animated procedural TSL black-body turbulent fire tongues (blinding white-hot nozzle core -> solar yellow -> molten orange -> deep crimson licks)
+ * - Swirling incandescent ember streaks flung from the high-pressure stream & burning snow pools
+ * - Dense billowing oily charcoal-black smoke plumes rising out of the inferno
  */
 export class Flames {
   private readonly licks: Lick[] = [];
   private readonly soot: Lick[] = [];
+  private readonly embers: Ember[] = [];
   /** Fire burning on the snow, for the page to burn what walks into it. */
   readonly pools: Pool[] = [];
   private readonly fire: InstancedMesh;
   private readonly fireLook: InstancedBufferAttribute;
+  private readonly firePhase: InstancedBufferAttribute;
   private readonly smoke: InstancedMesh;
   private readonly smokeLook: InstancedBufferAttribute;
+  private readonly emberMesh: InstancedMesh;
   private readonly m = new Matrix4();
   private readonly q = new Quaternion();
   private readonly turn = new Quaternion();
   private readonly s = new Vector3();
   private readonly c = new Color();
-  private static readonly POOLS = 26;
-  constructor(scene: Scene, private readonly rng: Rng, private readonly ground: (x: number, z: number) => number = () => -Infinity, private readonly most = 1100, private readonly mostSoot = 480) {
+  private readonly d = new Vector3();
+  private static readonly POOLS = 36;
+  private static readonly MOST_EMBERS = 520;
+  constructor(scene: Scene, private readonly rng: Rng, private readonly ground: (x: number, z: number) => number = () => -Infinity, private readonly most = 1800, private readonly mostSoot = 720) {
     const tex = lump(rng.fork('lump'));
-    const puffs = (n: number, order: number): [InstancedMesh, InstancedBufferAttribute] => {
-      const shape = new PlaneGeometry(1, 1), look = new InstancedBufferAttribute(new Float32Array(n * 4), 4);
+    // 1. Oily turbulent soot & rocket smoke layer
+    {
+      const shape = new PlaneGeometry(1, 1);
+      const look = new InstancedBufferAttribute(new Float32Array(mostSoot * 4), 4);
       shape.setAttribute('aLook', look);
       const paint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
       const l = attribute('aLook', 'vec4');
+      const pUv = uv().sub(0.5).mul(2);
+      const swirl = mx_noise_float(vec3(pUv.x.mul(2.4), pUv.y.mul(2.4).sub(time.mul(1.8)), time.mul(0.5)));
+      const rad = pUv.length().add(swirl.mul(0.24));
+      const mask = smoothstep(float(1.0), float(0.18), rad).mul(texture(tex, uv()).a.mul(0.65).add(0.45));
       paint.colorNode = l.xyz;
-      paint.opacityNode = texture(tex, uv()).a.mul(l.w);
-      const mesh = new InstancedMesh(shape, paint, n);
-      mesh.frustumCulled = false; mesh.renderOrder = order; mesh.count = 0;
-      scene.add(mesh);
-      return [mesh, look];
-    };
-    // (The fire over the smoke it rises out of.)
-    [this.smoke, this.smokeLook] = puffs(mostSoot, 3);
-    [this.fire, this.fireLook] = puffs(most, 4);
-  }
-  /** `n` tongues thrown from `from` along `dir` at `speed` (metres a second), spread by `spread` (radians, about): the jet. */
-  pour(from: Vector3, dir: Vector3, n: number, speed = 36, spread = 0.035): void {
-    for (let i = 0; i < n; i++) {
-      if (this.licks.length >= this.most) return;
-      const v = dir.clone().add(new Vector3(this.rng.range(-spread, spread), this.rng.range(-spread, spread), this.rng.range(-spread, spread))).normalize().multiplyScalar(speed * this.rng.range(0.9, 1.05));
-      // (Laid out along what the jet went in the step they were thrown in, not all at its mouth: a stream, not beads.)
-      this.licks.push({ p: from.clone().addScaledVector(v, this.rng.range(0, 1 / 120)), v, age: 0, life: this.rng.range(0.55, 0.8), size: this.rng.range(0.16, 0.26), grow: this.rng.range(5, 7.5), roll: this.rng.range(0, 6.3), jet: true, down: false });
+      paint.opacityNode = mask.mul(l.w);
+      this.smoke = new InstancedMesh(shape, paint, mostSoot);
+      this.smoke.frustumCulled = false; this.smoke.renderOrder = 3; this.smoke.count = 0;
+      this.smokeLook = look;
+      scene.add(this.smoke);
+    }
+    // 2. Turbulent black-body inferno flames (ragged animated flame licks + incandescent core!)
+    {
+      const shape = new PlaneGeometry(1, 1);
+      const look = new InstancedBufferAttribute(new Float32Array(most * 4), 4);
+      const phase = new InstancedBufferAttribute(new Float32Array(most * 2), 2); // x = random phase, y = heat [0..1]
+      shape.setAttribute('aLook', look);
+      shape.setAttribute('aPhase', phase);
+      const paint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+      const l = attribute('aLook', 'vec4');
+      const ph = attribute('aPhase', 'vec2');
+      const pUv = uv().sub(0.5).mul(2);
+      const n1 = mx_noise_float(vec3(pUv.x.mul(2.6).add(ph.x), pUv.y.mul(2.6).sub(time.mul(6.8)), ph.x.mul(0.37)));
+      const n2 = mx_noise_float(vec3(pUv.x.mul(5.8).sub(ph.x), pUv.y.mul(5.8).sub(time.mul(11.5)), ph.x.mul(0.71)));
+      const turb = n1.mul(0.34).add(n2.mul(0.18));
+      const warpedR = pUv.length().add(turb);
+      const body = clampNode(float(1.0).sub(warpedR), 0, 1);
+      const heat = clampNode(body.mul(1.08).mul(ph.y.mul(0.68).add(0.32)), 0, 1);
+      const crimson = vec3(0.46, 0.02, 0.004);
+      const molten = vec3(0.98, 0.22, 0.01);
+      const solar = vec3(1.32, 0.72, 0.08);
+      const whiteHot = vec3(2.25, 1.92, 1.12);
+      const c1 = mix(crimson, molten, smoothstep(float(0.10), float(0.46), heat));
+      const c2 = mix(c1, solar, smoothstep(float(0.46), float(0.78), heat));
+      const finalCol = mix(c2, whiteHot, smoothstep(float(0.78), float(0.96), heat));
+      paint.colorNode = mix(l.xyz, finalCol, float(0.92));
+      paint.opacityNode = smoothstep(float(0.02), float(0.28), body).mul(l.w);
+      this.fire = new InstancedMesh(shape, paint, most);
+      this.fire.frustumCulled = false; this.fire.renderOrder = 4; this.fire.count = 0;
+      this.fireLook = look;
+      this.firePhase = phase;
+      scene.add(this.fire);
+    }
+    // 3. Streaking glowing incandescent ember sparks flung from the inferno
+    {
+      const emberMat = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending });
+      emberMat.colorNode = vec3(2.8, 1.15, 0.22);
+      this.emberMesh = new InstancedMesh(new BoxGeometry(1, 1, 1).translate(0, 0, -0.5), emberMat, Flames.MOST_EMBERS);
+      this.emberMesh.frustumCulled = false; this.emberMesh.renderOrder = 5; this.emberMesh.count = 0;
+      scene.add(this.emberMesh);
     }
   }
-  /** Fire about a point, as on an orc that burns: `n` tongues rising out of it, and fire left burning on the snow under it. */
-  burn(at: Vector3, n: number, r = 0.4): void {
-    for (let i = 0; i < n; i++) this.lick(at.clone().add(new Vector3(this.rng.range(-r, r), this.rng.range(-r, r) * 0.6, this.rng.range(-r, r))), this.rng.range(0.3, 0.6));
+  private spark(p: Vector3, v: Vector3, life = this.rng.range(0.35, 0.85)): void {
+    if (this.embers.length >= Flames.MOST_EMBERS) return;
+    this.embers.push({ p: p.clone(), v: v.clone(), age: 0, life });
+  }
+  /** `n` high-pressure tongues thrown from `from` along `dir` at `speed` (metres a second): roaring napalm jet + incandescent embers. */
+  pour(from: Vector3, dir: Vector3, n: number, speed = 44, spread = 0.042): void {
+    const count = Math.ceil(n * 1.45);
+    for (let i = 0; i < count; i++) {
+      if (this.licks.length >= this.most) return;
+      const v = dir.clone().add(new Vector3(this.rng.range(-spread, spread), this.rng.range(-spread, spread), this.rng.range(-spread, spread))).normalize().multiplyScalar(speed * this.rng.range(0.88, 1.08));
+      // Stagger along the stream step so the high-pressure fuel jet reads as a continuous solid inferno, never discrete beads.
+      this.licks.push({ p: from.clone().addScaledVector(v, this.rng.range(0, 1 / 95)), v, age: 0, life: this.rng.range(0.62, 0.92), size: this.rng.range(0.20, 0.34), grow: this.rng.range(6.2, 9.2), roll: this.rng.range(0, 6.3), jet: true, down: false });
+      if (this.rng.chance(0.28)) {
+        const ev = v.clone().multiplyScalar(this.rng.range(0.45, 0.85)).add(new Vector3(this.rng.range(-5, 5), this.rng.range(0.5, 4.5), this.rng.range(-5, 5)));
+        this.spark(from.clone().addScaledVector(v, this.rng.range(0.01, 0.06)), ev, this.rng.range(0.32, 0.78));
+      }
+    }
+  }
+  /** Fire about a point, as on an orc that burns: `n` tongues rising out of it, embers, and fire left burning on the snow under it. */
+  burn(at: Vector3, n: number, r = 0.45): void {
+    for (let i = 0; i < n; i++) this.lick(at.clone().add(new Vector3(this.rng.range(-r, r), this.rng.range(-r, r) * 0.6, this.rng.range(-r, r))), this.rng.range(0.36, 0.72));
+    for (let i = 0; i < Math.min(10, n); i++) this.spark(at, new Vector3(this.rng.range(-4, 4), this.rng.range(2.5, 7.5), this.rng.range(-4, 4)), this.rng.range(0.35, 0.85));
     const p = at.clone();
     p.y = this.ground(p.x, p.z);
-    if (Number.isFinite(p.y)) this.ignite(p, this.rng.range(4, 6), 0.8);
+    if (Number.isFinite(p.y)) this.ignite(p, this.rng.range(4.5, 6.8), 1.0);
   }
   /** Fire left burning on the snow at `at`, for `life` seconds, `r` metres across; or the fire burning there already, kept burning. */
-  ignite(at: Vector3, life = this.rng.range(2.5, 4.5), r = this.rng.range(0.45, 0.8)): void {
-    const near = this.pools.find((q) => q.p.distanceToSquared(at) < 1.1);
-    if (near) { near.life = Math.max(near.life, near.age + life * 0.6); return; }
+  ignite(at: Vector3, life = this.rng.range(3.0, 5.2), r = this.rng.range(0.55, 0.95)): void {
+    const near = this.pools.find((q) => q.p.distanceToSquared(at) < 1.2);
+    if (near) { near.life = Math.max(near.life, near.age + life * 0.65); return; }
     if (this.pools.length >= Flames.POOLS) this.pools.shift();
     this.pools.push({ p: at.clone(), age: 0, life, r, due: 0 });
   }
@@ -275,30 +269,26 @@ export class Flames {
   /** A tongue of fire rising from `p`, `size` across as it begins. */
   private lick(p: Vector3, size: number): void {
     if (this.licks.length >= this.most) return;
-    this.licks.push({ p, v: new Vector3(this.rng.range(-0.5, 0.5), this.rng.range(1.4, 3.2), this.rng.range(-0.5, 0.5)), age: 0, life: this.rng.range(0.35, 0.75), size, grow: 2, roll: this.rng.range(0, 6.3), jet: false, down: true });
+    this.licks.push({ p, v: new Vector3(this.rng.range(-0.6, 0.6), this.rng.range(1.8, 4.2), this.rng.range(-0.6, 0.6)), age: 0, life: this.rng.range(0.38, 0.82), size, grow: 2.4, roll: this.rng.range(0, 6.3), jet: false, down: true });
   }
-  /** A puff of smoke rising from `p`, `size` across as it begins. */
+  /** A puff of dense oily black smoke rising from `p`, `size` across as it begins. */
   private puff(p: Vector3, size: number): void {
     if (this.soot.length >= this.mostSoot) return;
-    this.soot.push({ p: p.clone(), v: new Vector3(this.rng.range(-0.6, 0.6), this.rng.range(1.2, 2.6), this.rng.range(-0.6, 0.6)), age: 0, life: this.rng.range(1.4, 2.6), size, grow: 2.6, roll: this.rng.range(0, 6.3), jet: false, down: false });
+    this.soot.push({ p: p.clone(), v: new Vector3(this.rng.range(-0.7, 0.7), this.rng.range(1.6, 3.4), this.rng.range(-0.7, 0.7)), age: 0, life: this.rng.range(1.6, 3.0), size, grow: 3.0, roll: this.rng.range(0, 6.3), jet: false, down: false });
   }
-  /**
-   * A step on by `dt` (none while all is held still): the fire on the snow burning, and dying down; each tongue on, the jet's falling
-   * as it goes and splashing along the snow where it comes down, all of it slowed by the air, tossed about and rising as it burns;
-   * the smoke rising and spreading. Drawn turned to the eye (`eye`, the camera's turn).
-   */
   step(dt: number, eye: Quaternion): void {
     if (dt > 0) {
       for (let i = 0; i < this.pools.length; i++) {
         const f = this.pools[i];
         f.age += dt;
         if (f.age >= f.life) { this.pools.splice(i--, 1); continue; }
-        // (Some thirty tongues a second as it catches, fewer as it burns down; and smoke.)
-        const strength = Math.min(1, f.age / 0.2) * (1 - (f.age / f.life) ** 2);
-        for (f.due += dt * 30 * strength; f.due >= 1; f.due--) {
+        const strength = Math.min(1, f.age / 0.18) * (1 - (f.age / f.life) ** 2);
+        for (f.due += dt * 38 * strength; f.due >= 1; f.due--) {
           const a = this.rng.range(0, 6.3), r = Math.sqrt(this.rng.next()) * f.r;
-          this.lick(f.p.clone().add(new Vector3(Math.cos(a) * r, 0.1, Math.sin(a) * r)), this.rng.range(0.3, 0.55) * (0.5 + 0.5 * strength));
-          if (this.rng.chance(0.1)) this.puff(f.p.clone().setY(f.p.y + 1.2), 0.7);
+          const lp = f.p.clone().add(new Vector3(Math.cos(a) * r, 0.1, Math.sin(a) * r));
+          this.lick(lp, this.rng.range(0.38, 0.68) * (0.55 + 0.45 * strength));
+          if (this.rng.chance(0.16)) this.puff(f.p.clone().setY(f.p.y + 1.3), 0.85);
+          if (this.rng.chance(0.14)) this.spark(lp, new Vector3(this.rng.range(-1.6, 1.6), this.rng.range(3.2, 6.8), this.rng.range(-1.6, 1.6)), this.rng.range(0.35, 0.85));
         }
       }
     }
@@ -308,36 +298,35 @@ export class Flames {
       if (dt > 0) {
         l.age += dt;
         if (l.age >= l.life) {
-          if (this.rng.chance(l.jet ? 0.16 : 0.05)) this.puff(l.p, l.size * (1 + l.grow) * 0.7);
+          if (this.rng.chance(l.jet ? 0.34 : 0.10)) this.puff(l.p, l.size * (1 + l.grow) * 0.78);
           this.licks.splice(i--, 1);
           continue;
         }
-        const k = l.age / l.life, toss = 9 * k * dt;
+        const k = l.age / l.life, toss = 11 * k * dt;
         l.v.x += this.rng.range(-toss, toss); l.v.y += this.rng.range(-toss, toss); l.v.z += this.rng.range(-toss, toss);
-        l.v.multiplyScalar(Math.exp(-(l.jet ? 1.5 : 2.5) * dt));
-        // (The jet falls as the fuel it is does, and rises as it burns away into flame.)
-        l.v.y += (l.jet && !l.down ? -6 * (1 - k) ** 2 + 5 * k : 3.5) * dt;
+        l.v.multiplyScalar(Math.exp(-(l.jet ? 1.45 : 2.3) * dt));
+        l.v.y += (l.jet && !l.down ? -5.5 * (1 - k) ** 2 + 6.4 * k : 4.2) * dt;
         l.p.addScaledVector(l.v, dt);
         const g = this.ground(l.p.x, l.p.z) + 0.08;
         if (l.p.y < g) {
           l.p.y = g;
-          // (Come down on the snow: splashed out along it, slower and every way, the fire running on over it; some of it left
-          // burning there.)
           if (!l.down) {
             l.down = true;
-            const a = this.rng.range(-0.7, 0.7), cs = Math.cos(a), sn = Math.sin(a), x = l.v.x, z = l.v.z;
-            l.v.set((x * cs - z * sn) * 0.7, Math.abs(l.v.y) * 0.15 + 0.6, (x * sn + z * cs) * 0.7);
-            if (this.rng.chance(0.1)) this.ignite(l.p);
+            const a = this.rng.range(-0.75, 0.75), cs = Math.cos(a), sn = Math.sin(a), x = l.v.x, z = l.v.z;
+            l.v.set((x * cs - z * sn) * 0.72, Math.abs(l.v.y) * 0.18 + 0.85, (x * sn + z * cs) * 0.72);
+            if (this.rng.chance(0.14)) this.ignite(l.p);
           } else l.v.y = Math.max(l.v.y, 0);
         }
       }
       const k = l.age / l.life, size = l.size * (1 + l.grow * Math.sqrt(k));
-      this.c.copy(WHITE_HOT).lerp(ORANGE, smooth01(k / 0.3));
-      if (k > 0.3) this.c.lerp(DULL, smooth01((k - 0.3) / 0.7));
+      this.c.copy(WHITE_HOT).lerp(ORANGE, smooth01(k / 0.28));
+      if (k > 0.28) this.c.lerp(DULL, smooth01((k - 0.28) / 0.72));
       this.fire.setMatrixAt(n, this.facing(l, eye, size));
-      this.fireLook.setXYZW(n++, this.c.r, this.c.g, this.c.b, Math.min(1, 1.5 * (1 - k) ** 1.2) * smooth01(l.age / 0.03));
+      const alpha = Math.min(1, 1.75 * (1 - k) ** 1.15) * smooth01(l.age / 0.025);
+      this.fireLook.setXYZW(n, this.c.r, this.c.g, this.c.b, alpha);
+      this.firePhase.setXY(n++, l.roll * 13.7, Math.max(0.08, (1 - k) * (l.jet ? 1.15 : 0.9)));
     }
-    if (n || this.fire.count) { this.fire.instanceMatrix.needsUpdate = true; this.fireLook.needsUpdate = true; }
+    if (n || this.fire.count) { this.fire.instanceMatrix.needsUpdate = true; this.fireLook.needsUpdate = true; this.firePhase.needsUpdate = true; }
     this.fire.count = n;
     n = 0;
     for (let i = 0; i < this.soot.length; i++) {
@@ -345,44 +334,59 @@ export class Flames {
       if (dt > 0) {
         s.age += dt;
         if (s.age >= s.life) { this.soot.splice(i--, 1); continue; }
-        s.v.x *= Math.exp(-1.2 * dt); s.v.z *= Math.exp(-1.2 * dt); s.v.y = Math.min(s.v.y + (s.pale ? 0.3 : 1.5) * dt, 4);
+        s.v.x *= Math.exp(-1.2 * dt); s.v.z *= Math.exp(-1.2 * dt); s.v.y = Math.min(s.v.y + (s.pale ? 0.3 : 1.8) * dt, 4.8);
         s.p.addScaledVector(s.v, dt);
       }
       const k = s.age / s.life;
       if (s.pale) this.c.copy(PALE).lerp(PALER, smooth01(k));
       else this.c.copy(SOOTY).lerp(GREY, smooth01(k));
       this.smoke.setMatrixAt(n, this.facing(s, eye, s.size * (1 + s.grow * Math.sqrt(k))));
-      this.smokeLook.setXYZW(n++, this.c.r, this.c.g, this.c.b, 0.55 * smooth01(s.age / 0.25) * (1 - k) ** 1.3);
+      this.smokeLook.setXYZW(n++, this.c.r, this.c.g, this.c.b, 0.78 * smooth01(s.age / 0.16) * (1 - k) ** 1.2);
     }
     if (n || this.smoke.count) { this.smoke.instanceMatrix.needsUpdate = true; this.smokeLook.needsUpdate = true; }
     this.smoke.count = n;
+    let en = 0;
+    for (let i = 0; i < this.embers.length; i++) {
+      const e = this.embers[i];
+      if (dt > 0) {
+        e.age += dt;
+        if (e.age >= e.life) { this.embers.splice(i--, 1); continue; }
+        e.v.y += (2.5 - 8.0 * (e.age / e.life)) * dt;
+        e.v.multiplyScalar(Math.exp(-1.1 * dt));
+        e.p.addScaledVector(e.v, dt);
+      }
+      const k = 1 - e.age / e.life, sp = e.v.length();
+      if (sp < 0.05) continue;
+      this.d.copy(e.v).divideScalar(sp);
+      this.q.setFromUnitVectors(Z, this.d);
+      const thick = 0.016 * k + 0.004;
+      this.emberMesh.setMatrixAt(en++, this.m.compose(e.p, this.q, this.s.set(thick, thick, Math.min(0.65, sp * 0.045 * k + 0.06))));
+    }
+    if (en || this.emberMesh.count) this.emberMesh.instanceMatrix.needsUpdate = true;
+    this.emberMesh.count = en;
   }
   /** A puff turned to the eye, and about its own middle as it goes, `size` across. */
   private facing(l: Lick, eye: Quaternion, size: number): Matrix4 {
-    this.q.copy(eye).multiply(this.turn.setFromAxisAngle(Z, l.roll + l.age * 1.2));
+    this.q.copy(eye).multiply(this.turn.setFromAxisAngle(Z, l.roll + l.age * 1.4));
     return this.m.compose(l.p, this.q, this.s.set(size, size, size));
   }
-  clear(): void { this.licks.length = 0; this.soot.length = 0; this.pools.length = 0; this.fire.count = 0; this.smoke.count = 0; }
+  clear(): void { this.licks.length = 0; this.soot.length = 0; this.embers.length = 0; this.pools.length = 0; this.fire.count = 0; this.smoke.count = 0; this.emberMesh.count = 0; }
 }
 
 /**
- * A bolt of lightning: the points it leaps through, how old it is, how long it lasts, how thick it is drawn, and its crooked course as
- * it is now drawn with its branches; a crackle is many small arcs about a point, thrown anew every moment while it lasts.
+ * A bolt of lightning: primary high-voltage channel, secondary intertwined plasma arc, 2-level forked branches, and rapid restrike strobe.
  */
-interface Bolt { through: Vector3[]; age: number; life: number; thick: number; path: Vector3[]; forks: Vector3[][]; redrawn: number }
+interface Bolt { through: Vector3[]; age: number; life: number; thick: number; path: Vector3[]; twin: Vector3[]; forks: Vector3[][]; redrawn: number }
 interface Crackle { at: Vector3; r: number; age: number; life: number; arcs: Vector3[][]; redrawn: number }
 interface Glow { at: Vector3; age: number; life: number; size: number }
 
-/** How bright a bolt is `k` of the way through its life: it strikes, dims, strikes again, and again, and fades (as lightning does). */
-const restrike = (k: number) => (k < 0.18 ? 1 : k < 0.28 ? 0.25 : k < 0.42 ? 0.95 : k < 0.5 ? 0.2 : 0.8 * (1 - (k - 0.5) / 0.5));
+/** High-voltage triple-restrike strobe: strikes blindingly, dips, restrikes twice, then crackles out. */
+const restrike = (k: number) => (k < 0.16 ? 1.15 : k < 0.24 ? 0.22 : k < 0.38 ? 1.05 : k < 0.46 ? 0.18 : k < 0.60 ? 0.92 : 0.85 * (1 - (k - 0.6) / 0.4));
 
 /**
- * The lightning gun's bolts (asked: "can we make lightning gun a bit less powerful but visually way more impressive?"): from its mouth
- * to the first orc and on from each to the next it leaps to, a crooked line of white-hot light wrapped in a soft blue glow, its crooks
- * thrown anew every few hundredths of a second as it flickers; branches forking off it and forking again, the longer the nearer the
- * mouth; and lightning's way of striking, dimming and striking again before it fades. Where it strikes, a flash of blue-white light;
- * and about each it struck, arcs crackling over it a while after (`crackle`). A bolt out of the sky, thicker, onto one it brings down
- * (`strike`, `thick`).
+ * High-voltage Tesla Lightning Gun bolts:
+ * - 3-layer contrast stack (deep electric violet-indigo aura -> electric cyan-blue sheath -> blinding white-hot jagged core) so bolts pop violently even on sunlit snow
+ * - Twin intertwined plasma channels + dense 2-level forked branches + spiky animated starburst electric coronas + body-crawling crackle tendrils
  */
 export class Bolts {
   private readonly bolts: Bolt[] = [];
@@ -390,50 +394,61 @@ export class Bolts {
   private readonly glows: Glow[] = [];
   private readonly core: InstancedMesh;
   private readonly sheath: InstancedMesh;
+  private readonly aura: InstancedMesh;
   private readonly halo: InstancedMesh;
   private readonly m = new Matrix4();
   private readonly q = new Quaternion();
   private readonly s = new Vector3();
   private readonly p = new Vector3();
   private readonly mostHalo: number;
-  constructor(scene: Scene, private readonly rng: Rng, private readonly most = 900) {
-    // (Its white-hot core; about it a sheath of deep electric blue, and soft blue blooms along it and where it strikes, laid over what
-    // is behind, not added to it: added, blue-white light was lost against the snow, white itself.)
-    const paint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
-    paint.colorNode = vec3(0.86, 0.94, 1).mul(4);
+  constructor(scene: Scene, private readonly rng: Rng, private readonly most = 2200) {
     const box = new BoxGeometry(1, 1, 1).translate(0, 0, 0.5);
+    // 1. Blinding white-hot jagged plasma core
+    const paint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+    paint.colorNode = vec3(1.5, 1.85, 2.4).mul(3.2);
     this.core = new InstancedMesh(box, paint, most);
+    // 2. Electric cyan-blue corona sheath
     const blue = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
-    blue.colorNode = vec3(0.18, 0.42, 1.25);
-    blue.opacityNode = float(0.7);
+    blue.colorNode = vec3(0.18, 0.64, 2.1);
+    blue.opacityNode = float(0.84);
     this.sheath = new InstancedMesh(box, blue, most);
+    // 3. Deep electric violet-indigo outer contrast aura (carves razor contrast against bright alpine snow!)
+    const indigo = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+    indigo.colorNode = vec3(0.12, 0.14, 0.95);
+    indigo.opacityNode = float(0.46);
+    this.aura = new InstancedMesh(box, indigo, most);
+    // 4. Spiky animated electric starburst corona halo at muzzle, joints, and strike points
     const soft = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
-    const fall = clampNode(float(1).sub(uv().sub(0.5).length().mul(2)), 0, 1);
-    soft.colorNode = vec3(0.3, 0.55, 1.4);
-    soft.opacityNode = fall.pow(1.8).mul(0.75);
-    this.mostHalo = Math.round(most * 0.7);
+    const cUv = uv().sub(0.5).mul(2);
+    const rad = cUv.length();
+    const fall = clampNode(float(1).sub(rad), 0, 1);
+    const rays = abs(sin(cUv.x.mul(7.0).add(cUv.y.mul(5.0)).add(time.mul(22.0)))).mul(abs(sin(cUv.y.mul(9.0).sub(cUv.x.mul(6.0)).sub(time.mul(18.0)))));
+    const corona = fall.pow(1.6).add(fall.pow(2.8).mul(rays).mul(1.2));
+    soft.colorNode = mix(vec3(0.22, 0.45, 1.65), vec3(1.6, 1.95, 2.6), fall.pow(2.2));
+    soft.opacityNode = clampNode(corona.mul(0.82), 0, 1);
+    this.mostHalo = Math.round(most * 0.5);
     this.halo = new InstancedMesh(new PlaneGeometry(1, 1), soft, this.mostHalo);
-    this.halo.renderOrder = 1; this.sheath.renderOrder = 2; this.core.renderOrder = 3;
-    for (const mesh of [this.core, this.sheath, this.halo]) { mesh.frustumCulled = false; mesh.count = 0; scene.add(mesh); }
+    this.halo.renderOrder = 1; this.aura.renderOrder = 2; this.sheath.renderOrder = 3; this.core.renderOrder = 4;
+    for (const mesh of [this.core, this.sheath, this.aura, this.halo]) { mesh.frustumCulled = false; mesh.count = 0; scene.add(mesh); }
   }
-  /** A bolt through `through` (its mouth first), lasting `life` seconds, `thick` times as thick as the gun's; a flash where it ends. */
-  strike(through: Vector3[], life = 0.36, thick = 1): void {
+  /** A bolt through `through` (its mouth first), lasting `life` seconds, `thick` times as thick as the gun's; starburst coronas at every hop. */
+  strike(through: Vector3[], life = 0.42, thick = 1.25): void {
     if (through.length < 2) return;
-    this.bolts.push({ through: through.map((p) => p.clone()), age: 0, life, thick, path: [], forks: [], redrawn: -1 });
-    for (let i = 1; i < through.length; i++) this.flash(through[i], 3.4 * Math.sqrt(thick), life * 1.2);
-    this.flash(through[0], 1.3, life * 0.8);
+    this.bolts.push({ through: through.map((p) => p.clone()), age: 0, life, thick, path: [], twin: [], forks: [], redrawn: -1 });
+    for (let i = 1; i < through.length; i++) this.flash(through[i], 4.8 * Math.sqrt(thick), life * 1.25);
+    this.flash(through[0], 2.1, life * 0.9);
   }
-  /** Arcs crackling over a body `r` metres about `at`, for `life` seconds. */
-  crackle(at: Vector3, r: number, life = 0.7): void {
+  /** Arcs crackling violently over a body `r` metres about `at`, for `life` seconds. */
+  crackle(at: Vector3, r: number, life = 0.85): void {
     this.crackles.push({ at: at.clone(), r, age: 0, life, arcs: [], redrawn: -1 });
   }
-  /** A bloom of light at `at`, `size` metres across, gone in `life` seconds. */
-  flash(at: Vector3, size: number, life = 0.25): void { this.glows.push({ at: at.clone(), age: 0, life, size }); }
-  /** The crooked course from point to point: each leap broken at every metre or so, each break thrown aside by a fraction of the leap. */
-  private crook(through: Vector3[], wild = 0.06, most = 0.9): Vector3[] {
+  /** A starburst corona flash at `at`, `size` metres across, gone in `life` seconds. */
+  flash(at: Vector3, size: number, life = 0.28): void { this.glows.push({ at: at.clone(), age: 0, life, size }); }
+  /** The crooked high-voltage course from point to point: jagged steps every ~0.75 m. */
+  private crook(through: Vector3[], wild = 0.085, most = 1.15): Vector3[] {
     const out: Vector3[] = [through[0].clone()];
     for (let i = 1; i < through.length; i++) {
-      const a = through[i - 1], b = through[i], len = a.distanceTo(b), steps = Math.max(2, Math.min(22, Math.round(len / 0.9)));
+      const a = through[i - 1], b = through[i], len = a.distanceTo(b), steps = Math.max(3, Math.min(28, Math.round(len / 0.72)));
       for (let k = 1; k <= steps; k++) {
         const p = a.clone().lerp(b, k / steps);
         if (k < steps) { const w = Math.min(most, len * wild); p.add(new Vector3(this.rng.range(-w, w), this.rng.range(-w, w), this.rng.range(-w, w))); }
@@ -442,13 +457,13 @@ export class Bolts {
     }
     return out;
   }
-  /** Branches off a course: here and there along it, off askew, a few metres, and now and then a branch off a branch. */
+  /** Aggressive 2-level forked lightning branches shooting off into the air & snow. */
   private branch(path: Vector3[], into: Vector3[][], depth = 0): void {
     for (let k = 1; k < path.length - 1; k++) {
-      if (!this.rng.chance(depth ? 0.12 : 0.3)) continue;
-      const along = path[k + 1].clone().sub(path[k - 1]).normalize(), len = this.rng.range(1.2, 4) / (depth + 1);
-      const off = new Vector3(this.rng.range(-1, 1), this.rng.range(-0.7, 0.5), this.rng.range(-1, 1)).normalize().add(along.multiplyScalar(0.6)).normalize();
-      const fork = this.crook([path[k], path[k].clone().addScaledVector(off, len)], 0.15, 0.5);
+      if (!this.rng.chance(depth ? 0.22 : 0.44)) continue;
+      const along = path[k + 1].clone().sub(path[k - 1]).normalize(), len = this.rng.range(1.6, 5.2) / (depth + 1);
+      const off = new Vector3(this.rng.range(-1, 1), this.rng.range(-0.85, 0.6), this.rng.range(-1, 1)).normalize().add(along.multiplyScalar(0.55)).normalize();
+      const fork = this.crook([path[k], path[k].clone().addScaledVector(off, len)], 0.18, 0.65);
       into.push(fork);
       if (depth < 1) this.branch(fork, into, depth + 1);
     }
@@ -462,7 +477,8 @@ export class Bolts {
       if (len < 1e-4) return;
       this.q.setFromUnitVectors(Z, this.p.divideScalar(len));
       this.core.setMatrixAt(n, this.m.compose(a, this.q, this.s.set(w, w, len)));
-      this.sheath.setMatrixAt(n++, this.m.compose(a, this.q, this.s.set(w * 3.6 + 0.025, w * 3.6 + 0.025, len)));
+      this.sheath.setMatrixAt(n, this.m.compose(a, this.q, this.s.set(w * 3.4 + 0.028, w * 3.4 + 0.028, len)));
+      this.aura.setMatrixAt(n++, this.m.compose(a, this.q, this.s.set(w * 6.8 + 0.055, w * 6.8 + 0.055, len)));
     };
     const bloom = (at: Vector3, size: number) => {
       if (h >= this.mostHalo || size < 0.02 || !eye) return;
@@ -472,40 +488,47 @@ export class Bolts {
       const b = this.bolts[i];
       b.age += dt;
       if (b.age >= b.life) { this.bolts.splice(i--, 1); continue; }
-      // (Its crooks and branches thrown anew every three hundredths of a second: lightning flickers.)
-      if (Math.floor(b.age / 0.03) !== b.redrawn) { b.redrawn = Math.floor(b.age / 0.03); b.path = this.crook(b.through); b.forks = []; this.branch(b.path, b.forks); }
-      const bright = restrike(b.age / b.life), thick = (0.06 * bright + 0.01) * b.thick;
+      // Re-jagged at 42 Hz for fierce high-voltage Tesla flicker!
+      if (Math.floor(b.age / 0.024) !== b.redrawn) {
+        b.redrawn = Math.floor(b.age / 0.024);
+        b.path = this.crook(b.through, 0.085, 1.15);
+        b.twin = this.crook(b.through, 0.145, 1.55);
+        b.forks = [];
+        this.branch(b.path, b.forks);
+      }
+      const bright = restrike(b.age / b.life), thick = (0.075 * bright + 0.014) * b.thick;
       for (let k = 1; k < b.path.length; k++) segment(b.path[k - 1], b.path[k], thick);
-      for (const f of b.forks) for (let k = 1; k < f.length; k++) segment(f[k - 1], f[k], thick * 0.45);
-      for (let k = 0; k < b.path.length; k += 2) bloom(b.path[k], 2 * bright * b.thick);
+      for (let k = 1; k < b.twin.length; k++) segment(b.twin[k - 1], b.twin[k], thick * 0.56);
+      for (const f of b.forks) for (let k = 1; k < f.length; k++) segment(f[k - 1], f[k], thick * 0.42);
+      for (let k = 0; k < b.path.length; k += 2) bloom(b.path[k], 2.5 * bright * b.thick);
     }
     for (let i = 0; i < this.crackles.length; i++) {
       const c = this.crackles[i];
       c.age += dt;
       if (c.age >= c.life) { this.crackles.splice(i--, 1); continue; }
       const k = 1 - c.age / c.life;
-      if (Math.floor(c.age / 0.05) !== c.redrawn) {
-        c.redrawn = Math.floor(c.age / 0.05);
+      if (Math.floor(c.age / 0.036) !== c.redrawn) {
+        c.redrawn = Math.floor(c.age / 0.036);
         c.arcs = [];
-        const on = () => c.at.clone().add(new Vector3(this.rng.range(-1, 1), this.rng.range(-1.2, 1), this.rng.range(-1, 1)).normalize().multiplyScalar(c.r * this.rng.range(0.6, 1.1)));
-        for (let a = 0, m = 1 + Math.round(3 * k); a < m; a++) c.arcs.push(this.crook([on(), on()], 0.25, 0.3));
+        const on = () => c.at.clone().add(new Vector3(this.rng.range(-1, 1), this.rng.range(-1.2, 1.1), this.rng.range(-1, 1)).normalize().multiplyScalar(c.r * this.rng.range(0.65, 1.25)));
+        for (let a = 0, m = 2 + Math.round(5 * k); a < m; a++) c.arcs.push(this.crook([on(), on()], 0.30, 0.42));
       }
-      for (const arc of c.arcs) for (let j = 1; j < arc.length; j++) segment(arc[j - 1], arc[j], 0.012 + 0.012 * k);
-      bloom(c.at, c.r * 2.2 * k * (0.7 + 0.3 * this.rng.next()));
+      for (const arc of c.arcs) for (let j = 1; j < arc.length; j++) segment(arc[j - 1], arc[j], 0.016 + 0.018 * k);
+      bloom(c.at, c.r * 2.8 * k * (0.7 + 0.35 * this.rng.next()));
     }
     for (let i = 0; i < this.glows.length; i++) {
       const g = this.glows[i];
       g.age += dt;
       if (g.age >= g.life) { this.glows.splice(i--, 1); continue; }
       const k = g.age / g.life;
-      bloom(g.at, g.size * (1 + 0.4 * k) * (1 - k) ** 1.5);
+      bloom(g.at, g.size * (1 + 0.55 * k) * (1 - k) ** 1.4);
     }
-    if (n || this.core.count) { this.core.instanceMatrix.needsUpdate = true; this.sheath.instanceMatrix.needsUpdate = true; }
+    if (n || this.core.count) { this.core.instanceMatrix.needsUpdate = true; this.sheath.instanceMatrix.needsUpdate = true; this.aura.instanceMatrix.needsUpdate = true; }
     if (h || this.halo.count) this.halo.instanceMatrix.needsUpdate = true;
-    this.core.count = n; this.sheath.count = n;
+    this.core.count = n; this.sheath.count = n; this.aura.count = n;
     this.halo.count = h;
   }
-  clear(): void { this.bolts.length = 0; this.crackles.length = 0; this.glows.length = 0; this.core.count = 0; this.sheath.count = 0; this.halo.count = 0; }
+  clear(): void { this.bolts.length = 0; this.crackles.length = 0; this.glows.length = 0; this.core.count = 0; this.sheath.count = 0; this.aura.count = 0; this.halo.count = 0; }
 }
 
 /**

@@ -31,10 +31,13 @@ import { Rng } from '../src/core/rng';
 import type { Building } from '../src/core/site';
 import { gridAt, gridGet, gridSet, type Grid, type SkiSlice } from '../src/core/skiSlice';
 import { COVER } from '../src/core/world';
+import {
+  appendHouseVertsToMeshBuilders, appendLakesideVertsToBuilders, buildBoathouseBoatsWasm,
+  buildBridgeWasm, buildHouseWasm, buildIceHutWasm, buildJettyWasm, buildLampWasm,
+  type HouseDesc,
+} from '../src/procgen/wasm';
 import { makeBuiltMaterials, makeWindowFor } from '../src/render/builtMaterials';
-import { buildBuilding } from '../src/render/buildings';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
-import { placeHouse } from '../src/render/housePlacing';
 import type { Colour } from '../src/render/planting';
 import { glinting, snowGlints, snowUniforms } from '../src/render/siteMaterial';
 import { generateTextureSet, type TextureSet } from '../src/render/textures';
@@ -874,24 +877,44 @@ export class VillageLook {
     this.houses = v.houses.map((b) => ({ ...b, x: b.x - ox, z: b.z - oz }));
     this.lanes = v.lanes.map((l) => l.map(([x, z]): Pt => [x - ox, z - oz]));
     const { materials } = kitOf(texSize), into = new Map<string, MeshBuilder>(), mesh = (m: string) => { let b = into.get(m); if (!b) into.set(m, (b = new MeshBuilder())); return b; };
-    // (The inn, which its builder gives a second table: the house the square gives it, else the first timber house.)
-    const stone: Colour = [0.62, 0.6, 0.56], rng = new Rng(`${v.name} village look`), inn = Math.max(this.houses.findIndex((b) => b.role === 'inn'), this.houses.some((b) => b.role === 'inn') ? -1 : this.houses.findIndex((b) => b.style === 'timber'));
+    const stone: Colour = [0.62, 0.6, 0.56];
+    const roleMap: Record<string, number> = { inn: 1, smithy: 2, shop: 3, lodge: 4, boathouse: 5 };
     this.houses.forEach((b, n) => {
-      const local = new Map<string, MeshBuilder>();
-      // (The inn, the shop and the lodge with their insides, to be walked into (asked: "real interiors ... walk in through the house's own door"):
-      // a timber house's plan, its hall and stair and the room beside it, chambers over them, `planTimber`, built by its builder.)
       const entered = b.style === 'timber' && (b.role === 'inn' || b.role === 'shop' || b.role === 'lodge'), plan = entered ? planTimber(b) : undefined;
       if (entered && plan) this.entered.push(walkedHouse(b, plan));
-      // (Built facing west at the middle, as the builders make them, and turned to face its bearing: by that bearing less a half turn.)
-      buildBuilding({ ...b, x: 0, z: 0, faces: 'w', turn: undefined, ...(plan ? { plan } : {}) }, b.y, (m) => { let l = local.get(m); if (!l) local.set(m, (l = new MeshBuilder(4096))); return l; }, rng.fork(`house${n}`), stone, n === inn);
-      const turn = (b.turn ?? Math.PI) - Math.PI;
-      placeHouse(b, b.y, local, mesh, { facing: b.turn ?? Math.PI, foot: ground, turn: { angle: turn, x: b.x, z: b.z } });
-      // The footing: from its floor down below the lowest ground under it, under each part of it.
+      let minY = b.y;
       for (const ring of cornersOf(b)) {
         const low = Math.min(...ring.map(([x, z]) => ground(x, z)));
-        if (low > b.y - 0.05) continue;
-        footing(mesh('stone'), ring, low - 0.6, b.y + 0.02, [stone[0] * 0.85, stone[1] * 0.85, stone[2] * 0.85]);
+        if (low < minY) minY = low;
+        if (low <= b.y - 0.05) footing(mesh('stone'), ring, low - 0.6, b.y + 0.02, [stone[0] * 0.85, stone[1] * 0.85, stone[2] * 0.85]);
       }
+      const styleId: 0 | 1 | 2 | 3 = b.style === 'wooden' ? 1 : b.style === 'chapel' ? 2 : b.style === 'shed' ? 3 : 0;
+      const roleId = b.style === 'chapel' ? 6 : (b.role ? (roleMap[b.role] ?? 0) : 0);
+      const desc: HouseDesc = {
+        style: styleId,
+        role: roleId,
+        storeys: b.storeys,
+        bays: b.bays,
+        dormers: b.dormers ?? 0,
+        endDoor: b.endDoor ?? 0,
+        gable: b.gable ? 1 : 0,
+        walkable: entered ? 1 : 0,
+        seed: (Math.imul(n, 2654435761) + 17) >>> 0,
+        x: b.x, y: b.y, z: b.z,
+        w: b.w, d: b.d, turn: b.turn ?? Math.PI,
+        drop: Math.max(0.8, (b.y - minY) + 0.7),
+        basement: b.basement ?? 0.4,
+        jetty: b.jetty ?? 0.35,
+        door: b.door ?? 0.5,
+        heights: b.heights,
+        r: b.colour[0], g: b.colour[1], b: b.colour[2],
+        chapelTowerW: b.chapel?.tower ?? 4.6,
+        chapelTowerH: b.chapel?.height ?? 14.9,
+        chapelSpireH: b.chapel?.spireHeight ?? 10.3,
+        chapelChoirD: b.chapel?.choir ?? 3.7,
+      };
+      const built = buildHouseWasm(desc);
+      appendHouseVertsToMeshBuilders(built.verts, built.count, mesh);
     });
     // What is about the houses (asked, of the village: "streets and the square drawn as trodden snow", "lamp posts lit at dusk, lit
     // windows, and chimney smoke", "the ash bridge itself", "a lakeside"): its windows lit; its ground trodden; its lamps; by its lake
@@ -1353,67 +1376,33 @@ const deckOf = (y0: number, y1: number, lift: number) => (t: number) => y0 + (y1
  * given back in `glow`. Gives back the bridge as walked.
  */
 function laidLakeside(lake: Lakeside, ground: (x: number, z: number) => number, wood: MeshBuilder, metal: MeshBuilder, glow: [number, number, number][]) {
-  const timber: Colour = [0.5, 0.36, 0.24], dark: Colour = [0.34, 0.24, 0.16], iron: Colour = [0.16, 0.16, 0.17];
-  const [[ax, az], [bx, bz]] = lake.bridge, L = Math.hypot(bx - ax, bz - az), dx = (bx - ax) / L, dz = (bz - az) / L, yaw = Math.atan2(dx, dz);
+  const [[ax, az], [bx, bz]] = lake.bridge, L = Math.hypot(bx - ax, bz - az), dx = (bx - ax) / L, dz = (bz - az) / L;
   const y0 = ground(ax, az) + 0.25, y1 = ground(bx, bz) + 0.25, lift = Math.max(BRIDGE.arch, lake.level + 2.2 - (y0 + y1) / 2);
   const deck = deckOf(y0, y1, lift);
   const at = (t: number, off: number): Pt => [ax + dx * L * t - dz * off, az + dz * L * t + dx * off];
-  // (The deck, a plank's length at a time, tipped as it climbs and falls.)
-  for (let a = 0; a < L; a += 1.2) {
-    const t0 = a / L, t1 = Math.min(1, (a + 1.2) / L), [cx, cz] = at((t0 + t1) / 2, 0), pitch = Math.atan2(deck(t1) - deck(t0), (t1 - t0) * L);
-    boxInto(wood, [cx, (deck(t0) + deck(t1)) / 2 - 0.08, cz], [BRIDGE.half, 0.08, ((t1 - t0) * L) / 2 + 0.02], yaw, timber, pitch);
-  }
-  // (Its rails: posts either side, a rail along their tops; its trestles where it stands up off the ice or the ground.)
-  for (let a = 0; a <= L + 0.01; a += BRIDGE.posts) {
-    const t = Math.min(1, a / L);
-    for (const side of [-1, 1]) {
-      const [px, pz] = at(t, side * (BRIDGE.half - 0.08));
-      boxInto(wood, [px, deck(t) + BRIDGE.rail / 2, pz], [0.07, BRIDGE.rail / 2, 0.07], yaw, dark);
-      if (a + BRIDGE.posts <= L + 0.01) {
-        const t1 = Math.min(1, (a + BRIDGE.posts) / L), [qx, qz] = at((t + t1) / 2, side * (BRIDGE.half - 0.08)), pitch = Math.atan2(deck(t1) - deck(t), (t1 - t) * L);
-        boxInto(wood, [qx, (deck(t) + deck(t1)) / 2 + BRIDGE.rail, qz], [0.05, 0.06, ((t1 - t) * L) / 2 + 0.05], yaw, dark, pitch);
-      }
-    }
-  }
-  for (let a = BRIDGE.trestles / 2; a < L; a += BRIDGE.trestles) {
-    const t = a / L, [cx, cz] = at(t, 0), under = Math.min(ground(cx, cz), lake.level), top = deck(t) - 0.16;
-    if (top - under < 0.6) continue;
-    for (const side of [-1, 1]) { const [px, pz] = at(t, side * (BRIDGE.half - 0.25)); boxInto(wood, [px, (top + under) / 2 - 0.2, pz], [0.12, (top - under) / 2 + 0.2, 0.12], yaw, dark); }
-    boxInto(wood, [cx, top - 0.12, cz], [BRIDGE.half - 0.1, 0.1, 0.12], yaw, dark);
-  }
+  // Smooth arched timber bridge built via shared C11 -> WASM `hm_proc_build_bridge` (identical geometry across Browser and Native).
+  const br = buildBridgeWasm({ ax, az, bx, bz, y0, y1, lakeLevel: lake.level, halfW: BRIDGE.half, railH: BRIDGE.rail, archMin: BRIDGE.arch });
+  appendLakesideVertsToBuilders(br.verts, br.count, wood, metal, 1.25);
   // (Lamps on posts at its two ends.)
   for (const t of [0, 1]) { const [px, pz] = at(t, 1.7); lampAt(px, ground(px, pz), pz, wood, metal, glow); }
-  // The jetty: level a little over the ice, out from the shore, on posts.
-  const [[jx, jz], [kx, kz]] = lake.jetty, JL = Math.hypot(kx - jx, kz - jz), jdx = (kx - jx) / JL, jdz = (kz - jz) / JL, jyaw = Math.atan2(jdx, jdz), jy = Math.max(lake.level + 0.7, ground(jx, jz) + 0.1);
-  for (let a = 0; a < JL; a += 1.2) {
-    const cx = jx + jdx * (a + 0.6), cz = jz + jdz * (a + 0.6);
-    boxInto(wood, [cx, jy - 0.07, cz], [1.0, 0.07, 0.62], jyaw, timber);
-  }
-  for (let a = 0; a <= JL; a += 2.4) for (const side of [-1, 1]) {
-    const px = jx + jdx * a - jdz * side * 0.9, pz = jz + jdz * a + jdx * side * 0.9, under = Math.min(ground(px, pz), lake.level);
-    boxInto(wood, [px, (jy + 0.4 + under) / 2 - 0.2, pz], [0.1, (jy + 0.4 - under) / 2 + 0.2, 0.1], jyaw, dark);
-  }
+  // The jetty: level a little over the ice, out from the shore, on posts — shared C11 -> WASM `hm_proc_build_jetty`.
+  const [[jx, jz], [kx, kz]] = lake.jetty, JL = Math.hypot(kx - jx, kz - jz), jdx = (kx - jx) / JL, jdz = (kz - jz) / JL, jy = Math.max(lake.level + 0.7, ground(jx, jz) + 0.1);
+  const jt = buildJettyWasm(jx, jz, kx, kz, ground(jx, jz), lake.level, false);
+  appendLakesideVertsToBuilders(jt.verts, jt.count, wood, metal, 1.25);
   lampAt(kx - jdz * 1.1, jy, kz + jdx * 1.1, wood, metal, glow);
-  // The huts on the ice: of boards, red or weathered, a pitched roof, a door to the south, a stovepipe.
+  // The huts on the ice: shared C11 -> WASM `hm_proc_build_ice_hut` (board cabin, pitched gable roof, door, stovepipe).
   lake.huts.forEach(([x, z], i) => {
-    const yaw_ = i * 1.3, y = lake.level, c: Colour = i % 2 ? [0.55, 0.2, 0.13] : [0.5, 0.42, 0.32];
-    boxInto(wood, [x, y + 1.0, z], [1.1, 1.0, 1.3], yaw_, c);
-    for (const side of [-1, 1]) boxInto(wood, [x + Math.cos(yaw_) * side * 0.62, y + 2.25, z - Math.sin(yaw_) * side * 0.62], [0.7, 0.05, 1.45], yaw_, dark, 0);
-    boxInto(wood, [x, y + 2.42, z], [0.12, 0.08, 1.45], yaw_, dark);
-    boxInto(wood, [x + Math.sin(yaw_) * 1.31, y + 0.85, z + Math.cos(yaw_) * 1.31], [0.4, 0.8, 0.03], yaw_, dark);
-    boxInto(metal, [x + 0.7, y + 2.6, z], [0.07, 0.5, 0.07], 0, iron);
+    const ht = buildIceHutWasm(x, z, lake.level, i);
+    appendLakesideVertsToBuilders(ht.verts, ht.count, wood, metal, 1.25);
   });
   return { bridge: { a: lake.bridge[0], b: lake.bridge[1], y: deck } };
 }
 
-/** A lamp on a post: a post, an arm, the lantern hung from it (its glass, which glows, given back in `glow`). */
+/** A lamp on a post: built via shared C11 -> WASM `hm_proc_build_lamp` (post, iron arm, lantern cap/base; glow center pushed to `glow`). */
 function lampAt(x: number, y: number, z: number, wood: MeshBuilder, metal: MeshBuilder, glow: [number, number, number][], yaw = 0): void {
-  const iron: Colour = [0.14, 0.14, 0.15];
-  boxInto(wood, [x, y + 1.6, z], [0.08, 1.6, 0.08], yaw, [0.3, 0.22, 0.16]);
-  boxInto(metal, [x + Math.sin(yaw) * 0.3, y + 3.1, z + Math.cos(yaw) * 0.3], [0.03, 0.03, 0.34], yaw, iron);
+  const lp = buildLampWasm(x, y, z, yaw, false);
+  appendLakesideVertsToBuilders(lp.verts, lp.count, wood, metal, 1.25);
   const lx = x + Math.sin(yaw) * 0.55, lz = z + Math.cos(yaw) * 0.55;
-  boxInto(metal, [lx, y + 2.98, lz], [0.15, 0.03, 0.15], yaw, iron);
-  boxInto(metal, [lx, y + 2.6, lz], [0.13, 0.02, 0.13], yaw, iron);
   glow.push([lx, y + 2.78, lz]);
 }
 
@@ -1460,60 +1449,16 @@ function shoreLamps(shore: Pt[], level: number, ground: (x: number, z: number) =
 }
 
 /**
- * A rowing boat of boards (into `m`): its hull in sections from stem to stern, pointed at both ends and its sheer rising to them, open,
- * and its thwarts; at (`x`, `y`, `z`), its keel's bottom at `y`, along `yaw`; or upturned, its gunwale at `y`, as boats are laid up for
- * the winter. Both sides of its boards drawn.
- */
-function boatInto(m: MeshBuilder, x: number, y: number, z: number, yaw: number, upturned: boolean, col: Colour): void {
-  const L = 4.4, B = 0.68, D = 0.56, N = 10, sy = Math.sin(yaw), cy = Math.cos(yaw), flip = upturned ? -1 : 1, base = upturned ? D + 0.12 : 0;
-  // (A point of the hull in its own measures: along it from its middle, across, and up from its keel; turned and set where it lies.)
-  const put = (a: number, c: number, h: number): [number, number, number] => [x + sy * a + cy * c, y + base + flip * h, z + cy * a - sy * c];
-  const section = (t: number): [number, number][] => {
-    const half = B * Math.pow(Math.sin(Math.PI * t), 0.55), sheer = D + 0.16 * (2 * t - 1) ** 2, keel = 0.06 + 0.1 * (1 - Math.sin(Math.PI * t));
-    return [[-half, sheer], [-half * 0.82, D * 0.42 + keel * 0.5], [-half * 0.35, keel], [half * 0.35, keel], [half * 0.82, D * 0.42 + keel * 0.5], [half, sheer]];
-  };
-  const quad = (p: [number, number, number][], shade: number) => {
-    const [a, b, c] = p, ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    const nl = Math.hypot(nx, ny, nz) || 1;
-    nx /= nl; ny /= nl; nz /= nl;
-    for (const side of [1, -1]) {
-      const ids = p.map((q, i) => m.addVertex(q[0], q[1], q[2], nx * side, ny * side, nz * side, i === 1 || i === 2 ? 1 : 0, i >= 2 ? 1 : 0, col[0] * shade, col[1] * shade, col[2] * shade));
-      if (side > 0) { m.addTriangle(ids[0], ids[1], ids[2]); m.addTriangle(ids[0], ids[2], ids[3]); } else { m.addTriangle(ids[0], ids[2], ids[1]); m.addTriangle(ids[0], ids[3], ids[2]); }
-    }
-  };
-  for (let i = 0; i < N; i++) {
-    const t0 = i / N, t1 = (i + 1) / N, s0 = section(t0), s1 = section(t1), a0 = (t0 - 0.5) * L, a1 = (t1 - 0.5) * L;
-    for (let k = 0; k + 1 < s0.length; k++) quad([put(a0, ...s0[k]), put(a1, ...s1[k]), put(a1, ...s1[k + 1]), put(a0, ...s0[k + 1])], k % 2 ? 0.92 : 1);
-  }
-  // (Its thwarts, across it between its gunwales, and its gunwales' rails, darker.)
-  const dark: Colour = [col[0] * 0.6, col[1] * 0.6, col[2] * 0.6];
-  for (const t of [0.32, 0.55, 0.78]) { const [, sheer] = section(t)[0], [px, py, pz] = put((t - 0.5) * L, 0, sheer - 0.14); boxInto(m, [px, py, pz], [B * Math.pow(Math.sin(Math.PI * t), 0.55) - 0.04, 0.025, 0.11], yaw, dark); }
-}
-
-/**
- * What is about the boathouse: a boat drawn up on the ice before its front, frozen in; another laid up upturned
- * on two trestles beside it; and its slipway, two timbers down from its front onto the ice.
+ * What is about the boathouse: built via shared C11 -> WASM `hm_proc_build_boathouse_boats` (slipway rails, ice-bound rowboat,
+ * and upturned barn-red rowboat on two trestles beside the boathouse).
  */
 function boatsBy(b: VillageHouse, level: number, ground: (x: number, z: number) => number, wood: MeshBuilder): void {
-  const f = b.turn ?? Math.PI, fx = Math.cos(f), fz = Math.sin(f), out = Math.atan2(fx, fz), along = Math.atan2(fz, -fx);
-  const timber: Colour = [0.42, 0.3, 0.2], hull: Colour = [0.66, 0.74, 0.7], hull2: Colour = [0.78, 0.34, 0.22];
-  // (The slipway: from its front's middle out four metres, falling from its floor to the ice.)
-  for (const side of [-0.55, 0.55]) {
-    const [x0, z0] = turnedPoint(b, side, -0.2), [x1, z1] = turnedPoint(b, side, -4.2), y0 = b.y - 0.06, y1 = Math.max(level, ground(x1, z1)) + 0.04;
-    boxInto(wood, [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2], [0.09, 0.07, 2.02], out, timber, Math.atan2(y1 - y0, 4));
-  }
-  // (The boat out on the ice, its bow to the doors, a little off the slipway's line.)
   const [bx, bz] = turnedPoint(b, -0.6, -4.6);
-  boatInto(wood, bx, Math.max(level, ground(bx, bz)) - 0.05, bz, out + 0.18, false, hull);
-  // (Laid up beside it, keel up on two trestles, its length out toward the ice.)
-  const [ux, uz] = turnedPoint(b, b.w / 2 + 1.6, 1.2), uy = ground(ux, uz);
-  for (const a of [-1.2, 1.2]) {
-    const tx = ux + Math.sin(out) * a, tz = uz + Math.cos(out) * a;
-    for (const leg of [-0.32, 0.32]) boxInto(wood, [tx + Math.sin(along) * leg, uy + 0.36, tz + Math.cos(along) * leg], [0.05, 0.4, 0.05], out, timber);
-    boxInto(wood, [tx, uy + 0.76, tz], [0.06, 0.05, 0.42], along, timber);
-  }
-  boatInto(wood, ux, uy + 0.8, uz, out, true, hull2);
+  const [ux, uz] = turnedPoint(b, b.w / 2 + 1.6, 1.2);
+  const yIce = Math.max(level, ground(bx, bz));
+  const yUp = ground(ux, uz);
+  const bh = buildBoathouseBoatsWasm(b.x, b.y, b.z, b.w, b.d, b.turn ?? Math.PI, level, yIce, yUp);
+  appendLakesideVertsToBuilders(bh.verts, bh.count, wood, wood, 1.18);
 }
 
 /** The lanterns' glass, glowing warm: faint by day, bright at dusk (`villageDusk`). */
@@ -1553,26 +1498,6 @@ function smokeOf(spots: { x: number; y: number; z: number; w: number }[], into: 
   into.add(mesh);
   void Color;
   return { spots, mesh, fade, tex };
-}
-
-/** A box laid into `m`: its middle, half its breadth (across), height and length (along `yaw`), tipped `pitch` up along its length. */
-function boxInto(m: MeshBuilder, c: [number, number, number], h: [number, number, number], yaw: number, col: Colour, pitch = 0): void {
-  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
-  const turn = (x: number, y: number, z: number): [number, number, number] => { const yy = y * cp + z * sp, zz = -y * sp + z * cp; return [x * cy + zz * sy, yy, -x * sy + zz * cy]; };
-  const [a, b, d] = h;
-  const faces: [[number, number, number], [number, number, number][]][] = [
-    [[1, 0, 0], [[a, -b, -d], [a, b, -d], [a, b, d], [a, -b, d]]],
-    [[-1, 0, 0], [[-a, -b, d], [-a, b, d], [-a, b, -d], [-a, -b, -d]]],
-    [[0, 1, 0], [[-a, b, -d], [-a, b, d], [a, b, d], [a, b, -d]]],
-    [[0, -1, 0], [[-a, -b, d], [-a, -b, -d], [a, -b, -d], [a, -b, d]]],
-    [[0, 0, 1], [[a, -b, d], [a, b, d], [-a, b, d], [-a, -b, d]]],
-    [[0, 0, -1], [[-a, -b, -d], [-a, b, -d], [a, b, -d], [a, -b, -d]]],
-  ];
-  for (const [n, q] of faces) {
-    const nn = turn(...n), la = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1], q[3][2] - q[0][2]), lb = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]);
-    const ids = q.map((p, i) => { const w = turn(...p); return m.addVertex(c[0] + w[0], c[1] + w[1], c[2] + w[2], nn[0], nn[1], nn[2], (i >= 2 ? la : 0) / 1.5, (i === 1 || i === 2 ? lb : 0) / 1.5, col[0], col[1], col[2]); });
-    m.addTriangle(ids[0], ids[1], ids[2]); m.addTriangle(ids[0], ids[2], ids[3]);
-  }
 }
 
 /** A rectangle in a building's own measures: across its front (`u`) and back from its front (`v`). */

@@ -253,8 +253,8 @@ class BakedLighting extends (PhysicalLightingModel as N) {
       const ndotl: N = dot(normalView, data.lightDirection);
       const wrap: N = max(max(ndotl.add(0.24), 0).div(1.24).sub(max(ndotl, 0)), 0);
       const rim: N = pow(max(dot(positionViewDirection.negate(), data.lightDirection), 0), 3).mul(pow(one(max(dot(normalView, positionViewDirection), 0)), 2));
-      const sheen: N = pow(one(max(dot(normalView, positionViewDirection), 0)), 3.2).mul(max(ndotl, 0)).mul(0.16 / Math.PI);
-      const sss: N = vec3(0.68, 0.84, 1.0).mul(wrap.mul(0.17 / Math.PI)).add(vec3(1.0, 0.96, 0.9).mul(rim.mul(0.22 / Math.PI))).add(vec3(0.95, 0.98, 1.0).mul(sheen));
+      const sheen: N = pow(one(max(dot(normalView, positionViewDirection), 0)), 3.2).mul(max(ndotl, 0)).mul(0.22 / Math.PI);
+      const sss: N = vec3(0.68, 0.84, 1.0).mul(wrap.mul(0.22 / Math.PI)).add(vec3(1.0, 0.96, 0.9).mul(rim.mul(0.28 / Math.PI))).add(vec3(0.95, 0.98, 1.0).mul(sheen));
       data.reflectedLight.directDiffuse.addAssign(data.lightColor.mul(sss).mul(this.o.snowSss));
     }
     if (this.o.glint && sunlit) glintFlash(data, this.o.glint);
@@ -709,7 +709,7 @@ const snowOn = (P: N, up: N): N => {
 };
 /** Snow's own colour: white, a little blue, and darker and greyer where it has been trodden. */
 // (A little under what fresh snow reflects: in a clear sun anything brighter was drawn as flat white, its shading lost.)
-const SNOW: [number, number, number] = [0.79, 0.83, 0.9];
+const SNOW: [number, number, number] = [0.89, 0.92, 0.97];
 
 export const groundUniforms: { uGrassRange: { value: number }; uSward: { value: Vector3 }; uBare: { value: Vector4 } } = {
   uGrassRange: uniform(80) as N, uSward: uniform(new Vector3(0.225, 0.3, 0.066)) as N,
@@ -1392,6 +1392,24 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
   const lightN: N = normalize(mix(crag.normal, normalize(mix(n0, snowWorldN, 0.82)), snowCover)).toVar();
   lit(m, { irradiance: irradianceOf(lightN, bk).add(bounceOf(lightN)).mul(mix(mix(1, crag.cavity, 0.8), driftAo.mul(screeLip), snowCover)).mul(lipAo), sun: one(underHill(bk)).mul(mix(crag.sun, microSun, snowCover)), sky: mix(0.3, smoothstep(0, 0.5, bk.x), uBake), gleam: mix(0.12, mix(0.55, 0.14, screeAmt), snowCover), glint: snowGlints(mix(mix(0.56, 0.3, crust), 0.28, groomed).mul(one(screeAmt)).mul(snowCover)), snowSss: snowCover.mul(one(screeAmt)) });
   if (o.edge) nearEdgeCut(m);
+  return m;
+}
+
+/**
+ * Kicker ramp snow matching `makeSnowMaterial`'s groomed piste shading (`BakedLighting`, `SNOW`, corduroy normal tilt, SSS, and glints)
+ * so kickers blend seamlessly into the surrounding slope without a separate material/lighting tint.
+ */
+export function makeKickerSnowMaterial(): MeshStandardNodeMaterial {
+  const m = new MeshStandardNodeMaterial({ roughness: 0.58, metalness: 0, color: new Color(1, 1, 1) });
+  const P: N = positionWorld;
+  const kCoord: N = uv().mul(9), kRidgePos: N = kCoord.x.div(0.06);
+  const kRidgeSeen: N = one(smoothstep(0.08, 0.22, length(vec2(dFdx(kRidgePos), dFdy(kRidgePos)))));
+  const kRidge: N = sin(fract(kRidgePos).mul(Math.PI * 2)).mul(kRidgeSeen);
+  const kMacro: N = farNoise(P.xz.div(41).add(0.37)).mul(0.1).add(0.94);
+  m.colorNode = vec4(vec3(...SNOW).mul(kMacro).mul(kRidge.mul(0.015).add(1)), 1);
+  m.normalNode = normalMap(vec3(cos(fract(kRidgePos).mul(Math.PI * 2)).mul(0.1).mul(kRidgeSeen), float(0), float(1)).mul(0.5).add(0.5));
+  const wn: N = normalize(normalWorldGeometry);
+  lit(m, { irradiance: uFallback.mul(float(0.55).add(wn.y.mul(0.45))).add(bounceOf(wn)), sky: float(0.3), gleam: float(0.55), glint: snowGlints(float(0.28)), snowSss: float(1) });
   return m;
 }
 

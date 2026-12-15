@@ -27,6 +27,7 @@ import {
 } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { attribute, float, lights, max, mix, normalWorld, positionWorld, select, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { buildCaveMouthWasm, HM_MAT, HM_PROC_MOUND_ROWS, HM_PROC_MOUND_W, HM_PROC_VERT_FLOATS } from '../src/procgen/wasm';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Rng, valueNoise2 } from '../src/core/rng';
 import { type PropKind, Props, type Stuff } from './slopeProps';
@@ -895,10 +896,10 @@ function masonry(size: number, rows: number, short: number, long: number, tone: 
     const x = (u + c.shift) % 1, b = c.cuts.findIndex((cut, i) => x >= cut && x < c.cuts[i + 1]), k = Math.max(0, b);
     const inRow = v * rows - row, edge = Math.min(inRow, 1 - inRow, ((x - c.cuts[k]) * rows) / 1.2, ((c.cuts[k + 1] - x) * rows) / 1.2);
     const n = fbm(u * 16, v * 16, 16, seed), pit = fbm(u * 64, v * 64, 64, seed + 5, 2);
-    if (edge < mortar) { const m = 0.32 + 0.1 * n; return [m, m * 0.97, m * 0.93, 0]; }
+    if (edge < mortar) { const m = 0.17 + 0.08 * n; return [m, m * 0.96, m * 0.91, 0]; }
     const [lit, warm] = c.tones[k], s = lit * (0.78 + 0.35 * n) * (0.88 + 0.12 * smooth((edge - mortar) / bevel)) * (pit < 0.22 ? 0.93 : 1);
     return [tone[0] * s + warm, tone[1] * s, tone[2] * s - warm, 0.35 + 0.65 * smooth((edge - mortar) / bevel) + 0.25 * n - (pit < 0.22 ? 0.1 : 0)];
-  }, 3.2);
+  }, 5.2);
 }
 
 /** Bare rock: grey-brown, banded and cracked. */
@@ -994,7 +995,7 @@ export const themePaints = (theme: Tags['theme']) => {
 };
 /** The torches' light in each kind of place: a tomb's pale and greenish, a temple's golden, a prison's red, a vault's amber. */
 const THEME_TORCH: Record<Tags['theme'], Color> = {
-  tomb: new Color(0.9, 0.76, 0.5), temple: new Color(1.0, 0.74, 0.44), prison: new Color(1.0, 0.55, 0.3), vault: new Color(1.0, 0.68, 0.36),
+  tomb: new Color(0.95, 0.72, 0.42), temple: new Color(1.0, 0.72, 0.36), prison: new Color(1.0, 0.52, 0.24), vault: new Color(1.0, 0.66, 0.30),
 };
 let weather: Texture | null = null;
 /** Soft noise in patches, to lay the frost and the damp by (its red). */
@@ -1094,7 +1095,7 @@ const archSteps = (k: number): number[] => {
 };
 
 /** The light the torches give, the day's at the mouth, and what is about everywhere in the dark. */
-export const TORCH_LIGHT = new Color(1.0, 0.66, 0.38), DAYLIGHT = new Color(0.78, 0.84, 0.95), DARK = new Color(0.022, 0.024, 0.03);
+export const TORCH_LIGHT = new Color(1.0, 0.66, 0.38), DAYLIGHT = new Color(0.78, 0.84, 0.95), DARK = new Color(0.024, 0.036, 0.062);
 /** The cold fire burning by the way that matters (the last room's locked way in): pale blue, as no torch burns. */
 export const COLD_FIRE = new Color(0.42, 0.7, 1.15);
 export const TORCH_REACH = 15;
@@ -1331,6 +1332,8 @@ export class Cave {
   private readonly plug: Mesh;
   private readonly flames: InstancedMesh;
   private readonly coldFlames: InstancedMesh;
+  private readonly halos: InstancedMesh;
+  private readonly coldHalos: InstancedMesh;
   private readonly fire: InstancedMesh;
   private readonly smoke: InstancedMesh;
   private readonly smokeFade: InstancedBufferAttribute;
@@ -1487,22 +1490,33 @@ export class Cave {
     // (Weathered as it lies: frost where the cold comes in, on the gate's level, on floors and at the feet of walls, in patches; below,
     // the stone dark with damp toward the floor, and moss on it. `aFloor` is the floor each point stands over: the gate's, a level down.)
     const noise = weatherNoise(), deepAt = float(this.site.deep);
-    const weathered = (paint: Paint): N => {
+    const weathered = (paint: Paint): { look: N; puddle: N; dampFloor: N } => {
       const base = texture(paint.map, uv()).rgb as N, floorY = attribute('aFloor', 'float') as N, up = (positionWorld.y as N).sub(floorY);
       const n = (texture(noise, (positionWorld as N).xz.mul(0.21)) as N).r, n2 = (texture(noise, (positionWorld as N).xz.mul(0.37).add(0.5)) as N).r;
       const below = deepAt.sub(floorY).div(DROP).clamp(0, 1), low = float(1).sub(up.div(1.4).clamp(0, 1));
       const frost = float(1).sub(below).mul(smoothstep(0.52, 0.72, n)).mul(max((normalWorld.y as N).mul(0.9), low.mul(0.8))).mul(0.75);
       const moss = below.mul(smoothstep(0.55, 0.75, n2)).mul(low).mul(0.7), damp = float(1).sub(below.mul(low).mul(0.3));
+      const isFloor = smoothstep(0.65, 0.9, normalWorld.y as N);
+      const moist = n.mul(0.65).add(n2.mul(0.35));
+      const puddle = isFloor.mul(smoothstep(0.55, 0.75, moist));
+      const dampFloor = isFloor.mul(smoothstep(0.42, 0.64, moist));
+      // Subtle soot darkening on upper walls from torch smoke.
+      const soot = smoothstep(2.0, 3.6, up).mul(float(1).sub(isFloor)).mul(0.28);
       // (And down in a chasm's pit, darker the deeper: past the depth any stair goes down within its square.)
       const sunk = floorY.sub(positionWorld.y as N).sub(1.4).div(PIT - 1.4).clamp(0, 1);
-      return mix(mix(base.mul(damp), vec3(0.14, 0.2, 0.1), moss), vec3(0.8, 0.86, 0.95), frost).mul(float(1).sub(sunk.mul(0.8)));
+      const look = mix(mix(base.mul(damp), vec3(0.14, 0.2, 0.1), moss), vec3(0.8, 0.86, 0.95), frost)
+        .mul(float(1).sub(puddle.mul(0.34)))
+        .mul(float(1).sub(soot))
+        .mul(float(1).sub(sunk.mul(0.8)));
+      return { look, puddle, dampFloor };
     };
     const stone = (paint: Paint, roughness = 0.92) => {
-      const m = new MeshStandardNodeMaterial({ map: paint.map, normalMap: paint.normal, roughness, metalness: 0 }), look = weathered(paint);
+      const m = new MeshStandardNodeMaterial({ map: paint.map, normalMap: paint.normal, roughness, metalness: 0 }), w = weathered(paint);
       // (The tunnel's rough rock in more relief than dressed stone: its grain read as flat at the strength the walls have.)
       if (paint === P.rock) m.normalScale.set(1.8, 1.8);
-      m.colorNode = look;
-      m.emissiveNode = look.mul(attribute('aLight', 'vec3')).mul(this.flicker);
+      m.colorNode = w.look;
+      m.roughnessNode = mix(mix(float(roughness), float(0.42), w.dampFloor), float(0.11), w.puddle);
+      m.emissiveNode = w.look.mul(attribute('aLight', 'vec3')).mul(this.flicker);
       m.lightsNode = lights([this.lantern, this.fireLight, ...this.glows]);
       // (Seen from above, gone over the height it is cut at: its roof and the tops of its walls.)
       m.opacityNode = select(positionWorld.y.greaterThan((attribute('aFloor', 'float') as N).add(this.cutOver)), float(0), float(1)).mul(this.fog());
@@ -1518,7 +1532,7 @@ export class Cave {
     }
     // (The caps: the rock's cut face, dark, seen only from above; and along the top of each wall, its own stone's edge, paler (`lip`).)
     const capPaint = new MeshBasicNodeMaterial();
-    capPaint.colorNode = mix((texture(P.rock.map, uv()).rgb as N).mul(0.09), (texture(T.wall.map, uv()).rgb as N).mul(0.36), attribute('aSnow', 'float'));
+    capPaint.colorNode = mix((texture(P.rock.map, uv()).rgb as N).mul(0.045), (texture(T.wall.map, uv()).rgb as N).mul(0.42), attribute('aSnow', 'float'));
     capPaint.opacityNode = this.fog();
     capPaint.alphaTestNode = float(0.5);
     this.capMesh = new Mesh(this.caps.geometry(false, true), capPaint);
@@ -1554,11 +1568,15 @@ export class Cave {
     // a small one.)
     const held = this.torches.filter((t) => t.kind === 'wall'), stick = new CylinderGeometry(0.03, 0.022, 0.5, 6).translate(0, 0.25, 0);
     const handles = new InstancedMesh(stick, this.lit(new MeshStandardNodeMaterial({ color: 0x2a1d14, roughness: 0.8 }), stick, held.map((t) => t.at)), held.length);
+    const ironCup = mergeGeometries([new CylinderGeometry(0.075, 0.04, 0.12, 8).translate(0, 0.48, 0), new BoxGeometry(0.08, 0.22, 0.05).translate(0, 0.14, -0.14)]);
+    const sconces = new InstancedMesh(ironCup, this.lit(new MeshStandardNodeMaterial({ color: 0x24262b, roughness: 0.48, metalness: 0.7 }), ironCup, held.map((t) => t.at)), held.length);
     held.forEach((t, i) => {
       const lean = new Quaternion().setFromUnitVectors(UP, UP.clone().multiplyScalar(0.9).addScaledVector(t.facing, 0.45).normalize());
-      handles.setMatrixAt(i, this.m4.compose(t.at.clone().addScaledVector(UP, -0.52).addScaledVector(t.facing, -0.24), lean, new Vector3(1, 1, 1)));
+      const m4 = this.m4.compose(t.at.clone().addScaledVector(UP, -0.52).addScaledVector(t.facing, -0.24), lean, new Vector3(1, 1, 1));
+      handles.setMatrixAt(i, m4);
+      sconces.setMatrixAt(i, m4);
     });
-    this.inner.add(handles);
+    this.inner.add(handles, sconces);
     const flamePaint = new MeshBasicNodeMaterial({ map: P.flame, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide });
     flamePaint.colorNode = (texture(P.flame, uv()).rgb as N).mul(vec3(2.2, 1.6, 1.1));
     this.flames = new InstancedMesh(new PlaneGeometry(1, 1).translate(0, 0.38, 0), flamePaint, this.torches.length);
@@ -1570,6 +1588,20 @@ export class Cave {
     this.coldFlames = new InstancedMesh(this.flames.geometry, coldPaint, this.torches.length);
     this.coldFlames.frustumCulled = false;
     this.frame.add(this.coldFlames);
+    // Soft additive amber & frost glow halos around flames for modern atmospheric torchlight.
+    const puffA = (texture(P.puff, uv()) as N).a;
+    const haloPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide });
+    haloPaint.colorNode = vec3(0.48, 0.22, 0.05).mul(puffA.mul(puffA));
+    haloPaint.opacityNode = puffA;
+    this.halos = new InstancedMesh(new PlaneGeometry(1, 1), haloPaint, this.torches.length);
+    this.halos.frustumCulled = false;
+    this.frame.add(this.halos);
+    const coldHaloPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide });
+    coldHaloPaint.colorNode = vec3(0.14, 0.36, 0.72).mul(puffA.mul(puffA));
+    coldHaloPaint.opacityNode = puffA;
+    this.coldHalos = new InstancedMesh(this.halos.geometry, coldHaloPaint, this.torches.length);
+    this.coldHalos.frustumCulled = false;
+    this.frame.add(this.coldHalos);
 
     // ---- The campfire's flames and smoke, and its light; the light carried in.
     const firePaint = new MeshBasicNodeMaterial({ map: P.flame, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide });
@@ -1786,6 +1818,32 @@ export class Cave {
       }
       this.block(walls, edge.clone().setY(deep + roof - 0.3), side, CAVE.cell - 0.96, 0.6, 0.44);
     }
+    // Stone baseboards & pilasters along room perimeters so dungeon walls ground heavily into wet flagstones.
+    for (const room of rooms) {
+      const f = room.level * DROP;
+      walls.floor = this.caps.floor = deep + f;
+      const X = new Vector3(1, 0, 0), Z = new Vector3(0, 0, 1);
+      for (let j = room.r0; j < room.r0 + room.h; j++) {
+        for (const [edgeC, dc, sgn] of [[room.c0, -1, 1], [room.c0 + room.w - 1, 1, -1]] as [number, number, number][]) {
+          if (this.open(edgeC + dc, j)) continue;
+          const bx = this.latOf(edgeC) + dc * (half - 0.08), bt = this.tOf(j);
+          this.block(walls, new Vector3(bx, deep + f + 0.13, bt), Z, CAVE.cell, 0.26, 0.16);
+          if ((j - room.r0) % 3 === 1 && !doorAt(edgeC, j, dc, 0)) {
+            this.block(walls, new Vector3(bx + sgn * 0.04, deep + f + CAVE.room / 2, bt), Z, 0.42, CAVE.room, 0.22);
+          }
+        }
+      }
+      for (let i = room.c0; i < room.c0 + room.w; i++) {
+        for (const [edgeR, dr, sgn] of [[room.r0, -1, 1], [room.r0 + room.h - 1, 1, -1]] as [number, number, number][]) {
+          if (this.open(i, edgeR + dr)) continue;
+          const bx = this.latOf(i), bt = this.tOf(edgeR) + dr * (half - 0.08);
+          this.block(walls, new Vector3(bx, deep + f + 0.13, bt), X, CAVE.cell, 0.26, 0.16);
+          if ((i - room.c0) % 3 === 1 && !doorAt(i, edgeR, 0, dr)) {
+            this.block(walls, new Vector3(bx, deep + f + CAVE.room / 2, bt + sgn * 0.04), X, 0.42, CAVE.room, 0.22);
+          }
+        }
+      }
+    }
     // The hall's pillars, standing at the corners of its squares a square in from its walls: a shaft on a plinth, under a capital.
     for (const room of rooms) {
       if (room.kind !== 'hall') continue;
@@ -1992,32 +2050,36 @@ export class Cave {
     const lump = 0.45 * (valueNoise2(t * 0.6, lat * 0.6, 21) - 0.4) * (1 - smooth(edge));
     return Math.max(b + 0.3 - 0.95 * smooth(edge), dome) + lump;
   }
-  /** The mound over the hole, and the face of rock across its front with the mouth in it, lofted from the mouth out to the mound. */
+  /** The mound over the hole, and the face of rock across its front with the mouth in it, generated via shared C11 -> WASM `hm_proc_dungeon.c`. */
   private layMound(mound: Shape, face: Shape) {
-    const y0 = this.site.y0, K = 28, phis = archSteps(K), MH = MOUND_HALF, top = Array.from({ length: 21 }, (_, i) => -MH + (2 * MH * i) / 20);
-    const foot = (lat: number) => Math.min(y0 - 1.4, this.moundAt(0, lat) - 0.6);
-    const inner: [number, number][] = [[-CAVE.hw, y0 - 1.4], ...phis.map((phi) => { const [lat, h] = arch(phi); return [lat, y0 + h] as [number, number]; }), [CAVE.hw, y0 - 1.4]];
-    const outer: [number, number][] = [];
-    for (let i = 0; i < 5; i++) { const lat = -MH, y = foot(lat) + ((this.moundAt(0, lat) - foot(lat)) * i) / 5; outer.push([lat, y]); }
-    for (const lat of top) outer.push([lat, this.moundAt(0, lat)]);
-    for (let i = 4; i >= 0; i--) { const lat = MH, y = foot(lat) + ((this.moundAt(0, lat) - foot(lat)) * (i + 1)) / 6; outer.push([lat, i === 4 ? y : y]); }
-    outer.length = inner.length;
-    const J = 7;
-    for (let j = 0; j <= J; j++) for (let i = 0; i < inner.length; i++) {
-      const s = (j / J) ** 1.15, lat = inner[i][0] + (outer[i][0] - inner[i][0]) * s, y = inner[i][1] + (outer[i][1] - inner[i][1]) * s;
-      const bulge = 0.6 * Math.sin(Math.PI * s) * (0.35 + 0.65 * valueNoise2(i * 0.35, j * 0.6, 4));
-      face.point(lat, y, -bulge, 0, 0, -1, lat / 3, y / 3);
+    const MH = MOUND_HALF, tEnd = this.site.holeTo + 2.5;
+    const W = HM_PROC_MOUND_W, ROWS = HM_PROC_MOUND_ROWS;
+    const grid = new Float32Array((ROWS + 1) * W);
+    for (let ri = 0; ri <= ROWS; ri++) {
+      const t = (tEnd * ri) / ROWS;
+      for (let ci = 0; ci < W; ci++) {
+        const lat = -MH + (2 * MH * ci) / (W - 1);
+        grid[ri * W + ci] = this.groundAt(lat, t);
+      }
     }
-    const n = inner.length;
-    for (let j = 0; j < J; j++) for (let i = 0; i < n - 1; i++) { const a = j * n + i, b = a + 1, c = a + n, d = c + 1; face.tri(a, c, b); face.tri(b, c, d); }
-    face.smoothNormals();
-    for (let i = 0; i < face.count; i++) face.snow[i] = smooth((face.nor[i * 3 + 1] - 0.45) / 0.3);
-    const rows = Math.ceil((this.site.holeTo + 3) / 0.6);
-    for (let k = 0; k <= rows; k++) { const t = ((this.site.holeTo + 3) * k) / rows; for (const lat of top) mound.point(lat, this.moundAt(t, lat), t, 0, 1, 0, lat / 3, t / 3); }
-    const w = top.length;
-    for (let k = 0; k < rows; k++) for (let i = 0; i < w - 1; i++) { const a = k * w + i, b = a + 1, c = a + w, d = c + 1; mound.tri(a, c, b); mound.tri(b, c, d); }
-    mound.smoothNormals();
-    for (let i = 0; i < mound.count; i++) mound.snow[i] = smooth((mound.nor[i * 3 + 1] - 0.55) / 0.25) * (0.75 + 0.25 * valueNoise2(mound.pos[i * 3] * 0.8, mound.pos[i * 3 + 2] * 0.8, 2));
+    const res = buildCaveMouthWasm({
+      ox: 0, oy: this.site.y0, oz: 0, yaw: 0,
+      caveHw: CAVE.hw, caveTall: CAVE.tall, caveRough: CAVE.rough, holeTo: this.site.holeTo,
+      seed: 0, zIntoPos: true, includeTunnel: false, groundGrid: grid,
+    });
+    const v = res.verts;
+    for (let i = 0; i + 2 < res.count; i += 3) {
+      const k0 = i * HM_PROC_VERT_FLOATS;
+      const mat = Math.round(v[k0 + 13]);
+      const dst = mat === HM_MAT.ROCK_FACE ? face : mound;
+      const base = dst.count;
+      for (let c = 0; c < 3; c++) {
+        const k = (i + c) * HM_PROC_VERT_FLOATS;
+        const idx = dst.point(v[k], v[k + 1], v[k + 2], v[k + 3], v[k + 4], v[k + 5], v[k + 6], v[k + 7]);
+        dst.snow[idx] = v[k + 12];
+      }
+      dst.tri(base, base + 1, base + 2);
+    }
   }
 
   /** The camp, `tc` along the way in: the fire, logs to sit on, the ski rack, wood stacked, torches at the mouth. */
@@ -2472,6 +2534,27 @@ export class Cave {
         this.doorMesh.set(di, { mesh: grate, s: 1, open: grate.position.y, shut: grate.position.y - 2.7 });
       }
     });
+    // Weathered crimson-and-gold ceremonial carpet runners through halls and tombs.
+    for (const room of this.layout.rooms) {
+      if ((room.kind !== 'hall' && room.kind !== 'tomb') || room.w < 2 || room.h < 2) continue;
+      const rx = this.latOf(room.c0) + ((room.w - 1) * CAVE.cell) / 2;
+      const rt = this.tOf(room.r0) + ((room.h - 1) * CAVE.cell) / 2;
+      const ry = deep + room.level * DROP;
+      const alongT = room.h >= room.w;
+      const len = (alongT ? room.h : room.w) * CAVE.cell - 1.2;
+      const wide = 1.7;
+      const rw = alongT ? wide : len, rd = alongT ? len : wide;
+      const bw = alongT ? wide + 0.24 : len + 0.16, bd = alongT ? len + 0.16 : wide + 0.24;
+      const cPos = new Vector3(rx, ry + 0.014, rt);
+      const trimG = new BoxGeometry(bw, 0.012, bd);
+      const runnerG = new BoxGeometry(rw, 0.018, rd);
+      const trimM = new Mesh(trimG, this.lit(new MeshStandardNodeMaterial({ color: 0x9b7930, roughness: 0.85 }), trimG, [cPos]));
+      const runM = new Mesh(runnerG, this.lit(new MeshStandardNodeMaterial({ color: 0x621616, roughness: 0.92 }), runnerG, [cPos]));
+      trimM.position.set(rx, ry + 0.008, rt);
+      runM.position.set(rx, ry + 0.012, rt);
+      trimM.receiveShadow = runM.receiveShadow = true;
+      this.inner.add(trimM, runM);
+    }
     // The chest before the last room's end (and the stash in the hidden room, smaller, `layPlot`).
     const local = new Vector3(...this.localOf(this.chest.at)).setY(this.chest.at.y), made = this.makeChest(local, this.chestTurn, 1);
     this.lid = made.hinge;
@@ -3344,7 +3427,8 @@ export class Cave {
    */
   glowsWanted(): { at: Vector3; color: Color; power: number }[] {
     const out: { at: Vector3; color: Color; power: number }[] = [];
-    for (const b of this.braziers) if (b.lit) out.push({ at: this.toLand(b.at.x, b.at.y + 1.2, b.at.z), color: new Color(1, 0.6, 0.25), power: 6 });
+    for (const b of this.braziers) if (b.lit) out.push({ at: this.toLand(b.at.x, b.at.y + 1.2, b.at.z), color: new Color(1, 0.6, 0.25), power: 7 });
+    for (const t of this.torches) if (t.kind === 'wall' || t.kind === 'brazier') out.push({ at: this.toLand(t.at.x + t.facing.x * 0.45, t.at.y + 0.1, t.at.z + t.facing.z * 0.45), color: t.color ?? this.torchLight, power: 5.5 });
     if (this.escape && this.quake && !this.quake.done) { const p = this.escape.pts[this.escape.out]; out.push({ at: this.toLand(p.x, p.y + 2.5, p.z), color: new Color(0.8, 0.9, 1), power: 10 }); }
     return out;
   }
@@ -4114,10 +4198,15 @@ export class Cave {
         const cold = torch.color === COLD_FIRE, placed = this.m4.compose(p.copy(torch.at).addScaledVector(UP, -0.1 * k), face(torch.at), hid ? s.set(0, 0, 0) : s.set(0.26 * (2 - f) * k, 0.5 * f * k, 1));
         this.flames.setMatrixAt(i, cold ? ZERO_M : placed);
         this.coldFlames.setMatrixAt(i, cold ? placed : ZERO_M);
+        const haloM = this.m4.compose(p.copy(torch.at).addScaledVector(UP, 0.16 * k).addScaledVector(torch.facing, 0.16), face(torch.at), hid ? s.set(0, 0, 0) : s.set(0.95 * k * f, 0.95 * k * f, 1));
+        this.halos.setMatrixAt(i, cold ? ZERO_M : haloM);
+        this.coldHalos.setMatrixAt(i, cold ? haloM : ZERO_M);
       });
-      this.flames.count = this.coldFlames.count = this.torches.length;
+      this.flames.count = this.coldFlames.count = this.halos.count = this.coldHalos.count = this.torches.length;
       this.flames.instanceMatrix.needsUpdate = true;
       this.coldFlames.instanceMatrix.needsUpdate = true;
+      this.halos.instanceMatrix.needsUpdate = true;
+      this.coldHalos.instanceMatrix.needsUpdate = true;
       for (let i = 0; i < 6; i++) {
         const a = i * 2.1 + seconds * 0.7, f = flick(i + 30), o = i < 3 ? 0.06 : 0.2;
         this.fire.setMatrixAt(i, this.m4.compose(p.set(this.fireAt.x + o * Math.cos(a), this.fireAt.y + 0.08, this.fireAt.z + o * Math.sin(a)), face(this.fireAt), s.set((i < 3 ? 0.75 : 0.45) * (2 - f), (i < 3 ? 1.15 : 0.7) * f * (0.85 + 0.15 * Math.sin(seconds * 3 + i)), 1)));

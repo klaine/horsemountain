@@ -103,4 +103,7 @@ typedef struct {
 
 void hm_slice_level_village(hm_slice *s, const hm_level_pad *pads, int pad_count, const hm_level_square *sq);
 
+/* Level outdoor cave camp pad and carve the tunnel throat in `snow` and `near_grid` (`carve` in `slopeDungeon.ts`). */
+void hm_slice_carve_cave(hm_slice *s, hm_vec3 mouth_pos, float mouth_yaw, hm_vec3 camp_pos);
+
 #endif /* HM_SLICE_H */

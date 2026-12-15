@@ -6,11 +6,11 @@
  * the muzzle's flash, and its sound, a rattle made as it fires (`GunSound`). The orcs are `slopeOrcs.ts`; the page holds the gun,
  * aims it and pulls the trigger (`slope.ts`).
  */
-import { AdditiveBlending, BoxGeometry, type BufferGeometry, CanvasTexture, CylinderGeometry, DoubleSide, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, type Scene, Vector3 } from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { AdditiveBlending, BoxGeometry, CanvasTexture, DoubleSide, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, type Scene, Vector3 } from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { texture, uv, vec3 } from 'three/tsl';
 import type { Rng } from '../src/core/rng';
+import { buildWeaponWasm } from '../src/procgen/wasm';
 import { sharedAudioContext } from './slopeSnow';
 
 /** The bore's height over the pistol grip, where the fist holds it; the fore grip's place along the gun; the muzzle's. */
@@ -19,41 +19,16 @@ export const MUZZLE = new Vector3(0, BORE, 0.53);
 export const FORE_GRIP = FORE;
 
 /**
- * A Thompson of the twenties, drum fed: laid along +z from its pistol grip at the origin (where the right fist holds it), its bore
- * a little above. A walnut stock, pistol grip and fore grip; a blued receiver, the finned barrel and the compensator at its muzzle; the
- * round drum under it, ahead of the grip.
+ * A Thompson of the twenties, drum fed — built via shared C11 -> WASM `hm_proc_build_weapon(4)` (identical mesh across Browser & Native).
  */
 export function tommyGun(): Group {
-  const steel: BufferGeometry[] = [], wood: BufferGeometry[] = [], drum: BufferGeometry[] = [];
-  const box = (into: BufferGeometry[], w: number, h: number, d: number, x: number, y: number, z: number, tilt = 0) => into.push(new BoxGeometry(w, h, d).rotateX(tilt).translate(x, y, z));
-  const tube = (into: BufferGeometry[], r: number, from: number, to: number, y: number, sides = 10) => into.push(new CylinderGeometry(r, r, to - from, sides).rotateX(Math.PI / 2).translate(0, y, (from + to) / 2));
-  // The receiver, the bolt's knob on top, the trigger guard under it, the rear and front sights.
-  box(steel, 0.046, 0.066, 0.24, 0, BORE - 0.006, 0.04);
-  steel.push(new CylinderGeometry(0.008, 0.008, 0.025, 8).translate(0, BORE + 0.036, 0.06));
-  box(steel, 0.012, 0.012, 0.07, 0, -0.012, 0.03);
-  box(steel, 0.014, 0.022, 0.016, 0, BORE + 0.036, -0.06);
-  box(steel, 0.006, 0.02, 0.01, 0, BORE + 0.022, 0.5);
-  // The barrel, its cooling fins over the first half of it, and the compensator.
-  tube(steel, 0.012, 0.16, 0.47, BORE);
-  for (let k = 0; k < 11; k++) tube(steel, 0.024, 0.17 + k * 0.014, 0.175 + k * 0.014, BORE, 12);
-  tube(steel, 0.019, 0.47, 0.53, BORE, 10);
-  // The stock, falling to its butt; the pistol grip, raked back; the fore grip under the barrel, where the left hand holds it.
-  box(wood, 0.04, 0.075, 0.3, 0, BORE - 0.05, -0.23, -0.14);
-  box(wood, 0.042, 0.11, 0.02, 0, BORE - 0.075, -0.385, -0.14);
-  box(wood, 0.034, 0.11, 0.042, 0, -0.012, -0.012, 0.26);
-  box(wood, 0.034, 0.1, 0.04, 0, BORE - 0.07, FORE, 0.1);
-  // The drum, its axle across the gun, with a rim either side.
-  drum.push(new CylinderGeometry(0.085, 0.085, 0.046, 24).rotateZ(Math.PI / 2).translate(0, BORE - 0.105, 0.085));
-  for (const s of [-1, 1]) drum.push(new CylinderGeometry(0.06, 0.06, 0.006, 20).rotateZ(Math.PI / 2).translate(s * 0.026, BORE - 0.105, 0.085));
   const gun = new Group();
-  const part = (gs: BufferGeometry[], m: MeshStandardMaterial) => {
-    const mesh = new Mesh(mergeGeometries(gs.map((g) => { g.deleteAttribute('uv'); return g; })), m);
-    mesh.castShadow = true;
-    gun.add(mesh);
-  };
-  part(steel, new MeshStandardMaterial({ color: 0x24262b, roughness: 0.38, metalness: 0.8 }));
-  part(wood, new MeshStandardMaterial({ color: 0x5c3317, roughness: 0.55 }));
-  part(drum, new MeshStandardMaterial({ color: 0x2c3036, roughness: 0.32, metalness: 0.85 }));
+  const mesh = new Mesh(
+    buildWeaponWasm(4),
+    new MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.55 }),
+  );
+  mesh.castShadow = true;
+  gun.add(mesh);
   gun.name = 'tommy gun';
   return gun;
 }

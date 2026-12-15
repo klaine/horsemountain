@@ -19,9 +19,10 @@
 import { BufferAttribute, Group, InstancedMesh, type Material, Matrix4, Mesh, type Object3D, PlaneGeometry, Quaternion, type Texture, Vector3 } from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { attribute, length, mix, positionLocal, smoothstep, step, uv, vec3 } from 'three/tsl';
-import { fbm2, Rng } from '../src/core/rng';
+import { fbm2 } from '../src/core/rng';
+import { growTreeWasm, HM_PROC_CARD_FLOATS, HM_PROC_VERT_FLOATS, procSeed } from '../src/procgen/wasm';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
-import { type Colour, growConifer, Planting } from '../src/render/planting';
+import { type Colour, Planting } from '../src/render/planting';
 import type { CardSet } from '../src/render/scene';
 import { makeSiteMaterial } from '../src/render/siteMaterial';
 import { doneGenerating, generateTextureSet } from '../src/render/textures';
@@ -134,9 +135,6 @@ function treesIn(x0: number, z0: number, size: number, g: WoodsGround, depthAt: 
 
 /** Snow on a bough, matching the mountain's snow albedo. */
 const SNOWED: Colour = [0.8, 0.84, 0.9];
-const leafOf = (base: Colour) => (q: Rng): Colour => { const t = q.range(0.75, 1.22); return [base[0] * t, base[1] * t * q.range(0.93, 1.07), base[2] * t]; };
-/** A conifer's needles in winter: evergreen base; directional snow pillows are laid onto upward-facing boughs after growth. */
-const needleOf = (base: Colour) => leafOf(base);
 
 /**
  * Marks what is grown between `begin` and `end` as one tree's: every card added to the planting's sets and every point added to the
@@ -165,9 +163,9 @@ function tagger(planting: Planting, wood: Map<string, MeshBuilder>) {
 }
 
 /**
- * Trees grown whole, as the game's are near the walker (a little less finely than a valley's own); or, `light`, more simply, a trunk and
- * its main limbs with fewer, larger sprays, for those further off. In winter: snowed on. Grown a tree at a time (`grow`), so that a
- * block of them can be grown over several frames; then what was grown (`done`).
+ * Trees grown via the shared C11 -> WebAssembly conifer generator (`native/src/procgen/hm_proc_trees.c`),
+ * producing byte-for-byte identical spruce & pine geometry, branches, cards, and directional winter snow pillows
+ * across both Browser and Native.
  */
 function treeGrower(heightAt: (x: number, z: number) => number, light: boolean) {
   const detail = light ? 0.25 : 0.75;
@@ -176,38 +174,34 @@ function treeGrower(heightAt: (x: number, z: number) => number, light: boolean) 
   const tag = tagger(planting, wood);
   return {
     grow(t: WorldTree) {
-      const y = heightAt(t.x, t.z), rng = new Rng(`tree/${t.x.toFixed(1)},${t.z.toFixed(1)}`);
+      const y = heightAt(t.x, t.z);
+      const isPine = t.kind === 'pine';
+      const seed = procSeed(`tree/${t.x.toFixed(1)},${t.z.toFixed(1)}`);
       tag.begin();
-      if (t.kind === 'spruce') growConifer(planting, mesh('barkFir'), t.x, y, t.z, t.tall, 2.5 + 0.7 * t.own, t.girth, { kind: 'spruce', detail, needle: needleOf([0.048, 0.135, 0.048]), bark: [0.62, 0.5, 0.42], shaded: true, soft: mesh('barkFir') }, rng);
-      else growConifer(planting, mesh('barkPine'), t.x, y, t.z, t.tall, 3.0 + 0.5 * t.own, t.girth, { kind: 'pine', detail, needle: needleOf([0.068, 0.155, 0.068]), bark: [0.98, 0.6, 0.42], shaded: true, soft: mesh('barkPine') }, rng);
+      const res = growTreeWasm(seed, isPine, t.x, y, t.z, t.tall, t.girth, t.own, detail, true);
+      const wb = mesh(isPine ? 'barkPine' : 'barkFir');
+      const wv = res.wood;
+      for (let i = 0; i + 2 < res.woodCount; i += 3) {
+        const k0 = i * HM_PROC_VERT_FLOATS, k1 = (i + 1) * HM_PROC_VERT_FLOATS, k2 = (i + 2) * HM_PROC_VERT_FLOATS;
+        const v0 = wb.addVertex(wv[k0], wv[k0 + 1], wv[k0 + 2], wv[k0 + 3], wv[k0 + 4], wv[k0 + 5], wv[k0 + 6], wv[k0 + 7], wv[k0 + 8], wv[k0 + 9], wv[k0 + 10]);
+        const v1 = wb.addVertex(wv[k1], wv[k1 + 1], wv[k1 + 2], wv[k1 + 3], wv[k1 + 4], wv[k1 + 5], wv[k1 + 6], wv[k1 + 7], wv[k1 + 8], wv[k1 + 9], wv[k1 + 10]);
+        const v2 = wb.addVertex(wv[k2], wv[k2 + 1], wv[k2 + 2], wv[k2 + 3], wv[k2 + 4], wv[k2 + 5], wv[k2 + 6], wv[k2 + 7], wv[k2 + 8], wv[k2 + 9], wv[k2 + 10]);
+        wb.setOpen(v0, wv[k0 + 12]); wb.setOpen(v1, wv[k1 + 12]); wb.setOpen(v2, wv[k2 + 12]);
+        wb.addTriangle(v0, v1, v2);
+      }
+      const cv = res.cards;
+      for (let i = 0; i < res.cardCount; i++) {
+        const k = i * HM_PROC_CARD_FLOATS;
+        const set = cv[k + 23] > 0.5 ? planting.pines : planting.needles;
+        for (let m = 0; m < 16; m++) set.matrices.push(cv[k + m]);
+        set.centres.push(cv[k + 16], cv[k + 17], cv[k + 18]);
+        set.colours.push(cv[k + 19], cv[k + 20], cv[k + 21]);
+      }
       tag.end(t.x, y, t.z, t.own);
     },
-    done: (): { wood: Map<string, MeshBuilder>; sets: CardSet[]; owners: Map<string, Float32Array> } => {
-      // Lay snow directionally onto upper crown surfaces and upward-facing bough cards so winter conifers read as snow-pillowed
-      // alpine evergreens rather than random salt-and-pepper grey sprays.
-      for (const s of planting.sets) {
-        if (s.kind !== 'needle' && s.kind !== 'pine') continue;
-        const n = s.matrices.length / 16;
-        for (let i = 0; i < n; i++) {
-          const m = s.matrices, c = s.centres, col = s.colours;
-          const x = m[i * 16 + 12], y = m[i * 16 + 13], z = m[i * 16 + 14];
-          const dx = x - c[i * 3], dy = y - c[i * 3 + 1], dz = z - c[i * 3 + 2], len = Math.hypot(dx, dy, dz) || 1;
-          const crownUp = dy / len;
-          // Card local +Y / +Z alignment with world up (needle cards lie roughly flat, pine tufts fan upward).
-          const faceUp = Math.min(1, Math.max(Math.abs(m[i * 16 + 9]), Math.abs(m[i * 16 + 5])) / Math.max(0.01, Math.hypot(m[i * 16 + 8], m[i * 16 + 9], m[i * 16 + 10])));
-          const drift = fbm2(x * 0.45 + 3.1, z * 0.45 + y * 0.25, 2);
-          const snow = smooth((crownUp * 0.45 + faceUp * 0.45 + (drift - 0.45) * 0.5 - 0.34) / 0.38);
-          if (snow > 0.01) {
-            // Keep evergreen needle contrast peeking through snow pillows so upper crowns stay readable against white snow backdrops.
-            const k = i * 3, w = snow * 0.56;
-            col[k] += (SNOWED[0] - col[k]) * w;
-            col[k + 1] += (SNOWED[1] - col[k + 1]) * w;
-            col[k + 2] += (SNOWED[2] - col[k + 2]) * w;
-          }
-        }
-      }
-      return { wood, sets: planting.sets, owners: tag.owners() };
-    },
+    done: (): { wood: Map<string, MeshBuilder>; sets: CardSet[]; owners: Map<string, Float32Array> } => ({
+      wood, sets: planting.sets, owners: tag.owners(),
+    }),
   };
 }
 

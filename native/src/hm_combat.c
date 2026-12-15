@@ -324,16 +324,20 @@ static void drop_loot(hm_combat *c, hm_vec3 pos, bool is_boss) {
     c->loot[slot] = d;
 }
 
-static void add_sparks(hm_combat *c, hm_vec3 at, int count, float fast) {
+static void add_sparks_kind(hm_combat *c, hm_vec3 at, int count, float fast, bool electric) {
     for (int i = 0; i < count; i++) {
         int slot = -1;
         for (int k = 0; k < HM_MAX_SPARKS; k++) if (!c->sparks[k].active) { slot = k; break; }
         if (slot < 0) return;
         hm_vec3 d = hm_v3_norm(hm_v3(crng_f(&c->rng) * 2.0f - 1.0f, crng_f(&c->rng) * 1.4f - 0.2f, crng_f(&c->rng) * 2.0f - 1.0f));
         float sp = (0.35f + crng_f(&c->rng) * 0.65f) * fast;
-        float lf = 0.25f + crng_f(&c->rng) * 0.35f;
-        c->sparks[slot] = (hm_spark){ true, at.x, at.y, at.z, d.x * sp, d.y * sp, d.z * sp, lf, lf };
+        float lf = electric ? (0.18f + crng_f(&c->rng) * 0.28f) : (0.28f + crng_f(&c->rng) * 0.45f);
+        c->sparks[slot] = (hm_spark){ true, at.x, at.y, at.z, d.x * sp, d.y * sp, d.z * sp, lf, lf, electric };
     }
+}
+
+static void add_sparks(hm_combat *c, hm_vec3 at, int count, float fast) {
+    add_sparks_kind(c, at, count, fast, false);
 }
 
 static void emit_fx_beam(hm_combat *c, hm_vec3 a, hm_vec3 b, float thick,
@@ -534,7 +538,7 @@ static void spawn_proj(hm_combat *c, hm_weapon_kind kind, hm_vec3 pos, hm_vec3 v
                 true, false, kind,
                 pos.x, pos.y, pos.z,
                 vel.x, vel.y, vel.z,
-                life, radius, damage
+                life, life, radius, damage
             };
             return;
         }
@@ -772,16 +776,25 @@ void hm_combat_step(hm_combat *c,
             if (out_shot_snd) *out_shot_snd = true;
             if (out_boom_snd) *out_boom_snd = true;
         } else if (c->weapon == HM_WEAP_FLAMER) {
-            c->fire_cd = 0.042f;
-            c->muzzle_flash = 0.05f;
-            c->recoil_kick = 0.35f;
-            for (int k = 0; k < 2; k++) {
-                float sx = (crng_f(&c->rng) - 0.5f) * 0.08f;
-                float sy = (crng_f(&c->rng) - 0.5f) * 0.06f;
-                hm_vec3 dir = hm_v3_norm(hm_v3(aim.x + p_right.x * sx, aim.y + sy - 0.03f, aim.z + p_right.z * sx));
-                float spd = (36.0f + player_speed) * (0.92f + crng_f(&c->rng) * 0.15f);
-                hm_vec3 pos = hm_v3_add(muzzle, hm_v3_scale(dir, (float)k * 0.55f));
-                spawn_proj(c, HM_WEAP_FLAMER, pos, hm_v3_scale(dir, spd), 16.0f, 0.85f, 0.72f);
+            /* Roaring pressurized Napalm Inferno stream: 4 staggered dense fuel packets + glowing embers + white-hot nozzle core! */
+            c->fire_cd = 0.026f;
+            c->muzzle_flash = 0.06f;
+            c->recoil_kick = 0.38f;
+            for (int k = 0; k < 4; k++) {
+                float sx = (crng_f(&c->rng) - 0.5f) * 0.095f;
+                float sy = (crng_f(&c->rng) - 0.5f) * 0.070f;
+                hm_vec3 dir = hm_v3_norm(hm_v3(aim.x + p_right.x * sx, aim.y + sy - 0.025f, aim.z + p_right.z * sx));
+                float spd = (44.0f + player_speed) * (0.88f + crng_f(&c->rng) * 0.20f);
+                hm_vec3 pos = hm_v3_add(muzzle, hm_v3_scale(dir, (float)k * 0.34f));
+                float lf = 0.65f + crng_f(&c->rng) * 0.28f;
+                spawn_proj(c, HM_WEAP_FLAMER, pos, hm_v3_scale(dir, spd), 16.0f, 0.92f, lf);
+            }
+            /* Blinding pressurized incandescent core jet right out of the flamethrower nozzle */
+            hm_vec3 jet_end = hm_v3_add(muzzle, hm_v3_scale(aim, 2.8f + crng_f(&c->rng) * 1.1f));
+            emit_fx_beam(c, muzzle, jet_end, 0.14f, 1.00f, 0.72f, 0.22f, 4.4f);
+            emit_fx_beam(c, muzzle, hm_v3_add(muzzle, hm_v3_scale(aim, 1.6f)), 0.065f, 1.00f, 0.96f, 0.80f, 5.2f);
+            if (crng_f(&c->rng) < 0.75f) {
+                add_sparks_kind(c, hm_v3_add(muzzle, hm_v3_scale(aim, 1.2f)), 3, 18.0f, false);
             }
             if (out_shot_snd) *out_shot_snd = true;
         } else if (c->weapon == HM_WEAP_TOMMY) {
@@ -824,9 +837,23 @@ void hm_combat_step(hm_combat *c,
                 for (int hop = 0; hop < 4 && cur >= 0; hop++) {
                     hit_list[hit_n++] = cur;
                     hm_vec3 tgt = hm_v3(c->foes[cur].x, c->foes[cur].y + c->foes[cur].scale * 0.9f, c->foes[cur].z);
-                    add_bolt_seg(c, prev, tgt, 0.34f);
+                    /* Primary & twin whipping arc channels + violent electric spark shower + body-crawling crackles! */
+                    add_bolt_seg(c, prev, tgt, 0.42f);
+                    add_sparks_kind(c, tgt, 16, 13.5f, true);
+                    for (int cr = 0; cr < 3; cr++) {
+                        hm_vec3 c0 = hm_v3(tgt.x + (crng_f(&c->rng) - 0.5f) * 1.4f, tgt.y + (crng_f(&c->rng) - 0.5f) * 1.4f, tgt.z + (crng_f(&c->rng) - 0.5f) * 1.4f);
+                        hm_vec3 c1 = hm_v3(tgt.x + (crng_f(&c->rng) - 0.5f) * 1.6f, tgt.y - 0.4f + (crng_f(&c->rng) - 0.5f) * 1.2f, tgt.z + (crng_f(&c->rng) - 0.5f) * 1.6f);
+                        add_bolt_seg(c, c0, c1, 0.65f);
+                    }
                     float bd = hypotf(c->foes[cur].x - player_pos.x, c->foes[cur].z - player_pos.z);
                     damage_foe(c, slice, sc, spec, cur, dmg, hm_v3_norm(hm_v3_sub(tgt, prev)), bd, false, out_hit_snd);
+                    if (!c->foes[cur].alive || c->foes[cur].dying) {
+                        /* Sky-answering thick lightning bolt straight down onto electrocuted foe! */
+                        hm_vec3 sky = hm_v3(tgt.x + (crng_f(&c->rng) - 0.5f) * 8.0f, tgt.y + 28.0f, tgt.z + (crng_f(&c->rng) - 0.5f) * 8.0f);
+                        hm_vec3 foot = hm_v3(tgt.x, hm_slice_height(slice, tgt.x, tgt.z) + 0.1f, tgt.z);
+                        add_bolt_seg(c, sky, foot, 0.50f);
+                        add_sparks_kind(c, foot, 18, 15.0f, true);
+                    }
                     prev = tgt;
                     dmg *= 0.80f;
                     int next_f = -1;
@@ -843,9 +870,17 @@ void hm_combat_step(hm_combat *c,
                     cur = next_f;
                 }
             } else {
+                /* Open-snow discharge: main arc + ground-sizzling forked arcs + electric spark burst! */
                 hm_vec3 end = hm_v3_add(muzzle, hm_v3_scale(aim, 28.0f));
                 end.y = hm_slice_height(slice, end.x, end.z) + 0.35f;
-                add_bolt_seg(c, muzzle, end, 0.26f);
+                add_bolt_seg(c, muzzle, end, 0.36f);
+                add_sparks_kind(c, end, 18, 12.5f, true);
+                for (int g = 0; g < 3; g++) {
+                    float ga = crng_f(&c->rng) * 6.28318f;
+                    float gr = 2.2f + crng_f(&c->rng) * 2.8f;
+                    hm_vec3 ge = hm_v3(end.x + cosf(ga) * gr, hm_slice_height(slice, end.x + cosf(ga) * gr, end.z + sinf(ga) * gr) + 0.25f, end.z + sinf(ga) * gr);
+                    add_bolt_seg(c, end, ge, 0.32f);
+                }
             }
         } else if (c->weapon == HM_WEAP_BAZOOKA) {
             c->fire_cd = 1.05f;
@@ -858,13 +893,13 @@ void hm_combat_step(hm_combat *c,
         }
     }
 
-    /* Emit bright starburst muzzle flash right at barrel tip (`Gunfire.flash`) */
+    /* Emit bright starburst muzzle flash / electric plasma corona right at barrel tip */
     if (c->muzzle_flash > 0.0f && c->gpu_orb_count < HM_MAX_GPU_ORBS) {
         bool is_elec = (c->weapon == HM_WEAP_LIGHTNING);
-        float sz = (c->weapon == HM_WEAP_SHOTGUN || c->weapon == HM_WEAP_BAZOOKA) ? 0.68f : 0.46f;
+        float sz = is_elec ? 1.55f : ((c->weapon == HM_WEAP_FLAMER) ? 0.92f : ((c->weapon == HM_WEAP_SHOTGUN || c->weapon == HM_WEAP_BAZOOKA) ? 0.68f : 0.46f));
         c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){
-            muzzle.x, muzzle.y, muzzle.z, sz * (0.75f + crng_f(&c->rng) * 0.45f),
-            is_elec ? 0.55f : 1.00f, is_elec ? 0.85f : 0.88f, is_elec ? 1.00f : 0.48f, 4.2f
+            muzzle.x, muzzle.y, muzzle.z, sz * (0.80f + crng_f(&c->rng) * 0.45f),
+            is_elec ? 0.35f : 1.00f, is_elec ? 0.78f : 0.72f, is_elec ? 1.00f : 0.22f, is_elec ? 4.8f : 4.4f
         };
     }
 
@@ -928,7 +963,7 @@ void hm_combat_step(hm_combat *c,
                                 if (!c->projs[p].active) {
                                     hm_vec3 d3 = hm_v3_norm(hm_v3(dx, (player_pos.y + 1.0f) - (f->y + 4.5f), dz));
                                     c->projs[p] = (hm_proj){ true, true, HM_WEAP_BAZOOKA,
-                                        f->x, f->y + 4.5f, f->z, d3.x * 38.0f, d3.y * 38.0f, d3.z * 38.0f, 3.2f, 1.1f, 18.0f };
+                                        f->x, f->y + 4.5f, f->z, d3.x * 38.0f, d3.y * 38.0f, d3.z * 38.0f, 3.2f, 3.2f, 1.1f, 18.0f };
                                     break;
                                 }
                             }
@@ -983,10 +1018,14 @@ void hm_combat_step(hm_combat *c,
         if (pr->life <= 0.0f) { pr->active = false; continue; }
         pr->x += pr->vx * dt; pr->y += pr->vy * dt; pr->z += pr->vz * dt;
         if (pr->kind == HM_WEAP_FLAMER) {
-            /* `Flames` in `slopeArms.ts`: liquid fuel slows & rises as it burns */
-            float drag = expf(-1.5f * dt);
+            /* Roaring pressurized liquid napalm: arcs slightly under gravity then billows upward with fierce turbulence */
+            float k = 1.0f - hm_clampf(pr->life / fmaxf(pr->max_life, 0.05f), 0.0f, 1.0f);
+            float drag = expf(-1.45f * dt);
             pr->vx *= drag; pr->vz *= drag;
-            pr->vy += (pr->life > 0.35f ? -2.8f : 4.2f) * dt;
+            float toss = 9.5f * k * dt;
+            pr->vx += (crng_f(&c->rng) - 0.5f) * 2.0f * toss;
+            pr->vz += (crng_f(&c->rng) - 0.5f) * 2.0f * toss;
+            pr->vy += (-5.2f * (1.0f - k) * (1.0f - k) + 6.8f * k) * dt;
         }
 
         float gh = hm_slice_height(slice, pr->x, pr->z);
@@ -1079,72 +1118,112 @@ void hm_combat_step(hm_combat *c,
                 float r = 1.0f, g = 0.88f, b = 0.35f, em = 2.4f, sz = pr->radius * 1.4f;
                 if (pr->from_foe) { r = 0.45f; g = 0.85f; b = 1.0f; em = 2.2f; }
                 else if (pr->kind == HM_WEAP_FLAMER) {
-                    float hot = hm_clampf(pr->life / 0.72f, 0.0f, 1.0f);
-                    r = 1.0f; g = 0.22f + hot * 0.72f; b = 0.04f + hot * 0.42f; em = 2.8f + hot * 1.4f;
-                    sz = (0.48f + (1.0f - hot) * 1.05f);
+                    float hot = hm_clampf(pr->life / fmaxf(pr->max_life, 0.05f), 0.0f, 1.0f);
+                    float age = 1.0f - hot;
+                    /* Turbulent black-body fireball swelling from tight white-hot jet to roaring crimson/orange billow */
+                    r = 1.0f; g = 0.24f + hot * 0.70f; b = 0.04f + hot * 0.34f;
+                    em = 1.6f + hot * 3.4f;
+                    sz = 0.42f + sqrtf(age) * 1.95f;
+                    /* Trailing billowing oily black soot puff rising off cooling fuel */
+                    if (age > 0.48f && c->gpu_orb_count + 1 < HM_MAX_GPU_ORBS) {
+                        float soot_sz = sz * 1.15f;
+                        c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){
+                            pr->x + (crng_f(&c->rng) - 0.5f) * 0.4f,
+                            pr->y + 0.55f + age * 0.9f,
+                            pr->z + (crng_f(&c->rng) - 0.5f) * 0.4f,
+                            soot_sz, 0.07f, 0.065f, 0.06f, -(0.62f * hot)
+                        };
+                    }
                 }
                 c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){ pr->x, pr->y, pr->z, sz, r, g, b, em };
             }
         }
     }
 
-    /* 4b. Exact `Bolts` Forked Continuous Lightning Beams + Blue Sheath + Restrike Flicker (`slopeArms.ts` L376-507) */
+    /* 4b. Shocking High-Voltage Tesla Lightning Bolts: 3-Layer Violet/Cyan/White Twin Arcs + 2-Level Forks + Starburst Coronas! */
     for (int i = 0; i < HM_MAX_BOLTS; i++) {
         hm_bolt_seg *b = &c->bolts[i];
         if (!b->active) continue;
         b->life -= dt;
         if (b->life <= 0.0f) { b->active = false; continue; }
         float k = 1.0f - b->life / fmaxf(b->max_life, 0.01f);
-        float bright = (k < 0.18f) ? 1.0f : (k < 0.28f ? 0.28f : (k < 0.42f ? 0.95f : (k < 0.50f ? 0.22f : 0.85f * (1.0f - (k - 0.5f) / 0.5f))));
-        float core_w = 0.055f * bright + 0.012f;
-        float sh_w   = core_w * 3.2f + 0.025f;
-        const int segs = 6;
-        hm_vec3 prev = hm_v3(b->x0, b->y0, b->z0);
-        hm_vec3 endp = hm_v3(b->x1, b->y1, b->z1);
-        float blen = hm_v3_len(hm_v3_sub(endp, prev));
-        float wild = fminf(0.85f, blen * 0.08f);
+        /* Fierce triple-restrike high-voltage strobe */
+        float bright = (k < 0.16f) ? 1.15f : (k < 0.24f ? 0.22f : (k < 0.38f ? 1.05f : (k < 0.46f ? 0.18f : (k < 0.60f ? 0.92f : 0.85f * (1.0f - (k - 0.6f) / 0.4f)))));
+        hm_vec3 p_start = hm_v3(b->x0, b->y0, b->z0);
+        hm_vec3 p_end   = hm_v3(b->x1, b->y1, b->z1);
+        float blen = hm_v3_len(hm_v3_sub(p_end, p_start));
+        bool is_crackle = (blen < 3.5f);
+        int segs = is_crackle ? 4 : 11;
+        float scale_w = is_crackle ? 0.55f : (blen > 22.0f ? 1.35f : 1.05f);
+        float core_w  = (0.068f * bright + 0.014f) * scale_w;
+        float sh_w    = core_w * 3.1f + 0.025f;
+        float aura_w  = core_w * 6.0f + 0.052f;
+        float wild    = fminf(1.25f, blen * (is_crackle ? 0.22f : 0.095f));
+
+        /* Primary jagged bolt + intertwined twin plasma arc (razor-crisp HDR electric-cyan & white-hot core + starburst coronas at impacts!) */
+        hm_vec3 prev = p_start, prev_twin = p_start;
+        float sharp_w = (0.062f * bright + 0.015f) * scale_w;
         for (int s = 1; s <= segs; s++) {
             float t = (float)s / (float)segs;
-            hm_vec3 cur = hm_v3(hm_lerpf(b->x0, b->x1, t), hm_lerpf(b->y0, b->y1, t), hm_lerpf(b->z0, b->z1, t));
+            hm_vec3 base_p = hm_v3(hm_lerpf(b->x0, b->x1, t), hm_lerpf(b->y0, b->y1, t), hm_lerpf(b->z0, b->z1, t));
+            hm_vec3 cur = base_p;
+            hm_vec3 cur_t = base_p;
             if (s < segs) {
                 cur.x += (crng_f(&c->rng) - 0.5f) * 2.0f * wild;
                 cur.y += (crng_f(&c->rng) - 0.5f) * 2.0f * wild;
                 cur.z += (crng_f(&c->rng) - 0.5f) * 2.0f * wild;
+                cur_t.x += (crng_f(&c->rng) - 0.5f) * 2.8f * wild;
+                cur_t.y += (crng_f(&c->rng) - 0.5f) * 2.8f * wild;
+                cur_t.z += (crng_f(&c->rng) - 0.5f) * 2.8f * wild;
             }
-            /* White-hot inner core + electric-blue outer sheath */
-            emit_fx_beam(c, prev, cur, sh_w,   0.18f, 0.45f, 1.00f, 2.2f * bright);
-            emit_fx_beam(c, prev, cur, core_w, 0.90f, 0.96f, 1.00f, 4.4f * bright);
-            /* Forked side branch (`branch()` in `slopeArms.ts` L446-455) */
-            if (s > 1 && s < segs && crng_f(&c->rng) < 0.45f) {
-                hm_vec3 fdir = hm_v3_norm(hm_v3(crng_f(&c->rng) - 0.5f, crng_f(&c->rng) - 0.4f, crng_f(&c->rng) - 0.5f));
-                hm_vec3 fork_end = hm_v3_add(cur, hm_v3_scale(fdir, 1.6f + crng_f(&c->rng) * 2.4f));
-                emit_fx_beam(c, cur, fork_end, core_w * 0.65f, 0.45f, 0.78f, 1.00f, 3.2f * bright);
+            /* Blinding electric-cyan & white-hot jagged primary core (high HDR emissive triggers continuous smooth bloom!) */
+            emit_fx_beam(c, prev, cur, sharp_w, 0.45f, 0.85f, 1.00f, 7.60f * bright);
+
+            if (!is_crackle) {
+                /* Secondary electric-blue whipping arc intertwining around the primary channel */
+                emit_fx_beam(c, prev_twin, cur_t, sharp_w * 0.58f, 0.16f, 0.56f, 1.00f, 5.80f * bright);
+                /* 2-level sharp jagged forked branches shooting off into the air & snow */
+                if (s > 1 && s < segs && crng_f(&c->rng) < 0.62f) {
+                    hm_vec3 fdir = hm_v3_norm(hm_v3(crng_f(&c->rng) - 0.5f, crng_f(&c->rng) - 0.50f, crng_f(&c->rng) - 0.5f));
+                    hm_vec3 fmid = hm_v3_add(cur, hm_v3_scale(fdir, 1.3f + crng_f(&c->rng) * 2.1f));
+                    hm_vec3 fdir2 = hm_v3_norm(hm_v3_add(fdir, hm_v3((crng_f(&c->rng) - 0.5f) * 0.95f, (crng_f(&c->rng) - 0.5f) * 0.95f, (crng_f(&c->rng) - 0.5f) * 0.95f)));
+                    hm_vec3 fend = hm_v3_add(fmid, hm_v3_scale(fdir2, 1.0f + crng_f(&c->rng) * 2.0f));
+                    emit_fx_beam(c, cur,  fmid, sharp_w * 0.52f, 0.32f, 0.78f, 1.00f, 6.2f * bright);
+                    emit_fx_beam(c, fmid, fend, sharp_w * 0.34f, 0.16f, 0.58f, 1.00f, 4.8f * bright);
+                }
             }
             prev = cur;
+            prev_twin = cur_t;
         }
-        /* Impact blue halo flash at bolt target */
-        if (c->gpu_orb_count < HM_MAX_GPU_ORBS) {
-            c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){ b->x1, b->y1, b->z1, 1.45f * bright, 0.35f, 0.68f, 1.00f, 3.2f * bright };
+        /* Spiky electric plasma starburst corona at bolt origin & strike target */
+        if (!is_crackle && c->gpu_orb_count + 1 < HM_MAX_GPU_ORBS) {
+            c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){ b->x0, b->y0, b->z0, 1.65f * bright * scale_w, 0.28f, 0.76f, 1.00f, 4.4f * bright };
+            c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){ b->x1, b->y1, b->z1, 3.10f * bright * scale_w, 0.28f, 0.78f, 1.00f, 5.4f * bright };
         }
+        (void)core_w; (void)sh_w; (void)aura_w;
     }
 
-    /* 4c. Critical-Hit & Impact Gold Sparks (`Sparks` in `slopeArms.ts` L515-554) */
+    /* 4c. Incandescent Embers, Crit Gold Sparks & High-Voltage Electric Blue-White Sparks */
     for (int i = 0; i < HM_MAX_SPARKS; i++) {
         hm_spark *sp = &c->sparks[i];
         if (!sp->active) continue;
         sp->life -= dt;
         if (sp->life <= 0.0f) { sp->active = false; continue; }
-        sp->vy -= 9.81f * dt;
-        float drag = expf(-1.5f * dt);
+        sp->vy -= (sp->electric ? 6.5f : 9.81f) * dt;
+        float drag = expf(-(sp->electric ? 2.2f : 1.4f) * dt);
         sp->vx *= drag; sp->vy *= drag; sp->vz *= drag;
         sp->x += sp->vx * dt; sp->y += sp->vy * dt; sp->z += sp->vz * dt;
         float k = sp->life / fmaxf(sp->max_life, 0.01f);
         hm_vec3 cur = hm_v3(sp->x, sp->y, sp->z);
-        hm_vec3 tail = hm_v3(sp->x - sp->vx * 0.045f, sp->y - sp->vy * 0.045f, sp->z - sp->vz * 0.045f);
-        emit_fx_beam(c, tail, cur, 0.032f * k + 0.008f, 1.0f, 0.85f, 0.30f, 3.8f * k);
+        hm_vec3 tail = hm_v3(sp->x - sp->vx * 0.055f, sp->y - sp->vy * 0.055f, sp->z - sp->vz * 0.055f);
+        if (sp->electric) {
+            emit_fx_beam(c, tail, cur, 0.036f * k + 0.010f, 0.35f, 0.85f, 1.00f, 4.8f * k);
+        } else {
+            emit_fx_beam(c, tail, cur, 0.032f * k + 0.008f, 1.00f, 0.68f + 0.25f * k, 0.16f, 4.2f * k);
+        }
     }
 
-    /* 4d. Burning Snow Pools from Flamethrower (`Flames.pools`) */
+    /* 4d. Roaring Burning Napalm Snow Pools (`Flames.pools`: tall turbulent flames, rising black oil smoke & flying embers!) */
     for (int i = 0; i < HM_MAX_POOLS; i++) {
         hm_fire_pool *fp = &c->pools[i];
         if (!fp->active) continue;
@@ -1159,15 +1238,28 @@ void hm_combat_step(hm_combat *c,
                 damage_foe(c, slice, sc, spec, fi, 14.0f, hm_v3(0.0f, 1.0f, 0.0f), 8.0f, false, out_hit_snd);
             }
         }
-        for (int k = 0; k < 2 && c->gpu_orb_count < HM_MAX_GPU_ORBS; k++) {
+        float str = fminf(1.0f, fp->life * 0.8f);
+        for (int k = 0; k < 4 && c->gpu_orb_count < HM_MAX_GPU_ORBS; k++) {
             float a = crng_f(&c->rng) * 6.28318f;
             float r = sqrtf(crng_f(&c->rng)) * fp->radius;
-            float h = 0.25f + crng_f(&c->rng) * 0.85f;
-            float s = fminf(1.0f, fp->life) * (0.35f + crng_f(&c->rng) * 0.25f);
+            float h = 0.28f + crng_f(&c->rng) * 1.45f * str;
+            float s = str * (0.58f + crng_f(&c->rng) * 0.62f);
             c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){
                 fp->x + cosf(a) * r, fp->y + h, fp->z + sinf(a) * r,
-                s, 1.0f, 0.44f + crng_f(&c->rng) * 0.35f, 0.08f, 2.8f
+                s, 1.0f, 0.34f + crng_f(&c->rng) * 0.46f, 0.06f, 3.6f * str
             };
+        }
+        /* Billowing black oil smoke column above each burning napalm pool */
+        if (c->gpu_orb_count < HM_MAX_GPU_ORBS) {
+            c->gpu_orbs[c->gpu_orb_count++] = (hm_gpu_orb){
+                fp->x + (crng_f(&c->rng) - 0.5f) * fp->radius,
+                fp->y + 1.65f + crng_f(&c->rng) * 1.4f,
+                fp->z + (crng_f(&c->rng) - 0.5f) * fp->radius,
+                1.25f + crng_f(&c->rng) * 0.75f, 0.06f, 0.055f, 0.05f, -(0.55f * str)
+            };
+        }
+        if (crng_f(&c->rng) < 0.22f) {
+            add_sparks_kind(c, hm_v3(fp->x, fp->y + 0.4f, fp->z), 1, 7.5f, false);
         }
     }
 

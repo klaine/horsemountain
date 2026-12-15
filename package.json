@@ -4,6 +4,7 @@
   "description": "Grand Horse Mountain: a horse and its rider, or a skier, down a run on a winter mountain, watched or ridden",
   "scripts": {
     "dev": "vite --open /game.html",
+    "wasm": "node tools/buildWasm.mjs",
     "build": "node tools/build.mjs",
     "typecheck": "tsc --noEmit",
     "check": "node tools/check.mjs",

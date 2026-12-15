@@ -1,7 +1,8 @@
-import { BufferAttribute, BufferGeometry, Group, IcosahedronGeometry, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three';
+import { BufferGeometry, Group, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import * as TSL from 'three/tsl';
-import { fbm3, Rng } from '../src/core/rng';
+import { Rng } from '../src/core/rng';
+import { buildBoulderWasm, procSeed } from '../src/procgen/wasm';
 import { glinting, snowGlints } from '../src/render/siteMaterial';
 
 /**
@@ -14,40 +15,9 @@ import { glinting, snowGlints } from '../src/render/siteMaterial';
 type N = any;
 const { float, mix, mx_noise_float, normalWorld, positionWorld, smoothstep, vec3, vec4 } = TSL as N;
 
-/** One angular frost-shattered boulder variant, embedded slightly below y = 0 so it sits solidly into steep hillsides. */
+/** One angular frost-shattered boulder variant built via shared C11 -> WASM `hm_proc_build_boulder`. */
 function makeBoulderGeometry(seed: string): BufferGeometry {
-  const rng = new Rng(seed);
-  const g = new IcosahedronGeometry(1, 2);
-  const pos = g.getAttribute('position') as BufferAttribute;
-  // Three to four random cleavage planes flatten sides into natural angular granite faces instead of round pebbles.
-  const planes: { n: Vector3; d: number }[] = [];
-  for (let p = 0; p < 4; p++) {
-    const n = new Vector3(rng.range(-1, 1), rng.range(-0.3, 0.9), rng.range(-1, 1)).normalize();
-    planes.push({ n, d: rng.range(0.62, 0.86) });
-  }
-  const sx = rng.range(0.95, 1.35), sy = rng.range(0.56, 0.84), sz = rng.range(0.85, 1.25);
-  const ox = rng.range(0, 40), oy = rng.range(0, 40), oz = rng.range(0, 40);
-  const v = new Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    const n1 = fbm3(v.x * 1.6 + ox, v.y * 1.6 + oy, v.z * 1.6 + oz, 3);
-    const n2 = fbm3(v.x * 3.8 - ox, v.y * 3.8 + oy, v.z * 3.8 - oz, 2);
-    v.multiplyScalar(0.86 + n1 * 0.24 + n2 * 0.08);
-    for (const pl of planes) {
-      const dist = v.dot(pl.n);
-      if (dist > pl.d) v.addScaledVector(pl.n, -(dist - pl.d) * 0.85);
-    }
-    // Flatten underside slightly and shift down so the base stays buried on sloped terrain.
-    if (v.y < -0.25) v.y = -0.25 + (v.y + 0.25) * 0.4;
-    v.set(v.x * sx, v.y * sy - 0.14, v.z * sz);
-    pos.setXYZ(i, v.x, v.y, v.z);
-  }
-  // Non-indexed so flat/creased rock faces catch sharp alpine sunlight.
-  const crisp = g.toNonIndexed();
-  g.dispose();
-  crisp.deleteAttribute('uv');
-  crisp.computeVertexNormals();
-  return crisp;
+  return buildBoulderWasm(procSeed(seed));
 }
 
 let sharedMat: MeshStandardNodeMaterial | null = null;

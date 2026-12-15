@@ -935,3 +935,72 @@ void hm_slice_level_village(hm_slice *s, const hm_level_pad *pads, int pad_count
     free(off_cache);
     free(reaches);
 }
+
+static inline float cave_smooth01(float t) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    return t * t * (3.0f - 2.0f * t);
+}
+
+void hm_slice_carve_cave(hm_slice *s, hm_vec3 mouth_pos, float mouth_yaw, hm_vec3 camp_pos) {
+    if (!s) return;
+    /* In `cave_world(o, sy, cy, lat, y, -t)`:
+     *   inward along tunnel (+t) = (-sy, -cy)
+     *   lateral right (+lat)     = (cy, -sy) */
+    float sy = sinf(mouth_yaw), cy = cosf(mouth_yaw);
+    float ax = -sy, az = -cy;
+    float lx =  cy, lz = -sy;
+    float y0 = mouth_pos.y;
+    const float camp_r = 7.5f, camp_blend = 4.5f;
+    const float hole_hw = 3.65f, hole_blend = 1.65f;
+
+    hm_grid *grids[2] = { &s->snow, &s->near_grid };
+    for (int gi = 0; gi < 2; gi++) {
+        hm_grid *g = grids[gi];
+        if (!g->data || g->nx <= 0 || g->nz <= 0) continue;
+        float bx0 = fminf(mouth_pos.x, camp_pos.x) - 22.0f;
+        float bz0 = fminf(mouth_pos.z, camp_pos.z) - 22.0f;
+        float bx1 = fmaxf(mouth_pos.x, camp_pos.x) + 22.0f;
+        float bz1 = fmaxf(mouth_pos.z, camp_pos.z) + 22.0f;
+        int i0 = (int)floorf((bx0 - g->x0) / g->cell);
+        int i1 = (int)ceilf((bx1 - g->x0) / g->cell);
+        int j0 = (int)floorf((bz0 - g->z0) / g->cell);
+        int j1 = (int)ceilf((bz1 - g->z0) / g->cell);
+        if (i0 < 0) i0 = 0;
+        if (j0 < 0) j0 = 0;
+        if (i1 >= g->nx) i1 = g->nx - 1;
+        if (j1 >= g->nz) j1 = g->nz - 1;
+
+        for (int j = j0; j <= j1; j++) {
+            float wz = g->z0 + (float)j * g->cell;
+            for (int i = i0; i <= i1; i++) {
+                float wx = g->x0 + (float)i * g->cell;
+                float h = g->data[j * g->nx + i];
+                if (isnan(h)) continue;
+
+                /* 1. Level outdoor camp pad smoothly to y0 (matches `carve` in `slopeDungeon.ts`) */
+                float dc = hypotf(wx - camp_pos.x, wz - camp_pos.z);
+                if (dc < camp_r + camp_blend) {
+                    float w = 1.0f - cave_smooth01((dc - camp_r) / camp_blend);
+                    h = h + (y0 - h) * w;
+                }
+
+                /* 2. Carve deep open tunnel throat (-0.5 .. 13.0 m inside mouth) so steep cliff terrain drops
+                 *    well below the stone flagstone floor and never occludes the lit masonry interior! */
+                float rx = wx - mouth_pos.x, rz = wz - mouth_pos.z;
+                float t_in = rx * ax + rz * az;
+                float lat  = rx * lx + rz * lz;
+                if (t_in >= -0.1f && t_in <= 13.5f && fabsf(lat) <= hole_hw + hole_blend) {
+                    float w_lat = 1.0f - cave_smooth01((fabsf(lat) - hole_hw) / hole_blend);
+                    float w_t0  = cave_smooth01((t_in + 0.1f) / 0.9f);
+                    float w_t1  = 1.0f - cave_smooth01((t_in - 11.8f) / 1.7f);
+                    float w = w_lat * w_t0 * w_t1;
+                    float target = y0 - 3.6f - fmaxf(0.0f, t_in - 2.0f) * 0.22f;
+                    if (target < h) h = h + (target - h) * w;
+                }
+
+                g->data[j * g->nx + i] = h;
+            }
+        }
+    }
+}

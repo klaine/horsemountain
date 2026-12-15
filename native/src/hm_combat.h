@@ -15,14 +15,14 @@
  */
 
 #define HM_MAX_FOES       96
-#define HM_MAX_PROJS     256
+#define HM_MAX_PROJS     512
 #define HM_MAX_LOOT       48
-#define HM_MAX_BOLTS      64
-#define HM_MAX_POOLS      26
-#define HM_MAX_SPARKS     96
+#define HM_MAX_BOLTS     160
+#define HM_MAX_POOLS      36
+#define HM_MAX_SPARKS    256
 #define HM_MAX_CALLOUTS   24
-#define HM_MAX_COMBAT_FX 512
-#define HM_MAX_GPU_ORBS (HM_MAX_PROJS + HM_MAX_LOOT + 256)
+#define HM_MAX_COMBAT_FX 1600
+#define HM_MAX_GPU_ORBS (HM_MAX_PROJS + HM_MAX_LOOT + 768)
 #define HM_PACK_MAX       24
 
 typedef enum {
@@ -89,6 +89,7 @@ typedef struct {
     float x, y, z;
     float vx, vy, vz;
     float life;
+    float max_life;
     float radius;
     float damage;
 } hm_proj;
@@ -156,6 +157,7 @@ typedef struct {
     float vx, vy, vz;
     float life;
     float max_life;
+    bool  electric;     /* true = high-voltage cyan-white electric spark; false = hot orange-gold ember/crit spark */
 } hm_spark;
 
 typedef struct {
