@@ -30,6 +30,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: mlugg/setup-zig@v2
       - run: npm ci
       - run: npm run typecheck
       # (Built beside what is committed, and the two compared: play.js is the program GitHub Pages serves, and is to be rebuilt in the
@@ -50,6 +51,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: mlugg/setup-zig@v2
       - run: npm ci
       - run: npm run build -- built
       - run: cp built/play.js built/resort.html built/light.html .

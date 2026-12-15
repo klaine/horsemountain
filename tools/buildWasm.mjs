@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,24 +21,32 @@ const srcs = [
 
 mkdirSync(outDir, { recursive: true });
 
-execFileSync(
-  'zig',
-  [
-    'cc',
-    '-target', 'wasm32-wasi',
-    '-std=c11',
-    '-Os',
-    '-Wall', '-Wextra',
-    '-mexec-model=reactor',
-    '-Wl,--gc-sections',
-    '-Wl,--strip-all',
-    '-I', join(root, 'native', 'src'),
-    '-I', procDir,
-    '-o', wasmOut,
-    ...srcs,
-  ],
-  { stdio: 'inherit' },
-);
+try {
+  execFileSync(
+    'zig',
+    [
+      'cc',
+      '-target', 'wasm32-wasi',
+      '-std=c11',
+      '-Os',
+      '-Wall', '-Wextra',
+      '-mexec-model=reactor',
+      '-Wl,--gc-sections',
+      '-Wl,--strip-all',
+      '-I', join(root, 'native', 'src'),
+      '-I', procDir,
+      '-o', wasmOut,
+      ...srcs,
+    ],
+    { stdio: 'inherit' },
+  );
+} catch (err) {
+  if (err && err.code === 'ENOENT' && !process.env.CI && existsSync(wasmOut) && existsSync(tsOut)) {
+    console.warn('zig not found in PATH — reusing committed src/procgen/procgen.wasm');
+    process.exit(0);
+  }
+  throw err;
+}
 
 const bytes = readFileSync(wasmOut);
 const mod = new WebAssembly.Module(bytes);
