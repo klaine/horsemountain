@@ -203,6 +203,9 @@ typedef struct {
 typedef struct {
     hm_tree_instance *all_trees;
     int total_trees;
+    /* The land's cover as its trees go by, aligned with `far_grid`: the world's, with woods laid on below `WOODS_UP` (`woodsReaching`
+     * in `game/slopeLand.ts`); the hosts paint the far woods from it */
+    uint8_t *woods_cover;
 
     hm_tree_instance visible_trees[HM_MAX_VISIBLE_TREES]; /* Near (`whole`): 3D boughSprig + high-detail growConifer (< 105m) */
     int visible_tree_count;

@@ -1783,9 +1783,17 @@ export function makeRockMaterial(base: TextureSet, moss: TextureSet, o: { scale?
   return o.relief ? fadesAtNearEdge(m, 'near') : m;
 }
 
+/**
+ * How high the far land's woods reach, in the height each point of it carries (0 at the foot of its range, 1 about where rock takes
+ * over, `(height - 60) / 600` in metres of the world): `FAR_WOODS`, about 282 metres, unless a land has them higher (`uFarTrees`).
+ */
+export const FAR_WOODS = 0.37;
+
 /** What far land is covered with in this season: its woods and its open ground. */
-export const farUniforms: { uFarWood: { value: Vector3 }; uFarGrass: { value: Vector3 }; uFarSnow: { value: number }; uFarDeep: { value: number }; uFarRing: { value: Vector3 } } = {
+export const farUniforms: { uFarWood: { value: Vector3 }; uFarGrass: { value: Vector3 }; uFarSnow: { value: number }; uFarDeep: { value: number }; uFarRing: { value: Vector3 }; uFarTrees: { value: number } } = {
   uFarWood: uniform(new Vector3(0.07, 0.15, 0.06)) as N, uFarGrass: uniform(new Vector3(0.16, 0.2, 0.08)) as N,
+  // (How high its woods reach, `FAR_WOODS` or a land's own.)
+  uFarTrees: uniform(FAR_WOODS) as N,
   // (How far snow lies down from the heights, 0 to 1: in a valley's or a town's winter, everywhere.)
   uFarSnow: uniform(0) as N,
   // (How deep a winter it is, 0 to 1. At 1, as on the ski runs' mountains in Grand Horse Mountain (asked: "see the ground outside
@@ -2304,7 +2312,7 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
   const grazed: N = smoothstep(0, 0.07, float(0.62).sub(high).add(ragged.mul(0.3))).mul(one(steep)).mul(0.9).toVar();
   land = mix(land, pasture, grazed);
   // Woods low down, reaching higher up the gullies than on the spurs between them.
-  const woodLine: N = float(0.37).sub(high).add(hollow.mul(0.13)).add(ragged.mul(0.42)).toVar();
+  const woodLine: N = (farUniforms.uFarTrees as N).sub(high).add(hollow.mul(0.13)).add(ragged.mul(0.42)).toVar();
   // (About a valley, the woods come in gradually from where the far land begins: there they began whole, dark and close, a ring of
   // forest round the open ground and the scattered trees of the valley's own woods, which from any height was a fence.)
   const ring = farUniforms.uFarRing as N;

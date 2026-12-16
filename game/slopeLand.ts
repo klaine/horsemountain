@@ -16,9 +16,9 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { abs, float, mix, positionWorld, smoothstep, texture } from 'three/tsl';
-import { glinting, snowGlints } from '../src/render/siteMaterial';
+import { FAR_WOODS, glinting, snowGlints } from '../src/render/siteMaterial';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
-import { Rng } from '../src/core/rng';
+import { fbm2, Rng } from '../src/core/rng';
 import { type Grid, gridAt, gridGet, gridHasBox, type SkiSlice } from '../src/core/skiSlice';
 import { sliceWoods, type Woods } from './slopeTrees';
 import { boulderMaterial, sliceRocks } from './slopeRocks';
@@ -77,6 +77,8 @@ export interface Land {
   trees?(eye: Vector3, seconds: number): void;
   /** How far the air's haze begins and is whole; where the sun is (towards it); and how strong the sky's light is. */
   fog: [number, number]; sun: [number, number, number]; sky: number;
+  /** How high the far land's woods reach while it is shown (`uFarTrees`), where not as high as any land's (`FAR_WOODS`). */
+  farWoods?: number;
   /** The mountains' own shadows as its sun casts them over it (`ridgeShade`), where it has them. */
   shade?: RidgeShade;
   /**
@@ -185,6 +187,43 @@ export function ridgeShade(far: Grid, near: Grid, sun: [number, number, number])
 }
 
 const smooth01 = (t: number) => { const c = Math.min(1, Math.max(0, t)); return c * c * (3 - 2 * c); };
+
+// -------------------------------------------------------------------------------------------------------------- how high the woods reach
+
+/**
+ * How high the woods reach on a land's mountain, in metres of its world, where they reach higher than the world's cover has them, by
+ * the world each land is cut from (asked: "there used to be more forests"). The resort's world was grown, its mountains made twice as
+ * large, and the world's cover keeps its woods below some 300 metres, under nearly all of the land about the pistes; the rest of what
+ * is low and gentle there it calls heath, or, being steeper than the world it was grown from, rock. Here the woods stand on the lower
+ * slopes about Threewaters and thin out up the mountain. (`WOODS_UP` in `native/src/hm_world.c` too.)
+ */
+const WOODS_UP: Record<string, number> = { g2: 520 };
+/** Where the far land's woods reach on any other land, in metres of the world (`FAR_WOODS`). */
+const FAR_WOODS_AT = 60 + FAR_WOODS * 600;
+
+/**
+ * The world's cover with woods laid on wherever the far land paints them (`woodLine` in `makeFarMaterial`) with its woods reaching
+ * `up` metres: on low ground, higher up the hollows than on the spurs, not where it is steep, their edge ragged. As the far land's own,
+ * but for the raggedness, worked out here once for each point of the cover's lattice and not for each point of the picture; never on
+ * water, its shore or a marsh. The trees stand by it, and the native game paints its far woods by it (`woods_reaching` in
+ * `native/src/hm_world.c`, which must give the same).
+ */
+function woodsReaching(far: Grid, cover: Uint8Array, up: number, worldHeight: (h: number) => number, worldSlope: (h: number) => number): Uint8Array {
+  const out = cover.slice(), { nx, nz, cell } = far, line = (up - 60) / 600;
+  const H = (i: number, j: number) => far.data[Math.max(0, Math.min(nz - 1, j)) * nx + Math.max(0, Math.min(nx - 1, i))];
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i, y = H(i, j);
+    if (out[k] <= 3 || out[k] === COVER.forest || Number.isNaN(y)) continue;
+    const l = H(i - 1, j), r = H(i + 1, j), u = H(i, j - 1), d = H(i, j + 1), s = worldSlope(y);
+    const gx = (s * (r - l)) / (2 * cell), gz = (s * (d - u)) / (2 * cell);
+    const hollow = Math.min(1, Math.max(-1, (((l + r + u + d) / 4 - y) / cell) * 9));
+    const high = Math.min(1.3, Math.max(0, (worldHeight(y) - 60) / 600));
+    const ragged = fbm2((far.x0 + i * cell) * 0.03, (far.z0 + j * cell) * 0.03, 3, 61) - 0.5;
+    const steep = 1 - smooth01((1 / Math.hypot(gx, 1, gz) - 0.52) / 0.22);
+    if (smooth01((line - high + hollow * 0.13 + ragged * 0.42) / 0.05) * (1 - 0.85 * steep) > 0.5) out[k] = COVER.forest;
+  }
+  return out;
+}
 
 // ------------------------------------------------------------------------------------------------------------------- the groomed slope
 
@@ -429,6 +468,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   const worldSlope = (y: number) => (!sq || y <= sq.above ? 1 : 1 / sq.keep);
   /** How steep the world's own land is where the slice's is `steep` degrees at height `y`. */
   const worldSteep = (steep: number, y: number) => (!sq || y <= sq.above ? steep : (Math.atan(Math.tan((steep * Math.PI) / 180) / sq.keep) * 180) / Math.PI);
+  /** How high its woods reach, where higher than the world's cover has them (`WOODS_UP`). */
+  const woodsUp: number | undefined = WOODS_UP[slice.world];
 
   /** The way whose path a point is on or nearest, as `nearestWay`, each looked along from where the last point asked lay (`near`). */
   const askHints = ways.map(() => 0);
@@ -950,10 +991,17 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   let woodsGrown: Woods | null = null;
   if (woods && game) {
     const onSnow = (x: number, z: number) => !Number.isNaN(gridAt(snow, x, z));
+    // (Where the woods reach higher than the world's cover has them, `WOODS_UP`, the trees stand by the cover with those woods laid on.)
+    const woodsCover = woodsUp ? woodsReaching(far, slice.cover, woodsUp, worldHeight, worldSlope) : slice.cover;
     woodsGrown = sliceWoods({
       box: [nearBox[0], nearBox[1], nearBox[2], nearBox[3]], heightAt: height, worldHeight,
       steepAt: (x, z) => (Math.hypot(height(x + 2, z) - height(x - 2, z), height(x, z + 2) - height(x, z - 2)) / 4) * worldSlope(height(x, z)),
-      coverAt, cover: { data: slice.cover, nx: far.nx, nz: far.nz, x0: far.x0, z0: far.z0, cell: far.cell },
+      coverAt: (x, z) => {
+        const i = Math.round((x - far.x0) / far.cell), j = Math.round((z - far.z0) / far.cell);
+        return i < 0 || j < 0 || i >= far.nx || j >= far.nz ? COVER.sea : woodsCover[j * far.nx + i];
+      },
+      cover: { data: woodsCover, nx: far.nx, nz: far.nz, x0: far.x0, z0: far.z0, cell: far.cell },
+      lift: woodsUp ? woodsUp - FAR_WOODS_AT : 0,
       // (Nor where the land about the run does not lie, inside its box or not: the country there has its woods painted on it.)
       keepOff: (x, z) => intoNear(x, z) <= 0 || onSnow(x, z) || onSnow(x + 3, z) || onSnow(x - 3, z) || onSnow(x, z + 3) || onSnow(x, z - 3),
       seed: [...slice.world].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) % 99991, sky: game.sky,
@@ -1075,6 +1123,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     } : {}),
     // (Off the piste, as far out over the land about the run as it is drawn, short of its edge by thirty metres.)
     roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, lodStats, fog: [380, 5200], sun: SUN, sky: 1.0, shade,
+    farWoods: woodsUp ? (woodsUp - 60) / 600 : undefined,
     trees: woodsGrown ? (eye, seconds) => woodsGrown!.update(eye, seconds) : undefined,
     dispose: () => {
       // (Every shape it made, and the materials of its own; not those every land shares, the game's snow and far land and the poles'

@@ -49,6 +49,11 @@ export interface WoodsGround {
   /** The world's own number, for each tree's choices; the sky's light, which lights the wood. */
   seed: number;
   sky: Colour;
+  /**
+   * How much higher than the world's woods these reach, in metres (`WOODS_UP` in `slopeLand.ts`): the pine and the stunted trees
+   * come in as much higher up, so that they still come in toward the woods' upper edge.
+   */
+  lift?: number;
 }
 
 export interface Woods {
@@ -102,7 +107,7 @@ function woodDepth(cover: Uint8Array, nx: number, nz: number, x0: number, z0: nu
  * The trees in a square of ground (`size` metres from `x0`, `z0`), as the game plants the world's: one to a cell of seven metres where
  * the world has woods, and in a wood's heart now and then a second; fewer towards a wood's edge; past it single trees in the open,
  * fewer the further out; none on rock, snow or water, nor on ground too steep. Spruce, and pine higher, pine alone near the treeline
- * (by the world's own heights); spruce too low down, where the game grows oaks and ashes. The same trees whoever asks, so that a tree
+ * (by the world's own heights, less `lift`); spruce too low down, where the game grows oaks and ashes. The same trees whoever asks, so that a tree
  * drawn far off as a card and near by whole is the same tree.
  */
 function treesIn(x0: number, z0: number, size: number, g: WoodsGround, depthAt: (x: number, z: number) => number): WorldTree[] {
@@ -121,9 +126,9 @@ function treesIn(x0: number, z0: number, size: number, g: WoodsGround, depthAt: 
         : pair ? 0 : open * (0.022 + 0.2 * (1 - smooth(-deep / 45)));
       if (y < 2 || hash(i, j, 3 + o) > chance) continue;
       if (g.steepAt(x, z) > 0.75) continue;
-      const r = hash(i, j, 4 + o), high = smooth((y - 90) / 120);
-      const kind: WorldTree['kind'] = y > 260 || r < high * 0.45 ? 'pine' : 'spruce';
-      const s = hash(i, j, 6 + o), stunt = (1 - 0.35 * smooth((y - 220) / 120)) * (0.85 + 0.15 * smooth(deep / 20));
+      const up = y - (g.lift ?? 0), r = hash(i, j, 4 + o), high = smooth((up - 90) / 120);
+      const kind: WorldTree['kind'] = up > 260 || r < high * 0.45 ? 'pine' : 'spruce';
+      const s = hash(i, j, 6 + o), stunt = (1 - 0.35 * smooth((up - 220) / 120)) * (0.85 + 0.15 * smooth(deep / 20));
       const tall = (kind === 'spruce' ? 9 + 5 * s : 10 + 5 * s) * stunt;
       out.push({ x, z, kind, tall, girth: 0.18 + 0.1 * s, own: hash(i, j, 7 + o) });
     }

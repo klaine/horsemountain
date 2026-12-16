@@ -1100,7 +1100,9 @@ hm_renderer *hm_render_create(ID3D11Device *dev, ID3D11DeviceContext *ctx,
                (UINT)g->slice.near_grid.nx);
     upload_tex(r, &r->ridge_far, DXGI_FORMAT_R8_UNORM, g->slice.far_grid.nx, g->slice.far_grid.nz, g->slice.ridge_far,
                (UINT)g->slice.far_grid.nx);
-    upload_tex(r, &r->cover, DXGI_FORMAT_R8_UNORM, g->slice.far_grid.nx, g->slice.far_grid.nz, g->slice.cover,
+    /* The far woods are painted where the trees go by (`woods_cover`: the world's cover, woods laid on below `WOODS_UP`) */
+    upload_tex(r, &r->cover, DXGI_FORMAT_R8_UNORM, g->slice.far_grid.nx, g->slice.far_grid.nz,
+               g->world.woods_cover ? g->world.woods_cover : g->slice.cover,
                (UINT)g->slice.far_grid.nx);
 
     /* Static 64x64 CDLOD patch mesh */

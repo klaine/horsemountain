@@ -1850,7 +1850,9 @@ static void build_boulder_mesh(mesh_buf *mb) {
     self.pisteTex     = [self uploadRGBA8:game->slice.piste_rgba w:game->slice.piste_nx h:game->slice.piste_nz];
     self.ridgeNearTex = [self uploadMaskR8:game->slice.ridge_near w:game->slice.near_grid.nx h:game->slice.near_grid.nz];
     self.ridgeFarTex  = [self uploadMaskR8:game->slice.ridge_far  w:game->slice.far_grid.nx  h:game->slice.far_grid.nz];
-    self.coverTex     = [self uploadMaskR8:game->slice.cover      w:game->slice.far_grid.nx  h:game->slice.far_grid.nz];
+    /* The far woods are painted where the trees go by (`woods_cover`: the world's cover, woods laid on below `WOODS_UP`) */
+    self.coverTex     = [self uploadMaskR8:(game->world.woods_cover ? game->world.woods_cover : game->slice.cover)
+                                         w:game->slice.far_grid.nx  h:game->slice.far_grid.nz];
 
     /* Build static 64x64 CDLOD patch mesh */
     {

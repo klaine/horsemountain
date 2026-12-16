@@ -96,7 +96,7 @@ import { Deeps, planDeeps } from './slopeDeeps';
 import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
 import { doneGenerating, generateTextureSet } from '../src/render/textures';
-import { farUniforms, glinting, makeFarMaterial, makeKickerSnowMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
+import { FAR_WOODS, farUniforms, glinting, makeFarMaterial, makeKickerSnowMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // (Begun: the page's own watch for a program that never begins, `game.html`, has nothing to say.)
@@ -1217,6 +1217,8 @@ async function start() {
     sunFrom.set(...land.sun).normalize();
     sky.intensity = land.sky;
     uFogNear.value = land.fog[0]; uFogFar.value = land.fog[1];
+    // (And the far land's woods as high as this land's reach.)
+    farUniforms.uFarTrees.value = land.farWoods ?? FAR_WOODS;
     camera.far = land.fog[1] + 400;
     camera.updateProjectionMatrix();
     canvas.setAttribute('aria-label', land.length === Infinity ? 'A skier going down a groomed slope' : `A skier going down a run ${land.about}, ${land.name}`);
@@ -3512,6 +3514,8 @@ async function start() {
       sunFrom.set(...land.sun).normalize();
       sky.intensity = land.sky;
       uFogNear.value = land.fog[0]; uFogFar.value = land.fog[1];
+      // (And the far land's woods as high as this land's reach.)
+      farUniforms.uFarTrees.value = land.farWoods ?? FAR_WOODS;
       camera.far = land.fog[1] + 400;
       camera.updateProjectionMatrix();
       dropKickers();

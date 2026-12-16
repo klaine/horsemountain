@@ -160,9 +160,10 @@ TerrainOut terrain_vertex(PatchVertex IN,
     }
     morphedY += dispC;
 
-    /* Distant forest cover from `g2.json` (`COVER.forest == 6`, plus treeline pasture/moor 5,7) */
+    /* The woods painted on the country (`COVER.forest == 6` in the cover the trees go by, `woods_cover`): only where the far grid
+     * gives the height (`tier` 2), as the browser paints them only on its far land; about the runs the trees stand instead. */
     float covCode = sampleMaskR8(coverTex, u.farMeta, u.farSize, morphedXZ, 0.0f) * 255.0f;
-    float forestCov = smoothstep(5.2f, 5.8f, covCode) * (1.0f - smoothstep(6.2f, 6.8f, covCode));
+    float forestCov = smoothstep(5.2f, 5.8f, covCode) * (1.0f - smoothstep(6.2f, 6.8f, covCode)) * step(1.5f, tier);
 
     /* Live GPU Earth-Inverting World Fold (`slopeInvert.ts`): peaks invert into valleys along a rolling shockwave! */
     if (u.foldFx.z > 0.5f) {
