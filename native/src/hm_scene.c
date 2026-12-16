@@ -616,8 +616,8 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
             float pz = k->z + k->dir_z * lip_a + lz * xoff;
             float py = hm_slice_height(slice, px, pz);
             hm_vec3 po = hm_v3(px, py, pz);
-            /* Charcoal pole (0x23262b, 1.7m tall, 0.06m wide) */
-            mb_box_xform(mb, po, yaw, 0.0f, 0.85f, 0.0f, 0.06f, 1.72f, 0.06f, 0.14f, 0.15f, 0.17f, 0.0f);
+            /* Charcoal pole (0x23262b, linear as three takes it; 1.7m tall, 0.06m wide) */
+            mb_box_xform(mb, po, yaw, 0.0f, 0.85f, 0.0f, 0.06f, 1.72f, 0.06f, 0.0168f, 0.0194f, 0.0242f, 0.0f);
         }
     }
 }

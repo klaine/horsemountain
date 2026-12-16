@@ -27,7 +27,7 @@ typedef struct {
     hm_vec4 piste_meta;       /* x0, z0, inv_cell, pad (2 m mask) */
     hm_vec4 piste_size;       /* nx, nz, 0, 0 */
     hm_vec4 flags;            /* x = lod_heatmap, y = fog_near, z = fog_far, w = patch_res */
-    hm_vec4 fx_flags;         /* x = shadows_on, y = weather_on, z = cam_yaw, w = valley_y */
+    hm_vec4 fx_flags;         /* x = shadows_on, y = weather_on, z = cam_yaw, w = (unused: the low haze is measured from the sea) */
     hm_vec4 mat_params;       /* x = squash_above, y = inv_squash_keep, z = ultra_materials, w = proj_scale_y */
     hm_vec4 wx_params;        /* x = night_amt, y = whiteout_amt, z = torch_on, w = dungeon_mode */
     hm_vec4 torch_pos;        /* xyz = headlamp / torch world pos, w = torch_radius */

@@ -37,7 +37,7 @@ struct FrameUniforms {
     float4 pisteMeta;      // x0, z0, inv_cell, pad (2 m mask)
     float4 pisteSize;      // nx, nz, 0, 0
     float4 flags;          // x = lod_heatmap, y = fog_near, z = fog_far, w = patch_res
-    float4 fxFlags;        // x = shadows_on, y = weather_on, z = cam_yaw, w = valley_y
+    float4 fxFlags;        // x = shadows_on, y = weather_on, z = cam_yaw, w = (unused: the low haze is measured from the sea)
     float4 matParams;      // x = squash_above, y = inv_squash_keep, z = ultra_materials, w = proj_scale_y
     float4 wxParams;       // x = night_amt, y = whiteout_amt, z = torch_on, w = dungeon_mode
     float4 torchPos;       // xyz = headlamp / torch world pos, w = torch_radius
@@ -314,12 +314,41 @@ static inline float sampleCloudLit(float2 worldXZ, float timeSec, float weatherO
     return 1.0f - shade * 0.34f;
 }
 
+/* three.js's own `ACESFilmicToneMapping` (`ToneMappingFunctions` in `three/tsl`), as the browser draws the scene: Hill's fit of ACES's
+ * RRT and ODT between its input and output matrices, the exposure divided by 0.6 first. (Narkowicz's shorter fit had stood here,
+ * which leaves out the matrices: its midtones darker and its colours richer than the browser's.) */
+static inline float3 rrtAndOdtFit(float3 v) {
+    float3 a = v * (v + 0.0245786f) - 0.000090537f;
+    float3 b = v * (0.983729f * v + 0.4329510f) + 0.238081f;
+    return a / b;
+}
+
 static inline float3 acesFilm(float3 x) {
-    return (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+    const float3x3 inMat  = float3x3(float3(0.59719f, 0.07600f, 0.02840f),
+                                     float3(0.35458f, 0.90834f, 0.13383f),
+                                     float3(0.04823f, 0.01566f, 0.83777f));
+    const float3x3 outMat = float3x3(float3( 1.60475f, -0.10208f, -0.00327f),
+                                     float3(-0.53108f,  1.10813f, -0.07276f),
+                                     float3(-0.07367f, -0.00605f,  1.07602f));
+    return saturate(outMat * rrtAndOdtFit(inMat * (x / 0.6f)));
+}
+
+/* Linear light to the screen's sRGB, as the browser's renderer writes it (`outputColorSpace = SRGBColorSpace`). The drawable is plain
+ * BGRA8 (and the swap chain on Windows), which the display reads as sRGB: written as it was, linear, every tone between black and white
+ * came out darker and richer than the browser's, the sky a deep blue and snow in shade ink-blue. */
+static inline float3 linearToSrgb(float3 c) {
+    c = saturate(c);
+    return select(1.055f * pow(c, float3(1.0f / 2.4f)) - 0.055f, c * 12.92f, c <= float3(0.0031308f));
+}
+
+static inline float3 srgbToLinear(float3 c) {
+    c = max(c, float3(0.0f));
+    return select(pow((c + 0.055f) / 1.055f, float3(2.4f)), c / 12.92f, c <= float3(0.04045f));
 }
 
 static inline float3 maybeToneMap(float3 c, constant FrameUniforms &u) {
-    return (u.postParams.y > 0.5f) ? max(c, float3(0.0f)) : acesFilm(max(c, float3(0.0f)));
+    /* (Drawn straight to the screen, with no post chain after it (the iPhone's), tone-mapped and encoded here, at the browser's exposure.) */
+    return (u.postParams.y > 0.5f) ? max(c, float3(0.0f)) : linearToSrgb(acesFilm(max(c, float3(0.0f)) * 1.02f));
 }
 
 /* Directional Sun Shadow Map: 3x3 PCF (Standard) or 16-tap rotated Poisson disk PCF (Ultra+). */
@@ -518,27 +547,78 @@ static inline float3 browserSkyAt(float3 dir, float3 sunDir, float overAmt, floa
     return col;
 }
 
-static inline float3 applyAlpineFog(float3 lit, float3 worldPos, float3 camPos, float3 sunDir,
-                                    float fogNear, float fogFar, float valleyY, float nightAmt, float wxStorm) {
-    float3 viewVec = worldPos - camPos;
-    float dist = length(viewVec);
+/* The haze (`scene.fogNode` in `game/slope.ts`): the land's own (`land.fog`, sent as fogNear and fogFar: 380 to 5200 m on Aror) or the
+ * weather's, the nearer of the two as `stepWeather` takes them (`WEATHER`: falling snow 30 to 1300 m, a whiteout 2 to 85 m), eased in
+ * as three's `rangeFogFactor` is; and with it the haze lying in the low ground (`lowHaze`), thickest near the sea. Both by the depth
+ * along the view, `positionView.z` there: the w of a perspective projection, here. */
+static inline float3 applyAlpineFog(float3 lit, float3 worldPos, constant FrameUniforms &u) {
+    float3 sunDir = normalize(u.sunDirMicro.xyz);
+    float nightAmt = u.wxParams.x;
+    float3 viewVec = worldPos - u.camPosTime.xyz;
+    float depth = max((u.viewProj * float4(worldPos, 1.0f)).w, 0.0f);
     float3 level = normalize(float3(viewVec.x, 0.0f, viewVec.z) + float3(1e-4f, 0.0f, 0.0f));
 
-    /* Exact `WEATHER` fog + `lowHaze` from `game/slope.ts` L842-846 & L4896-4899:
-     * Clear: NO close-up fog wall (only subtle valley low-haze)!
-     * Snowfall: overcast 0.9, near 30..1300m; Whiteout: near 2..85m! */
-    float over  = smoothstep(0.0f, 0.45f, wxStorm);
-    float white = smoothstep(0.45f, 1.00f, wxStorm);
-    float fn = mix(mix(1e5f, 30.0f, over), 2.0f, white);
-    float ff = mix(mix(1e5f, 1300.0f, over), 85.0f, white);
-    (void)fogNear; (void)fogFar;
-    float distFog = saturate((dist - fn) / max(ff - fn, 1.0f));
-    float heightAboveValley = max(0.0f, worldPos.y - valleyY);
-    float lowHaze = (1.0f - exp(-(dist / 5000.0f) * exp(-heightAboveValley / 140.0f))) * (1.0f - white) * (1.0f - nightAmt);
+    float over  = smoothstep(0.0f, 0.45f, u.wxParams.y);
+    float white = smoothstep(0.45f, 1.00f, u.wxParams.y);
+    float fn = min(u.flags.y, mix(mix(1e6f, 30.0f, over), 2.0f, white));
+    float ff = min(u.flags.z, mix(mix(1e6f, 1300.0f, over), 85.0f, white));
+    float distFog = smoothstep(fn, max(ff, fn + 1.0f), depth);
+    /* (Measured from the sea, `max(positionWorld.y, 0)`, not from the valley's floor: from there it had been some five times as thick.) */
+    float lowHaze = 1.0f - exp(-(depth / 5000.0f) * exp(-max(worldPos.y, 0.0f) / 140.0f));
     float fogT = saturate(1.0f - (1.0f - distFog) * (1.0f - lowHaze));
 
     float3 fogColor = browserSkyAt(normalize(float3(level.x, 0.03f, level.z)), sunDir, max(over * 0.9f, white), nightAmt, false);
     return mix(lit, fogColor, fogT);
+}
+
+/*
+ * The browser's lights as its materials take them (`game/slope.ts`): the sun, 0xffecd8 at 3.25 (by night the moon, 0.62, 0.74, 1),
+ * and `WEATHER`'s share of it; the sky's light that the land's own snow and rock keep for themselves (`SKY_LIGHT`, `uFallback` in
+ * `siteMaterial.ts`), and the snow's thrown back onto what faces down (`uBounce`, `BOUNCE_SHARE`); and for everything else, the
+ * HemisphereLight 0xc2d6ff over 0xfff4e8 x 1.8 and the sky's synthesized picture at 0.55 (`IBL_STRENGTH`). All linear, and divided by
+ * pi as three's Lambert takes a light, so that a surface's light is `albedo * (sun * N.L + sky)` here as there. (Each shader had kept
+ * numbers of its own, tuned by eye to a screen that was never encoded: the sun half as bright again and nearly white, the shade bluer.)
+ */
+struct BrowserLight {
+    float3 sun;                  // the sun's (or the moon's) light on a surface facing it
+    float3 land;                 // the sky's light on level snow and rock
+    float3 bounce;               // the snow's light on what faces straight down
+    float3 hemiSky, hemiGround;  // the HemisphereLight, facing up and facing down
+    float3 envUp, envDown;       // the sky's picture's light, facing up and facing down
+};
+
+static inline BrowserLight browserLightOf(constant FrameUniforms &u) {
+    const float INV_PI = 0.318309886f;
+    float night = u.wxParams.x;
+    float over  = smoothstep(0.0f, 0.45f, u.wxParams.y);
+    float white = smoothstep(0.45f, 1.00f, u.wxParams.y);
+    float wSun  = mix(mix(mix(1.0f, 0.30f, over), 0.12f, white), 0.075f, night);
+    float wSky  = mix(mix(mix(1.0f, 1.50f, over), 1.70f, white), 0.11f, night);
+    float overB = max(over * 0.9f, white);
+    float3 sunCol = mix(float3(1.0f, 0.839f, 0.687f), float3(0.62f, 0.74f, 1.0f), night);
+    float sunUp = max(normalize(u.sunDirMicro.xyz).y, 0.0f);
+    BrowserLight b;
+    b.sun = sunCol * (3.25f * wSun * INV_PI);
+    b.land = mix(float3(0.64f, 0.78f, 1.08f), float3(1.05f, 1.08f, 1.15f), overB) * ((1.0f - 0.72f * night) * INV_PI);
+    b.bounce = (float3(0.64f, 0.78f, 1.08f) * wSky + sunCol * (3.25f * wSun * sunUp)) * (0.8f * 0.35f * INV_PI);
+    b.hemiSky = mix(float3(0.539f, 0.672f, 1.0f), float3(0.9f, 0.92f, 0.96f), overB) * (wSky * INV_PI);
+    b.hemiGround = float3(1.8f, 1.629f, 1.452f) * (wSky * INV_PI);
+    /* (The sky's picture as a rough surface sees it: the blue overhead with a little of the pale horizon, and below, the snow's light.) */
+    float env = 0.55f * min(1.15f, wSky);
+    b.envUp = float3(0.176f, 0.351f, 0.734f) * env;
+    b.envDown = float3(0.80f, 0.85f, 0.92f) * env;
+    return b;
+}
+
+/* The sky's and the snow's light on the land's own snow and rock, facing `ny` up (`irradianceOf` and `bounceOf` in `siteMaterial.ts`). */
+static inline float3 landSkyLight(BrowserLight b, float ny) {
+    return b.land * (0.55f + 0.45f * ny) + b.bounce * saturate(0.5f - 0.5f * ny);
+}
+
+/* The HemisphereLight's and the sky's picture's light on anything else (the riders, the trees, the props), facing `ny` up. */
+static inline float3 actorSkyLight(BrowserLight b, float ny) {
+    float k = saturate(ny * 0.5f + 0.5f);
+    return mix(b.hemiGround, b.hemiSky, k) + mix(b.envDown, b.envUp, k);
 }
 
 /* Warm dynamic headlamp / dungeon torch light */
@@ -1208,28 +1288,20 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     float ndl = dot(N, L);
     float directDiff = max(ndl, 0.0f);
 
-    /* Exact `WEATHER` + browser `slope.ts` L657-660 sun (0xffecd8 * 2.7) & blue alpine sky (0xc2d6ff) balance! */
-    float wxOver  = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim  = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = mix(mix(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
-    float3 sunColor = mix(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    float3 daySkyAmb = mix(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
-    float3 skyColor = mix(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
-    /* Snow-bounce light onto rock faces & overhangs (`bounceOf` in `siteMaterial.ts`) */
-    float3 snowBounce = mix(float3(0.44f, 0.48f, 0.56f) * mix(1.0f, 1.2f, wxOver), float3(0.04f, 0.07f, 0.14f), u.wxParams.x)
-                      * clamp(0.5f - N.y * 0.5f, 0.0f, 1.0f) * 0.90f;
+    /* The browser's sun, and the sky's and the snow's light as its snow and rock keep them (`BrowserLight`) */
+    BrowserLight bl = browserLightOf(u);
     float gullyAo = 1.0f - max(in.hollow, 0.0f) * 0.20f;
-    float3 irradiance = (mix(mix(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f) + snowBounce)
+    float3 irradiance = landSkyLight(bl, N.y)
                       * mix(mix(1.0f, cragCavity, 0.8f), driftAo * screeLip * gullyAo, snowCover) * lipAo;
     float3 torchLit = evalTorchLight(P, N, u);
 
-    /* Dual-lobe Snow SSS + Grazing Powder Asperity Sheen */
+    /* Dual-lobe Snow SSS + Grazing Powder Asperity Sheen (`BakedLighting.direct` in `siteMaterial.ts`: of the sun's light, not the
+     * snow's colour) */
     float wrap = max(max(ndl + 0.24f, 0.0f) / 1.24f - directDiff, 0.0f);
     float rim  = pow(max(dot(-V, L), 0.0f), 3.0f) * pow(1.0f - max(dot(N, V), 0.0f), 2.0f);
     float sheen = pow(1.0f - max(dot(N, V), 0.0f), 3.2f) * directDiff * 0.22f;
-    float3 sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.26f)
-                + float3(1.0f, 0.96f, 0.90f) * (rim * 0.34f)
+    float3 sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.22f)
+                + float3(1.0f, 0.96f, 0.90f) * (rim * 0.28f)
                 + float3(0.95f, 0.98f, 1.00f) * sheen)
                * snowCover * (1.0f - screeAmt) * sunVis;
 
@@ -1242,8 +1314,9 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     float spec = pow(max(dot(N, H), 0.0f), specExp) * mix(0.12f, mix(0.42f, 0.14f, screeAmt), snowCover) * sunVis;
     float3 glint = computeSnowGlint(P, N, L, V, farDist, mix(mix(0.56f, 0.30f, crust), 0.28f, groomed) * (1.0f - screeAmt) * snowCover, ultra) * sunVis;
 
-    float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f + sss) + torchLit)
-               + sunColor * (spec + glint);
+    /* (A grain's flash is of the sun's own light, not of it divided by pi as a matt surface takes it: `glintFlash`.) */
+    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit)
+               + bl.sun * (sss + spec + glint * 3.14159265f);
 
     /* Earth-Inverting World Fold (`slopeInvert.ts`): glowing shockwave seam front + iridescent inverted-world tinge! */
     if (u.foldFx.z > 0.5f) {
@@ -1256,7 +1329,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
         lit += float3(0.32f, 0.88f, 1.35f) * band * u.foldFx.x * 2.8f;
     }
 
-    lit = applyAlpineFog(lit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    lit = applyAlpineFog(lit, P, u);
     return float4(maybeToneMap(lit, u), 1.0f);
 }
 
@@ -1339,12 +1412,8 @@ fragment float4 lake_ice_fragment(IceOut in [[stage_in]],
     float cloudLit  = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     float sunVis    = min(pcfShadow, in.ridgeLit) * cloudLit;
 
-    float sunDim   = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = mix(mix(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
-    float3 sunColor = mix(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    float3 daySkyAmb = mix(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
-    float3 skyColor = mix(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
-    float3 irradiance = mix(mix(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f);
+    BrowserLight bl = browserLightOf(u);
+    float3 irradiance = landSkyLight(bl, N.y);
 
     float3 iceSurf = iceInterior * (1.0f - 0.15f * rinkMask) + float3(0.26f, 0.31f, 0.36f) * (skateMarks * 0.42f);
     float3 snowAlb = float3(0.92f, 0.95f, 0.99f);
@@ -1357,9 +1426,9 @@ fragment float4 lake_ice_fragment(IceOut in [[stage_in]],
     float3 glint = computeSnowGlint(P, N, L, V, dist, mix(0.14f, 0.42f, snowMask), ultra) * sunVis;
     float3 torchLit = evalTorchLight(P, N, u);
 
-    float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f) + torchLit) + sunColor * (spec + glint);
+    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit) + bl.sun * (spec + glint * 3.14159265f);
     lit = mix(lit, skyRefl, fresnel * 0.58f * (1.0f - snowMask * 0.82f));
-    lit = applyAlpineFog(lit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    lit = applyAlpineFog(lit, P, u);
     float alpha = smoothstep(1.0f, 0.86f, shore) * mix(0.94f, 0.98f, snowMask);
     return float4(maybeToneMap(lit, u), alpha);
 }
@@ -1522,33 +1591,23 @@ fragment float4 tree_bark_fragment(BarkOut in [[stage_in]],
     float3 N = normalize(Ng + (T * invMax * bNrm.x + B * invMax * bNrm.y) * 1.65f);
 
     /* Baked bark albedo tinted by species bark color + subtle winter snow dusting on upper side of thick limbs */
-    float3 albedo = bTex.rgb * (in.color * 1.65f);
+    /* (The baked bark and the species' tint as they are: the boost they had stood in for an encoding the screen was never given.) */
+    float3 albedo = bTex.rgb * in.color;
     float limbSnow = smoothstep(0.62f, 0.88f, Ng.y) * (0.45f + 0.55f * farNoise(P.xz * 0.85f + 2.1f)) * 0.55f;
     albedo = mix(albedo, float3(0.80f, 0.84f, 0.90f), limbSnow);
 
     float sh = sampleSunShadow(shadowMap, u.shadowVP, P, Ng, L, u.fxFlags.x, ultra);
     float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     float directLit = min(sh, mix(0.28f, 1.0f, in.ridgeLit)) * cloudLit;
-    float nightAmt = u.wxParams.x;
-    float wxOver   = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite  = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim   = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = mix(mix(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
 
     float open = clamp(0.32f + 0.68f * in.openAO, 0.30f, 1.0f);
     float ndl = max(dot(N, L), 0.0f);
-    float3 sunCol = mix(float3(1.24f, 1.14f, 1.00f) * sunDim, float3(0.18f, 0.26f, 0.44f), nightAmt);
-    float3 skyAmb = mix(mix(float3(0.40f, 0.52f, 0.72f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost,
-                        float3(0.05f, 0.08f, 0.16f), nightAmt)
-                  * (0.52f + 0.48f * max(N.y, 0.0f)) * open;
-    float3 snowBounce = mix(float3(0.28f, 0.31f, 0.36f), float3(0.03f, 0.04f, 0.06f), nightAmt)
-                      * max(-N.y, 0.0f) * 0.45f * open;
+    BrowserLight bl = browserLightOf(u);
 
     /* Matte bark (`matt: true`, high roughness `bTex.a`): zero glossy sky-mirror reflection */
-    float3 lit = albedo * (skyAmb + snowBounce + sunCol * (ndl * directLit * 1.15f))
+    float3 lit = albedo * (actorSkyLight(bl, N.y) * open + bl.sun * (ndl * directLit))
                + albedo * evalTorchLight(P, N, u);
-    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z,
-                         u.fxFlags.w, nightAmt, u.wxParams.y);
+    lit = applyAlpineFog(lit, P, u);
     return float4(maybeToneMap(lit, u), 1.0f);
 }
 
@@ -1646,8 +1705,9 @@ fragment float4 tree_foliage_fragment(FoliageOut in [[stage_in]],
     float snowAmt = smoothstep(0.0f, 1.0f, (crownUp * 0.52f + in.faceUp * 0.36f + (drift - 0.50f) * 0.45f - 0.58f) / 0.34f);
     float snowW = snowAmt * 0.28f;
 
-    float3 cardLin = pow(max(card.rgb, float3(0.001f)), float3(2.0f));
-    float3 evergreen = in.color * (cardLin * 2.15f);
+    /* (Decoded as three decodes an sRGB texture, and not boosted: the boost had stood in for the screen's encoding.) */
+    float3 cardLin = srgbToLinear(card.rgb);
+    float3 evergreen = in.color * cardLin;
     float3 snowCol   = float3(0.80f, 0.84f, 0.90f) * (0.72f + 0.28f * card.r);
     float sideShade = frontFacing ? 1.0f : 0.84f;
     float3 albedo = mix(evergreen, snowCol, snowW) * sideShade;
@@ -1656,10 +1716,7 @@ fragment float4 tree_foliage_fragment(FoliageOut in [[stage_in]],
     float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     float directLit = min(sh, mix(0.28f, 1.0f, in.ridgeLit)) * cloudLit;
     float nightAmt = u.wxParams.x;
-    float wxOver   = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite  = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim   = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = mix(mix(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
+    BrowserLight bl = browserLightOf(u);
 
     float ndl = max(dot(N, L), 0.0f);
     /* Exact `LeafLighting` in `src/render/vegetation.ts` L41-53:
@@ -1668,28 +1725,20 @@ fragment float4 tree_foliage_fragment(FoliageOut in [[stage_in]],
     float behind  = max(-dot(N, L), 0.0f);
     float3 trans  = albedo * float3(1.20f, 1.25f, 0.55f) * (against * 0.90f + behind * 0.22f) * (1.0f - snowW * 0.72f);
 
-    float3 sunCol = mix(float3(1.24f, 1.14f, 0.98f) * sunDim, float3(0.20f, 0.28f, 0.45f), nightAmt);
-    float3 skyAmb = mix(mix(float3(0.38f, 0.50f, 0.68f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost,
-                        float3(0.05f, 0.08f, 0.16f), nightAmt)
-                  * (0.58f + 0.42f * max(N.y, 0.0f));
-    float3 snowBounce = mix(float3(0.28f, 0.32f, 0.38f), float3(0.03f, 0.04f, 0.07f), nightAmt)
-                      * max(-N.y, 0.0f) * 0.45f;
-
     float3 H = normalize(L + V);
     float directSpec = pow(max(dot(N, H), 0.0f), 18.0f) * 0.06f * directLit * (1.0f - snowW * 0.5f);
 
-    float3 lit = albedo * (skyAmb + snowBounce + sunCol * (ndl * directLit * 1.20f))
-               + sunCol * (trans * (directLit * 0.50f) + directSpec);
+    float3 lit = albedo * (actorSkyLight(bl, N.y) + bl.sun * (ndl * directLit))
+               + bl.sun * (trans * (directLit * 0.50f) + directSpec);
 
     /* Subtle snow crystal sparkle on sunlit snow-pillowed upper boughs */
     if (snowW > 0.18f && directLit > 0.15f && nightAmt < 0.5f) {
         float3 glint = computeSnowGlint(P, N, L, V, dist, 0.18f * snowW, ultra);
-        lit += sunCol * glint * directLit * 0.65f;
+        lit += bl.sun * glint * (directLit * 0.65f * 3.14159265f);
     }
 
     lit += albedo * evalTorchLight(P, N, u);
-    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z,
-                         u.fxFlags.w, nightAmt, u.wxParams.y);
+    lit = applyAlpineFog(lit, P, u);
     float outAlpha = msaaOn ? saturate((card.a - 0.14f) / 0.42f) : 1.0f;
     return float4(maybeToneMap(lit, u), outAlpha);
 }
@@ -1735,20 +1784,14 @@ fragment float4 tree_far_fragment(FoliageOut in [[stage_in]],
     float3 P = in.worldPos;
     float3 N = normalize(in.worldNormal);
     float3 L = normalize(u.sunDirMicro.xyz);
-    float nightAmt = u.wxParams.x;
-    float wxOver   = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite  = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim   = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = mix(mix(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
     float directLit = mix(0.32f, 1.0f, in.ridgeLit) * sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
+    BrowserLight bl = browserLightOf(u);
 
-    float3 albedo = in.color * (card.rgb * 1.32f);
-    float3 sunCol = mix(float3(1.22f, 1.12f, 0.98f) * sunDim, float3(0.20f, 0.28f, 0.45f), nightAmt);
-    float3 skyAmb = mix(mix(float3(0.38f, 0.50f, 0.68f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost,
-                        float3(0.05f, 0.08f, 0.16f), nightAmt) * 0.85f;
-    float3 lit = albedo * (skyAmb + sunCol * (max(dot(N, L), 0.15f) * directLit * 1.10f));
-    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z,
-                         u.fxFlags.w, nightAmt, u.wxParams.y);
+    /* (The painted card decoded from sRGB as the near boughs' is, and not boosted: it had been taken as it was and brightened by a third,
+     * which made the far woods two or three times as light as the browser's.) */
+    float3 albedo = in.color * srgbToLinear(card.rgb);
+    float3 lit = albedo * (actorSkyLight(bl, N.y) + bl.sun * (max(dot(N, L), 0.15f) * directLit));
+    lit = applyAlpineFog(lit, P, u);
     float outAlpha = msaaOn ? saturate((card.a - 0.18f) / 0.45f) : 1.0f;
     return float4(maybeToneMap(lit, u), outAlpha);
 }
@@ -1831,31 +1874,22 @@ static inline float3 shadeKickerSurface(float3 P, float3 N, float3 albedo, float
     float ndl = dot(N, L);
     float directDiff = max(ndl, 0.0f);
 
-    float wxOver   = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite  = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim   = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = mix(mix(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
-    float3 sunColor  = mix(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    float3 daySkyAmb = mix(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
-    float3 skyColor  = mix(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
-    float3 snowBounce = mix(float3(0.44f, 0.48f, 0.56f) * mix(1.0f, 1.2f, wxOver), float3(0.04f, 0.07f, 0.14f), u.wxParams.x)
-                      * clamp(0.5f - N.y * 0.5f, 0.0f, 1.0f) * 0.90f;
-    float3 irradiance = mix(mix(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x),
-                            skyColor, N.y * 0.5f + 0.5f) + snowBounce;
+    BrowserLight bl = browserLightOf(u);
+    float3 irradiance = landSkyLight(bl, N.y);
 
     float wrap = max(max(ndl + 0.24f, 0.0f) / 1.24f - directDiff, 0.0f);
     float rim  = pow(max(dot(-V, L), 0.0f), 3.0f) * pow(1.0f - max(dot(N, V), 0.0f), 2.0f);
     float sheen = pow(1.0f - max(dot(N, V), 0.0f), 3.2f) * directDiff * 0.22f;
-    float3 sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.26f)
-                + float3(1.0f, 0.96f, 0.90f) * (rim * 0.34f)
+    float3 sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.22f)
+                + float3(1.0f, 0.96f, 0.90f) * (rim * 0.28f)
                 + float3(0.95f, 0.98f, 1.00f) * sheen) * sunVis;
 
     float3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0f), 34.0f) * 0.42f * sunVis;
     float3 glint = computeSnowGlint(P, N, L, V, farDist, glintAmt, ultra) * sunVis;
-    float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f + sss) + evalTorchLight(P, N, u))
-               + sunColor * (spec + glint);
-    return applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + evalTorchLight(P, N, u))
+               + bl.sun * (sss + spec + glint * 3.14159265f);
+    return applyAlpineFog(lit, P, u);
 }
 
 /* Exact port of `kickerParts.snow` (`game/slope.ts` + `siteMaterial.ts`): 6 cm groomed corduroy + macro sheen + ice glints */
@@ -1920,7 +1954,7 @@ vertex PropOut kicker_flag_vertex(FoliageVertex in [[stage_in]],
     out.worldPos = wp;
     out.position = u.viewProj * float4(wp, 1.0f);
     out.worldNormal = wn;
-    out.color = float3(0.94f, 0.48f, 0.10f); /* 0xf07a1a */
+    out.color = float3(0.871f, 0.195f, 0.010f); /* 0xf07a1a, linear as three takes a hex colour */
     out.emissive = 0.0f;
     out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, wp.xz);
     out.localXZ = float2(0.0f);
@@ -1996,13 +2030,11 @@ fragment float4 boulder_fragment(PropOut in [[stage_in]],
     float sunVis = min(pcf, in.ridgeLit) * cloudLit;
 
     float ndl = max(dot(N, L), 0.0f);
-    float3 hemi = mix(mix(float3(0.32f, 0.38f, 0.50f), float3(0.05f, 0.08f, 0.14f), u.wxParams.x),
-                      mix(float3(0.40f, 0.55f, 0.80f), float3(0.07f, 0.12f, 0.22f), u.wxParams.x), N.y * 0.5f + 0.5f);
-    float3 sunCol = mix(float3(1.28f, 1.15f, 0.98f), float3(0.20f, 0.30f, 0.52f), u.wxParams.x);
+    BrowserLight bl = browserLightOf(u);
     float3 glint = computeSnowGlint(P, N, L, V, dist, cap * 0.42f, ultra) * sunVis;
 
-    float3 lit = albedo * (hemi * 0.68f + sunCol * ndl * sunVis * 1.02f + evalTorchLight(P, N, u)) + sunCol * glint;
-    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    float3 lit = albedo * (actorSkyLight(bl, N.y) + bl.sun * (ndl * sunVis) + evalTorchLight(P, N, u)) + bl.sun * (glint * 3.14159265f);
+    lit = applyAlpineFog(lit, P, u);
     return float4(maybeToneMap(lit, u), 1.0f);
 }
 
@@ -2223,25 +2255,13 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
         }
     }
 
-    float wxOver  = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim  = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = mix(mix(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
-
     float ndlRaw = dot(N, L);
     float ndl = max(ndlRaw, 0.0f);
-    float3 hemi = mix(mix(float3(0.30f, 0.36f, 0.48f) * skyBoost, float3(0.04f, 0.06f, 0.12f), u.wxParams.x),
-                      mix(mix(float3(0.42f, 0.56f, 0.80f), float3(0.58f, 0.62f, 0.68f), wxOver) * skyBoost, float3(0.08f, 0.13f, 0.24f), u.wxParams.x),
-                      N.y * 0.5f + 0.5f);
-    float3 sunCol = mix(float3(1.24f, 1.12f, 0.96f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    if (isSnowProp) {
-        float3 daySkyAmb = mix(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
-        float3 skyColor = mix(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
-        float3 snowBounce = mix(float3(0.44f, 0.48f, 0.56f) * mix(1.0f, 1.2f, wxOver), float3(0.04f, 0.07f, 0.14f), u.wxParams.x)
-                          * clamp(0.5f - N.y * 0.5f, 0.0f, 1.0f) * 0.90f;
-        hemi = mix(mix(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f) + snowBounce;
-        sunCol = mix(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    }
+    /* The browser's lights (`BrowserLight`): what is lit as the scene's things are, by the HemisphereLight and the sky's picture, and
+     * snow (a roof's, a drift's) as the land's own snow is, by the sky's light it keeps and the snow's thrown back. */
+    BrowserLight bl = browserLightOf(u);
+    float3 hemi = isSnowProp ? landSkyLight(bl, N.y) : actorSkyLight(bl, N.y);
+    float3 sunCol = bl.sun;
     if (u.wxParams.w > 0.5f) {
         /* Atmospheric ARPG dungeon lighting: deep twilight-indigo cavern fill + warm flickering multi-torch pools */
         hemi = mix(float3(0.032f, 0.044f, 0.075f), float3(0.055f, 0.078f, 0.130f), N.y * 0.5f + 0.5f);
@@ -2256,11 +2276,11 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
         float wrap = max(max(ndlRaw + 0.24f, 0.0f) / 1.24f - ndl, 0.0f);
         float rim  = pow(max(dot(-V, L), 0.0f), 3.0f) * pow(1.0f - max(dot(N, V), 0.0f), 2.0f);
         float sheen = pow(1.0f - max(dot(N, V), 0.0f), 3.2f) * ndl * 0.22f;
-        sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.26f)
-             + float3(1.0f, 0.96f, 0.90f) * (rim * 0.34f)
+        sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.22f)
+             + float3(1.0f, 0.96f, 0.90f) * (rim * 0.28f)
              + float3(0.95f, 0.98f, 1.00f) * sheen) * sunVis;
         float dist = length(u.camPosTime.xyz - in.worldPos);
-        glint = computeSnowGlint(in.worldPos, N, L, V, dist, 0.32f, ultra) * sunVis;
+        glint = computeSnowGlint(in.worldPos, N, L, V, dist, 0.32f, ultra) * (sunVis * 3.14159265f);
     }
 
     float3 lit;
@@ -2300,14 +2320,14 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
         lit = baseCol * (hemi * 0.75f + sunCol * (ndl * 0.55f) + evalTorchLight(in.worldPos, N, u) + dungDiff)
             + sunCol * (spec * 0.35f) + dungSpec;
     } else {
-        lit = baseCol * (hemi * 0.70f + sunCol * (ndl * sunVis * 1.02f + sss) + evalTorchLight(in.worldPos, N, u)) + sunCol * (spec + glint);
+        lit = baseCol * (hemi + sunCol * (ndl * sunVis) + evalTorchLight(in.worldPos, N, u)) + sunCol * (sss + spec + glint);
     }
     /* Warm glowing chalet windows, torches, flames, lightning beams, tracers & weapons shine brightly into HDR bloom! */
     float posEm = max(0.0f, in.emissive);
     lit += in.color * posEm * (1.55f + u.wxParams.x * 2.4f);
 
     if (u.wxParams.w < 0.5f) {
-        lit = applyAlpineFog(lit, in.worldPos, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+        lit = applyAlpineFog(lit, in.worldPos, u);
     } else {
         float dd = length(in.worldPos - u.camPosTime.xyz);
         lit = mix(lit, float3(0.014f, 0.018f, 0.030f), smoothstep(24.0f, 92.0f, dd));
@@ -2713,20 +2733,18 @@ fragment float4 track_fragment(TrackOut in [[stage_in]],
     float cloudLit  = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     float sunVis    = min(pcfShadow, in.ridgeLit) * cloudLit;
 
-    float wxOver  = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim  = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = mix(mix(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
-    float3 sunColor = mix(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    float3 daySkyAmb = mix(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
-    float3 skyColor = mix(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
-    float3 irradiance = mix(mix(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f);
+    /* (Lit as the browser's tracks are, a `MeshStandardNodeMaterial` in the scene's lights, and painted its colours, linear: the blue a
+     * groove is in the sun's shadow under a clear sky, paled toward the snow's white under cloud or by night (`stepWeather`).) */
+    BrowserLight bl = browserLightOf(u);
+    float3 irradiance = actorSkyLight(bl, N.y);
+    float pale = max(max(smoothstep(0.0f, 0.45f, u.wxParams.y) * 0.9f, smoothstep(0.45f, 1.00f, u.wxParams.y)), u.wxParams.x);
+    float3 paint = 1.0f + float3(0.9f, 0.5f, 0.15f) * pale;
 
-    float3 carvedCol = float3(0.70f, 0.80f, 0.92f);
-    float3 scrapedCol = float3(0.90f, 0.93f, 0.97f);
-    float3 trenchCol = float3(0.54f, 0.67f, 0.84f);
+    float3 carvedCol = float3(0.27f, 0.38f, 0.54f);
+    float3 scrapedCol = float3(0.65f, 0.72f, 0.82f);
+    float3 trenchCol = float3(0.21f, 0.29f, 0.45f);
     float grooveAo = mix(0.82f, 1.08f, smoothstep(0.32f, 0.78f, ax));
-    float3 albedo = mix(mix(carvedCol, scrapedCol, skid), trenchCol, 0.55f * deep) * grooveAo;
+    float3 albedo = mix(mix(carvedCol, scrapedCol, skid), trenchCol, 0.55f * deep) * paint * grooveAo;
 
     float directDiff = max(dot(N, L), 0.0f);
     float3 H = normalize(L + V);
@@ -2736,8 +2754,8 @@ fragment float4 track_fragment(TrackOut in [[stage_in]],
     float3 glint = computeSnowGlint(P, N, L, V, dist, bermMask * 0.48f, ultra) * sunVis;
     float3 torchLit = evalTorchLight(P, N, u);
 
-    float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f) + torchLit) + sunColor * (spec + glint);
-    lit = applyAlpineFog(lit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit) + bl.sun * (spec + glint * 3.14159265f);
+    lit = applyAlpineFog(lit, P, u);
     float alpha = (1.0f - age) * smoothstep(1.0f, 0.72f, ax) * mix(0.68f, 0.88f, max(1.0f - skid, deep));
     return float4(maybeToneMap(lit, u), alpha);
 }
@@ -2790,14 +2808,10 @@ fragment float4 particle_fragment(PartOut in [[stage_in]],
     float3 camPos = u.camPosTime.xyz;
     float3 V = normalize(camPos - P);
     float3 L = normalize(u.sunDirMicro.xyz);
-    float wxOver  = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim  = mix(mix(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = mix(mix(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
-    float3 sunColor = mix(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    float3 daySkyAmb = mix(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
-    float3 skyColor = mix(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
-    float3 ambient = mix(mix(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, 0.68f);
+    /* (The browser's lights, as a grain of snow facing a little up takes them: `BrowserLight`.) */
+    BrowserLight bl = browserLightOf(u);
+    float3 sunColor = bl.sun;
+    float3 ambient = landSkyLight(bl, 0.36f);
 
     float shadow = sampleSunShadow(shadowMap, u.shadowVP, P, float3(0.0f, 1.0f, 0.0f), L, u.fxFlags.x, false);
     float sunVis = min(shadow, in.ridgeLit) * sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
@@ -2811,7 +2825,7 @@ fragment float4 particle_fragment(PartOut in [[stage_in]],
         float twinkle = pow(max(0.5f + 0.5f * sin(u.camPosTime.w * 19.0f + in.phase + dot(V, L) * 9.0f), 0.0f), 3.0f);
         float3 prism = 1.0f + 0.22f * cos(in.phase + float3(0.0f, 2.094f, 4.188f));
         float3 grainLit = (ambient * 0.55f + sunColor * (0.45f + twinkle * 2.8f) * sunVis + torchLit) * prism;
-        grainLit = applyAlpineFog(grainLit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+        grainLit = applyAlpineFog(grainLit, P, u);
         float a = saturate((core * 0.7f + star * 0.9f) * (0.35f + 0.65f * twinkle) * in.alpha);
         return float4(maybeToneMap(grainLit, u), a);
     }
@@ -2820,7 +2834,7 @@ fragment float4 particle_fragment(PartOut in [[stage_in]],
         /* Warm village hearth chimney smoke lit by ambient sky, sun & fog */
         float puff = pow(1.0f - r2, 1.4f);
         float3 smokeLit = float3(0.76f, 0.78f, 0.82f) * (ambient * 0.80f + sunColor * (0.45f * sunVis) + torchLit * 0.5f);
-        smokeLit = applyAlpineFog(smokeLit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+        smokeLit = applyAlpineFog(smokeLit, P, u);
         return float4(maybeToneMap(smokeLit, u), puff * in.alpha * 0.65f);
     }
 
@@ -2829,14 +2843,14 @@ fragment float4 particle_fragment(PartOut in [[stage_in]],
         float soft = pow(1.0f - r2, 1.8f);
         float fwd = pow(max(dot(-V, L), 0.0f), 2.5f);
         float3 sprayLit = float3(0.95f, 0.97f, 1.00f) * (ambient * 0.72f + sunColor * ((0.55f + 0.65f * fwd) * sunVis) + torchLit);
-        sprayLit = applyAlpineFog(sprayLit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+        sprayLit = applyAlpineFog(sprayLit, P, u);
         return float4(maybeToneMap(sprayLit, u), soft * in.alpha);
     }
 
     /* Falling snowflakes tinted by sky, sun, night & fog */
     float soft = smoothstep(1.0f, 0.15f, r2);
     float3 flakeLit = float3(0.98f, 0.99f, 1.00f) * (ambient * 0.78f + sunColor * (0.48f * sunVis) + torchLit);
-    flakeLit = applyAlpineFog(flakeLit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    flakeLit = applyAlpineFog(flakeLit, P, u);
     return float4(maybeToneMap(flakeLit, u), soft * in.alpha);
 }
 
@@ -2859,12 +2873,13 @@ fragment float4 bloom_extract_fragment(PostOut in [[stage_in]],
                                        constant PostUniforms &pu [[buffer(0)]],
                                        texture2d<float, access::sample> hdrTex [[texture(0)]]) {
     constexpr sampler sLin(filter::linear, address::clamp_to_edge);
+    /* The browser's glare (`glareOf` in `game/slope.ts`): only what is brighter than sunlit snow, the sun's disc, glints, fire, flashes,
+     * by its brightest channel, none below the threshold (1.05) and all above twice it; and none brighter than the sun's disc. (Taken by
+     * luminance from 0.89 had let the snow in sun through, which veiled the whole picture.) */
     float3 c = hdrTex.sample(sLin, in.uv).rgb;
-    float lum = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
-    float thr = pu.texelDir.z; // ~1.18
-    float soft = smoothstep(thr * 0.72f, thr * 1.45f, lum);
-    float3 bright = max(c - float3(thr * 0.65f), float3(0.0f)) * soft;
-    return float4(min(bright, float3(6.0f)), 1.0f);
+    float most = max(c.r, max(c.g, c.b));
+    float thr = pu.texelDir.z;
+    return float4(min(c * smoothstep(thr, thr * 2.0f, most), float3(32.0f)), 1.0f);
 }
 
 fragment float4 bloom_blur_fragment(PostOut in [[stage_in]],
@@ -2928,8 +2943,20 @@ static inline float3 neutralToneMap(float3 c) {
 static inline float3 applySelectedToneMap(float3 hdr, float mode) {
     if (mode > 1.5f) return saturate(neutralToneMap(max(hdr, float3(0.0f))));
     if (mode > 0.5f) return agxToneMap(hdr);
-    /* Exact Three.js ACESFilmicToneMapping (`slope.ts` L631: ACES at exposure 0.92!) */
+    /* three's ACESFilmicToneMapping, as the browser's (`game/slope.ts`: ACES, at an exposure of 1.02) */
     return saturate(acesFilm(max(hdr, float3(0.0f))));
+}
+
+/* The browser's grade of the finished picture (`grade` in `game/slope.ts`, its look 'current'), on its sRGB tones: drawn a little apart
+ * (an S-curve, 0.22), a little more colour (1.12), the corners a little darker (0.2, from 0.32 to 0.8 of the way out), and each point
+ * nudged by less than a step of the screen's 256, so that a broad smooth fall of tone does not come out in bands (Jimenez's noise). */
+static inline float3 browserGrade(float3 c, float2 uv, float2 pixel) {
+    const float3 W = float3(0.2126f, 0.7152f, 0.0722f);
+    float3 curved = mix(c, c * c * (3.0f - 2.0f * c), 0.22f);
+    float3 rich = mix(float3(dot(curved, W)), curved, 1.12f);
+    float edge = length((uv - 0.5f) * float2(1.0f, 0.78f));
+    float grain = (fract(fract(dot(pixel, float2(0.06711056f, 0.00583715f))) * 52.9829189f) - 0.5f) / 255.0f;
+    return rich * mix(1.0f, 0.8f, smoothstep(0.32f, 0.8f, edge)) + grain;
 }
 
 static inline float lumaOf(float3 c) {
@@ -2974,10 +3001,12 @@ fragment float4 composite_agx_fragment(PostOut in [[stage_in]],
     float tmMode   = pu.params1.x;
     bool  fxaaOn   = (pu.params1.y > 0.5f);
 
+    /* (Tone-mapped and encoded to sRGB as the browser's `renderOutput` is, before its smoothing and its grade, which both work on the
+     * screen's tones.) */
     auto sampleTM = [&](float2 uv) -> float3 {
         float3 h = hdrTex.sample(sLin, uv).rgb;
         float3 b = bloomTex.sample(sLin, uv).rgb * pu.params0.x;
-        return applySelectedToneMap((h + b) * exposure, tmMode);
+        return linearToSrgb(applySelectedToneMap((h + b) * exposure, tmMode));
     };
 
     float3 col = sampleTM(in.uv);
@@ -3007,10 +3036,10 @@ fragment float4 composite_agx_fragment(PostOut in [[stage_in]],
         }
     }
 
-    /* Subtle natural camera vignette + combat hurt crimson edge pulse */
+    /* The browser's grade, its vignette with it; and the combat hurt crimson edge pulse */
+    col = browserGrade(col, in.uv, in.position.xy);
     float2 centered = in.uv * 2.0f - 1.0f;
     float r2 = dot(centered, centered);
-    col *= (1.0f - r2 * 0.055f);
     if (pu.params0.y > 0.01f) {
         float edge = smoothstep(0.30f, 1.35f, r2) * pu.params0.y;
         col = mix(col, float3(0.88f, 0.12f, 0.10f), saturate(edge * 0.65f));

@@ -36,7 +36,7 @@ struct FrameUniforms {
     float4 pisteMeta;      // x0, z0, inv_cell, pad (2 m mask)
     float4 pisteSize;      // nx, nz, 0, 0
     float4 flags;          // x = lod_heatmap, y = fog_near, z = fog_far, w = patch_res
-    float4 fxFlags;        // x = shadows_on, y = weather_on, z = cam_yaw, w = valley_y
+    float4 fxFlags;        // x = shadows_on, y = weather_on, z = cam_yaw, w = (unused: the low haze is measured from the sea)
     float4 matParams;      // x = squash_above, y = inv_squash_keep, z = ultra_materials, w = proj_scale_y
     float4 wxParams;       // x = night_amt, y = whiteout_amt, z = torch_on, w = dungeon_mode
     float4 torchPos;       // xyz = headlamp / torch world pos, w = torch_radius
@@ -363,12 +363,41 @@ static float sampleCloudLit(float2 worldXZ, float timeSec, float weatherOn) {
     return 1.0f - shade * 0.34f;
 }
 
+/* three.js's own `ACESFilmicToneMapping` (`ToneMappingFunctions` in `three/tsl`), as the browser draws the scene: Hill's fit of ACES's
+ * RRT and ODT between its input and output matrices, the exposure divided by 0.6 first. (Narkowicz's shorter fit had stood here,
+ * which leaves out the matrices: its midtones darker and its colours richer than the browser's.) */
+static float3 rrtAndOdtFit(float3 v) {
+    float3 a = v * (v + 0.0245786f) - 0.000090537f;
+    float3 b = v * (0.983729f * v + 0.4329510f) + 0.238081f;
+    return a / b;
+}
+
 static float3 acesFilm(float3 x) {
-    return (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+    const float3x3 inMat  = float3x3(float3(0.59719f, 0.07600f, 0.02840f),
+                                     float3(0.35458f, 0.90834f, 0.13383f),
+                                     float3(0.04823f, 0.01566f, 0.83777f));
+    const float3x3 outMat = float3x3(float3( 1.60475f, -0.10208f, -0.00327f),
+                                     float3(-0.53108f,  1.10813f, -0.07276f),
+                                     float3(-0.07367f, -0.00605f,  1.07602f));
+    return saturate(mul(rrtAndOdtFit(mul(x / 0.6f, inMat)), outMat));
+}
+
+/* Linear light to the screen's sRGB, as the browser's renderer writes it (`outputColorSpace = SRGBColorSpace`). The drawable is plain
+ * BGRA8 (and the swap chain on Windows), which the display reads as sRGB: written as it was, linear, every tone between black and white
+ * came out darker and richer than the browser's, the sky a deep blue and snow in shade ink-blue. */
+static float3 linearToSrgb(float3 c) {
+    c = saturate(c);
+    return (c <= (float3)0.0031308f) ? c * 12.92f : 1.055f * pow(c, (float3)(1.0f / 2.4f)) - 0.055f;
+}
+
+static float3 srgbToLinear(float3 c) {
+    c = max(c, (float3)0.0f);
+    return (c <= (float3)0.04045f) ? c / 12.92f : pow((c + 0.055f) / 1.055f, (float3)2.4f);
 }
 
 static float3 maybeToneMap(float3 c, FrameUniforms fu) {
-    return (fu.postParams.y > 0.5f) ? max(c, (float3)0.0f) : acesFilm(max(c, (float3)0.0f));
+    /* (Drawn straight to the screen, with no post chain after it (the iPhone's), tone-mapped and encoded here, at the browser's exposure.) */
+    return (fu.postParams.y > 0.5f) ? max(c, (float3)0.0f) : linearToSrgb(acesFilm(max(c, (float3)0.0f) * 1.02f));
 }
 
 static const float2 HM_POISSON16[16] = {
@@ -576,26 +605,78 @@ static float3 browserSkyAt(float3 dir, float3 sunDir, float overAmt, float night
     return col;
 }
 
-static float3 applyAlpineFog(float3 lit, float3 worldPos, float3 camPos, float3 sunDir,
-                             float fogNear, float fogFar, float valleyY, float nightAmt, float wxStorm) {
-    float3 viewVec = worldPos - camPos;
-    float dist = length(viewVec);
+/* The haze (`scene.fogNode` in `game/slope.ts`): the land's own (`land.fog`, sent as fogNear and fogFar: 380 to 5200 m on Aror) or the
+ * weather's, the nearer of the two as `stepWeather` takes them (`WEATHER`: falling snow 30 to 1300 m, a whiteout 2 to 85 m), eased in
+ * as three's `rangeFogFactor` is; and with it the haze lying in the low ground (`lowHaze`), thickest near the sea. Both by the depth
+ * along the view, `positionView.z` there: the w of a perspective projection, here. */
+static float3 applyAlpineFog(float3 lit, float3 worldPos, FrameUniforms fu) {
+    float3 sunDir = normalize(fu.sunDirMicro.xyz);
+    float nightAmt = fu.wxParams.x;
+    float3 viewVec = worldPos - fu.camPosTime.xyz;
+    float depth = max(mul(float4(worldPos, 1.0f), fu.viewProj).w, 0.0f);
     float3 level = normalize(float3(viewVec.x, 0.0f, viewVec.z) + float3(1e-4f, 0.0f, 0.0f));
 
-    /* Exact `WEATHER` fog + `lowHaze` from `game/slope.ts` L842-846 & L4896-4899:
-     * Clear: NO close-up fog wall (only subtle valley low-haze)!
-     * Snowfall: overcast 0.9, near 30..1300m; Whiteout: near 2..85m! */
-    float over  = smoothstep(0.0f, 0.45f, wxStorm);
-    float white = smoothstep(0.45f, 1.00f, wxStorm);
-    float fn = lerp(lerp(1e5f, 30.0f, over), 2.0f, white);
-    float ff = lerp(lerp(1e5f, 1300.0f, over), 85.0f, white);
-    float distFog = saturate((dist - fn) / max(ff - fn, 1.0f));
-    float heightAboveValley = max(0.0f, worldPos.y - valleyY);
-    float lowHaze = (1.0f - exp(-(dist / 5000.0f) * exp(-heightAboveValley / 140.0f))) * (1.0f - white) * (1.0f - nightAmt);
+    float over  = smoothstep(0.0f, 0.45f, fu.wxParams.y);
+    float white = smoothstep(0.45f, 1.00f, fu.wxParams.y);
+    float fn = min(fu.flags.y, lerp(lerp(1e6f, 30.0f, over), 2.0f, white));
+    float ff = min(fu.flags.z, lerp(lerp(1e6f, 1300.0f, over), 85.0f, white));
+    float distFog = smoothstep(fn, max(ff, fn + 1.0f), depth);
+    /* (Measured from the sea, `max(positionWorld.y, 0)`, not from the valley's floor: from there it had been some five times as thick.) */
+    float lowHaze = 1.0f - exp(-(depth / 5000.0f) * exp(-max(worldPos.y, 0.0f) / 140.0f));
     float fogT = saturate(1.0f - (1.0f - distFog) * (1.0f - lowHaze));
 
     float3 fogColor = browserSkyAt(normalize(float3(level.x, 0.03f, level.z)), sunDir, max(over * 0.9f, white), nightAmt, false);
     return lerp(lit, fogColor, fogT);
+}
+
+/*
+ * The browser's lights as its materials take them (`game/slope.ts`): the sun, 0xffecd8 at 3.25 (by night the moon, 0.62, 0.74, 1),
+ * and `WEATHER`'s share of it; the sky's light that the land's own snow and rock keep for themselves (`SKY_LIGHT`, `uFallback` in
+ * `siteMaterial.ts`), and the snow's thrown back onto what faces down (`uBounce`, `BOUNCE_SHARE`); and for everything else, the
+ * HemisphereLight 0xc2d6ff over 0xfff4e8 x 1.8 and the sky's synthesized picture at 0.55 (`IBL_STRENGTH`). All linear, and divided by
+ * pi as three's Lambert takes a light, so that a surface's light is `albedo * (sun * N.L + sky)` here as there. (Each shader had kept
+ * numbers of its own, tuned by eye to a screen that was never encoded: the sun half as bright again and nearly white, the shade bluer.)
+ */
+struct BrowserLight {
+    float3 sun;                  // the sun's (or the moon's) light on a surface facing it
+    float3 land;                 // the sky's light on level snow and rock
+    float3 bounce;               // the snow's light on what faces straight down
+    float3 hemiSky, hemiGround;  // the HemisphereLight, facing up and facing down
+    float3 envUp, envDown;       // the sky's picture's light, facing up and facing down
+};
+
+static BrowserLight browserLightOf(FrameUniforms fu) {
+    const float INV_PI = 0.318309886f;
+    float night = fu.wxParams.x;
+    float over  = smoothstep(0.0f, 0.45f, fu.wxParams.y);
+    float white = smoothstep(0.45f, 1.00f, fu.wxParams.y);
+    float wSun  = lerp(lerp(lerp(1.0f, 0.30f, over), 0.12f, white), 0.075f, night);
+    float wSky  = lerp(lerp(lerp(1.0f, 1.50f, over), 1.70f, white), 0.11f, night);
+    float overB = max(over * 0.9f, white);
+    float3 sunCol = lerp(float3(1.0f, 0.839f, 0.687f), float3(0.62f, 0.74f, 1.0f), night);
+    float sunUp = max(normalize(fu.sunDirMicro.xyz).y, 0.0f);
+    BrowserLight b;
+    b.sun = sunCol * (3.25f * wSun * INV_PI);
+    b.land = lerp(float3(0.64f, 0.78f, 1.08f), float3(1.05f, 1.08f, 1.15f), overB) * ((1.0f - 0.72f * night) * INV_PI);
+    b.bounce = (float3(0.64f, 0.78f, 1.08f) * wSky + sunCol * (3.25f * wSun * sunUp)) * (0.8f * 0.35f * INV_PI);
+    b.hemiSky = lerp(float3(0.539f, 0.672f, 1.0f), float3(0.9f, 0.92f, 0.96f), overB) * (wSky * INV_PI);
+    b.hemiGround = float3(1.8f, 1.629f, 1.452f) * (wSky * INV_PI);
+    /* (The sky's picture as a rough surface sees it: the blue overhead with a little of the pale horizon, and below, the snow's light.) */
+    float env = 0.55f * min(1.15f, wSky);
+    b.envUp = float3(0.176f, 0.351f, 0.734f) * env;
+    b.envDown = float3(0.80f, 0.85f, 0.92f) * env;
+    return b;
+}
+
+/* The sky's and the snow's light on the land's own snow and rock, facing `ny` up (`irradianceOf` and `bounceOf` in `siteMaterial.ts`). */
+static float3 landSkyLight(BrowserLight b, float ny) {
+    return b.land * (0.55f + 0.45f * ny) + b.bounce * saturate(0.5f - 0.5f * ny);
+}
+
+/* The HemisphereLight's and the sky's picture's light on anything else (the riders, the trees, the props), facing `ny` up. */
+static float3 actorSkyLight(BrowserLight b, float ny) {
+    float k = saturate(ny * 0.5f + 0.5f);
+    return lerp(b.hemiGround, b.hemiSky, k) + lerp(b.envDown, b.envUp, k);
 }
 
 /* Warm dynamic headlamp / dungeon torch light */

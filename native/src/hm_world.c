@@ -791,7 +791,7 @@ static void populate_pistes_and_kickers(hm_world *w, const hm_slice *slice) {
                 if (hm_slice_outside_pistes(slice, ri, rx, rz) > 1.5f && !near_village_or_lake(w, rx, rz, 0.0f)) {
                     w->poles[w->pole_count++] = (hm_pole_instance){
                         rx, hm_slice_height(slice, rx, rz), rz, 2.2f,
-                        0.88f, 0.16f, 0.14f, -1.0f
+                        0.748f, 0.022f, 0.017f, -1.0f
                     };
                 }
             }
@@ -801,7 +801,7 @@ static void populate_pistes_and_kickers(hm_world *w, const hm_slice *slice) {
                 if (hm_slice_outside_pistes(slice, ri, lpx, lpz) > 1.5f && !near_village_or_lake(w, lpx, lpz, 0.0f)) {
                     w->poles[w->pole_count++] = (hm_pole_instance){
                         lpx, hm_slice_height(slice, lpx, lpz), lpz, 2.2f,
-                        0.14f, 0.44f, 0.88f, -1.0f
+                        0.017f, 0.163f, 0.748f, -1.0f
                     };
                 }
             }
@@ -853,9 +853,9 @@ static void populate_pistes_and_kickers(hm_world *w, const hm_slice *slice) {
             float gy0 = hm_slice_height(slice, gx0, gz0);
             float gy1 = hm_slice_height(slice, gx1, gz1);
 
-            float cr = gate_red ? 0.85f : 0.11f;
-            float cg = gate_red ? 0.15f : 0.39f;
-            float cb = gate_red ? 0.17f : 0.85f;
+            float cr = gate_red ? 0.6867f : 0.0123f; /* `RED` 0xd8262c, `BLUE` 0x1d63d8 (`slopeGates.ts`), linear */
+            float cg = gate_red ? 0.0194f : 0.1248f;
+            float cb = gate_red ? 0.0252f : 0.6867f;
             /* Pole 0 flag points inward (+lx, +lz); Pole 1 flag points inward (-lx, -lz) */
             float yaw0 = atan2f(-lz, lx);
             float yaw1 = atan2f( lz, -lx);
@@ -893,13 +893,13 @@ void hm_world_set_gate_state(hm_world *w, int gate_idx, hm_gate_state state) {
 
     float cr, cg, cb;
     if (state == HM_GATE_PASSED) {
-        cr = 1.00f; cg = 0.76f; cb = 0.20f; /* Gold (`0xffc233`) */
+        cr = 1.0f; cg = 0.5395f; cb = 0.0331f; /* Gold (`0xffc233`, linear) */
     } else if (state == HM_GATE_MISSED) {
-        cr = 0.49f; cg = 0.52f; cb = 0.56f; /* Grey (`0x7d8490`) */
+        cr = 0.2051f; cg = 0.2307f; cb = 0.2789f; /* Grey (`0x7d8490`, linear) */
     } else {
-        cr = g->is_red ? 0.85f : 0.11f;
-        cg = g->is_red ? 0.15f : 0.39f;
-        cb = g->is_red ? 0.17f : 0.85f;
+        cr = g->is_red ? 0.6867f : 0.0123f;
+        cg = g->is_red ? 0.0194f : 0.1248f;
+        cb = g->is_red ? 0.0252f : 0.6867f;
     }
     if (g->pole0 >= 0 && g->pole0 < w->pole_count) {
         w->poles[g->pole0].r = cr; w->poles[g->pole0].g = cg; w->poles[g->pole0].b = cb;

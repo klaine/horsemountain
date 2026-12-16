@@ -25,7 +25,8 @@ has) and keeps what it compiled in a cache beside the program, so only the first
   `M[i]` is the same column in both, `transpose` and `(float3x3)M` mean the same.
 - **Uniforms** are globals, by kind, whatever `[[buffer(n)]]` Metal gave them: `u` (`FrameUniforms`, `b0`),
   `su` (`SkierUniforms`, `b1`), `pu` (`PostUniforms`, `b2`), `bones[32]` (`b3`), `bakeKind` (`b4`). A helper that
-  took `constant FrameUniforms &u` takes `FrameUniforms fu` (passed `u`).
+  took `constant FrameUniforms &u` takes `FrameUniforms fu` (passed `u`): `applyAlpineFog(lit, P, u)`,
+  `browserLightOf(u)`, `maybeToneMap(lit, u)`.
 - **Instance buffers** (`const device T *name [[buffer(2)]]`) are the `StructuredBuffer`s in `hm_common.hlsli`,
   each kind at a register of its own (`t16`..`t23`), and are read at `name[instBase + iid]`: Metal binds them
   at an offset, and D3D11's `SV_InstanceID` does not count where a draw's instances begin, so the host says it.

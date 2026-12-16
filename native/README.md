@@ -72,7 +72,7 @@ rasteriser, WARP, stands in).
   the real window for a few frames, opens the menu, clicks its Graphics tab and opens the map, and saves each frame.
 - **`platform/windows/hm_win_render.c`**: the macOS host's Metal renderer pass for pass in Direct3D 11 — the 2048²
   sun shadow map, the 4x/2x MSAA HDR scene, TAA, half-resolution bloom, ACES/AgX/Neutral tone mapping with FXAA, the
-  GPU bake of the crag, bark, turf and conifer textures, and the live anti-aliasing switch.
+  browser's grade and sRGB output, the GPU bake of the crag, bark, turf and conifer textures, and the live anti-aliasing switch.
 - **`platform/windows/hm_win_ui.c`**: the AppKit overlay (HUD, banner, prompt, callouts, minimap, ink resort map,
   resort menu with its graphics tab, pack, finish sheet) laid out in the same points and drawn by Direct3D, its text
   rasterised by GDI.

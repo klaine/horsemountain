@@ -1425,9 +1425,9 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
     u.far_size      = (hm_vec4){ (float)g->slice.far_grid.nx, (float)g->slice.far_grid.nz, 0.0f, 0.0f };
     u.piste_meta    = (hm_vec4){ g->slice.piste_x0, g->slice.piste_z0, 1.0f / fmaxf(g->slice.piste_cell, 0.25f), 0.0f };
     u.piste_size    = (hm_vec4){ (float)g->slice.piste_nx, (float)g->slice.piste_nz, 0.0f, 0.0f };
-    u.flags         = (hm_vec4){ g->lod_heatmap ? 1.0f : 0.0f, 480.0f, 5600.0f, (float)HM_CDLOD_PATCH_RES };
-    float valleyY   = g->world.lake.valid ? g->world.lake.level : 215.0f;
-    u.fx_flags      = (hm_vec4){ g->shadows_on ? 1.0f : 0.0f, g->weather_on ? 1.0f : 0.0f, g->cam_yaw, valleyY };
+    /* The resort's haze, from 380 to 5200 m (`fog` in `game/slopeLand.ts`) */
+    u.flags         = (hm_vec4){ g->lod_heatmap ? 1.0f : 0.0f, 380.0f, 5200.0f, (float)HM_CDLOD_PATCH_RES };
+    u.fx_flags      = (hm_vec4){ g->shadows_on ? 1.0f : 0.0f, g->weather_on ? 1.0f : 0.0f, g->cam_yaw, 0.0f };
     float sqAbove   = g->slice.run_count > 0 ? g->slice.runs[0].squash_above : 300.0f;
     float sqKeep    = g->slice.run_count > 0 ? g->slice.runs[0].squash_keep  : 0.5f;
     float invSqKeep = sqKeep > 0.05f ? (1.0f / sqKeep) : 1.0f;
@@ -2107,9 +2107,10 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
     int bw = r->bloom_w, bh = r->bloom_h;
     hm_gpu_post_uniforms pu;
     memset(&pu, 0, sizeof(pu));
-    float tmExposure = (g->tonemap_mode == HM_TONE_ACES) ? 0.92f : (g->tonemap_mode == HM_TONE_AGX ? 1.02f : 0.98f);
-    pu.params0   = (hm_vec4){ g->bloom_on ? 0.28f : 0.0f, g->combat.hurt_flash, g->night_amt, g->whiteout_amt };
-    pu.texel_dir = (hm_vec4){ 1.0f / fmaxf(vw, 1.0f), 1.0f / fmaxf(vh, 1.0f), 1.24f, tmExposure };
+    /* The browser's exposure (`toneMappingExposure` in `game/slope.ts`), whichever curve */
+    float tmExposure = 1.02f;
+    pu.params0   = (hm_vec4){ g->bloom_on ? 0.24f : 0.0f /* the near and wide glare together, 0.1 + 0.14 */, g->combat.hurt_flash, g->night_amt, g->whiteout_amt };
+    pu.texel_dir = (hm_vec4){ 1.0f / fmaxf(vw, 1.0f), 1.0f / fmaxf(vh, 1.0f), 1.05f /* glare from (`glareOf`) */, tmExposure };
     pu.params1   = (hm_vec4){ (float)g->tonemap_mode, (g->aa_mode == HM_AA_FXAA) ? 1.0f : 0.0f,
                               r->taa_history_valid ? 0.84f : 0.0f, 0.0f };
 

@@ -167,8 +167,9 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
         hm_slice_carve_cave(&g->slice, g->dungeon.mouth_pos[ci], g->dungeon.mouth_yaw[ci], g->dungeon.camp_pos[ci]);
     }
 
-    /* Exact browser sun direction (`sunFrom = (-0.55, 0.75, -0.35).normalize()` in `game/slope.ts` L661!) */
-    g->sun_dir = hm_v3_norm((hm_vec3){ -0.55f, 0.75f, -0.35f });
+    /* The resort's own sun (`SUN` in `game/slopeLand.ts`, which the browser takes for `sunFrom` on loading it): lower and further round
+     * than the default the w2 runs keep, (-0.55, 0.75, -0.35), so that the snow's relief shows and the ridges' shadows reach as far. */
+    g->sun_dir = hm_v3_norm((hm_vec3){ -0.6f, 0.42f, -0.5f });
     hm_slice_build_ridge_shade(&g->slice, g->sun_dir);
 
     if (!hm_cdlod_build(&g->cdlod, &g->slice)) {
@@ -187,7 +188,7 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
 
     g->fovy_deg = 54.0f;
     g->aa_mode = HM_AA_MSAA4;
-    g->tonemap_mode = HM_TONE_ACES; /* Exact browser `ACESFilmicToneMapping` at exposure 0.92! */
+    g->tonemap_mode = HM_TONE_ACES; /* the browser's `ACESFilmicToneMapping`, at its exposure, 1.02 */
     g->lod_preset = 2;
     g->lod_scale = LOD_PRESET_SCALES[2];
     g->micro_detail = true;

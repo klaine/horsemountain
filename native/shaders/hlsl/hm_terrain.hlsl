@@ -641,28 +641,20 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
     float ndl = dot(N, L);
     float directDiff = max(ndl, 0.0f);
 
-    /* Exact `WEATHER` + browser `slope.ts` L657-660 sun (0xffecd8 * 2.7) & blue alpine sky (0xc2d6ff) balance! */
-    float wxOver  = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim  = lerp(lerp(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = lerp(lerp(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
-    float3 sunColor = lerp(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    float3 daySkyAmb = lerp(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
-    float3 skyColor = lerp(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
-    /* Snow-bounce light onto rock faces & overhangs (`bounceOf` in `siteMaterial.ts`) */
-    float3 snowBounce = lerp(float3(0.44f, 0.48f, 0.56f) * lerp(1.0f, 1.2f, wxOver), float3(0.04f, 0.07f, 0.14f), u.wxParams.x)
-                      * clamp(0.5f - N.y * 0.5f, 0.0f, 1.0f) * 0.90f;
+    /* The browser's sun, and the sky's and the snow's light as its snow and rock keep them (`BrowserLight`) */
+    BrowserLight bl = browserLightOf(u);
     float gullyAo = 1.0f - max(IN.hollow, 0.0f) * 0.20f;
-    float3 irradiance = (lerp(lerp(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f) + snowBounce)
+    float3 irradiance = landSkyLight(bl, N.y)
                       * lerp(lerp(1.0f, cragCavity, 0.8f), driftAo * screeLip * gullyAo, snowCover) * lipAo;
     float3 torchLit = evalTorchLight(P, N, u);
 
-    /* Dual-lobe Snow SSS + Grazing Powder Asperity Sheen */
+    /* Dual-lobe Snow SSS + Grazing Powder Asperity Sheen (`BakedLighting.direct` in `siteMaterial.ts`: of the sun's light, not the
+     * snow's colour) */
     float wrap = max(max(ndl + 0.24f, 0.0f) / 1.24f - directDiff, 0.0f);
     float rim  = pow(max(dot(-V, L), 0.0f), 3.0f) * pow(1.0f - max(dot(N, V), 0.0f), 2.0f);
     float sheen = pow(1.0f - max(dot(N, V), 0.0f), 3.2f) * directDiff * 0.22f;
-    float3 sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.26f)
-                + float3(1.0f, 0.96f, 0.90f) * (rim * 0.34f)
+    float3 sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.22f)
+                + float3(1.0f, 0.96f, 0.90f) * (rim * 0.28f)
                 + float3(0.95f, 0.98f, 1.00f) * sheen)
                * snowCover * (1.0f - screeAmt) * sunVis;
 
@@ -675,8 +667,9 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
     float spec = pow(max(dot(N, H), 0.0f), specExp) * lerp(0.12f, lerp(0.42f, 0.14f, screeAmt), snowCover) * sunVis;
     float3 glint = computeSnowGlint(P, N, L, V, farDist, lerp(lerp(0.56f, 0.30f, crust), 0.28f, groomed) * (1.0f - screeAmt) * snowCover, ultra) * sunVis;
 
-    float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f + sss) + torchLit)
-               + sunColor * (spec + glint);
+    /* (A grain's flash is of the sun's own light, not of it divided by pi as a matt surface takes it: `glintFlash`.) */
+    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit)
+               + bl.sun * (sss + spec + glint * 3.14159265f);
 
     /* Earth-Inverting World Fold (`slopeInvert.ts`): glowing shockwave seam front + iridescent inverted-world tinge! */
     if (u.foldFx.z > 0.5f) {
@@ -689,6 +682,6 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
         lit += float3(0.32f, 0.88f, 1.35f) * band * u.foldFx.x * 2.8f;
     }
 
-    lit = applyAlpineFog(lit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    lit = applyAlpineFog(lit, P, u);
     return float4(maybeToneMap(lit, u), 1.0f);
 }

@@ -84,12 +84,8 @@ float4 lake_ice_fragment(IceOut IN) : SV_Target {
     float cloudLit  = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     float sunVis    = min(pcfShadow, IN.ridgeLit) * cloudLit;
 
-    float sunDim   = lerp(lerp(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = lerp(lerp(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
-    float3 sunColor = lerp(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    float3 daySkyAmb = lerp(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
-    float3 skyColor = lerp(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
-    float3 irradiance = lerp(lerp(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f);
+    BrowserLight bl = browserLightOf(u);
+    float3 irradiance = landSkyLight(bl, N.y);
 
     float3 iceSurf = iceInterior * (1.0f - 0.15f * rinkMask) + float3(0.26f, 0.31f, 0.36f) * (skateMarks * 0.42f);
     float3 snowAlb = float3(0.92f, 0.95f, 0.99f);
@@ -102,9 +98,9 @@ float4 lake_ice_fragment(IceOut IN) : SV_Target {
     float3 glint = computeSnowGlint(P, N, L, V, dist, lerp(0.14f, 0.42f, snowMask), ultra) * sunVis;
     float3 torchLit = evalTorchLight(P, N, u);
 
-    float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f) + torchLit) + sunColor * (spec + glint);
+    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit) + bl.sun * (spec + glint * 3.14159265f);
     lit = lerp(lit, skyRefl, fresnel * 0.58f * (1.0f - snowMask * 0.82f));
-    lit = applyAlpineFog(lit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    lit = applyAlpineFog(lit, P, u);
     float alpha = smoothstep(1.0f, 0.86f, shore) * lerp(0.94f, 0.98f, snowMask);
     return float4(maybeToneMap(lit, u), alpha);
 }
@@ -247,33 +243,23 @@ float4 tree_bark_fragment(BarkOut IN) : SV_Target {
     float3 N = normalize(Ng + (T * invMax * bNrm.x + B * invMax * bNrm.y) * 1.65f);
 
     /* Baked bark albedo tinted by species bark color + subtle winter snow dusting on upper side of thick limbs */
-    float3 albedo = bTex.rgb * (IN.color * 1.65f);
+    /* (The baked bark and the species' tint as they are: the boost they had stood in for an encoding the screen was never given.) */
+    float3 albedo = bTex.rgb * IN.color;
     float limbSnow = smoothstep(0.62f, 0.88f, Ng.y) * (0.45f + 0.55f * farNoise(P.xz * 0.85f + 2.1f)) * 0.55f;
     albedo = lerp(albedo, float3(0.80f, 0.84f, 0.90f), limbSnow);
 
     float sh = sampleSunShadow(shadowMap, u.shadowVP, P, Ng, L, u.fxFlags.x, ultra);
     float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     float directLit = min(sh, lerp(0.28f, 1.0f, IN.ridgeLit)) * cloudLit;
-    float nightAmt = u.wxParams.x;
-    float wxOver   = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite  = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim   = lerp(lerp(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = lerp(lerp(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
 
     float open = clamp(0.32f + 0.68f * IN.openAO, 0.30f, 1.0f);
     float ndl = max(dot(N, L), 0.0f);
-    float3 sunCol = lerp(float3(1.24f, 1.14f, 1.00f) * sunDim, float3(0.18f, 0.26f, 0.44f), nightAmt);
-    float3 skyAmb = lerp(lerp(float3(0.40f, 0.52f, 0.72f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost,
-                         float3(0.05f, 0.08f, 0.16f), nightAmt)
-                  * (0.52f + 0.48f * max(N.y, 0.0f)) * open;
-    float3 snowBounce = lerp(float3(0.28f, 0.31f, 0.36f), float3(0.03f, 0.04f, 0.06f), nightAmt)
-                      * max(-N.y, 0.0f) * 0.45f * open;
+    BrowserLight bl = browserLightOf(u);
 
     /* Matte bark (`matt: true`, high roughness `bTex.a`): zero glossy sky-mirror reflection */
-    float3 lit = albedo * (skyAmb + snowBounce + sunCol * (ndl * directLit * 1.15f))
+    float3 lit = albedo * (actorSkyLight(bl, N.y) * open + bl.sun * (ndl * directLit))
                + albedo * evalTorchLight(P, N, u);
-    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z,
-                         u.fxFlags.w, nightAmt, u.wxParams.y);
+    lit = applyAlpineFog(lit, P, u);
     return float4(maybeToneMap(lit, u), 1.0f);
 }
 
@@ -359,8 +345,9 @@ float4 tree_foliage_fragment(FoliageOut IN,
     float snowAmt = smoothstep(0.0f, 1.0f, (crownUp * 0.52f + IN.faceUp * 0.36f + (drift - 0.50f) * 0.45f - 0.58f) / 0.34f);
     float snowW = snowAmt * 0.28f;
 
-    float3 cardLin = pow(max(card.rgb, (float3)0.001f), (float3)2.0f);
-    float3 evergreen = IN.color * (cardLin * 2.15f);
+    /* (Decoded as three decodes an sRGB texture, and not boosted: the boost had stood in for the screen's encoding.) */
+    float3 cardLin = srgbToLinear(card.rgb);
+    float3 evergreen = IN.color * cardLin;
     float3 snowCol   = float3(0.80f, 0.84f, 0.90f) * (0.72f + 0.28f * card.r);
     float sideShade = frontFacing ? 1.0f : 0.84f;
     float3 albedo = lerp(evergreen, snowCol, snowW) * sideShade;
@@ -369,10 +356,7 @@ float4 tree_foliage_fragment(FoliageOut IN,
     float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     float directLit = min(sh, lerp(0.28f, 1.0f, IN.ridgeLit)) * cloudLit;
     float nightAmt = u.wxParams.x;
-    float wxOver   = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite  = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim   = lerp(lerp(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = lerp(lerp(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
+    BrowserLight bl = browserLightOf(u);
 
     float ndl = max(dot(N, L), 0.0f);
     /* Exact `LeafLighting` in `src/render/vegetation.ts` L41-53:
@@ -381,28 +365,20 @@ float4 tree_foliage_fragment(FoliageOut IN,
     float behind  = max(-dot(N, L), 0.0f);
     float3 trans  = albedo * float3(1.20f, 1.25f, 0.55f) * (against * 0.90f + behind * 0.22f) * (1.0f - snowW * 0.72f);
 
-    float3 sunCol = lerp(float3(1.24f, 1.14f, 0.98f) * sunDim, float3(0.20f, 0.28f, 0.45f), nightAmt);
-    float3 skyAmb = lerp(lerp(float3(0.38f, 0.50f, 0.68f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost,
-                         float3(0.05f, 0.08f, 0.16f), nightAmt)
-                  * (0.58f + 0.42f * max(N.y, 0.0f));
-    float3 snowBounce = lerp(float3(0.28f, 0.32f, 0.38f), float3(0.03f, 0.04f, 0.07f), nightAmt)
-                      * max(-N.y, 0.0f) * 0.45f;
-
     float3 H = normalize(L + V);
     float directSpec = pow(max(dot(N, H), 0.0f), 18.0f) * 0.06f * directLit * (1.0f - snowW * 0.5f);
 
-    float3 lit = albedo * (skyAmb + snowBounce + sunCol * (ndl * directLit * 1.20f))
-               + sunCol * (trans * (directLit * 0.50f) + directSpec);
+    float3 lit = albedo * (actorSkyLight(bl, N.y) + bl.sun * (ndl * directLit))
+               + bl.sun * (trans * (directLit * 0.50f) + directSpec);
 
     /* Subtle snow crystal sparkle on sunlit snow-pillowed upper boughs */
     if (snowW > 0.18f && directLit > 0.15f && nightAmt < 0.5f) {
         float3 glint = computeSnowGlint(P, N, L, V, dist, 0.18f * snowW, ultra);
-        lit += sunCol * glint * directLit * 0.65f;
+        lit += bl.sun * glint * (directLit * 0.65f * 3.14159265f);
     }
 
     lit += albedo * evalTorchLight(P, N, u);
-    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z,
-                         u.fxFlags.w, nightAmt, u.wxParams.y);
+    lit = applyAlpineFog(lit, P, u);
     float outAlpha = msaaOn ? saturate((card.a - 0.14f) / 0.42f) : 1.0f;
     return float4(maybeToneMap(lit, u), outAlpha);
 }
@@ -441,20 +417,14 @@ float4 tree_far_fragment(FoliageOut IN) : SV_Target {
     float3 P = IN.worldPos;
     float3 N = normalize(IN.worldNormal);
     float3 L = normalize(u.sunDirMicro.xyz);
-    float nightAmt = u.wxParams.x;
-    float wxOver   = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite  = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim   = lerp(lerp(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = lerp(lerp(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
     float directLit = lerp(0.32f, 1.0f, IN.ridgeLit) * sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
+    BrowserLight bl = browserLightOf(u);
 
-    float3 albedo = IN.color * (card.rgb * 1.32f);
-    float3 sunCol = lerp(float3(1.22f, 1.12f, 0.98f) * sunDim, float3(0.20f, 0.28f, 0.45f), nightAmt);
-    float3 skyAmb = lerp(lerp(float3(0.38f, 0.50f, 0.68f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost,
-                         float3(0.05f, 0.08f, 0.16f), nightAmt) * 0.85f;
-    float3 lit = albedo * (skyAmb + sunCol * (max(dot(N, L), 0.15f) * directLit * 1.10f));
-    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z,
-                         u.fxFlags.w, nightAmt, u.wxParams.y);
+    /* (The painted card decoded from sRGB as the near boughs' is, and not boosted: it had been taken as it was and brightened by a third,
+     * which made the far woods two or three times as light as the browser's.) */
+    float3 albedo = IN.color * srgbToLinear(card.rgb);
+    float3 lit = albedo * (actorSkyLight(bl, N.y) + bl.sun * (max(dot(N, L), 0.15f) * directLit));
+    lit = applyAlpineFog(lit, P, u);
     float outAlpha = msaaOn ? saturate((card.a - 0.18f) / 0.45f) : 1.0f;
     return float4(maybeToneMap(lit, u), outAlpha);
 }
@@ -531,31 +501,22 @@ static float3 shadeKickerSurface(float3 P, float3 N, float3 albedo, float glintA
     float ndl = dot(N, L);
     float directDiff = max(ndl, 0.0f);
 
-    float wxOver   = smoothstep(0.0f, 0.45f, fu.wxParams.y);
-    float wxWhite  = smoothstep(0.45f, 1.00f, fu.wxParams.y);
-    float sunDim   = lerp(lerp(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = lerp(lerp(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
-    float3 sunColor  = lerp(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), fu.wxParams.x);
-    float3 daySkyAmb = lerp(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
-    float3 skyColor  = lerp(daySkyAmb, float3(0.05f, 0.09f, 0.20f), fu.wxParams.x);
-    float3 snowBounce = lerp(float3(0.44f, 0.48f, 0.56f) * lerp(1.0f, 1.2f, wxOver), float3(0.04f, 0.07f, 0.14f), fu.wxParams.x)
-                      * clamp(0.5f - N.y * 0.5f, 0.0f, 1.0f) * 0.90f;
-    float3 irradiance = lerp(lerp(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), fu.wxParams.x),
-                             skyColor, N.y * 0.5f + 0.5f) + snowBounce;
+    BrowserLight bl = browserLightOf(fu);
+    float3 irradiance = landSkyLight(bl, N.y);
 
     float wrap = max(max(ndl + 0.24f, 0.0f) / 1.24f - directDiff, 0.0f);
     float rim  = pow(max(dot(-V, L), 0.0f), 3.0f) * pow(1.0f - max(dot(N, V), 0.0f), 2.0f);
     float sheen = pow(1.0f - max(dot(N, V), 0.0f), 3.2f) * directDiff * 0.22f;
-    float3 sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.26f)
-                + float3(1.0f, 0.96f, 0.90f) * (rim * 0.34f)
+    float3 sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.22f)
+                + float3(1.0f, 0.96f, 0.90f) * (rim * 0.28f)
                 + float3(0.95f, 0.98f, 1.00f) * sheen) * sunVis;
 
     float3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0f), 34.0f) * 0.42f * sunVis;
     float3 glint = computeSnowGlint(P, N, L, V, farDist, glintAmt, ultra) * sunVis;
-    float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f + sss) + evalTorchLight(P, N, fu))
-               + sunColor * (spec + glint);
-    return applyAlpineFog(lit, P, fu.camPosTime.xyz, L, fu.flags.y, fu.flags.z, fu.fxFlags.w, fu.wxParams.x, fu.wxParams.y);
+    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + evalTorchLight(P, N, fu))
+               + bl.sun * (sss + spec + glint * 3.14159265f);
+    return applyAlpineFog(lit, P, fu);
 }
 
 /* Exact port of `kickerParts.snow` (`game/slope.ts` + `siteMaterial.ts`): 6 cm groomed corduroy + macro sheen + ice glints */
@@ -612,7 +573,7 @@ PropOut kicker_flag_vertex(FoliageVertex IN) {
     OUT.worldPos = wp;
     OUT.position = mul(float4(wp, 1.0f), u.viewProj);
     OUT.worldNormal = wn;
-    OUT.color = float3(0.94f, 0.48f, 0.10f); /* 0xf07a1a */
+    OUT.color = float3(0.871f, 0.195f, 0.010f); /* 0xf07a1a, linear as three takes a hex colour */
     OUT.emissive = 0.0f;
     OUT.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, wp.xz);
     OUT.localXZ = (float2)0.0f;
@@ -680,13 +641,11 @@ float4 boulder_fragment(PropOut IN) : SV_Target {
     float sunVis = min(pcf, IN.ridgeLit) * cloudLit;
 
     float ndl = max(dot(N, L), 0.0f);
-    float3 hemi = lerp(lerp(float3(0.32f, 0.38f, 0.50f), float3(0.05f, 0.08f, 0.14f), u.wxParams.x),
-                       lerp(float3(0.40f, 0.55f, 0.80f), float3(0.07f, 0.12f, 0.22f), u.wxParams.x), N.y * 0.5f + 0.5f);
-    float3 sunCol = lerp(float3(1.28f, 1.15f, 0.98f), float3(0.20f, 0.30f, 0.52f), u.wxParams.x);
+    BrowserLight bl = browserLightOf(u);
     float3 glint = computeSnowGlint(P, N, L, V, dist, cap * 0.42f, ultra) * sunVis;
 
-    float3 lit = albedo * (hemi * 0.68f + sunCol * ndl * sunVis * 1.02f + evalTorchLight(P, N, u)) + sunCol * glint;
-    lit = applyAlpineFog(lit, P, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    float3 lit = albedo * (actorSkyLight(bl, N.y) + bl.sun * (ndl * sunVis) + evalTorchLight(P, N, u)) + bl.sun * (glint * 3.14159265f);
+    lit = applyAlpineFog(lit, P, u);
     return float4(maybeToneMap(lit, u), 1.0f);
 }
 

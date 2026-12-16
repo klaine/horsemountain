@@ -174,25 +174,13 @@ float4 prop_fragment(PropOut input) : SV_Target {
         }
     }
 
-    float wxOver  = smoothstep(0.0f, 0.45f, u.wxParams.y);
-    float wxWhite = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float sunDim  = lerp(lerp(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
-    float skyBoost = lerp(lerp(1.0f, 1.45f, wxOver), 1.62f, wxWhite);
-
     float ndlRaw = dot(N, L);
     float ndl = max(ndlRaw, 0.0f);
-    float3 hemi = lerp(lerp(float3(0.30f, 0.36f, 0.48f) * skyBoost, float3(0.04f, 0.06f, 0.12f), u.wxParams.x),
-                       lerp(lerp(float3(0.42f, 0.56f, 0.80f), float3(0.58f, 0.62f, 0.68f), wxOver) * skyBoost, float3(0.08f, 0.13f, 0.24f), u.wxParams.x),
-                       N.y * 0.5f + 0.5f);
-    float3 sunCol = lerp(float3(1.24f, 1.12f, 0.96f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    if (isSnowProp) {
-        float3 daySkyAmb = lerp(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
-        float3 skyColor = lerp(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
-        float3 snowBounce = lerp(float3(0.44f, 0.48f, 0.56f) * lerp(1.0f, 1.2f, wxOver), float3(0.04f, 0.07f, 0.14f), u.wxParams.x)
-                          * clamp(0.5f - N.y * 0.5f, 0.0f, 1.0f) * 0.90f;
-        hemi = lerp(lerp(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f) + snowBounce;
-        sunCol = lerp(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
-    }
+    /* The browser's lights (`BrowserLight`): what is lit as the scene's things are, by the HemisphereLight and the sky's picture, and
+     * snow (a roof's, a drift's) as the land's own snow is, by the sky's light it keeps and the snow's thrown back. */
+    BrowserLight bl = browserLightOf(u);
+    float3 hemi = isSnowProp ? landSkyLight(bl, N.y) : actorSkyLight(bl, N.y);
+    float3 sunCol = bl.sun;
     if (u.wxParams.w > 0.5f) {
         /* Atmospheric ARPG dungeon lighting: deep twilight-indigo cavern fill + warm flickering multi-torch pools */
         hemi = lerp(float3(0.032f, 0.044f, 0.075f), float3(0.055f, 0.078f, 0.130f), N.y * 0.5f + 0.5f);
@@ -207,11 +195,11 @@ float4 prop_fragment(PropOut input) : SV_Target {
         float wrap = max(max(ndlRaw + 0.24f, 0.0f) / 1.24f - ndl, 0.0f);
         float rim  = pow(max(dot(-V, L), 0.0f), 3.0f) * pow(1.0f - max(dot(N, V), 0.0f), 2.0f);
         float sheen = pow(1.0f - max(dot(N, V), 0.0f), 3.2f) * ndl * 0.22f;
-        sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.26f)
-             + float3(1.0f, 0.96f, 0.90f) * (rim * 0.34f)
+        sss = (float3(0.68f, 0.84f, 1.0f) * (wrap * 0.22f)
+             + float3(1.0f, 0.96f, 0.90f) * (rim * 0.28f)
              + float3(0.95f, 0.98f, 1.00f) * sheen) * sunVis;
         float dist = length(u.camPosTime.xyz - input.worldPos);
-        glint = computeSnowGlint(input.worldPos, N, L, V, dist, 0.32f, ultra) * sunVis;
+        glint = computeSnowGlint(input.worldPos, N, L, V, dist, 0.32f, ultra) * (sunVis * 3.14159265f);
     }
 
     float3 lit;
@@ -251,14 +239,14 @@ float4 prop_fragment(PropOut input) : SV_Target {
         lit = baseCol * (hemi * 0.75f + sunCol * (ndl * 0.55f) + evalTorchLight(input.worldPos, N, u) + dungDiff)
             + sunCol * (spec * 0.35f) + dungSpec;
     } else {
-        lit = baseCol * (hemi * 0.70f + sunCol * (ndl * sunVis * 1.02f + sss) + evalTorchLight(input.worldPos, N, u)) + sunCol * (spec + glint);
+        lit = baseCol * (hemi + sunCol * (ndl * sunVis) + evalTorchLight(input.worldPos, N, u)) + sunCol * (sss + spec + glint);
     }
     /* Warm glowing chalet windows, torches, flames, lightning beams, tracers & weapons shine brightly into HDR bloom! */
     float posEm = max(0.0f, input.emissive);
     lit += input.color * posEm * (1.55f + u.wxParams.x * 2.4f);
 
     if (u.wxParams.w < 0.5f) {
-        lit = applyAlpineFog(lit, input.worldPos, u.camPosTime.xyz, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+        lit = applyAlpineFog(lit, input.worldPos, u);
     } else {
         float dd = length(input.worldPos - u.camPosTime.xyz);
         lit = lerp(lit, float3(0.014f, 0.018f, 0.030f), smoothstep(24.0f, 92.0f, dd));
