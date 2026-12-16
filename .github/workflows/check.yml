@@ -38,6 +38,10 @@ jobs:
       - run: npm run build -- built
       - name: play.js is the game as built
         run: cmp -s built/play.js play.js || echo "::warning file=play.js::play.js differs from the program built from this commit (npm run build)"
+      # (The native Windows game, cross-compiled by Zig as `make windows` builds it: that it still builds, not that it runs,
+      # since the runner has no Direct3D. Its shaders are compiled by the program itself, so they are not checked here.)
+      - name: Native Windows build
+        run: make -C native windows
 
   check:
     needs: build

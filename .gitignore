@@ -5,3 +5,5 @@ dist/
 recordings/
 native/build/
 native/horsemountain
+native/horsemountain.exe
+native/horsemountain.pdb

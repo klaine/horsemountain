@@ -1,15 +1,30 @@
 #include "hm_peers.h"
 
+#ifdef _WIN32
+/* Winsock stands in for BSD sockets on Windows: the same calls, once it is started, with its own close and its
+ * own switch to non-blocking. A socket is a kernel handle, whose low 32 bits are all that count, so it fits
+ * the `int` the header keeps. */
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <process.h>
+#include <sys/types.h>
+typedef int hm_socklen;
+#define hm_close_socket(fd) closesocket((SOCKET)(fd))
+#define getpid _getpid
+#else
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <math.h>
 #include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+typedef socklen_t hm_socklen;
+#define hm_close_socket(fd) close(fd)
+#endif
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #define HM_PEER_MAGIC 0x484D5031u /* "HMP1" */
 
@@ -40,7 +55,7 @@ void hm_peers_init(hm_peers *p) {
 
 void hm_peers_stop(hm_peers *p) {
     if (p->sock_fd >= 0) {
-        close(p->sock_fd);
+        hm_close_socket(p->sock_fd);
         p->sock_fd = -1;
     }
     p->role = HM_PEER_OFF;
@@ -51,19 +66,32 @@ void hm_peers_stop(hm_peers *p) {
 }
 
 static int open_udp_socket(uint16_t bind_port) {
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+#ifdef _WIN32
+    static bool wsa_started = false;
+    if (!wsa_started) {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return -1;
+        wsa_started = true;
+    }
+#endif
+    int fd = (int)socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
     int yes = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof(yes));
+#ifdef _WIN32
+    u_long nonblocking = 1;
+    ioctlsocket((SOCKET)fd, FIONBIO, &nonblocking);
+#else
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+#endif
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
     sa.sin_addr.s_addr = htonl(INADDR_ANY);
     sa.sin_port = htons(bind_port);
     if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
-        close(fd);
+        hm_close_socket(fd);
         return -1;
     }
     return fd;
@@ -163,9 +191,9 @@ void hm_peers_step(hm_peers *p, hm_vec3 local_pos, float local_heading, float lo
     if (p->sock_fd >= 0 && p->role != HM_PEER_OFF) {
         hm_peer_pkt pkt;
         struct sockaddr_in from;
-        socklen_t from_len = sizeof(from);
+        hm_socklen from_len = sizeof(from);
         for (int tries = 0; tries < 24; tries++) {
-            ssize_t n = recvfrom(p->sock_fd, &pkt, sizeof(pkt), 0, (struct sockaddr *)&from, &from_len);
+            ssize_t n = recvfrom(p->sock_fd, (char *)&pkt, sizeof(pkt), 0, (struct sockaddr *)&from, &from_len);
             if (n != (ssize_t)sizeof(pkt)) break;
             if (pkt.magic != HM_PEER_MAGIC) continue;
             upsert_peer(p, &pkt, from.sin_addr.s_addr, ntohs(from.sin_port));
@@ -180,7 +208,7 @@ void hm_peers_step(hm_peers *p, hm_vec3 local_pos, float local_heading, float lo
                     to.sin_family = AF_INET;
                     to.sin_addr.s_addr = dst->addr_ipv4;
                     to.sin_port = htons(dst->addr_port);
-                    (void)sendto(p->sock_fd, &pkt, sizeof(pkt), 0, (struct sockaddr *)&to, sizeof(to));
+                    (void)sendto(p->sock_fd, (const char *)&pkt, sizeof(pkt), 0, (struct sockaddr *)&to, sizeof(to));
                 }
             }
         }
@@ -206,7 +234,7 @@ void hm_peers_step(hm_peers *p, hm_vec3 local_pos, float local_heading, float lo
                 to.sin_family = AF_INET;
                 to.sin_addr.s_addr = p->host_ipv4;
                 to.sin_port = htons(p->host_port);
-                (void)sendto(p->sock_fd, &out, sizeof(out), 0, (struct sockaddr *)&to, sizeof(to));
+                (void)sendto(p->sock_fd, (const char *)&out, sizeof(out), 0, (struct sockaddr *)&to, sizeof(to));
             } else if (p->role == HM_PEER_HOST) {
                 for (int i = 0; i < HM_MAX_PEERS; i++) {
                     const hm_peer_rider *dst = &p->peers[i];
@@ -216,7 +244,7 @@ void hm_peers_step(hm_peers *p, hm_vec3 local_pos, float local_heading, float lo
                     to.sin_family = AF_INET;
                     to.sin_addr.s_addr = dst->addr_ipv4;
                     to.sin_port = htons(dst->addr_port);
-                    (void)sendto(p->sock_fd, &out, sizeof(out), 0, (struct sockaddr *)&to, sizeof(to));
+                    (void)sendto(p->sock_fd, (const char *)&out, sizeof(out), 0, (struct sockaddr *)&to, sizeof(to));
                 }
             }
         }

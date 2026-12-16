@@ -4,11 +4,12 @@
 #include "hm_game.h"
 
 /*
- * Platform boundary between pure C11 core (`native/src/`) and Apple host
- * (`native/platform/macos/` or `native/platform/ios/`).
+ * Platform boundary between pure C11 core (`native/src/`) and its hosts
+ * (`native/platform/macos/`, `native/platform/ios/` or `native/platform/windows/`).
  *
- * All Metal shader uniform structs live here so CPU (C11) and GPU (MSL) stay
- * byte-for-byte aligned across macOS Apple Silicon and iOS.
+ * All shader uniform structs live here so CPU (C11) and GPU stay byte-for-byte
+ * aligned: the Metal shaders (MSL) on macOS and iOS, and their HLSL translation
+ * (`native/shaders/hlsl/hm_common.hlsli`) on Windows.
  */
 
 typedef struct {

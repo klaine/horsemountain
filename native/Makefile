@@ -1,4 +1,4 @@
-# Grand Horse Mountain — Native C11 + Metal (Apple Silicon)
+# Grand Horse Mountain — Native C11 + Metal (Apple Silicon), and Direct3D 11 (Windows x86-64, `make windows`)
 
 CC      := clang
 ARCH    := -arch arm64
@@ -13,7 +13,13 @@ C_OBJS  := $(patsubst src/%.c,build/%.o,$(C_SRCS))
 M_OBJ   := build/hm_macos.o
 TARGET  := horsemountain
 
-.PHONY: all clean test run
+# Windows x86-64 (Direct3D 11 + WASAPI + Win32), cross-compiled by Zig from any host; on Windows, `build-windows.ps1`.
+WIN_EXE  := horsemountain.exe
+WIN_CC   := zig cc -target x86_64-windows-gnu
+WIN_SRCS := $(C_SRCS) src/hm_scene.c platform/windows/hm_windows.c platform/windows/hm_win_render.c platform/windows/hm_win_ui.c
+WIN_LIBS := -ld3d11 -ldxgi -lole32 -luuid -lgdi32 -luser32 -lws2_32
+
+.PHONY: all clean test run windows
 
 all: $(TARGET)
 
@@ -36,5 +42,10 @@ test: $(TARGET)
 run: $(TARGET)
 	./$(TARGET) ../slopes/g2.json
 
+windows: $(WIN_EXE)
+
+$(WIN_EXE): $(WIN_SRCS) $(HEADERS) $(wildcard platform/windows/*.h)
+	$(WIN_CC) -std=c11 -O2 -Wall -Wextra -Isrc -Isrc/procgen -Iplatform/windows $(WIN_SRCS) $(WIN_LIBS) -o $@
+
 clean:
-	rm -rf build $(TARGET)
+	rm -rf build $(TARGET) $(WIN_EXE)

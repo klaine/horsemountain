@@ -1,0 +1,459 @@
+#include "hm_common.hlsli"
+
+/*
+ * Grand Horse Mountain — Direct3D 11 shaders (Windows): orbs, carved ski tracks, particles and the post passes.
+ *
+ * A translation of `native/shaders/terrain.metal` from `OrbOut` to its end into HLSL (shader model 5.0), kept
+ * function for function with it. Read `README.md` beside this file for the rules of the translation. Metal's
+ * `in` and `out` are keywords here, so a stage's input is `IN` and what it returns is `OUT`.
+ */
+
+/* The post passes' textures (Metal `[[texture(0)]]`, `[[texture(1)]]`), by their Metal names; each pass uses
+ * one name in each register. */
+Texture2D<float4> hdrTex   : register(t0);
+Texture2D<float4> srcTex   : register(t0);
+Texture2D<float4> currTex  : register(t0);
+Texture2D<float4> histTex  : register(t1);
+Texture2D<float4> bloomTex : register(t1);
+
+/* ---------------- Glowing Projectiles, Flames, Rockets & Loot Beams ---------------- */
+
+struct OrbOut {
+    float4 position : SV_Position;
+    float3 worldPos : TEXCOORD0;
+    float2 uv       : TEXCOORD1;
+    float3 color    : TEXCOORD2;
+    float  emissive : TEXCOORD3;
+};
+
+OrbOut orb_vertex(uint vid : SV_VertexID,
+                  uint iid : SV_InstanceID) {
+    static const float2 quad[6] = {
+        float2(-1.0f, -1.0f), float2( 1.0f, -1.0f), float2(-1.0f,  1.0f),
+        float2(-1.0f,  1.0f), float2( 1.0f, -1.0f), float2( 1.0f,  1.0f)
+    };
+    OrbInstance o = orbs[instBase + iid];
+    float2 q = quad[vid];
+    float3 toCam = normalize(u.camPosTime.xyz - float3(o.x, o.y, o.z));
+    float3 right = normalize(cross(float3(0.0f, 1.0f, 0.0f), toCam));
+    float3 up    = cross(toCam, right);
+    float3 wp = float3(o.x, o.y, o.z) + (right * q.x + up * q.y) * o.size;
+
+    OrbOut OUT;
+    OUT.position = mul(float4(wp, 1.0f), u.viewProj);
+    OUT.worldPos = wp;
+    OUT.uv = q;
+    OUT.color = float3(o.r, o.g, o.b);
+    OUT.emissive = o.emissive;
+    return OUT;
+}
+
+float4 orb_fragment(OrbOut IN) : SV_Target {
+    float2 p = IN.uv;
+    float r2 = dot(p, p);
+    if (r2 > 1.0f) discard;
+    float t = u.camPosTime.w;
+
+    // 1. Turbulent oily black/grey smoke puff (`emissive < 0`: alpha = -emissive, zero white washout)
+    if (IN.emissive < 0.0f) {
+        float n1 = farNoise(p * 2.6f + IN.worldPos.xz * 0.45f - float2(0.0f, t * 1.4f));
+        float n2 = farNoise(p * 5.4f - IN.worldPos.zx * 0.65f - float2(0.0f, t * 2.2f));
+        float wR = sqrt(r2) + (n1 - 0.5f) * 0.36f + (n2 - 0.5f) * 0.18f;
+        float alpha = smoothstep(0.98f, 0.18f, wR) * clamp(-IN.emissive, 0.0f, 1.0f);
+        if (alpha < 0.01f) discard;
+        float3 sootCol = IN.color * (0.75f + 0.35f * n1);
+        return float4(maybeToneMap(sootCol, u), alpha);
+    }
+
+    // 2. Turbulent black-body inferno flame tongue (hot fire hue: r > 0.85, b < 0.52)
+    if (IN.color.r > 0.85f && IN.color.b < 0.52f && IN.emissive > 1.2f) {
+        float2 fp = p * 2.4f + float2(IN.worldPos.x * 0.7f, IN.worldPos.z * 0.7f);
+        float n1 = farNoise(fp - float2(0.0f, t * 6.8f));
+        float n2 = farNoise(fp * 2.3f - float2(t * 1.5f, t * 11.5f));
+        float turb = (n1 - 0.5f) * 0.52f + (n2 - 0.5f) * 0.26f;
+        float wR = sqrt(r2) + turb;
+        float body = clamp(1.0f - wR, 0.0f, 1.0f);
+        if (body < 0.02f) discard;
+        // Black-body ramp: crimson edge -> molten orange -> solar yellow -> blinding HDR white-hot core
+        float heat = clamp(body * 1.22f * clamp(IN.emissive * 0.28f, 0.45f, 1.25f), 0.0f, 1.0f);
+        float3 crimson  = float3(0.72f, 0.05f, 0.01f);
+        float3 molten   = float3(1.45f, 0.42f, 0.03f);
+        float3 solar    = float3(2.20f, 1.45f, 0.28f);
+        float3 whiteHot = float3(3.80f, 3.30f, 2.30f);
+        float3 col = lerp(crimson, molten, smoothstep(0.08f, 0.40f, heat));
+        col = lerp(col, solar, smoothstep(0.40f, 0.74f, heat));
+        col = lerp(col, whiteHot, smoothstep(0.74f, 0.98f, heat));
+        float alpha = smoothstep(0.02f, 0.30f, body);
+        return float4(maybeToneMap(col, u), alpha);
+    }
+
+    // 3. Shocking electric plasma starburst corona (high-voltage blue/cyan hue: b > 0.82, r < 0.72)
+    if (IN.color.b > 0.82f && IN.color.r < 0.72f && IN.emissive > 1.2f) {
+        float dist = sqrt(r2);
+        float fall = clamp(1.0f - dist, 0.0f, 1.0f);
+        float ang = atan2(p.y, p.x);
+        float r1 = abs(sin(ang * 7.0f + t * 24.0f + IN.worldPos.x));
+        float r2s = abs(sin(ang * 13.0f - t * 31.0f + IN.worldPos.z));
+        float spikes = pow(r1 * 0.6f + r2s * 0.4f, 2.4f);
+        float corona = pow(fall, 2.2f) + pow(fall, 2.6f) * spikes * 1.65f;
+        float3 elecBlue = float3(0.26f, 0.62f, 2.60f);
+        float3 cyan     = float3(0.45f, 0.90f, 3.20f);
+        float3 coreW    = float3(3.40f, 3.80f, 4.80f);
+        float3 col = lerp(elecBlue, cyan, smoothstep(0.15f, 0.58f, fall));
+        col = lerp(col, coreW, pow(fall, 2.4f));
+        col *= (0.75f + 0.35f * clamp(IN.emissive * 0.35f, 0.4f, 1.8f));
+        return float4(maybeToneMap(col, u), clamp(corona * 0.95f, 0.0f, 1.0f));
+    }
+
+    // 4. Default soft emissive orb / loot / flash
+    float core = pow(1.0f - r2, 1.6f);
+    float3 col = lerp(IN.color, (float3)1.0f, core * 0.55f) * IN.emissive;
+    return float4(maybeToneMap(col, u), core);
+}
+
+/* ---------------- 6. Carved Twin Ski Tracks & Snow / Powder / Chimney Smoke Particles ---------------- */
+
+struct TrackOut {
+    float4 position    : SV_Position;
+    float3 worldPos    : TEXCOORD0;
+    float3 worldNormal : TEXCOORD1;
+    float2 across      : TEXCOORD2;
+    float4 params      : TEXCOORD3; // x = age, y = side, z = skid, w = deep
+    float  ridgeLit    : TEXCOORD4;
+};
+
+TrackOut track_vertex(TrackVertex IN) {
+    TrackOut OUT;
+    OUT.worldPos = IN.pos;
+    OUT.position = mul(float4(IN.pos, 1.0f), u.viewProj);
+    OUT.worldNormal = normalize(IN.norm);
+    OUT.across = IN.across;
+    OUT.params = IN.params;
+    OUT.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, IN.pos.xz);
+    return OUT;
+}
+
+float4 track_fragment(TrackOut IN) : SV_Target {
+    float age = IN.params.x;
+    float side = IN.params.y;
+    float skid = IN.params.z;
+    float deep = IN.params.w;
+
+    float tx = side * 2.0f - 1.0f;
+    float ax = abs(tx);
+    float3 n0 = normalize(IN.worldNormal);
+    float3 acr = normalize(float3(IN.across.x, 0.0f, IN.across.y) + float3(1e-5f, 0.0f, 0.0f));
+    acr = normalize(acr - n0 * dot(acr, n0));
+
+    float trough = tx * smoothstep(0.95f, 0.45f, ax) * lerp(1.05f, 0.65f, skid);
+    float berm = sign(tx) * smoothstep(0.50f, 0.74f, ax) * smoothstep(0.98f, 0.78f, ax) * (-0.62f - 0.25f * deep);
+    float rail = sign(tx) * smoothstep(0.18f, 0.34f, ax) * smoothstep(0.50f, 0.34f, ax) * 0.26f * (1.0f - skid);
+    float chatter = sin(dot(IN.worldPos.xz, float2(14.0f, 11.0f))) * 0.08f * skid;
+    float3 N = normalize(n0 - acr * ((trough + berm + rail + chatter) * 0.68f));
+
+    float3 P = IN.worldPos;
+    float3 camPos = u.camPosTime.xyz;
+    float3 V = normalize(camPos - P);
+    float dist = length(camPos - P);
+    float3 L = normalize(u.sunDirMicro.xyz);
+    bool ultra = (u.matParams.z > 0.5f);
+
+    float pcfShadow = sampleSunShadow(shadowMap, u.shadowVP, P, n0, L, u.fxFlags.x, ultra);
+    float cloudLit  = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
+    float sunVis    = min(pcfShadow, IN.ridgeLit) * cloudLit;
+
+    float wxOver  = smoothstep(0.0f, 0.45f, u.wxParams.y);
+    float wxWhite = smoothstep(0.45f, 1.00f, u.wxParams.y);
+    float sunDim  = lerp(lerp(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
+    float skyBoost = lerp(lerp(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
+    float3 sunColor = lerp(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
+    float3 daySkyAmb = lerp(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
+    float3 skyColor = lerp(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
+    float3 irradiance = lerp(lerp(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, N.y * 0.5f + 0.5f);
+
+    float3 carvedCol = float3(0.70f, 0.80f, 0.92f);
+    float3 scrapedCol = float3(0.90f, 0.93f, 0.97f);
+    float3 trenchCol = float3(0.54f, 0.67f, 0.84f);
+    float grooveAo = lerp(0.82f, 1.08f, smoothstep(0.32f, 0.78f, ax));
+    float3 albedo = lerp(lerp(carvedCol, scrapedCol, skid), trenchCol, 0.55f * deep) * grooveAo;
+
+    float directDiff = max(dot(N, L), 0.0f);
+    float3 H = normalize(L + V);
+    float rough = lerp(0.46f, 0.82f, smoothstep(0.28f, 0.82f, ax));
+    float spec = pow(max(dot(N, H), 0.0f), lerp(12.0f, 54.0f, 1.0f - rough)) * 0.36f * sunVis;
+    float bermMask = smoothstep(0.50f, 0.75f, ax) * smoothstep(0.98f, 0.78f, ax);
+    float3 glint = computeSnowGlint(P, N, L, V, dist, bermMask * 0.48f, ultra) * sunVis;
+    float3 torchLit = evalTorchLight(P, N, u);
+
+    float3 lit = albedo * (irradiance * 0.72f + sunColor * (directDiff * sunVis * 1.04f) + torchLit) + sunColor * (spec + glint);
+    lit = applyAlpineFog(lit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    float alpha = (1.0f - age) * smoothstep(1.0f, 0.72f, ax) * lerp(0.68f, 0.88f, max(1.0f - skid, deep));
+    return float4(maybeToneMap(lit, u), alpha);
+}
+
+struct PartOut {
+    float4 position : SV_Position;
+    float3 worldPos : TEXCOORD0;
+    float2 uv       : TEXCOORD1;
+    float  alpha    : TEXCOORD2;
+    float  kind     : TEXCOORD3;
+    float  phase    : TEXCOORD4;
+    float  ridgeLit : TEXCOORD5;
+};
+
+PartOut particle_vertex(uint vid : SV_VertexID,
+                        uint iid : SV_InstanceID) {
+    static const float2 quad[6] = {
+        float2(-1.0f, -1.0f), float2( 1.0f, -1.0f), float2(-1.0f,  1.0f),
+        float2(-1.0f,  1.0f), float2( 1.0f, -1.0f), float2( 1.0f,  1.0f)
+    };
+    GPUParticle pt = parts[instBase + iid];
+    float2 q = quad[vid];
+    float3 center = float3(pt.x, pt.y, pt.z);
+    float3 toCam = normalize(u.camPosTime.xyz - center);
+    float3 right = normalize(cross(float3(0.0f, 1.0f, 0.0f), toCam));
+    float3 up    = cross(toCam, right);
+    float3 wp = center + (right * q.x + up * q.y) * pt.size;
+    PartOut OUT;
+    OUT.position = mul(float4(wp, 1.0f), u.viewProj);
+    OUT.worldPos = wp;
+    OUT.uv = q;
+    OUT.alpha = pt.alpha;
+    OUT.kind = pt.kind;
+    OUT.phase = pt.pad0;
+    OUT.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, center.xz);
+    return OUT;
+}
+
+float4 particle_fragment(PartOut IN) : SV_Target {
+    float r2 = dot(IN.uv, IN.uv);
+    if (r2 > 1.0f) discard;
+
+    float3 P = IN.worldPos;
+    float3 camPos = u.camPosTime.xyz;
+    float3 V = normalize(camPos - P);
+    float3 L = normalize(u.sunDirMicro.xyz);
+    float wxOver  = smoothstep(0.0f, 0.45f, u.wxParams.y);
+    float wxWhite = smoothstep(0.45f, 1.00f, u.wxParams.y);
+    float sunDim  = lerp(lerp(1.0f, 0.30f, wxOver), 0.12f, wxWhite);
+    float skyBoost = lerp(lerp(1.0f, 1.48f, wxOver), 1.68f, wxWhite);
+    float3 sunColor = lerp(float3(1.52f, 1.40f, 1.24f) * sunDim, float3(0.18f, 0.28f, 0.48f), u.wxParams.x);
+    float3 daySkyAmb = lerp(float3(0.32f, 0.45f, 0.78f), float3(0.56f, 0.60f, 0.66f), wxOver) * skyBoost;
+    float3 skyColor = lerp(daySkyAmb, float3(0.05f, 0.09f, 0.20f), u.wxParams.x);
+    float3 ambient = lerp(lerp(float3(0.24f, 0.33f, 0.54f) * skyBoost, float3(0.025f, 0.045f, 0.09f), u.wxParams.x), skyColor, 0.68f);
+
+    float shadow = sampleSunShadow(shadowMap, u.shadowVP, P, float3(0.0f, 1.0f, 0.0f), L, u.fxFlags.x, false);
+    float sunVis = min(shadow, IN.ridgeLit) * sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
+    float3 torchLit = evalTorchLight(P, float3(0.0f, 1.0f, 0.0f), u);
+
+    if (IN.kind > 2.5f) {
+        /* Sparkling airborne ice-crystal grains kicked up by skis */
+        float r = sqrt(r2);
+        float star = max(exp(-abs(IN.uv.x) * 7.0f) * (1.0f - r), exp(-abs(IN.uv.y) * 7.0f) * (1.0f - r));
+        float core = pow(max(1.0f - r2, 0.0f), 2.4f);
+        float twinkle = pow(max(0.5f + 0.5f * sin(u.camPosTime.w * 19.0f + IN.phase + dot(V, L) * 9.0f), 0.0f), 3.0f);
+        float3 prism = 1.0f + 0.22f * cos(IN.phase + float3(0.0f, 2.094f, 4.188f));
+        float3 grainLit = (ambient * 0.55f + sunColor * (0.45f + twinkle * 2.8f) * sunVis + torchLit) * prism;
+        grainLit = applyAlpineFog(grainLit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+        float a = saturate((core * 0.7f + star * 0.9f) * (0.35f + 0.65f * twinkle) * IN.alpha);
+        return float4(maybeToneMap(grainLit, u), a);
+    }
+
+    if (IN.kind > 1.5f) {
+        /* Warm village hearth chimney smoke lit by ambient sky, sun & fog */
+        float puff = pow(1.0f - r2, 1.4f);
+        float3 smokeLit = float3(0.76f, 0.78f, 0.82f) * (ambient * 0.80f + sunColor * (0.45f * sunVis) + torchLit * 0.5f);
+        smokeLit = applyAlpineFog(smokeLit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+        return float4(maybeToneMap(smokeLit, u), puff * IN.alpha * 0.65f);
+    }
+
+    if (IN.kind > 0.5f) {
+        /* Lit & shadowed ski powder spray with forward-scattered silver sun rim */
+        float soft = pow(1.0f - r2, 1.8f);
+        float fwd = pow(max(dot(-V, L), 0.0f), 2.5f);
+        float3 sprayLit = float3(0.95f, 0.97f, 1.00f) * (ambient * 0.72f + sunColor * ((0.55f + 0.65f * fwd) * sunVis) + torchLit);
+        sprayLit = applyAlpineFog(sprayLit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+        return float4(maybeToneMap(sprayLit, u), soft * IN.alpha);
+    }
+
+    /* Falling snowflakes tinted by sky, sun, night & fog */
+    float soft = smoothstep(1.0f, 0.15f, r2);
+    float3 flakeLit = float3(0.98f, 0.99f, 1.00f) * (ambient * 0.78f + sunColor * (0.48f * sunVis) + torchLit);
+    flakeLit = applyAlpineFog(flakeLit, P, camPos, L, u.flags.y, u.flags.z, u.fxFlags.w, u.wxParams.x, u.wxParams.y);
+    return float4(maybeToneMap(flakeLit, u), soft * IN.alpha);
+}
+
+/* ---------------- 7. HDR Selective Bloom & AgX Filmic Tone Mapping Post-FX ---------------- */
+
+struct PostOut {
+    float4 position : SV_Position;
+    float2 uv       : TEXCOORD0;
+};
+
+/* One triangle over the whole target. NDC y is up and a texture's first row is its top in both Metal and
+ * Direct3D, so the uv carries over unchanged: (-1, -1), the bottom left, reads (0, 1). The triangle winds
+ * counter-clockwise on screen, so the host draws it with culling off, as Metal does by default. */
+PostOut post_vertex(uint vid : SV_VertexID) {
+    static const float2 pos[3] = { float2(-1.0f, -1.0f), float2(3.0f, -1.0f), float2(-1.0f, 3.0f) };
+    PostOut OUT;
+    OUT.position = float4(pos[vid], 0.0f, 1.0f);
+    OUT.uv = float2(pos[vid].x * 0.5f + 0.5f, 0.5f - pos[vid].y * 0.5f);
+    return OUT;
+}
+
+float4 bloom_extract_fragment(PostOut IN) : SV_Target {
+    /* Metal's `constexpr sampler sLin(filter::linear, address::clamp_to_edge)` is the host's `sLin` (s0). */
+    float3 c = hdrTex.Sample(sLin, IN.uv).rgb;
+    float lum = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+    float thr = pu.texelDir.z; // ~1.18
+    float soft = smoothstep(thr * 0.72f, thr * 1.45f, lum);
+    float3 bright = max(c - (float3)(thr * 0.65f), (float3)0.0f) * soft;
+    return float4(min(bright, (float3)6.0f), 1.0f);
+}
+
+float4 bloom_blur_fragment(PostOut IN) : SV_Target {
+    /* Metal's `constexpr sampler sLin(filter::linear, address::clamp_to_edge)` is the host's `sLin` (s0). */
+    static const float w[5] = { 0.227027f, 0.1945946f, 0.1216216f, 0.054054f, 0.016216f };
+    float2 stepUV = pu.texelDir.xy;
+    float3 acc = srcTex.Sample(sLin, IN.uv).rgb * w[0];
+    [unroll] for (int i = 1; i < 5; i++) {
+        float2 off = stepUV * float(i) * 1.35f;
+        acc += srcTex.Sample(sLin, IN.uv + off).rgb * w[i];
+        acc += srcTex.Sample(sLin, IN.uv - off).rgb * w[i];
+    }
+    return float4(acc, 1.0f);
+}
+
+/* Blender / Troy Sobotka AgX Filmic Tone Mapping (exact parity with WebGPU AgXToneMapping!) */
+static float3 agxDefaultContrastApprox(float3 x) {
+    float3 x2 = x * x;
+    float3 x4 = x2 * x2;
+    return + 15.5f    * x4 * x2
+           - 40.14f   * x4 * x
+           + 31.96f   * x4
+           - 6.868f   * x2 * x
+           + 0.4298f  * x2
+           + 0.1191f  * x
+           - 0.00232f;
+}
+
+static float3 agxToneMap(float3 col) {
+    const float3x3 agxMat = float3x3(
+        float3(0.842479062253094f,  0.0423282422610123f, 0.0423756549057051f),
+        float3(0.0784335999999992f, 0.878468636469772f,  0.0784336f),
+        float3(0.0792237451477643f, 0.0791661274605434f, 0.879142973793104f)
+    );
+    const float3x3 agxMatInv = float3x3(
+        float3( 1.19687900512017f,   -0.0528968517574562f, -0.0529716355144438f),
+        float3(-0.0980208811401368f,  1.15190312990417f,   -0.0980434501171241f),
+        float3(-0.0990297440797205f, -0.0989611768448433f,  1.15107367264116f)
+    );
+    float3 v = mul(max(col, (float3)1e-6f), agxMat);
+    v = clamp(log2(v), -12.47393f, 4.026069f);
+    v = (v - (-12.47393f)) / (4.026069f - (-12.47393f));
+    v = agxDefaultContrastApprox(v);
+    v = mul(v, agxMatInv);
+    /* Subtle AgX "Punchy" alpine vibrancy look */
+    float lum = dot(v, float3(0.2126f, 0.7152f, 0.0722f));
+    v = lerp((float3)lum, v, 1.12f);
+    return saturate(v);
+}
+
+static float3 neutralToneMap(float3 c) {
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak <= 0.76f) return c;
+    float d = 1.0f - 0.76f;
+    float newPeak = 1.0f - d * d / (peak + d - 0.76f);
+    return c * (newPeak / max(peak, 1e-5f));
+}
+
+static float3 applySelectedToneMap(float3 hdr, float mode) {
+    if (mode > 1.5f) return saturate(neutralToneMap(max(hdr, (float3)0.0f)));
+    if (mode > 0.5f) return agxToneMap(hdr);
+    /* Exact Three.js ACESFilmicToneMapping (`slope.ts` L631: ACES at exposure 0.92!) */
+    return saturate(acesFilm(max(hdr, (float3)0.0f)));
+}
+
+static float lumaOf(float3 c) {
+    return dot(c, float3(0.299f, 0.587f, 0.114f));
+}
+
+/* Temporal Anti-Aliasing (TAA) Resolve Pass: 3x3 neighborhood min/max variance clamp + temporal blend */
+float4 taa_resolve_fragment(PostOut IN) : SV_Target {
+    /* Metal's `constexpr sampler sLin(filter::linear, address::clamp_to_edge)` is the host's `sLin` (s0). */
+    float2 px = pu.texelDir.xy;
+    float3 c  = currTex.Sample(sLin, IN.uv).rgb;
+    float3 n  = currTex.Sample(sLin, IN.uv + float2( 0.0f, -px.y)).rgb;
+    float3 s  = currTex.Sample(sLin, IN.uv + float2( 0.0f,  px.y)).rgb;
+    float3 e  = currTex.Sample(sLin, IN.uv + float2( px.x,  0.0f)).rgb;
+    float3 w  = currTex.Sample(sLin, IN.uv + float2(-px.x,  0.0f)).rgb;
+    float3 ne = currTex.Sample(sLin, IN.uv + float2( px.x, -px.y)).rgb;
+    float3 nw = currTex.Sample(sLin, IN.uv + float2(-px.x, -px.y)).rgb;
+    float3 se = currTex.Sample(sLin, IN.uv + float2( px.x,  px.y)).rgb;
+    float3 sw = currTex.Sample(sLin, IN.uv + float2(-px.x,  px.y)).rgb;
+
+    float3 m1 = (c + n + s + e + w + ne + nw + se + sw) * (1.0f / 9.0f);
+    float3 m2 = (c*c + n*n + s*s + e*e + w*w + ne*ne + nw*nw + se*se + sw*sw) * (1.0f / 9.0f);
+    float3 sigma = sqrt(max(m2 - m1 * m1, (float3)0.0f));
+    float3 cMin = m1 - sigma * 1.15f;
+    float3 cMax = m1 + sigma * 1.15f;
+
+    float3 hist = clamp(histTex.Sample(sLin, IN.uv).rgb, cMin, cMax);
+    float3 outC = lerp(c, hist, pu.params1.z);
+    return float4(outC, 1.0f);
+}
+
+/* Metal's lambda `sampleTM` in `composite_agx_fragment`, which captured `exposure` and `tmMode` (and the
+ * textures, the sampler and `pu`, globals here): HLSL has no lambdas, so it is a function given those two.
+ * FXAA calls it inside a branch that differs from pixel to pixel, where a pixel's neighbours may not run it;
+ * `sLin` has no mips (Metal's samples level 0 whatever the gradients), so it samples level 0 outright. */
+static float3 sampleTM(float2 uv, float exposure, float tmMode) {
+    float3 h = hdrTex.SampleLevel(sLin, uv, 0.0f).rgb;
+    float3 b = bloomTex.SampleLevel(sLin, uv, 0.0f).rgb * pu.params0.x;
+    return applySelectedToneMap((h + b) * exposure, tmMode);
+}
+
+/* Final HDR Composite: Selective Bloom + Selectable Tone Map (ACES/AgX/Neutral) + Optional FXAA 3.11! */
+float4 composite_agx_fragment(PostOut IN) : SV_Target {
+    /* Metal's `constexpr sampler sLin(filter::linear, address::clamp_to_edge)` is the host's `sLin` (s0). */
+    float exposure = pu.texelDir.w;
+    float tmMode   = pu.params1.x;
+    bool  fxaaOn   = (pu.params1.y > 0.5f);
+
+    float3 col = sampleTM(IN.uv, exposure, tmMode);
+    if (fxaaOn) {
+        /* FXAA 3.11 luma-contrast edge detection & sub-pixel anti-aliasing */
+        float2 px = pu.texelDir.xy;
+        float3 rgbNW = sampleTM(IN.uv + float2(-px.x, -px.y), exposure, tmMode);
+        float3 rgbNE = sampleTM(IN.uv + float2( px.x, -px.y), exposure, tmMode);
+        float3 rgbSW = sampleTM(IN.uv + float2(-px.x,  px.y), exposure, tmMode);
+        float3 rgbSE = sampleTM(IN.uv + float2( px.x,  px.y), exposure, tmMode);
+        float lM  = lumaOf(col);
+        float lNW = lumaOf(rgbNW), lNE = lumaOf(rgbNE), lSW = lumaOf(rgbSW), lSE = lumaOf(rgbSE);
+        float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+        float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+        if (lMax - lMin > max(0.0312f, lMax * 0.125f)) {
+            float2 dir = float2(-((lNW + lNE) - (lSW + lSE)),
+                                 ((lNW + lSW) - (lNE + lSE)));
+            float dirRed = max((lNW + lNE + lSW + lSE) * (0.25f * 0.125f), 1.0f / 128.0f);
+            float rcpDirMin = 1.0f / (min(abs(dir.x), abs(dir.y)) + dirRed);
+            dir = clamp(dir * rcpDirMin, (float2)-8.0f, (float2)8.0f) * px;
+            float3 rgbA = 0.5f * (sampleTM(IN.uv + dir * (1.0f / 3.0f - 0.5f), exposure, tmMode) +
+                                  sampleTM(IN.uv + dir * (2.0f / 3.0f - 0.5f), exposure, tmMode));
+            float3 rgbB = rgbA * 0.5f + 0.25f * (sampleTM(IN.uv + dir * -0.5f, exposure, tmMode) +
+                                                 sampleTM(IN.uv + dir *  0.5f, exposure, tmMode));
+            float lB = lumaOf(rgbB);
+            col = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+        }
+    }
+
+    /* Subtle natural camera vignette + combat hurt crimson edge pulse */
+    float2 centered = IN.uv * 2.0f - 1.0f;
+    float r2 = dot(centered, centered);
+    col *= (1.0f - r2 * 0.055f);
+    if (pu.params0.y > 0.01f) {
+        float edge = smoothstep(0.30f, 1.35f, r2) * pu.params0.y;
+        col = lerp(col, float3(0.88f, 0.12f, 0.10f), saturate(edge * 0.65f));
+    }
+    return float4(col, 1.0f);
+}
