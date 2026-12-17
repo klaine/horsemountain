@@ -8,13 +8,16 @@
  * `in` and `out` are keywords here, so a stage's input is `IN` and what it returns is `OUT`.
  */
 
-/* The post passes' textures (Metal `[[texture(0)]]`, `[[texture(1)]]`), by their Metal names; each pass uses
+/* The post passes' textures (Metal `[[texture(0..3)]]`), by their Metal names; each pass uses
  * one name in each register. */
-Texture2D<float4> hdrTex   : register(t0);
-Texture2D<float4> srcTex   : register(t0);
-Texture2D<float4> currTex  : register(t0);
-Texture2D<float4> histTex  : register(t1);
-Texture2D<float4> bloomTex : register(t1);
+Texture2D<float4>   hdrTex       : register(t0);
+Texture2D<float4>   srcTex       : register(t0);
+Texture2D<float4>   currTex      : register(t0);
+Texture2DMS<float>  depthMsaaTex : register(t0);
+Texture2D<float4>   histTex      : register(t1);
+Texture2D<float4>   bloomTex     : register(t1);
+Texture2D<float>    depthTex     : register(t2);
+Texture2D<float4>   dofTex       : register(t3);
 
 /* ---------------- Glowing Projectiles, Flames, Rockets & Loot Beams ---------------- */
 
@@ -333,17 +336,44 @@ float4 bloom_extract_fragment(PostOut IN) : SV_Target {
     return float4(min(c * smoothstep(thr, thr * 2.0f, most), (float3)32.0f), 1.0f);
 }
 
+static float linearViewDepth(float rawD, float zNear, float zFar) {
+    return (zNear * zFar) / max(zFar - rawD * (zFar - zNear), 1e-4f);
+}
+
+/* Min-depth resolve for MSAA depth targets so foreground skier edges never bleed background depth into DoF/motion blur. */
+float depth_resolve_ms_fragment(PostOut IN) : SV_Target {
+    uint w, h, samples;
+    depthMsaaTex.GetDimensions(w, h, samples);
+    int2 px = int2(IN.position.xy);
+    float d = 1.0f;
+    [loop] for (uint i = 0; i < samples; i++) {
+        d = min(d, depthMsaaTex.Load(px, (int)i));
+    }
+    return d;
+}
+
+/* Premultiplied foreground-excluded background blur extract (`bgMask` in `game/slope.ts` L11096-11101):
+ * pixels nearer than `1.2 * focusDist` contribute zero colour and zero alpha, preventing dark halo bleed from the horse/rider. */
+float4 dof_extract_fragment(PostOut IN) : SV_Target {
+    float3 c = hdrTex.SampleLevel(sLin, IN.uv, 0.0f).rgb;
+    float d  = linearViewDepth(depthTex.SampleLevel(sLin, IN.uv, 0.0f), pu.blurParams.z, pu.blurParams.w);
+    float focus = max(pu.blurParams.x, 3.0f);
+    float bgMask = smoothstep(focus * 1.2f, focus * 2.2f, d);
+    return float4(c * bgMask, bgMask);
+}
+
 float4 bloom_blur_fragment(PostOut IN) : SV_Target {
-    /* Metal's `constexpr sampler sLin(filter::linear, address::clamp_to_edge)` is the host's `sLin` (s0). */
+    /* Metal's `constexpr sampler sLin(filter::linear, address::clamp_to_edge)` is the host's `sLin` (s0).
+     * Preserves all 4 channels so the same separable Gaussian blurs both selective bloom and premultiplied DoF! */
     static const float w[5] = { 0.227027f, 0.1945946f, 0.1216216f, 0.054054f, 0.016216f };
     float2 stepUV = pu.texelDir.xy;
-    float3 acc = srcTex.Sample(sLin, IN.uv).rgb * w[0];
+    float4 acc = srcTex.Sample(sLin, IN.uv) * w[0];
     [unroll] for (int i = 1; i < 5; i++) {
         float2 off = stepUV * float(i) * 1.35f;
-        acc += srcTex.Sample(sLin, IN.uv + off).rgb * w[i];
-        acc += srcTex.Sample(sLin, IN.uv - off).rgb * w[i];
+        acc += srcTex.Sample(sLin, IN.uv + off) * w[i];
+        acc += srcTex.Sample(sLin, IN.uv - off) * w[i];
     }
-    return float4(acc, 1.0f);
+    return acc;
 }
 
 /* Blender / Troy Sobotka AgX Filmic Tone Mapping (exact parity with WebGPU AgXToneMapping!) */
@@ -472,29 +502,74 @@ float4 taa_resolve_fragment(PostOut IN) : SV_Target {
  * textures, the sampler and `pu`, globals here): HLSL has no lambdas, so it is a function given those two.
  * FXAA calls it inside a branch that differs from pixel to pixel, where a pixel's neighbours may not run it;
  * `sLin` has no mips (Metal's samples level 0 whatever the gradients), so it samples level 0 outright. */
-static float3 sampleTM(float2 uv, float exposure, float tmMode) {
-    float3 h = hdrTex.SampleLevel(sLin, uv, 0.0f).rgb;
+/* Sample linear HDR scene with browser distance DoF and optional 8-tap Jimenez-dithered camera motion blur (`game/slope.ts` L11077-11129). */
+static float3 sampleSceneBlurred(float2 uv, float2 pixel, bool doMotion) {
+    float blurLevel = pu.params1.w;
+    if (blurLevel <= 0.001f) return hdrTex.SampleLevel(sLin, uv, 0.0f).rgb;
+
+    float rawD = depthTex.SampleLevel(sLin, uv, 0.0f);
+    float depthHere = linearViewDepth(rawD, pu.blurParams.z, pu.blurParams.w);
+    float focus = max(pu.blurParams.x, 3.0f);
+    float shutter = pu.blurParams.y;
+
+    float3 smeared = hdrTex.SampleLevel(sLin, uv, 0.0f).rgb;
+    if (doMotion && shutter > 0.001f) {
+        float4 ndc = float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, rawD, 1.0f);
+        float4 wp = mul(ndc, pu.invViewProj);
+        wp /= max(abs(wp.w), 1e-5f) * (wp.w < 0.0f ? -1.0f : 1.0f);
+        float4 prevClip = mul(float4(wp.xyz, 1.0f), pu.prevViewProj);
+        if (prevClip.w > 0.01f) {
+            float2 prevUV = float2(prevClip.x / prevClip.w * 0.5f + 0.5f, 0.5f - prevClip.y / prevClip.w * 0.5f);
+            float2 moved = uv - prevUV;
+            /* Keep skier/horse near `focus` sharp; smear foreground snow & passing mountains (`slope.ts` L11080-11092). */
+            float focusMask = smoothstep(0.12f, 0.40f, abs(depthHere - focus) / focus);
+            float2 streak = moved * shutter * focusMask;
+            float slen = length(streak);
+            float2 smear = streak * min(1.0f, 0.04f / max(slen, 1e-5f));
+            float2 pxVel = smear / max(pu.texelDir.xy, (float2)1e-6f);
+            if (length(pxVel) > 0.1f) {
+                float off = frac(frac(dot(pixel, float2(0.06711056f, 0.00583715f))) * 52.9829189f);
+                float3 sum = (float3)0.0f;
+                [unroll] for (int i = 0; i < 8; i++) {
+                    float2 suv = clamp(uv + smear * ((float(i) + off) * 0.125f - 0.5f), (float2)0.001f, (float2)0.999f);
+                    sum += hdrTex.SampleLevel(sLin, suv, 0.0f).rgb;
+                }
+                smeared = sum * 0.125f;
+            }
+        }
+    }
+
+    float4 softPremul = dofTex.SampleLevel(sLin, uv, 0.0f);
+    float3 soft = softPremul.rgb / max(softPremul.a, 0.001f);
+    float away = smoothstep(focus * 2.2f, focus * 9.0f, depthHere)
+               * min(0.95f, blurLevel * 0.85f)
+               * smoothstep(0.05f, 0.35f, softPremul.a);
+    return lerp(smeared, soft, away);
+}
+
+static float3 sampleTM(float2 uv, float2 pixel, float exposure, float tmMode, bool doMotion) {
+    float3 h = sampleSceneBlurred(uv, pixel, doMotion);
     float3 b = bloomTex.SampleLevel(sLin, uv, 0.0f).rgb * pu.params0.x;
     /* (Tone-mapped and encoded to sRGB as the browser's `renderOutput` is, before its smoothing and its grade, which both work on the
      * screen's tones.) */
     return linearToSrgb(applySelectedToneMap((h + b) * exposure, tmMode));
 }
 
-/* Final HDR Composite: Selective Bloom + Selectable Tone Map (ACES/AgX/Neutral) + Optional FXAA 3.11! */
+/* Final HDR Composite: Distance DoF + Camera Motion Blur + Selective Bloom + Tone Map (ACES/AgX/Neutral) + Optional FXAA 3.11! */
 float4 composite_agx_fragment(PostOut IN) : SV_Target {
     /* Metal's `constexpr sampler sLin(filter::linear, address::clamp_to_edge)` is the host's `sLin` (s0). */
     float exposure = pu.texelDir.w;
     float tmMode   = pu.params1.x;
     bool  fxaaOn   = (pu.params1.y > 0.5f);
 
-    float3 col = sampleTM(IN.uv, exposure, tmMode);
+    float3 col = sampleTM(IN.uv, IN.position.xy, exposure, tmMode, true);
     if (fxaaOn) {
         /* FXAA 3.11 luma-contrast edge detection & sub-pixel anti-aliasing */
         float2 px = pu.texelDir.xy;
-        float3 rgbNW = sampleTM(IN.uv + float2(-px.x, -px.y), exposure, tmMode);
-        float3 rgbNE = sampleTM(IN.uv + float2( px.x, -px.y), exposure, tmMode);
-        float3 rgbSW = sampleTM(IN.uv + float2(-px.x,  px.y), exposure, tmMode);
-        float3 rgbSE = sampleTM(IN.uv + float2( px.x,  px.y), exposure, tmMode);
+        float3 rgbNW = sampleTM(IN.uv + float2(-px.x, -px.y), IN.position.xy, exposure, tmMode, false);
+        float3 rgbNE = sampleTM(IN.uv + float2( px.x, -px.y), IN.position.xy, exposure, tmMode, false);
+        float3 rgbSW = sampleTM(IN.uv + float2(-px.x,  px.y), IN.position.xy, exposure, tmMode, false);
+        float3 rgbSE = sampleTM(IN.uv + float2( px.x,  px.y), IN.position.xy, exposure, tmMode, false);
         float lM  = lumaOf(col);
         float lNW = lumaOf(rgbNW), lNE = lumaOf(rgbNE), lSW = lumaOf(rgbSW), lSE = lumaOf(rgbSE);
         float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
@@ -505,10 +580,10 @@ float4 composite_agx_fragment(PostOut IN) : SV_Target {
             float dirRed = max((lNW + lNE + lSW + lSE) * (0.25f * 0.125f), 1.0f / 128.0f);
             float rcpDirMin = 1.0f / (min(abs(dir.x), abs(dir.y)) + dirRed);
             dir = clamp(dir * rcpDirMin, (float2)-8.0f, (float2)8.0f) * px;
-            float3 rgbA = 0.5f * (sampleTM(IN.uv + dir * (1.0f / 3.0f - 0.5f), exposure, tmMode) +
-                                  sampleTM(IN.uv + dir * (2.0f / 3.0f - 0.5f), exposure, tmMode));
-            float3 rgbB = rgbA * 0.5f + 0.25f * (sampleTM(IN.uv + dir * -0.5f, exposure, tmMode) +
-                                                 sampleTM(IN.uv + dir *  0.5f, exposure, tmMode));
+            float3 rgbA = 0.5f * (sampleTM(IN.uv + dir * (1.0f / 3.0f - 0.5f), IN.position.xy, exposure, tmMode, false) +
+                                  sampleTM(IN.uv + dir * (2.0f / 3.0f - 0.5f), IN.position.xy, exposure, tmMode, false));
+            float3 rgbB = rgbA * 0.5f + 0.25f * (sampleTM(IN.uv + dir * -0.5f, IN.position.xy, exposure, tmMode, false) +
+                                                 sampleTM(IN.uv + dir *  0.5f, IN.position.xy, exposure, tmMode, false));
             float lB = lumaOf(rgbB);
             col = (lB < lMin || lB > lMax) ? rgbA : rgbB;
         }

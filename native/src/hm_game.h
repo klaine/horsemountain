@@ -354,13 +354,22 @@ typedef struct {
     bool  lod_heatmap;
     bool  paused;
     float time_sec;
-    float cam_dist_mult;   /* scroll-wheel distance zoom (`distance` in `slope.ts`) */
+    float cam_dist_mult;   /* scroll-wheel distance zoom (`distance` in `slope.ts`, default 1.0, range 0.5..3.0) */
+    float blur_level;      /* browser `blurLevel` (0 = off .. 2.0, default 0.5): distance DoF + camera motion blur */
     bool  camp_stopping;   /* smooth automatic camp braking approaching a cave (`stepCamp`) */
     int   camp_left_run;   /* run index whose camp we just walked out of (-1 = none) */
 
-    /* Derived frame matrices, TAA jitter, weather & telemetry */
+    /* Derived frame matrices, TAA jitter, DoF/motion-blur reprojection, weather & telemetry */
     hm_mat4 view_proj;
     hm_mat4 inv_view_proj;
+    hm_mat4 unjittered_vp;
+    hm_mat4 inv_unjittered_vp;
+    hm_mat4 prev_unjittered_vp;
+    bool    prev_vp_valid;
+    float   focus_dist;     /* browser `uFocus`: camera-to-rider distance in metres (>= 3.0) */
+    float   blur_shutter;   /* browser `uShutter`: frame-rate-normalized shutter scale * blur_level */
+    float   proj_near;
+    float   proj_far;
     hm_mat4 shadow_vp;
     uint32_t frame_index;
     float   jitter_x, jitter_y;

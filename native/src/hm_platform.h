@@ -53,7 +53,10 @@ typedef struct {
 typedef struct {
     hm_vec4 params0;          /* x = bloom_strength, y = hurt_flash, z = night_amt, w = whiteout_amt */
     hm_vec4 texel_dir;        /* x = blur_dx (or inv_w), y = blur_dy (or inv_h), z = threshold, w = exposure */
-    hm_vec4 params1;          /* x = tonemap (0=ACES,1=AgX,2=Neutral), y = fxaa_on (0/1), z = taa_blend, w = pad */
+    hm_vec4 params1;          /* x = tonemap (0=ACES,1=AgX,2=Neutral), y = fxaa_on (0/1), z = taa_blend, w = blur_level (0..2) */
+    hm_vec4 blur_params;      /* x = focus_dist, y = shutter, z = proj_near, w = proj_far */
+    hm_mat4 inv_view_proj;    /* unjittered inverse view-projection */
+    hm_mat4 prev_view_proj;   /* previous frame unjittered view-projection */
 } hm_gpu_post_uniforms;
 
 #endif /* HM_PLATFORM_H */

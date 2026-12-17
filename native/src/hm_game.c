@@ -201,6 +201,11 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
     g->steer_guide_on = false;     /* Matches browser `guideOn = false`: off by default, toggleable in Settings */
     g->mouse_steer = true;         /* Exact browser desktop mouse/touchpad steering default (`byMouse(true)`)! */
     g->cam_dist_mult = 1.0f;
+    g->blur_level = 0.5f;          /* Exact browser default (`blurLevel = 0.5` in `slope.ts` L11257) */
+    g->focus_dist = 10.0f;
+    g->proj_near = 0.5f;
+    g->proj_far  = 9500.0f;
+    g->prev_vp_valid = false;
     g->camp_left_run = -1;
     g->bloom_on = true;
     g->slow_mo_jumps = true;
@@ -1359,9 +1364,20 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                 g->fovy_deg = hm_lerpf(g->fovy_deg, 38.0f, 1.0f - expf(-6.0f * dt));
             }
             float d_fovy = g->fovy_deg * (float)(M_PI / 180.0);
-            hm_mat4 proj = hm_mat4_perspective_metal(d_fovy, aspect, 0.3f, 450.0f);
+            hm_mat4 proj_unjit = hm_mat4_perspective_metal(d_fovy, aspect, 0.3f, 450.0f);
+            hm_mat4 proj = proj_unjit;
             apply_taa_jitter(g, &proj, viewport_w, viewport_h);
             hm_mat4 view = hm_mat4_look_at(g->cam_pos, g->cam_target, hm_v3(0.0f, 1.0f, 0.0f));
+            hm_mat4 cur_unjit = hm_mat4_mul(proj_unjit, view);
+            g->prev_unjittered_vp = (g->prev_vp_valid && !g->paused) ? g->unjittered_vp : cur_unjit;
+            g->unjittered_vp = cur_unjit;
+            g->inv_unjittered_vp = hm_mat4_invert(cur_unjit);
+            g->prev_vp_valid = !g->paused;
+            g->proj_near = 0.3f;
+            g->proj_far  = 450.0f;
+            hm_vec3 d_subj = hm_v3(g->dungeon.px, g->dungeon.py + 1.0f, g->dungeon.pz);
+            g->focus_dist = fmaxf(3.0f, hm_v3_len(hm_v3_sub(g->cam_pos, d_subj)));
+            g->blur_shutter = g->paused ? 0.0f : (hm_clampf((1.0f / 60.0f) / fmaxf(dt, 1e-3f), 0.005f, 3.0f) * g->blur_level);
             g->view_proj = hm_mat4_mul(proj, view);
             g->inv_view_proj = hm_mat4_invert(g->view_proj);
             return;
@@ -2939,10 +2955,25 @@ post_physics:;
         g->cam_placed = true;
     }
 
+    if (!g->cam_placed) g->prev_vp_valid = false;
     float cur_fovy = g->fovy_deg * (float)(M_PI / 180.0);
-    hm_mat4 proj = hm_mat4_perspective_metal(cur_fovy, aspect, 0.5f, 9500.0f);
+    hm_mat4 proj_unjit = hm_mat4_perspective_metal(cur_fovy, aspect, 0.5f, 9500.0f);
+    hm_mat4 proj = proj_unjit;
     apply_taa_jitter(g, &proj, viewport_w, viewport_h);
     hm_mat4 view = hm_mat4_look_at(g->cam_pos, g->cam_target, hm_v3(0.0f, 1.0f, 0.0f));
+    hm_mat4 cur_unjit = hm_mat4_mul(proj_unjit, view);
+    g->prev_unjittered_vp = (g->prev_vp_valid && !g->paused) ? g->unjittered_vp : cur_unjit;
+    g->unjittered_vp = cur_unjit;
+    g->inv_unjittered_vp = hm_mat4_invert(cur_unjit);
+    g->prev_vp_valid = !g->paused;
+    g->proj_near = 0.5f;
+    g->proj_far  = 9500.0f;
+    {
+        hm_vec3 subj = (g->cam_mode == HM_CAM_FREE) ? g->cam_target : hm_v3(sk->x, sk->y + 1.0f, sk->z);
+        float fd = hm_v3_len(hm_v3_sub(g->cam_pos, subj));
+        g->focus_dist = isfinite(fd) ? fmaxf(3.0f, fd) : 10.0f;
+        g->blur_shutter = g->paused ? 0.0f : (hm_clampf((1.0f / 60.0f) / fmaxf(dt, 1e-3f), 0.005f, 3.0f) * g->blur_level);
+    }
     g->view_proj = hm_mat4_mul(proj, view);
     g->inv_view_proj = hm_mat4_invert(g->view_proj);
     hm_frustum fr = hm_frustum_from_vp(g->view_proj);

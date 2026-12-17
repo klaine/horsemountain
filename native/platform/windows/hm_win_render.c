@@ -179,7 +179,7 @@ enum {
     SH_POLE_VS, SH_STATIC_SHADOW_VS, SH_STATIC_VS,
     SH_PROP_PS, SH_ACTOR_PS, SH_SKIER_SHADOW_VS, SH_SKIER_VS, SH_GHOST_PS, SH_FOE_VS, SH_DYN_PROP_VS,
     SH_ORB_VS, SH_ORB_PS, SH_TRACK_VS, SH_TRACK_PS, SH_PARTICLE_VS, SH_PARTICLE_PS,
-    SH_POST_VS, SH_BLOOM_EXTRACT_PS, SH_BLOOM_BLUR_PS, SH_TAA_PS, SH_COMPOSITE_PS,
+    SH_POST_VS, SH_DEPTH_RESOLVE_PS, SH_DOF_EXTRACT_PS, SH_BLOOM_EXTRACT_PS, SH_BLOOM_BLUR_PS, SH_TAA_PS, SH_COMPOSITE_PS,
     SH_BAKE_CRAG_H, SH_BAKE_CRAG_S, SH_BAKE_BARK_H, SH_BAKE_BARK_S, SH_BAKE_TURF, SH_BAKE_CONIFER,
     SH_COUNT
 };
@@ -228,6 +228,8 @@ static const shader_def k_shaders[SH_COUNT] = {
     [SH_PARTICLE_VS]        = { "hm_fx.hlsl", "particle_vertex", ST_VS },
     [SH_PARTICLE_PS]        = { "hm_fx.hlsl", "particle_fragment", ST_PS },
     [SH_POST_VS]            = { "hm_fx.hlsl", "post_vertex", ST_VS },
+    [SH_DEPTH_RESOLVE_PS]   = { "hm_fx.hlsl", "depth_resolve_ms_fragment", ST_PS },
+    [SH_DOF_EXTRACT_PS]     = { "hm_fx.hlsl", "dof_extract_fragment", ST_PS },
     [SH_BLOOM_EXTRACT_PS]   = { "hm_fx.hlsl", "bloom_extract_fragment", ST_PS },
     [SH_BLOOM_BLUR_PS]      = { "hm_fx.hlsl", "bloom_blur_fragment", ST_PS },
     [SH_TAA_PS]             = { "hm_fx.hlsl", "taa_resolve_fragment", ST_PS },
@@ -327,7 +329,7 @@ struct hm_renderer {
     /* Shadow pass pipelines */
     pipe tree_shadow, tree_foliage_shadow, boulder_shadow, kicker_shadow, static_shadow, terrain_shadow, skier_shadow;
     /* Post */
-    pipe taa_resolve, bloom_extract, bloom_blur, composite;
+    pipe depth_resolve_ms, dof_extract, taa_resolve, bloom_extract, bloom_blur, composite;
     ID3D11ComputeShader *cs[6];
 
     /* States */
@@ -345,10 +347,11 @@ struct hm_renderer {
     UINT draw_inst_base;
     bool draw_cb_valid;
 
-    /* Offscreen MSAA/1x HDR, TAA history & half-res bloom targets */
-    gtex hdr_msaa, hdr_resolve, taa_history, taa_output, bloom_a, bloom_b;
+    /* Offscreen MSAA/1x HDR, TAA history, resolved depth & half-res bloom/DoF targets */
+    gtex hdr_msaa, hdr_resolve, taa_history, taa_output, depth_resolve, bloom_a, bloom_b, dof_a, dof_b;
     ID3D11Texture2D *depth_tex;
     ID3D11DepthStencilView *depth_dsv;
+    ID3D11ShaderResourceView *depth_srv;
     int rt_w, rt_h, bloom_w, bloom_h;
 
     /* Shadow map */
@@ -746,8 +749,12 @@ static void ensure_post_targets(hm_renderer *r, int w, int h) {
     gtex_release(&r->hdr_resolve);
     gtex_release(&r->taa_history);
     gtex_release(&r->taa_output);
+    gtex_release(&r->depth_resolve);
     gtex_release(&r->bloom_a);
     gtex_release(&r->bloom_b);
+    gtex_release(&r->dof_a);
+    gtex_release(&r->dof_b);
+    SAFE_RELEASE(r->depth_srv);
     SAFE_RELEASE(r->depth_dsv);
     SAFE_RELEASE(r->depth_tex);
     r->rt_w = w;
@@ -760,23 +767,35 @@ static void ensure_post_targets(hm_renderer *r, int w, int h) {
     make_rt(r, &r->taa_output, DXGI_FORMAT_R16G16B16A16_FLOAT, w, h, 1, true);
     if (r->msaa_samples > 1) {
         make_rt(r, &r->hdr_msaa, DXGI_FORMAT_R16G16B16A16_FLOAT, w, h, r->msaa_samples, false);
+        make_rt(r, &r->depth_resolve, DXGI_FORMAT_R32_FLOAT, w, h, 1, true);
     }
     D3D11_TEXTURE2D_DESC dd = { 0 };
     dd.Width = (UINT)w;
     dd.Height = (UINT)h;
     dd.MipLevels = 1;
     dd.ArraySize = 1;
-    dd.Format = DXGI_FORMAT_D32_FLOAT;
+    dd.Format = DXGI_FORMAT_R32_TYPELESS;
     dd.SampleDesc.Count = (UINT)r->msaa_samples;
     dd.Usage = D3D11_USAGE_DEFAULT;
-    dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    dd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
     if (SUCCEEDED(ID3D11Device_CreateTexture2D(r->dev, &dd, NULL, &r->depth_tex))) {
-        ID3D11Device_CreateDepthStencilView(r->dev, (ID3D11Resource *)r->depth_tex, NULL, &r->depth_dsv);
+        D3D11_DEPTH_STENCIL_VIEW_DESC dsvd = { 0 };
+        dsvd.Format = DXGI_FORMAT_D32_FLOAT;
+        dsvd.ViewDimension = (r->msaa_samples > 1) ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
+        ID3D11Device_CreateDepthStencilView(r->dev, (ID3D11Resource *)r->depth_tex, &dsvd, &r->depth_dsv);
+
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd = { 0 };
+        srvd.Format = DXGI_FORMAT_R32_FLOAT;
+        srvd.ViewDimension = (r->msaa_samples > 1) ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
+        if (r->msaa_samples <= 1) srvd.Texture2D.MipLevels = 1;
+        ID3D11Device_CreateShaderResourceView(r->dev, (ID3D11Resource *)r->depth_tex, &srvd, &r->depth_srv);
     }
     r->bloom_w = (w / 2) > 8 ? (w / 2) : 8;
     r->bloom_h = (h / 2) > 8 ? (h / 2) : 8;
     make_rt(r, &r->bloom_a, DXGI_FORMAT_R16G16B16A16_FLOAT, r->bloom_w, r->bloom_h, 1, true);
     make_rt(r, &r->bloom_b, DXGI_FORMAT_R16G16B16A16_FLOAT, r->bloom_w, r->bloom_h, 1, true);
+    make_rt(r, &r->dof_a,   DXGI_FORMAT_R16G16B16A16_FLOAT, r->bloom_w, r->bloom_h, 1, true);
+    make_rt(r, &r->dof_b,   DXGI_FORMAT_R16G16B16A16_FLOAT, r->bloom_w, r->bloom_h, 1, true);
 }
 
 static void rebuild_dungeon_buffer(hm_renderer *r, const hm_dungeon *d) {
@@ -959,7 +978,9 @@ hm_renderer *hm_render_create(ID3D11Device *dev, ID3D11DeviceContext *ctx,
     ok = ok && make_pipe(r, &r->static_shadow, b, SH_STATIC_SHADOW_VS, -1, LAYOUT_MESH, BLEND_OPAQUE);
     ok = ok && make_pipe(r, &r->terrain_shadow, b, SH_TERRAIN_SHADOW_VS, -1, LAYOUT_PATCH, BLEND_OPAQUE);
     ok = ok && make_pipe(r, &r->skier_shadow, b, SH_SKIER_SHADOW_VS, -1, LAYOUT_SKIN, BLEND_OPAQUE);
-    /* Post-FX (TAA resolve + half-res selective bloom + ACES/AgX/Neutral/FXAA composite) */
+    /* Post-FX (MSAA depth min-resolve + DoF extract + TAA resolve + half-res selective bloom + ACES/AgX/Neutral/FXAA composite) */
+    ok = ok && make_pipe(r, &r->depth_resolve_ms, b, SH_POST_VS, SH_DEPTH_RESOLVE_PS, LAYOUT_NONE, BLEND_OPAQUE);
+    ok = ok && make_pipe(r, &r->dof_extract, b, SH_POST_VS, SH_DOF_EXTRACT_PS, LAYOUT_NONE, BLEND_OPAQUE);
     ok = ok && make_pipe(r, &r->taa_resolve, b, SH_POST_VS, SH_TAA_PS, LAYOUT_NONE, BLEND_OPAQUE);
     ok = ok && make_pipe(r, &r->bloom_extract, b, SH_POST_VS, SH_BLOOM_EXTRACT_PS, LAYOUT_NONE, BLEND_OPAQUE);
     ok = ok && make_pipe(r, &r->bloom_blur, b, SH_POST_VS, SH_BLOOM_BLUR_PS, LAYOUT_NONE, BLEND_OPAQUE);
@@ -1320,8 +1341,8 @@ void hm_render_destroy(hm_renderer *r) {
         &r->terrain, &r->sky, &r->tree, &r->tree_foliage, &r->tree_far, &r->tree_disc, &r->kicker_snow, &r->kicker_dye,
         &r->kicker_flag, &r->boulder, &r->pole, &r->static_p, &r->lake_ice, &r->skier, &r->ghost, &r->foe, &r->dyn_prop,
         &r->orb, &r->track, &r->particle, &r->tree_shadow, &r->tree_foliage_shadow, &r->boulder_shadow,
-        &r->kicker_shadow, &r->static_shadow, &r->terrain_shadow, &r->skier_shadow, &r->taa_resolve, &r->bloom_extract,
-        &r->bloom_blur, &r->composite
+        &r->kicker_shadow, &r->static_shadow, &r->terrain_shadow, &r->skier_shadow, &r->depth_resolve_ms, &r->dof_extract,
+        &r->taa_resolve, &r->bloom_extract, &r->bloom_blur, &r->composite
     };
     for (size_t i = 0; i < sizeof(pipes) / sizeof(pipes[0]); i++) pipe_release(pipes[i]);
     for (int i = 0; i < 6; i++) SAFE_RELEASE(r->cs[i]);
@@ -1334,13 +1355,13 @@ void hm_render_destroy(hm_renderer *r) {
     SAFE_RELEASE(r->cb_frame); SAFE_RELEASE(r->cb_skier); SAFE_RELEASE(r->cb_post); SAFE_RELEASE(r->cb_bones);
     SAFE_RELEASE(r->cb_identity_bones); SAFE_RELEASE(r->cb_bake); SAFE_RELEASE(r->cb_draw);
     gtex *texs[] = {
-        &r->hdr_msaa, &r->hdr_resolve, &r->taa_history, &r->taa_output, &r->bloom_a, &r->bloom_b,
+        &r->hdr_msaa, &r->hdr_resolve, &r->taa_history, &r->taa_output, &r->depth_resolve, &r->bloom_a, &r->bloom_b, &r->dof_a, &r->dof_b,
         &r->snow, &r->near_t, &r->far_t, &r->piste, &r->ridge_near, &r->ridge_far, &r->cover,
         &r->crag_map, &r->crag_norm, &r->turf_map, &r->conifer_atlas, &r->bark_fir_map, &r->bark_fir_norm,
         &r->bark_pine_map, &r->bark_pine_norm
     };
     for (size_t i = 0; i < sizeof(texs) / sizeof(texs[0]); i++) gtex_release(texs[i]);
-    SAFE_RELEASE(r->depth_dsv); SAFE_RELEASE(r->depth_tex);
+    SAFE_RELEASE(r->depth_srv); SAFE_RELEASE(r->depth_dsv); SAFE_RELEASE(r->depth_tex);
     SAFE_RELEASE(r->shadow_srv); SAFE_RELEASE(r->shadow_dsv); SAFE_RELEASE(r->shadow_tex);
     SAFE_RELEASE(r->patch_vb); SAFE_RELEASE(r->patch_ib); SAFE_RELEASE(r->track_vb);
     vbuf *vbs[] = {
@@ -2135,8 +2156,24 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
     float tmExposure = (g->tonemap_mode == HM_TONE_AGX) ? 1.15f : 1.02f;
     pu.params0   = (hm_vec4){ g->bloom_on ? 0.24f : 0.0f /* the near and wide glare together, 0.1 + 0.14 */, g->combat.hurt_flash, g->night_amt, g->whiteout_amt };
     pu.texel_dir = (hm_vec4){ 1.0f / fmaxf(vw, 1.0f), 1.0f / fmaxf(vh, 1.0f), 1.05f /* glare from (`glareOf`) */, tmExposure };
-    pu.params1   = (hm_vec4){ (float)g->tonemap_mode, (g->aa_mode == HM_AA_FXAA) ? 1.0f : 0.0f,
-                              r->taa_history_valid ? 0.84f : 0.0f, 0.0f };
+    pu.params1        = (hm_vec4){ (float)g->tonemap_mode, (g->aa_mode == HM_AA_FXAA) ? 1.0f : 0.0f,
+                                   r->taa_history_valid ? 0.84f : 0.0f, g->blur_level };
+    pu.blur_params    = (hm_vec4){ g->focus_dist, g->blur_shutter, g->proj_near, g->proj_far };
+    pu.inv_view_proj  = g->inv_unjittered_vp;
+    pu.prev_view_proj = g->prev_unjittered_vp;
+
+    /* ================= PASS 2c: Resolve depth for distance DoF & camera motion blur ================= */
+    ID3D11ShaderResourceView *resolvedDepth = r->depth_srv;
+    if (g->blur_level > 0.001f && r->msaa_samples > 1 && r->depth_resolve.rtv && r->depth_srv) {
+        ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &r->depth_resolve.rtv, NULL);
+        set_viewport(r, vw, vh);
+        use_pipe(r, &r->depth_resolve_ms);
+        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &r->depth_srv);
+        draw(r, 3, 1);
+        ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+        unbind_all_srvs(r);
+        resolvedDepth = r->depth_resolve.srv;
+    }
 
     if (g->aa_mode == HM_AA_TAA) {
         cb_update(r, r->cb_post, &pu, sizeof(pu));
@@ -2188,7 +2225,40 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
         unbind_all_srvs(r);
     }
 
-    /* ================= PASS 4: ACES/AgX/Neutral + FXAA 3.11 composite to the screen ================= */
+    /* ================= PASS 3b: half-res premultiplied foreground-excluded distance DoF blur ================= */
+    if (g->blur_level > 0.001f && resolvedDepth && r->dof_a.rtv) {
+        pu.texel_dir.x = 1.0f / (float)bw;
+        pu.texel_dir.y = 0.0f;
+        cb_update(r, r->cb_post, &pu, sizeof(pu));
+        ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &r->dof_a.rtv, NULL);
+        set_viewport(r, (float)bw, (float)bh);
+        use_pipe(r, &r->dof_extract);
+        ID3D11ShaderResourceView *din[3] = { resolvedScene, NULL, resolvedDepth };
+        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 3, din);
+        draw(r, 3, 1);
+        ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+        unbind_all_srvs(r);
+
+        /* Horizontal Gaussian blur (preserves premultiplied RGBA) */
+        ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &r->dof_b.rtv, NULL);
+        use_pipe(r, &r->bloom_blur);
+        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &r->dof_a.srv);
+        draw(r, 3, 1);
+        ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+        unbind_all_srvs(r);
+
+        /* Vertical Gaussian blur */
+        pu.texel_dir.x = 0.0f;
+        pu.texel_dir.y = 1.0f / (float)bh;
+        cb_update(r, r->cb_post, &pu, sizeof(pu));
+        ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &r->dof_a.rtv, NULL);
+        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &r->dof_b.srv);
+        draw(r, 3, 1);
+        ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+        unbind_all_srvs(r);
+    }
+
+    /* ================= PASS 4: Distance DoF + Motion Blur + ACES/AgX/Neutral + FXAA 3.11 composite ================= */
     pu.texel_dir.x = 1.0f / fmaxf(vw, 1.0f);
     pu.texel_dir.y = 1.0f / fmaxf(vh, 1.0f);
     cb_update(r, r->cb_post, &pu, sizeof(pu));
@@ -2196,8 +2266,8 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
     set_viewport(r, vw, vh);
     use_pipe(r, &r->composite);
     set_depth(r, r->depth_off);
-    ID3D11ShaderResourceView *cin[2] = { resolvedScene, r->bloom_a.srv };
-    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 2, cin);
+    ID3D11ShaderResourceView *cin[4] = { resolvedScene, r->bloom_a.srv, resolvedDepth, r->dof_a.srv };
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 4, cin);
     draw(r, 3, 1);
     unbind_all_srvs(r);
 }

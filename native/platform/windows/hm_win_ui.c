@@ -735,6 +735,12 @@ static void on_menu_action(hm_ui *ui, int tag) {
         case 313: g->bloom_on = true;       break;
         case 314: g->ultra_materials = false; break;
         case 315: g->ultra_materials = true;  break;
+        case 320: g->blur_level = hm_clampf(g->blur_level - 0.25f, 0.0f, 2.0f); break;
+        case 321: g->blur_level = hm_clampf(g->blur_level + 0.25f, 0.0f, 2.0f); break;
+        case 322: g->blur_level = 0.00f; break;
+        case 323: g->blur_level = 0.50f; break;
+        case 324: g->blur_level = 1.00f; break;
+        case 325: g->blur_level = 1.50f; break;
         case 99: ui->quit = true; break;
         default: break;
     }
@@ -1063,6 +1069,17 @@ static void draw_menu(hm_ui *ui) {
             const char *opts[3] = { "ACES", "AgX", "Neutral" };
             static const int tags[3] = { 210, 211, 212 };
             field_seg(ui, x, &y, cw, "Tone mapping", 3, opts, tags, (int)g->tonemap_mode, 12.0f);
+        }
+        {
+            if (g->blur_level <= 0.01f) snprintf(t, sizeof(t), "Blur (distance & motion)   Off");
+            else snprintf(t, sizeof(t), "Blur (distance & motion)   %.2fx", g->blur_level);
+            const char *opts[6] = { "-", "Off", "0.5x", "1.0x", "1.5x", "+" };
+            static const int tags[6] = { 320, 322, 323, 324, 325, 321 };
+            int bi = (g->blur_level < 0.05f) ? 1
+                   : (fabsf(g->blur_level - 0.50f) < 0.12f) ? 2
+                   : (fabsf(g->blur_level - 1.00f) < 0.12f) ? 3
+                   : (fabsf(g->blur_level - 1.50f) < 0.12f) ? 4 : -1;
+            field_seg(ui, x, &y, cw, t, 6, opts, tags, bi, 10.5f);
         }
         {
             static const float lodVals[7] = { 0.45f, 1.00f, 1.75f, 2.80f, 4.20f, 6.00f, 8.50f };

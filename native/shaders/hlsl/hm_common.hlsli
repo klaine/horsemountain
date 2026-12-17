@@ -60,9 +60,12 @@ struct SkierUniforms {
 };
 
 struct PostUniforms {
-    float4 params0;        // x = bloom_strength, y = hurt_flash, z = night_amt, w = whiteout_amt
-    float4 texelDir;       // x = blur_dx (or inv_w), y = blur_dy (or inv_h), z = threshold, w = exposure
-    float4 params1;        // x = tonemap (0=ACES,1=AgX,2=Neutral), y = fxaa_on (0/1), z = taa_blend, w = pad
+    float4   params0;      // x = bloom_strength, y = hurt_flash, z = night_amt, w = whiteout_amt
+    float4   texelDir;     // x = blur_dx (or inv_w), y = blur_dy (or inv_h), z = threshold, w = exposure
+    float4   params1;      // x = tonemap (0=ACES,1=AgX,2=Neutral), y = fxaa_on (0/1), z = taa_blend, w = blur_level (0..2)
+    float4   blurParams;   // x = focus_dist, y = shutter, z = proj_near, w = proj_far
+    float4x4 invViewProj;  // unjittered inverse view-projection for camera motion-blur reprojection
+    float4x4 prevViewProj; // previous frame unjittered view-projection
 };
 
 /* Metal passes these by `[[buffer(n)]]` beside each draw; here each kind has a register of its own. */

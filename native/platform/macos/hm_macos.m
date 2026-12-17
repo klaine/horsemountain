@@ -1064,20 +1064,24 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) id<MTLRenderPipelineState> skierShadowPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> terrainShadowPipe;
 
-/* Post-FX Pipelines (TAA Resolve + Selective Bloom + ACES/AgX/Neutral + FXAA 3.11 Composite) */
+/* Post-FX Pipelines (DoF Extract + TAA Resolve + Selective Bloom + ACES/AgX/Neutral + FXAA 3.11 Composite) */
+@property (nonatomic, strong) id<MTLRenderPipelineState> dofExtractPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> taaResolvePipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> bloomExtractPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> bloomBlurPipe;
 @property (nonatomic, strong) id<MTLRenderPipelineState> compositeAgxPipe;
 
-/* Offscreen MSAA/1x HDR, TAA History & Half-Res Bloom Render Targets */
+/* Offscreen MSAA/1x HDR, Resolved Depth, TAA History & Half-Res Bloom/DoF Render Targets */
 @property (nonatomic, strong) id<MTLTexture> hdrMsaaTex;
 @property (nonatomic, strong) id<MTLTexture> depthMsaaTex;
+@property (nonatomic, strong) id<MTLTexture> depthResolveTex;
 @property (nonatomic, strong) id<MTLTexture> hdrResolveTex;
 @property (nonatomic, strong) id<MTLTexture> taaHistoryTex;
 @property (nonatomic, strong) id<MTLTexture> taaOutputTex;
 @property (nonatomic, strong) id<MTLTexture> bloomTexA;
 @property (nonatomic, strong) id<MTLTexture> bloomTexB;
+@property (nonatomic, strong) id<MTLTexture> dofTexA;
+@property (nonatomic, strong) id<MTLTexture> dofTexB;
 @property (nonatomic, assign) NSUInteger rtWidth;
 @property (nonatomic, assign) NSUInteger rtHeight;
 
@@ -1468,12 +1472,19 @@ static void build_boulder_mesh(mesh_buf *mb) {
         dm.storageMode = MTLStorageModePrivate;
         dm.usage = MTLTextureUsageRenderTarget;
         self.depthMsaaTex = [self.device newTextureWithDescriptor:dm];
+
+        MTLTextureDescriptor *dr = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                                      width:w height:h mipmapped:NO];
+        dr.storageMode = MTLStorageModePrivate;
+        dr.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        self.depthResolveTex = [self.device newTextureWithDescriptor:dr];
     } else {
         MTLTextureDescriptor *dm = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
                                                                                       width:w height:h mipmapped:NO];
         dm.storageMode = MTLStorageModePrivate;
-        dm.usage = MTLTextureUsageRenderTarget;
+        dm.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         self.depthMsaaTex = [self.device newTextureWithDescriptor:dm];
+        self.depthResolveTex = self.depthMsaaTex;
         self.hdrMsaaTex = nil;
     }
 
@@ -1485,6 +1496,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
     bd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     self.bloomTexA = [self.device newTextureWithDescriptor:bd];
     self.bloomTexB = [self.device newTextureWithDescriptor:bd];
+    self.dofTexA   = [self.device newTextureWithDescriptor:bd];
+    self.dofTexB   = [self.device newTextureWithDescriptor:bd];
 }
 
 - (void)rebuildDungeonBuffer:(const hm_dungeon *)d {
@@ -1838,6 +1851,10 @@ static void build_boulder_mesh(mesh_buf *mb) {
         MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
         pd.vertexFunction = [lib newFunctionWithName:@"post_vertex"];
         pd.colorAttachments[0].pixelFormat = hdrFmt;
+
+        pd.fragmentFunction = [lib newFunctionWithName:@"dof_extract_fragment"];
+        self.dofExtractPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
+        if (!self.dofExtractPipe) return nil;
 
         pd.fragmentFunction = [lib newFunctionWithName:@"taa_resolve_fragment"];
         self.taaResolvePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
@@ -2593,7 +2610,13 @@ static void build_boulder_mesh(mesh_buf *mb) {
     hdrPass.colorAttachments[0].clearColor = MTLClearColorMake(0.10, 0.16, 0.28, 1.0);
     hdrPass.depthAttachment.texture = self.depthMsaaTex;
     hdrPass.depthAttachment.loadAction = MTLLoadActionClear;
-    hdrPass.depthAttachment.storeAction = MTLStoreActionDontCare;
+    if (self.msaaSamples > 1) {
+        hdrPass.depthAttachment.resolveTexture = self.depthResolveTex;
+        hdrPass.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterMin;
+        hdrPass.depthAttachment.storeAction = MTLStoreActionMultisampleResolve;
+    } else {
+        hdrPass.depthAttachment.storeAction = MTLStoreActionStore;
+    }
     hdrPass.depthAttachment.clearDepth = 1.0;
 
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:hdrPass];
@@ -3172,8 +3195,11 @@ static void build_boulder_mesh(mesh_buf *mb) {
     float tmExposure = (g->tonemap_mode == HM_TONE_AGX) ? 1.15f : 1.02f;
     pu.params0   = (hm_vec4){ g->bloom_on ? 0.24f : 0.0f /* the near and wide glare together, 0.1 + 0.14 */, g->combat.hurt_flash, g->night_amt, g->whiteout_amt };
     pu.texel_dir = (hm_vec4){ 1.0f / fmaxf(vw, 1.0f), 1.0f / fmaxf(vh, 1.0f), 1.05f /* glare from (`glareOf`) */, tmExposure };
-    pu.params1   = (hm_vec4){ (float)g->tonemap_mode, (g->aa_mode == HM_AA_FXAA) ? 1.0f : 0.0f,
-                              self.taaHistoryValid ? 0.84f : 0.0f, 0.0f };
+    pu.params1        = (hm_vec4){ (float)g->tonemap_mode, (g->aa_mode == HM_AA_FXAA) ? 1.0f : 0.0f,
+                                   self.taaHistoryValid ? 0.84f : 0.0f, g->blur_level };
+    pu.blur_params    = (hm_vec4){ g->focus_dist, g->blur_shutter, g->proj_near, g->proj_far };
+    pu.inv_view_proj  = g->inv_unjittered_vp;
+    pu.prev_view_proj = g->prev_unjittered_vp;
 
     if (g->aa_mode == HM_AA_TAA) {
         MTLRenderPassDescriptor *tp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -3244,7 +3270,51 @@ static void build_boulder_mesh(mesh_buf *mb) {
         [benc endEncoding];
     }
 
-    /* ================= PASS 4: ACES/AgX/Neutral + FXAA 3.11 Composite to Screen Drawable ================= */
+    /* ================= PASS 3b: Half-Res Premultiplied Distance DoF Blur ================= */
+    if (g->blur_level > 0.001f && self.depthResolveTex && self.dofTexA) {
+        pu.texel_dir.x = 1.0f / (float)bw;
+        pu.texel_dir.y = 0.0f;
+        MTLRenderPassDescriptor *dp = [MTLRenderPassDescriptor renderPassDescriptor];
+        dp.colorAttachments[0].texture = self.dofTexA;
+        dp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        dp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> denc = [cb renderCommandEncoderWithDescriptor:dp];
+        [denc setViewport:(MTLViewport){ 0, 0, (double)bw, (double)bh, 0, 1 }];
+        [denc setRenderPipelineState:self.dofExtractPipe];
+        [denc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
+        [denc setFragmentTexture:resolvedSceneTex atIndex:0];
+        [denc setFragmentTexture:self.depthResolveTex atIndex:2];
+        [denc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [denc endEncoding];
+
+        MTLRenderPassDescriptor *dhp = [MTLRenderPassDescriptor renderPassDescriptor];
+        dhp.colorAttachments[0].texture = self.dofTexB;
+        dhp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        dhp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        denc = [cb renderCommandEncoderWithDescriptor:dhp];
+        [denc setViewport:(MTLViewport){ 0, 0, (double)bw, (double)bh, 0, 1 }];
+        [denc setRenderPipelineState:self.bloomBlurPipe];
+        [denc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
+        [denc setFragmentTexture:self.dofTexA atIndex:0];
+        [denc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [denc endEncoding];
+
+        pu.texel_dir.x = 0.0f;
+        pu.texel_dir.y = 1.0f / (float)bh;
+        MTLRenderPassDescriptor *dvp = [MTLRenderPassDescriptor renderPassDescriptor];
+        dvp.colorAttachments[0].texture = self.dofTexA;
+        dvp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        dvp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        denc = [cb renderCommandEncoderWithDescriptor:dvp];
+        [denc setViewport:(MTLViewport){ 0, 0, (double)bw, (double)bh, 0, 1 }];
+        [denc setRenderPipelineState:self.bloomBlurPipe];
+        [denc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
+        [denc setFragmentTexture:self.dofTexB atIndex:0];
+        [denc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [denc endEncoding];
+    }
+
+    /* ================= PASS 4: Distance DoF + Motion Blur + ACES/AgX/Neutral + FXAA 3.11 Composite ================= */
     pu.texel_dir.x = 1.0f / fmaxf(vw, 1.0f);
     pu.texel_dir.y = 1.0f / fmaxf(vh, 1.0f);
     id<MTLRenderCommandEncoder> cenc = [cb renderCommandEncoderWithDescriptor:finalPass];
@@ -3254,6 +3324,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
     [cenc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
     [cenc setFragmentTexture:resolvedSceneTex atIndex:0];
     [cenc setFragmentTexture:self.bloomTexA atIndex:1];
+    [cenc setFragmentTexture:self.depthResolveTex atIndex:2];
+    [cenc setFragmentTexture:self.dofTexA atIndex:3];
     [cenc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [cenc endEncoding];
 }
@@ -4175,6 +4247,12 @@ static void addFieldSeg(NSView *parent, CGFloat x, CGFloat *y, CGFloat w, NSStri
         case 313: g->bloom_on = true;       [self rebuildMenuPanel]; break;
         case 314: g->ultra_materials = false; [self rebuildMenuPanel]; break;
         case 315: g->ultra_materials = true;  [self rebuildMenuPanel]; break;
+        case 320: g->blur_level = hm_clampf(g->blur_level - 0.25f, 0.0f, 2.0f); [self rebuildMenuPanel]; break;
+        case 321: g->blur_level = hm_clampf(g->blur_level + 0.25f, 0.0f, 2.0f); [self rebuildMenuPanel]; break;
+        case 322: g->blur_level = 0.00f; [self rebuildMenuPanel]; break;
+        case 323: g->blur_level = 0.50f; [self rebuildMenuPanel]; break;
+        case 324: g->blur_level = 1.00f; [self rebuildMenuPanel]; break;
+        case 325: g->blur_level = 1.50f; [self rebuildMenuPanel]; break;
         case 99: [NSApp terminate:nil]; break;
         default: break;
     }
@@ -4382,6 +4460,17 @@ static void addFieldSeg(NSView *parent, CGFloat x, CGFloat *y, CGFloat w, NSStri
         addSectionRule(doc, x, &y, cw, @"PICTURE");
         { static const int tg[5] = { 200, 201, 202, 203, 204 }; addFieldSeg(doc, x, &y, cw, @"Anti-aliasing", @[ @"4x MSAA", @"2x MSAA", @"FXAA", @"TAA", @"Off" ], tg, (int)g->aa_mode, self, @selector(onMenuAction:), 10.5); }
         { static const int tg[3] = { 210, 211, 212 }; addFieldSeg(doc, x, &y, cw, @"Tone mapping", @[ @"ACES", @"AgX", @"Neutral" ], tg, (int)g->tonemap_mode, self, @selector(onMenuAction:), 12.0); }
+        {
+            static const int tg[6] = { 320, 322, 323, 324, 325, 321 };
+            int bi = (g->blur_level < 0.05f) ? 1
+                   : (fabsf(g->blur_level - 0.50f) < 0.12f) ? 2
+                   : (fabsf(g->blur_level - 1.00f) < 0.12f) ? 3
+                   : (fabsf(g->blur_level - 1.50f) < 0.12f) ? 4 : -1;
+            NSString *bl = (g->blur_level <= 0.01f)
+                ? @"Blur (distance & motion)   Off"
+                : [NSString stringWithFormat:@"Blur (distance & motion)   %.2fx", g->blur_level];
+            addFieldSeg(doc, x, &y, cw, bl, @[ @"-", @"Off", @"0.5x", @"1.0x", @"1.5x", @"+" ], tg, bi, self, @selector(onMenuAction:), 10.5);
+        }
         {
             static const float lodVals[7] = { 0.45f, 1.00f, 1.75f, 2.80f, 4.20f, 6.00f, 8.50f };
             int li = -1;

@@ -57,9 +57,12 @@ struct DynPropInstance {
 };
 
 struct PostUniforms {
-    float4 params0;        // x = bloom_strength, y = hurt_flash, z = night_amt, w = whiteout_amt
-    float4 texelDir;       // x = blur_dx (or inv_w), y = blur_dy (or inv_h), z = threshold, w = exposure
-    float4 params1;        // x = tonemap (0=ACES,1=AgX,2=Neutral), y = fxaa_on (0/1), z = taa_blend, w = pad
+    float4   params0;      // x = bloom_strength, y = hurt_flash, z = night_amt, w = whiteout_amt
+    float4   texelDir;     // x = blur_dx (or inv_w), y = blur_dy (or inv_h), z = threshold, w = exposure
+    float4   params1;      // x = tonemap (0=ACES,1=AgX,2=Neutral), y = fxaa_on (0/1), z = taa_blend, w = blur_level (0..2)
+    float4   blurParams;   // x = focus_dist, y = shutter, z = proj_near, w = proj_far
+    float4x4 invViewProj;  // unjittered inverse view-projection for camera motion-blur reprojection
+    float4x4 prevViewProj; // previous frame unjittered view-projection
 };
 
 struct FoeInstance {
@@ -3236,19 +3239,36 @@ fragment float4 bloom_extract_fragment(PostOut in [[stage_in]],
     return float4(min(c * smoothstep(thr, thr * 2.0f, most), float3(32.0f)), 1.0f);
 }
 
+static inline float linearViewDepth(float rawD, float zNear, float zFar) {
+    return (zNear * zFar) / max(zFar - rawD * (zFar - zNear), 1e-4f);
+}
+
+/* Premultiplied foreground-excluded background blur extract (`bgMask` in `game/slope.ts` L11096-11101) */
+fragment float4 dof_extract_fragment(PostOut in [[stage_in]],
+                                     constant PostUniforms &pu [[buffer(0)]],
+                                     texture2d<float, access::sample> hdrTex [[texture(0)]],
+                                     depth2d<float, access::sample> depthTex [[texture(2)]]) {
+    constexpr sampler sLin(filter::linear, address::clamp_to_edge);
+    float3 c = hdrTex.sample(sLin, in.uv).rgb;
+    float d  = linearViewDepth(depthTex.sample(sLin, in.uv), pu.blurParams.z, pu.blurParams.w);
+    float focus = max(pu.blurParams.x, 3.0f);
+    float bgMask = smoothstep(focus * 1.2f, focus * 2.2f, d);
+    return float4(c * bgMask, bgMask);
+}
+
 fragment float4 bloom_blur_fragment(PostOut in [[stage_in]],
                                     constant PostUniforms &pu [[buffer(0)]],
                                     texture2d<float, access::sample> srcTex [[texture(0)]]) {
     constexpr sampler sLin(filter::linear, address::clamp_to_edge);
     const float w[5] = { 0.227027f, 0.1945946f, 0.1216216f, 0.054054f, 0.016216f };
     float2 stepUV = pu.texelDir.xy;
-    float3 acc = srcTex.sample(sLin, in.uv).rgb * w[0];
+    float4 acc = srcTex.sample(sLin, in.uv) * w[0];
     for (int i = 1; i < 5; i++) {
         float2 off = stepUV * float(i) * 1.35f;
-        acc += srcTex.sample(sLin, in.uv + off).rgb * w[i];
-        acc += srcTex.sample(sLin, in.uv - off).rgb * w[i];
+        acc += srcTex.sample(sLin, in.uv + off) * w[i];
+        acc += srcTex.sample(sLin, in.uv - off) * w[i];
     }
-    return float4(acc, 1.0f);
+    return acc;
 }
 
 /* Blender / Troy Sobotka AgX Filmic Tone Mapping (exact parity with WebGPU AgXToneMapping!) */
@@ -3374,32 +3394,74 @@ fragment float4 taa_resolve_fragment(PostOut in [[stage_in]],
     return float4(outC, 1.0f);
 }
 
-/* Final HDR Composite: Selective Bloom + Selectable Tone Map (ACES/AgX/Neutral) + Optional FXAA 3.11! */
+/* Final HDR Composite: Distance DoF + Camera Motion Blur + Selective Bloom + Tone Map (ACES/AgX/Neutral) + Optional FXAA 3.11! */
 fragment float4 composite_agx_fragment(PostOut in [[stage_in]],
                                        constant PostUniforms &pu [[buffer(0)]],
                                        texture2d<float, access::sample> hdrTex   [[texture(0)]],
-                                       texture2d<float, access::sample> bloomTex [[texture(1)]]) {
+                                       texture2d<float, access::sample> bloomTex [[texture(1)]],
+                                       depth2d<float, access::sample>   depthTex [[texture(2)]],
+                                       texture2d<float, access::sample> dofTex   [[texture(3)]]) {
     constexpr sampler sLin(filter::linear, address::clamp_to_edge);
-    float exposure = pu.texelDir.w;
-    float tmMode   = pu.params1.x;
-    bool  fxaaOn   = (pu.params1.y > 0.5f);
+    float exposure  = pu.texelDir.w;
+    float tmMode    = pu.params1.x;
+    bool  fxaaOn    = (pu.params1.y > 0.5f);
+    float blurLevel = pu.params1.w;
+
+    auto sampleSceneBlurred = [&](float2 uv, bool doMotion) -> float3 {
+        if (blurLevel <= 0.001f) return hdrTex.sample(sLin, uv).rgb;
+        float rawD = depthTex.sample(sLin, uv);
+        float depthHere = linearViewDepth(rawD, pu.blurParams.z, pu.blurParams.w);
+        float focus = max(pu.blurParams.x, 3.0f);
+        float shutter = pu.blurParams.y;
+        float3 smeared = hdrTex.sample(sLin, uv).rgb;
+        if (doMotion && shutter > 0.001f) {
+            float4 ndc = float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, rawD, 1.0f);
+            float4 wp = pu.invViewProj * ndc;
+            wp /= max(abs(wp.w), 1e-5f) * (wp.w < 0.0f ? -1.0f : 1.0f);
+            float4 prevClip = pu.prevViewProj * float4(wp.xyz, 1.0f);
+            if (prevClip.w > 0.01f) {
+                float2 prevUV = float2(prevClip.x / prevClip.w * 0.5f + 0.5f, 0.5f - prevClip.y / prevClip.w * 0.5f);
+                float2 moved = uv - prevUV;
+                float focusMask = smoothstep(0.12f, 0.40f, abs(depthHere - focus) / focus);
+                float2 streak = moved * shutter * focusMask;
+                float slen = length(streak);
+                float2 smear = streak * min(1.0f, 0.04f / max(slen, 1e-5f));
+                float2 pxVel = smear / max(pu.texelDir.xy, float2(1e-6f));
+                if (length(pxVel) > 0.1f) {
+                    float off = fract(fract(dot(in.position.xy, float2(0.06711056f, 0.00583715f))) * 52.9829189f);
+                    float3 sum = float3(0.0f);
+                    for (int i = 0; i < 8; i++) {
+                        float2 suv = clamp(uv + smear * ((float(i) + off) * 0.125f - 0.5f), float2(0.001f), float2(0.999f));
+                        sum += hdrTex.sample(sLin, suv).rgb;
+                    }
+                    smeared = sum * 0.125f;
+                }
+            }
+        }
+        float4 softPremul = dofTex.sample(sLin, uv);
+        float3 soft = softPremul.rgb / max(softPremul.a, 0.001f);
+        float away = smoothstep(focus * 2.2f, focus * 9.0f, depthHere)
+                   * min(0.95f, blurLevel * 0.85f)
+                   * smoothstep(0.05f, 0.35f, softPremul.a);
+        return mix(smeared, soft, away);
+    };
 
     /* (Tone-mapped and encoded to sRGB as the browser's `renderOutput` is, before its smoothing and its grade, which both work on the
      * screen's tones.) */
-    auto sampleTM = [&](float2 uv) -> float3 {
-        float3 h = hdrTex.sample(sLin, uv).rgb;
+    auto sampleTM = [&](float2 uv, bool doMotion) -> float3 {
+        float3 h = sampleSceneBlurred(uv, doMotion);
         float3 b = bloomTex.sample(sLin, uv).rgb * pu.params0.x;
         return linearToSrgb(applySelectedToneMap((h + b) * exposure, tmMode));
     };
 
-    float3 col = sampleTM(in.uv);
+    float3 col = sampleTM(in.uv, true);
     if (fxaaOn) {
         /* FXAA 3.11 luma-contrast edge detection & sub-pixel anti-aliasing */
         float2 px = pu.texelDir.xy;
-        float3 rgbNW = sampleTM(in.uv + float2(-px.x, -px.y));
-        float3 rgbNE = sampleTM(in.uv + float2( px.x, -px.y));
-        float3 rgbSW = sampleTM(in.uv + float2(-px.x,  px.y));
-        float3 rgbSE = sampleTM(in.uv + float2( px.x,  px.y));
+        float3 rgbNW = sampleTM(in.uv + float2(-px.x, -px.y), false);
+        float3 rgbNE = sampleTM(in.uv + float2( px.x, -px.y), false);
+        float3 rgbSW = sampleTM(in.uv + float2(-px.x,  px.y), false);
+        float3 rgbSE = sampleTM(in.uv + float2( px.x,  px.y), false);
         float lM  = lumaOf(col);
         float lNW = lumaOf(rgbNW), lNE = lumaOf(rgbNE), lSW = lumaOf(rgbSW), lSE = lumaOf(rgbSE);
         float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
@@ -3410,10 +3472,10 @@ fragment float4 composite_agx_fragment(PostOut in [[stage_in]],
             float dirRed = max((lNW + lNE + lSW + lSE) * (0.25f * 0.125f), 1.0f / 128.0f);
             float rcpDirMin = 1.0f / (min(abs(dir.x), abs(dir.y)) + dirRed);
             dir = clamp(dir * rcpDirMin, float2(-8.0f), float2(8.0f)) * px;
-            float3 rgbA = 0.5f * (sampleTM(in.uv + dir * (1.0f / 3.0f - 0.5f)) +
-                                  sampleTM(in.uv + dir * (2.0f / 3.0f - 0.5f)));
-            float3 rgbB = rgbA * 0.5f + 0.25f * (sampleTM(in.uv + dir * -0.5f) +
-                                                 sampleTM(in.uv + dir *  0.5f));
+            float3 rgbA = 0.5f * (sampleTM(in.uv + dir * (1.0f / 3.0f - 0.5f), false) +
+                                  sampleTM(in.uv + dir * (2.0f / 3.0f - 0.5f), false));
+            float3 rgbB = rgbA * 0.5f + 0.25f * (sampleTM(in.uv + dir * -0.5f, false) +
+                                                 sampleTM(in.uv + dir *  0.5f, false));
             float lB = lumaOf(rgbB);
             col = (lB < lMin || lB > lMax) ? rgbA : rgbB;
         }
