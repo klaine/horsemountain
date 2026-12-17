@@ -303,14 +303,17 @@ const finaleOf = async (land) => {
     prev = r;
   }, 100);
   const t0 = performance.now(), at = __slope.ride();
-  let f = __slope.finale(), seen = null, part = 0, wolves = 0, storm = false, moved = t0, was = [at.x, at.y, at.z];
-  // (Given up on as soon as the rider has not moved for half a minute: nothing more would come of waiting.)
-  while (performance.now() - t0 < 300000 && !f.won && performance.now() - moved < 30000) {
+  let f = __slope.finale(), seen = null, part = 0, wolves = 0, storm = false, moved = t0, was = [at.x, at.y, at.z], tLast = at.time, fightSecs = 0;
+  // (Given up on as soon as the rider has not moved for a minute, or past three minutes of ride time; wall-clock cap is wide because
+  // drawing the resort on the processor caps each frame at a tenth of a second, so a minute of ride time takes ten on the wall.)
+  while (fightSecs < 180 && performance.now() - t0 < 1200000 && !f.won && performance.now() - moved < 60000) {
     await wait(500);
     f = __slope.finale();
     if (f.fight) { seen = f.fight; part = Math.max(part, f.fight.part); wolves = Math.max(wolves, f.fight.wolves); }
     storm ||= f.storm;
     const q = __slope.ride();
+    if (q.time > tLast) fightSecs += q.time - tLast;
+    tLast = q.time;
     if (Math.hypot(q.x - was[0], q.y - was[1], q.z - was[2]) > 0.5) { moved = performance.now(); was = [q.x, q.y, q.z]; }
   }
   __slope.trigger(false);
@@ -323,7 +326,7 @@ const finaleOf = async (land) => {
   // drawn by the processor each frame is capped at a tenth of a second and ten of the ride's seconds take a minute and more.)
   if (f.won) {
     let w0 = performance.now(), tPrev = r.time, gameSecs = 0;
-    while (gameSecs < 20 && performance.now() - w0 < 180000 && (__slope.finale().spires.n || __slope.finale().arena)) {
+    while (gameSecs < 20 && performance.now() - w0 < 600000 && (__slope.finale().spires.n || __slope.finale().arena)) {
       await wait(500);
       const tNow = __slope.ride().time;
       if (tNow > tPrev) gameSecs += tNow - tPrev;
