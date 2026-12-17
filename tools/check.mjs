@@ -63,18 +63,46 @@ const chromeAt = () => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** The browser started, and one page of it to talk to: `evaluate(text)` runs it in the page and waits for what it comes to. */
-const open = async (url) => {
+const openOnce = async (url) => {
   const profile = mkdtempSync(join(tmpdir(), 'horsemountain-check-'));
   // (Without a graphics card, as where the checks run on every push, the page is drawn by the processor: allowed, and the window
   // small, so that it is not all the time there is. The ride is stepped by the script, not by the frames, and is the same.)
-  const software = process.platform === 'linux' || process.env.CHECK_SOFTWARE ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])] : [];
-  const chrome = spawn(chromeAt(), [...(flag('show') ? [] : ['--headless=new']), '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--window-size=480,360', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', ...software, 'about:blank'], { stdio: 'ignore' });
-  const close = () => { try { chrome.kill(); } catch { /* gone already */ } for (let k = 0; k < 5; k++) { try { rmSync(profile, { recursive: true, force: true }); break; } catch { /* its files still held: once more */ } } };
+  const software = process.platform === 'linux' || process.env.CHECK_SOFTWARE ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-gpu-sandbox', '--disable-dev-shm-usage'] : [])] : [];
+  const chrome = spawn(chromeAt(), [...(flag('show') ? [] : ['--headless=new']), '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--use-mock-keychain', '--disable-background-networking', '--disable-default-apps', '--disable-extensions', '--disable-sync', '--mute-audio', '--window-size=480,360', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', ...software, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+  let port = 0, exited = null;
+  const stderr = [];
+  chrome.stderr?.setEncoding('utf8');
+  chrome.stderr?.on('data', (chunk) => {
+    for (const line of chunk.split(/\r?\n/)) {
+      if (!line) continue;
+      const m = line.match(/DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\//);
+      if (m) port = Number(m[1]);
+      stderr.push(line);
+      if (stderr.length > 20) stderr.shift();
+    }
+  });
+  chrome.on('exit', (code, signal) => { exited = signal ?? code ?? 0; });
+  const close = () => {
+    try { if (process.platform !== 'win32' && chrome.pid) process.kill(-chrome.pid, 'SIGKILL'); } catch { /* gone already */ }
+    try { chrome.kill('SIGKILL'); } catch { /* gone already */ }
+    for (let k = 0; k < 5; k++) { try { rmSync(profile, { recursive: true, force: true }); break; } catch { /* its files still held: once more */ } }
+  };
   try {
-    let port = 0;
-    for (let k = 0; k < 100 && !port; k++) { await sleep(100); try { port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]); } catch { /* not written yet */ } }
-    if (!port) throw new Error('Chrome did not say where it listens');
-    const page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page');
+    // (A cold Linux runner can take well past ten seconds to bring headless Chrome and SwiftShader up; stop at once if it exits.)
+    for (let k = 0; k < 450 && !port && exited === null; k++) {
+      await sleep(100);
+      if (!port) try { port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]); } catch { /* not written yet */ }
+    }
+    if (!port) {
+      const tail = stderr.slice(-6).join(' | ');
+      throw new Error(`Chrome did not say where it listens${exited !== null ? ` (exited ${exited})` : ''}${tail ? `: ${tail}` : ''}`);
+    }
+    let page = null;
+    for (let k = 0; k < 50 && !page; k++) {
+      try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page'); } catch { /* not ready yet */ }
+      if (!page) await sleep(100);
+    }
+    if (!page) throw new Error('Chrome opened without a page');
     const ws = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = () => bad(new Error('no word from Chrome')); });
     let id = 0;
@@ -110,6 +138,14 @@ const open = async (url) => {
     const snapshot = async () => { chunks.length = 0; await send('HeapProfiler.takeHeapSnapshot', { reportProgress: false }); const text = chunks.join(''); chunks.length = 0; return JSON.parse(text); };
     return { evaluate, errors, send, snapshot, close: () => { ws.close(); close(); } };
   } catch (e) { close(); throw e; }
+};
+const open = async (url) => {
+  try { return await openOnce(url); }
+  catch (e) {
+    // (A cold runner sometimes fails to bring Chrome up on the first try: once more before giving up.)
+    if (String(e?.message ?? e).startsWith('Chrome ')) return await openOnce(url);
+    throw e;
+  }
 };
 
 /**
@@ -214,15 +250,18 @@ const rideOf = async (land, kp, kd, top, gates) => {
   // (A land of one run has no ways: its length is the land's own.)
   const lengthOf = (w) => W.ways?.[w]?.length ?? W.length ?? Infinity;
   let way = W.way, length = lengthOf(way), G = __slope.gates().at.map((g) => ({ s: g.s, left: g.left }));
-  let prev = __slope.ride(), n = 0, fell = null;
+  let prev = __slope.ride(), n = 0, fell = null, furthest = prev.down, moved = 0;
   const set = G.length;
   for (; n < 60000; n++) {
     // (Asked every half second; and at once where how far down it is has leapt, which is another piste's measure of it: left for
     // the next asking, the old piste's length was held against the new one's distance, and the ride taken for over.)
     const r = __slope.ride(), st = __slope.state(), on = n % 15 && Math.abs(r.down - prev.down) < 30 ? way : __slope.ways().way;
-    if (on !== way) { way = on; length = lengthOf(way); G = __slope.gates().at.map((g) => ({ s: g.s, left: g.left })); prev = r; }
+    if (on !== way) { way = on; length = lengthOf(way); G = __slope.gates().at.map((g) => ({ s: g.s, left: g.left })); prev = r; furthest = r.down; moved = n; }
     if (r.ended || r.down >= length - 3) break;
     if (st.crash) { fell = `${st.crash.why} ${Math.round(r.down)} m down`; break; }
+    // (A pilot spun uphill or stopped dead on the snow would otherwise sit out all 60,000 steps.)
+    if (r.down > furthest + 1) { furthest = r.down; moved = n; }
+    else if (n - moved > 450) { fell = `stopped ${Math.round(r.down)} m down`; break; }
     const next = gates ? G.find((g) => g.s > r.down + 1) : null, want = next ? next.left : 0;
     const dd = Math.max(0.05, r.down - prev.down), x = Math.max(-1, Math.min(1, kp * (r.left - want) + (kd * (r.left - prev.left)) / dd));
     __slope.steer(st.air ? 0 : x, 1);
@@ -346,8 +385,8 @@ const checkGame = async (name, url, lands) => {
       // (Slower than a tucked run, as one riding the gates is: braked over twenty metres a second and less.)
       for (const land of pistes) {
         let best = null;
-        // (The first of them turns hard for each gate, as one riding a course does; the rest come round to it more gently.)
-        for (const [kp, kd, top] of [[0.3, 2.5, 20], [0.12, 3.5, 20], [0.16, 3.5, 17], [0.1, 3, 22], [0.2, 4, 15]]) {
+        // (The calmer, slower pilots first: they sweep most pistes cleanly on the first try, before the harder-turning ones.)
+        for (const [kp, kd, top] of [[0.2, 4, 15], [0.16, 3.5, 17], [0.12, 3.5, 20], [0.1, 3, 22], [0.3, 2.5, 20]]) {
           const r = await page.evaluate(inPage(rideOf, land, kp, kd, top, true));
           if (flag('say')) console.log(`    ${land} ${kp} ${kd} ${top}: ${JSON.stringify(r)}`);
           if (!r.fell && r.ended && (!best || r.passed > best.passed)) best = r;

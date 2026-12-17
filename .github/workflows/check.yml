@@ -47,8 +47,12 @@ jobs:
     needs: build
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
-    # (Some thirty minutes, drawn by the processor: its first run was stopped at forty, and the fight with the season's last adds more.)
+    # (Resort and light in parallel so each has its own runner and budget, drawn by the processor.)
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        game: [resort, light]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,4 +64,4 @@ jobs:
       - run: npm run build -- built
       - run: cp built/play.js built/resort.html built/light.html .
       # (One skier for the demo run: the four fly the same line. The runners have Chrome, and no graphics card: it draws by the processor.)
-      - run: npm run check -- --quick
+      - run: npm run check -- --quick --game ${{ matrix.game }}
