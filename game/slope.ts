@@ -759,7 +759,7 @@ async function start() {
   };
   const shadowRight = new Vector3(), shadowUp = new Vector3(), snappedFocus = new Vector3();
   const useCsm = safe.level === 0 && query.get('csm') !== '0';
-  let csm: CSMShadowNode | null = null, csmPatched = false, csmFov = 0, csmAspect = 0, csmFar = 0;
+  let csm: CSMShadowNode | null = null, csmFov = 0, csmAspect = 0, csmFar = 0;
   /** Snap the directional shadow focus onto the shadow camera's texel grid in light space to eliminate shadow-edge shimmer while moving. */
   const placeSunShadow = (focus: Vector3) => {
     const cam = sun.shadow.camera, span = cam.right - cam.left, texel = span / Math.max(1, sun.shadow.mapSize.x);
@@ -773,11 +773,6 @@ async function start() {
     sun.position.copy(snappedFocus).addScaledVector(sunFrom, 85);
     sun.target.position.copy(snappedFocus);
     if (csm && csm.camera) {
-      if (!csmPatched && csm.lights.length) {
-        csmPatched = true;
-        const fn = (sun.shadow as unknown as { filterNode: unknown }).filterNode;
-        for (const lw of csm.lights) (lw.shadow as unknown as { filterNode: unknown }).filterNode = fn;
-      }
       if (Math.abs(camera.fov - csmFov) > 1.5 || Math.abs(camera.aspect - csmAspect) > 0.01 || Math.abs(camera.far - csmFar) > 5) {
         csmFov = camera.fov; csmAspect = camera.aspect; csmFar = camera.far;
         csm.updateFrustums();
@@ -787,8 +782,10 @@ async function start() {
   sun.castShadow = true;
   // Two-cascade CSM on desktop gives ~1.6 cm/texel near shadows on the horse, skis, and nearby trees while extending shadows out to
   // 150 m across upcoming kickers, conifers, and village buildings; mobile/safe mode falls back to a single 2048 frustum.
+  // With CSM, `lightMargin = 120` plus a 150 m frustum along a steep mountain slope spans ~350 m in light space, so `far = 480` keeps
+  // downhill terrain well inside both cascade depth ranges under 32-bit float reversed depth.
   sun.shadow.mapSize.set(useCsm ? 1536 : 2048, useCsm ? 1536 : 2048);
-  Object.assign(sun.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, near: 1, far: 190 });
+  Object.assign(sun.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, near: 1, far: useCsm ? 480 : 190 });
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.04;
   // What lies past the far end of the sun's shadows is lit. (Asked: "an unexplainable shadow some times following player or projected
@@ -798,10 +795,30 @@ async function start() {
   // shadows' depth, cleared, is nothing, so all of the snow out there was taken to be behind something, in a square as wide as the
   // shadows are kept.
   type ShadowN = any; // eslint-disable-line @typescript-eslint/no-explicit-any
-  (sun.shadow as unknown as { filterNode: (i: { shadowCoord: ShadowN }) => ShadowN }).filterNode = (i) =>
-    i.shadowCoord.z.lessThan(0).select(float(1), (PCFShadowFilter as unknown as (i: unknown) => ShadowN)(i));
+  const sunShadowFilter = (i: { shadowCoord: ShadowN }): ShadowN =>
+    i.shadowCoord.z.lessThanEqual(0).select(float(1), (PCFShadowFilter as unknown as (i: unknown) => ShadowN)(i));
+  (sun.shadow as unknown as { filterNode: typeof sunShadowFilter }).filterNode = sunShadowFilter;
   if (useCsm) {
-    csm = new CSMShadowNode(sun, {
+    // Subclass CSMShadowNode so every cascade receives `sunShadowFilter` inside `_init()` BEFORE `setup()` compiles the cascade
+    // shadow shaders (`DirectionalLightShadow.clone()` does not copy WebGPU `filterNode`), and so `camera.reversedDepth` matches the
+    // renderer before `CSMFrustum` inverts `camera.projectionMatrix` during `compileAsync()`.
+    class ReversedDepthCSM extends CSMShadowNode {
+      _init(builder: { camera: PerspectiveCamera; renderer: WebGPURenderer }) {
+        const cam = builder.camera as PerspectiveCamera & { _reversedDepth?: boolean; coordinateSystem?: number };
+        let dirty = false;
+        if (builder.renderer.reversedDepthBuffer && !cam.reversedDepth) { cam._reversedDepth = true; dirty = true; }
+        if (cam.coordinateSystem !== builder.renderer.coordinateSystem) { cam.coordinateSystem = builder.renderer.coordinateSystem; dirty = true; }
+        if (dirty) cam.updateProjectionMatrix();
+        (CSMShadowNode.prototype as unknown as { _init: (b: unknown) => void })._init.call(this, builder);
+        for (let i = 0; i < this.lights.length; i++) {
+          const lShadow = this.lights[i].shadow as unknown as { filterNode: typeof sunShadowFilter; bias: number; normalBias: number };
+          lShadow.filterNode = sunShadowFilter;
+          lShadow.bias = sun.shadow.bias * (i === 0 ? 1 : 1.4);
+          lShadow.normalBias = sun.shadow.normalBias * (i === 0 ? 1 : 1.5);
+        }
+      }
+    }
+    csm = new ReversedDepthCSM(sun, {
       cascades: 2, maxFar: 150, mode: 'custom', lightMargin: 120,
       customSplitsCallback: (_n: number, _near: number, _far: number, out: number[]) => { out.push(0.22, 1); },
     });
