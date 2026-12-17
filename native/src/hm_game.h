@@ -346,6 +346,8 @@ typedef struct {
     bool  shadows_on;
     bool  weather_on;
     bool  minimap_on;
+    bool  hud_on;          /* top-left HUD bar, Pack/Map pills & minimap visibility (toggleable in Settings or [F1]) */
+    bool  steer_guide_on;  /* desktop mouse steering guide overlay (`guideOn` in `slope.ts`, off by default) */
     bool  mouse_steer;
     bool  show_debug_hud;
     bool  wireframe;

@@ -719,7 +719,7 @@ static int run_snap_capture(const char *out_dir, const hm_paths *p, bool with_ov
     hm_input zero_in = { 0 };
     hm_game_set_lod_preset(&game, 2); /* High */
     hm_game_set_aa_mode(&game, HM_AA_MSAA4);
-    hm_game_set_tonemap_mode(&game, HM_TONE_ACES);
+    hm_game_set_tonemap_mode(&game, HM_TONE_AGX);
 
 #define SNAP(name) do { \
         hm_render_frame(ren, rt.rtv, (float)W, (float)H); \
@@ -972,6 +972,7 @@ static void key_down(hm_app *app, WPARAM vk, bool repeat) {
             hm_score_banner(&g->score, g->mouse_steer ? "MOUSE STEERING: ON" : "MOUSE STEERING: OFF",
                             g->mouse_steer ? "Move cursor left/right to carve, up to tuck" : "Using keyboard WASD / Arrow keys", 2.4f);
             break;
+        case VK_F1: g->hud_on = !g->hud_on; break; /* F1 = toggle HUD visibility */
         case VK_OEM_3: g->show_debug_hud = !g->show_debug_hud; break; /* ` */
         case VK_RETURN:
             if (g->skier.fallen) {

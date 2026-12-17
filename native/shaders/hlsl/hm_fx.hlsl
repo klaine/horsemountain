@@ -359,34 +359,57 @@ static float3 agxDefaultContrastApprox(float3 x) {
            - 0.00232f;
 }
 
+/* Exact Three.js Filament/Blender Rec.2020 AgX Tone Mapping (`AgXToneMapping` in `tonemapping_pars_fragment.glsl.js`).
+ * Inputs and outputs are Linear-sRGB: the AgX contrast sigmoid outputs gamma-2.2 encoded values, so we MUST linearize
+ * via `pow(v, 2.2)` before converting back to Linear-sRGB for the single `linearToSrgb` pass in `sampleTM` (omitting
+ * `pow(v, 2.2)` double-gamma-encoded every pixel and severely overexposed sunlit snow and midtones). */
 static float3 agxToneMap(float3 col) {
-    const float3x3 agxMat = float3x3(
-        float3(0.842479062253094f,  0.0423282422610123f, 0.0423756549057051f),
-        float3(0.0784335999999992f, 0.878468636469772f,  0.0784336f),
-        float3(0.0792237451477643f, 0.0791661274605434f, 0.879142973793104f)
+    /* Column vectors of Three.js's column-major matrices stored as HLSL rows so `mul(v, M)` == GLSL `M * v`. */
+    const float3x3 linearSrgbToRec2020 = float3x3(
+        float3(0.6274f, 0.0691f, 0.0164f),
+        float3(0.3293f, 0.9195f, 0.0880f),
+        float3(0.0433f, 0.0113f, 0.8956f)
     );
-    const float3x3 agxMatInv = float3x3(
-        float3( 1.19687900512017f,   -0.0528968517574562f, -0.0529716355144438f),
-        float3(-0.0980208811401368f,  1.15190312990417f,   -0.0980434501171241f),
-        float3(-0.0990297440797205f, -0.0989611768448433f,  1.15107367264116f)
+    const float3x3 linearRec2020ToSrgb = float3x3(
+        float3( 1.6605f, -0.1246f, -0.0182f),
+        float3(-0.5876f,  1.1329f, -0.1006f),
+        float3(-0.0728f, -0.0083f,  1.1187f)
     );
-    float3 v = mul(max(col, (float3)1e-6f), agxMat);
-    v = clamp(log2(v), -12.47393f, 4.026069f);
+    const float3x3 agxInset = float3x3(
+        float3(0.856627153315983f,  0.137318972929847f, 0.11189821299995f),
+        float3(0.0951212405381588f, 0.761241990602591f, 0.0767994186031903f),
+        float3(0.0482516061458583f, 0.101439036467562f, 0.811302368396859f)
+    );
+    const float3x3 agxOutset = float3x3(
+        float3( 1.1271005818144368f,  -0.1413297634984383f,  -0.14132976349843826f),
+        float3(-0.11060664309660323f,  1.157823702216272f,   -0.11060664309660294f),
+        float3(-0.016493938717834573f,-0.016493938717834257f, 1.2519364065950405f)
+    );
+    float3 v = mul(max(col, (float3)0.0f), linearSrgbToRec2020);
+    v = mul(v, agxInset);
+    v = max(v, (float3)1e-10f);
+    v = log2(v);
     v = (v - (-12.47393f)) / (4.026069f - (-12.47393f));
+    v = saturate(v);
     v = agxDefaultContrastApprox(v);
-    v = mul(v, agxMatInv);
-    /* Subtle AgX "Punchy" alpine vibrancy look */
-    float lum = dot(v, float3(0.2126f, 0.7152f, 0.0722f));
-    v = lerp((float3)lum, v, 1.12f);
+    v = mul(v, agxOutset);
+    v = pow(max(v, (float3)0.0f), (float3)2.2f);
+    v = mul(v, linearRec2020ToSrgb);
     return saturate(v);
 }
 
+/* Khronos PBR Neutral tone mapping matching Three.js `NeutralToneMapping`. */
 static float3 neutralToneMap(float3 c) {
+    float x = min(c.r, min(c.g, c.b));
+    float offset = (x < 0.08f) ? (x - 6.25f * x * x) : 0.04f;
+    c -= offset;
     float peak = max(c.r, max(c.g, c.b));
-    if (peak <= 0.76f) return c;
+    if (peak < 0.76f) return c;
     float d = 1.0f - 0.76f;
     float newPeak = 1.0f - d * d / (peak + d - 0.76f);
-    return c * (newPeak / max(peak, 1e-5f));
+    c *= (newPeak / max(peak, 1e-5f));
+    float g = 1.0f - 1.0f / (0.15f * (peak - newPeak) + 1.0f);
+    return lerp(c, (float3)newPeak, g);
 }
 
 static float3 applySelectedToneMap(float3 hdr, float mode) {

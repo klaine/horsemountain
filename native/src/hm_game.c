@@ -197,6 +197,8 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
     g->shadows_on = true;
     g->weather_on = false;
     g->minimap_on = true;
+    g->hud_on = true;
+    g->steer_guide_on = false;     /* Matches browser `guideOn = false`: off by default, toggleable in Settings */
     g->mouse_steer = true;         /* Exact browser desktop mouse/touchpad steering default (`byMouse(true)`)! */
     g->cam_dist_mult = 1.0f;
     g->camp_left_run = -1;

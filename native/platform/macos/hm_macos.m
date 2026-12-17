@@ -1204,6 +1204,9 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, assign) hm_macos_audio *audio;
 @property (nonatomic, assign) hm_input *input;
 @property (nonatomic, weak) NSTextField *hudLabel;
+@property (nonatomic, weak) NSButton *btnMenu;
+@property (nonatomic, weak) NSButton *btnPack;
+@property (nonatomic, weak) NSButton *btnMap;
 @property (nonatomic, weak) NSTextField *bannerLabel;
 @property (nonatomic, weak) NSTextField *promptLabel;
 @property (nonatomic, weak) NSView *minimapView;
@@ -3404,6 +3407,14 @@ static void build_boulder_mesh(mesh_buf *mb) {
             }
         }
         self.hudLabel.stringValue = hud;
+        self.hudLabel.hidden = !g->hud_on;
+        if (self.btnPack) self.btnPack.hidden = !g->hud_on;
+        if (self.btnMap)  self.btnMap.hidden  = !g->hud_on;
+        if (self.btnMenu && self.hudLabel.superview) {
+            CGFloat sh = self.hudLabel.superview.bounds.size.height;
+            NSRect target = g->hud_on ? NSMakeRect(886, sh - 54, 72, 28) : NSMakeRect(16, sh - 44, 64, 26);
+            if (fabs(self.btnMenu.frame.origin.x - target.origin.x) > 1.0) self.btnMenu.frame = target;
+        }
 
         if (self.bannerLabel) {
             if (g->score.banner_timer > 0.0f) {
@@ -3422,7 +3433,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
             }
         }
         if (self.minimapView) {
-            self.minimapView.hidden = !g->minimap_on || (g->dungeon.mode != HM_CAVE_NONE);
+            self.minimapView.hidden = !g->hud_on || !g->minimap_on || (g->dungeon.mode != HM_CAVE_NONE);
             if (!self.minimapView.hidden) [self.minimapView setNeedsDisplay:YES];
         }
     }
@@ -4031,6 +4042,8 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
             break;
         case 240: g->mouse_steer = !g->mouse_steer; [self rebuildMenuPanel]; break;
         case 241: g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % HM_CAM_COUNT); g->cam_placed = false; [self rebuildMenuPanel]; break;
+        case 242: g->hud_on = !g->hud_on; [self rebuildMenuPanel]; break;
+        case 243: g->steer_guide_on = !g->steer_guide_on; [self rebuildMenuPanel]; break;
         case 99: [NSApp terminate:nil]; break;
         default: break;
     }
@@ -4164,6 +4177,12 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
         [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 388, 286, 28),
             [NSString stringWithFormat:@"Ultra+ Snow/Rock Materials: %s", g->ultra_materials ? "ON" : "OFF"],
             self, @selector(onMenuAction:), 10, g->ultra_materials ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 424, 140, 28),
+            [NSString stringWithFormat:@"HUD: %s  [F1]", g->hud_on ? "ON" : "OFF"],
+            self, @selector(onMenuAction:), 242, g->hud_on ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(170, h - 424, 140, 28),
+            [NSString stringWithFormat:@"Aim Guide: %s", g->steer_guide_on ? "ON" : "OFF"],
+            self, @selector(onMenuAction:), 243, g->steer_guide_on ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
 
         /* Right Column: Terrain CDLOD Presets + Camera & Controls */
         NSTextField *secLod = [[NSTextField alloc] initWithFrame:NSMakeRect(330, h - 72, 266, 18)];
@@ -4372,6 +4391,7 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
             hm_score_banner(&g->score, g->mouse_steer ? "MOUSE STEERING: ON" : "MOUSE STEERING: OFF",
                             g->mouse_steer ? "Move cursor left/right to carve, up to tuck" : "Using keyboard WASD / Arrow keys", 2.4f);
             break;
+        case 122: g->hud_on = !g->hud_on; break; /* F1 = toggle HUD visibility */
         case 50: g->show_debug_hud = !g->show_debug_hud; break;
         case 36:
             if (g->skier.fallen) {
@@ -4923,7 +4943,7 @@ static int run_snap_capture(const char *out_dir, const char *slope_path, const c
     hm_input zero_in = { 0 };
     hm_game_set_lod_preset(&game, 2); /* High */
     hm_game_set_aa_mode(&game, HM_AA_MSAA4);
-    hm_game_set_tonemap_mode(&game, HM_TONE_ACES);
+    hm_game_set_tonemap_mode(&game, HM_TONE_AGX);
 
     BOOL (^renderSnap)(NSString *) = ^BOOL(NSString *name) {
         id<MTLCommandBuffer> cb = [ren.cmdQueue commandBuffer];
@@ -5162,6 +5182,9 @@ int main(int argc, const char *argv[]) {
         [mtkView addSubview:btnMenu];
         [mtkView addSubview:btnPack];
         [mtkView addSubview:btnMap];
+        ren.btnMenu = btnMenu;
+        ren.btnPack = btnPack;
+        ren.btnMap  = btnMap;
 
         /* Centered Event / Trick / Medal Banner */
         NSTextField *banner = [[NSTextField alloc] initWithFrame:NSMakeRect((rect.size.width - 580) * 0.5, rect.size.height - 196, 580, 56)];

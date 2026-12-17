@@ -575,6 +575,8 @@ static void on_menu_action(hm_ui *ui, int tag) {
             g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % HM_CAM_COUNT);
             g->cam_placed = false;
             break;
+        case 242: g->hud_on = !g->hud_on; break;
+        case 243: g->steer_guide_on = !g->steer_guide_on; break;
         case 99: ui->quit = true; break;
         default: break;
     }
@@ -689,6 +691,10 @@ static void draw_menu(hm_ui *ui) {
         styled_button(ui, AT(170, h - 352, 140, 28), t, ACT_MENU, 9, g->bloom_on ? BTN_ACTIVE : BTN_DEFAULT);
         snprintf(t, sizeof(t), "Ultra+ Snow/Rock Materials: %s", g->ultra_materials ? "ON" : "OFF");
         styled_button(ui, AT(24, h - 388, 286, 28), t, ACT_MENU, 10, g->ultra_materials ? BTN_ACTIVE : BTN_DEFAULT);
+        snprintf(t, sizeof(t), "HUD: %s  [F1]", g->hud_on ? "ON" : "OFF");
+        styled_button(ui, AT(24, h - 424, 140, 28), t, ACT_MENU, 242, g->hud_on ? BTN_ACTIVE : BTN_DEFAULT);
+        snprintf(t, sizeof(t), "Aim Guide: %s", g->steer_guide_on ? "ON" : "OFF");
+        styled_button(ui, AT(170, h - 424, 140, 28), t, ACT_MENU, 243, g->steer_guide_on ? BTN_ACTIVE : BTN_DEFAULT);
 
         /* Right column: terrain CDLOD presets + camera & controls */
         snprintf(t, sizeof(t), "TERRAIN DETAIL (CDLOD %.2fx)", g->lod_scale);
@@ -1220,9 +1226,9 @@ void hm_ui_draw(hm_ui *ui, ID3D11RenderTargetView *rtv, float w, float h, float 
     }
 
     /* Bottom to top, as the macOS host adds its views */
-    /* Browser-style desktop steering guide (`#aim` in `game/slope.ts` L7281-7407) when riding with mouse/touchpad steering */
-    if (g->mouse_steer && !g->demo_mode && !g->paused && !ui->menu_visible && !ui->pack_visible && !ui->map_visible
-        && g->dungeon.mode == HM_CAVE_NONE && !g->skier.on_foot && !g->skier.fallen
+    /* Browser-style desktop steering guide (`#aim` in `game/slope.ts` L7281-7407) when enabled in Settings */
+    if (g->hud_on && g->steer_guide_on && g->mouse_steer && !g->demo_mode && !g->paused && !ui->menu_visible
+        && !ui->pack_visible && !ui->map_visible && g->dungeon.mode == HM_CAVE_NONE && !g->skier.on_foot && !g->skier.fallen
         && g->cam_mode != HM_CAM_FREE && g->cam_mode != HM_CAM_ISO) {
         float reach   = hm_clampf(0.30f * fminf(ui->W, ui->H), 120.0f, 340.0f);
         float reach_x = fmaxf(reach, hm_clampf(0.42f * ui->W, 160.0f, 640.0f));
@@ -1248,13 +1254,21 @@ void hm_ui_draw(hm_ui *ui, ID3D11RenderTargetView *rtv, float w, float h, float 
     }
     draw_callouts(ui);
 
-    /* Compact alpine HUD */
-    rectf hudFrame = ui->hud_debug ? R(16, ui->H - 122, 1120, 106) : R(16, ui->H - 62, 860, 46);
-    card(ui, hudFrame, ui->hud, FM(12.0f, WT_MEDIUM), W(0.96f, 1.0f), C(0.04f, 0.07f, 0.12f, 0.68f), 8.0f, ALIGN_LEFT);
-    /* Quick-access toolbar pills beside the HUD */
-    styled_button(ui, R(886, ui->H - 54, 72, 28), "Menu", ACT_TOGGLE_MENU, 0, BTN_DEFAULT);
-    styled_button(ui, R(964, ui->H - 54, 72, 28), "Pack", ACT_TOGGLE_PACK, 0, BTN_DEFAULT);
-    styled_button(ui, R(1042, ui->H - 54, 72, 28), "Map", ACT_TOGGLE_MAP, 0, BTN_DEFAULT);
+    /* Compact alpine HUD & quick-access toolbar (toggleable via Settings -> HUD or [F1]) */
+    if (g->hud_on) {
+        float maxHudW = fmaxf(520.0f, ui->W - 468.0f);
+        float hudW = ui->hud_debug ? fminf(1120.0f, ui->W - 248.0f) : fminf(860.0f, maxHudW);
+        rectf hudFrame = ui->hud_debug ? R(16, ui->H - 122, hudW, 106) : R(16, ui->H - 62, hudW, 46);
+        card(ui, hudFrame, ui->hud, FM(12.0f, WT_MEDIUM), W(0.96f, 1.0f), C(0.04f, 0.07f, 0.12f, 0.68f), 8.0f, ALIGN_LEFT);
+        float bx = ui->hud_debug ? 16.0f : (16.0f + hudW + 10.0f);
+        float by = ui->hud_debug ? (ui->H - 156.0f) : (ui->H - 54.0f);
+        styled_button(ui, R(bx,       by, 68, 28), "Menu", ACT_TOGGLE_MENU, 0, BTN_DEFAULT);
+        styled_button(ui, R(bx + 74,  by, 68, 28), "Pack", ACT_TOGGLE_PACK, 0, BTN_DEFAULT);
+        styled_button(ui, R(bx + 148, by, 68, 28), "Map",  ACT_TOGGLE_MAP,  0, BTN_DEFAULT);
+    } else {
+        /* Keep a single compact corner Menu button when HUD is hidden so mouse users can always reopen Settings */
+        styled_button(ui, R(16, ui->H - 44, 64, 26), "Menu", ACT_TOGGLE_MENU, 0, BTN_DEFAULT);
+    }
 
     /* Centred event / trick / medal banner */
     if (g->score.banner_timer > 0.0f) {
@@ -1269,7 +1283,7 @@ void hm_ui_draw(hm_ui *ui, ID3D11RenderTargetView *rtv, float w, float h, float 
              C(0.65f, 0.95f, 1.0f, 1.0f), C(0.05f, 0.09f, 0.16f, 0.84f), 8.0f, ALIGN_CENTER);
     }
     /* Top-right live corner minimap (click to open the ink resort map) */
-    if (g->minimap_on && g->dungeon.mode == HM_CAVE_NONE) draw_minimap(ui);
+    if (g->hud_on && g->minimap_on && g->dungeon.mode == HM_CAVE_NONE) draw_minimap(ui);
 
     if (ui->menu_visible) draw_menu(ui);
     if (ui->pack_visible) draw_pack(ui);
@@ -1314,7 +1328,7 @@ bool hm_ui_mouse_down(hm_ui *ui, float px, float py) {
     }
     if (panel_hit(ui, x, y)) return true;
     hm_game *g = ui->game;
-    if (g->minimap_on && g->dungeon.mode == HM_CAVE_NONE && point_in(minimap_frame(ui), x, y)) {
+    if (g->hud_on && g->minimap_on && g->dungeon.mode == HM_CAVE_NONE && point_in(minimap_frame(ui), x, y)) {
         hm_ui_toggle_map(ui);
         return true;
     }
