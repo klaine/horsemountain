@@ -570,8 +570,14 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
         : snowy;
     float lipAo = 1.0f - snowCover * (1.0f - snowCover) * 0.34f;
 
-    /* ---------------- Asymmetric Wind-Sculpted Sastrugi + Crust Physics + Corduroy Normals ---------------- */
+    /* ---------------- Asymmetric Wind-Sculpted Sastrugi + Close-Range Parallax + Crust Physics ---------------- */
+    float2 sasShift = V.xz / max(V.y, 0.38f) * ((1.0f - smoothstep(5.0f, 16.0f, farDist)) * 0.14f);
     float2 windQ0 = float2(at0.x * 0.8f + at0.y * 0.35f, at0.y * 2.6f - at0.x * 0.5f);
+    if (farDist < 16.0f && groomed < 0.98f) {
+        float nP = farNoise(windQ0 * 0.16f);
+        float2 wShift = float2(sasShift.x * 0.8f + sasShift.y * 0.35f, sasShift.y * 2.6f - sasShift.x * 0.5f);
+        windQ0 -= wShift * ((nP - 0.5f) * 0.85f);
+    }
     float sasH = 0.5f;
     float2 drifted = (float2)0.0f;
     if (snowCover > 0.01f && farDist < 95.0f && groomed < 0.98f) {
@@ -669,8 +675,29 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
     float3 glint = computeSnowGlint(P, N, L, V, farDist, lerp(lerp(0.56f, 0.30f, crust), 0.28f, groomed) * (1.0f - screeAmt) * snowCover, ultra) * sunVis;
 
     /* (A grain's flash is of the sun's own light, not of it divided by pi as a matt surface takes it: `glintFlash`.) */
-    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit)
-               + bl.sun * (sss + spec + glint * 3.14159265f);
+    float3 lampDiff = (float3)0.0f;
+    float3 lampSpec = (float3)0.0f;
+    if (u.wxParams.w < 0.5f && u.wxParams.x > 0.02f) {
+        for (int li = 0; li < 16; li++) {
+            float pw = u.dungeonLights[li].w;
+            if (pw <= 0.01f) continue;
+            float3 lv = u.dungeonLights[li].xyz - P;
+            float d2 = dot(lv, lv);
+            if (d2 > 340.0f) continue;
+            float lDist = sqrt(max(d2, 1e-4f));
+            float3 ld = lv / lDist;
+            float cone = smoothstep(0.85f, -0.45f, P.y - u.dungeonLights[li].y);
+            float att = (1.0f / (1.0f + 0.052f * d2)) * (1.0f - smoothstep(12.5f, 18.2f, lDist)) * cone;
+            float flick = 0.96f + 0.04f * sin(u.camPosTime.w * 4.9f + float(li) * 2.1f);
+            float k = pw * att * flick;
+            float3 lc = float3(1.68f, 1.04f, 0.44f);
+            lampDiff += lc * (max(dot(N, ld), 0.12f) * k);
+            float3 hL = normalize(ld + V);
+            lampSpec += lc * (pow(max(dot(N, hL), 0.0f), 26.0f) * (0.28f * snowCover) * k);
+        }
+    }
+    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit + lampDiff)
+               + bl.sun * (sss + spec + glint * 3.14159265f) + lampSpec;
 
     /* Earth-Inverting World Fold (`slopeInvert.ts`): glowing shockwave seam front + iridescent inverted-world tinge! */
     if (u.foldFx.z > 0.5f) {

@@ -177,7 +177,7 @@ enum {
     SH_KICKER_SHADOW_VS, SH_KICKER_VS, SH_KICKER_SNOW_PS, SH_KICKER_DYE_PS, SH_KICKER_FLAG_VS,
     SH_BOULDER_SHADOW_VS, SH_BOULDER_VS, SH_BOULDER_PS,
     SH_POLE_VS, SH_STATIC_SHADOW_VS, SH_STATIC_VS,
-    SH_PROP_PS, SH_SKIER_SHADOW_VS, SH_SKIER_VS, SH_GHOST_PS, SH_FOE_VS, SH_DYN_PROP_VS,
+    SH_PROP_PS, SH_ACTOR_PS, SH_SKIER_SHADOW_VS, SH_SKIER_VS, SH_GHOST_PS, SH_FOE_VS, SH_DYN_PROP_VS,
     SH_ORB_VS, SH_ORB_PS, SH_TRACK_VS, SH_TRACK_PS, SH_PARTICLE_VS, SH_PARTICLE_PS,
     SH_POST_VS, SH_BLOOM_EXTRACT_PS, SH_BLOOM_BLUR_PS, SH_TAA_PS, SH_COMPOSITE_PS,
     SH_BAKE_CRAG_H, SH_BAKE_CRAG_S, SH_BAKE_BARK_H, SH_BAKE_BARK_S, SH_BAKE_TURF, SH_BAKE_CONIFER,
@@ -215,6 +215,7 @@ static const shader_def k_shaders[SH_COUNT] = {
     [SH_STATIC_SHADOW_VS]   = { "hm_world.hlsl", "static_shadow_vertex", ST_VS },
     [SH_STATIC_VS]          = { "hm_world.hlsl", "static_vertex", ST_VS },
     [SH_PROP_PS]            = { "hm_actors.hlsl", "prop_fragment", ST_PS },
+    [SH_ACTOR_PS]           = { "hm_actors.hlsl", "actor_fragment", ST_PS },
     [SH_SKIER_SHADOW_VS]    = { "hm_actors.hlsl", "skier_shadow_vertex", ST_VS },
     [SH_SKIER_VS]           = { "hm_actors.hlsl", "skier_vertex", ST_VS },
     [SH_GHOST_PS]           = { "hm_actors.hlsl", "ghost_fragment", ST_PS },
@@ -944,8 +945,8 @@ hm_renderer *hm_render_create(ID3D11Device *dev, ID3D11DeviceContext *ctx,
     ok = ok && make_pipe(r, &r->lake_ice, b, SH_LAKE_ICE_VS, SH_LAKE_ICE_PS, LAYOUT_ICE, BLEND_ALPHA);
     ok = ok && make_pipe(r, &r->boulder, b, SH_BOULDER_VS, SH_BOULDER_PS, LAYOUT_MESH, BLEND_OPAQUE);
     ok = ok && make_pipe(r, &r->dyn_prop, b, SH_DYN_PROP_VS, SH_PROP_PS, LAYOUT_MESH, BLEND_OPAQUE);
-    ok = ok && make_pipe(r, &r->foe, b, SH_FOE_VS, SH_PROP_PS, LAYOUT_SKIN, BLEND_OPAQUE);
-    ok = ok && make_pipe(r, &r->skier, b, SH_SKIER_VS, SH_PROP_PS, LAYOUT_SKIN, BLEND_OPAQUE);
+    ok = ok && make_pipe(r, &r->foe, b, SH_FOE_VS, SH_ACTOR_PS, LAYOUT_SKIN, BLEND_OPAQUE);
+    ok = ok && make_pipe(r, &r->skier, b, SH_SKIER_VS, SH_ACTOR_PS, LAYOUT_SKIN, BLEND_OPAQUE);
     ok = ok && make_pipe(r, &r->ghost, b, SH_SKIER_VS, SH_GHOST_PS, LAYOUT_SKIN, BLEND_ALPHA);
     ok = ok && make_pipe(r, &r->orb, b, SH_ORB_VS, SH_ORB_PS, LAYOUT_NONE, BLEND_ALPHA);
     ok = ok && make_pipe(r, &r->track, b, SH_TRACK_VS, SH_TRACK_PS, LAYOUT_TRACK, BLEND_ALPHA);
@@ -1429,7 +1430,7 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
     u.piste_size    = (hm_vec4){ (float)g->slice.piste_nx, (float)g->slice.piste_nz, 0.0f, 0.0f };
     /* The resort's haze, from 380 to 5200 m (`fog` in `game/slopeLand.ts`) */
     u.flags         = (hm_vec4){ g->lod_heatmap ? 1.0f : 0.0f, 380.0f, 5200.0f, (float)HM_CDLOD_PATCH_RES };
-    u.fx_flags      = (hm_vec4){ g->shadows_on ? 1.0f : 0.0f, g->weather_on ? 1.0f : 0.0f, g->cam_yaw, 0.0f };
+    u.fx_flags      = (hm_vec4){ g->shadows_on ? 1.0f : 0.0f, g->weather_on ? 1.0f : 0.0f, g->cam_yaw, g->snow_dust };
     float sqAbove   = g->slice.run_count > 0 ? g->slice.runs[0].squash_above : 300.0f;
     float sqKeep    = g->slice.run_count > 0 ? g->slice.runs[0].squash_keep  : 0.5f;
     float invSqKeep = sqKeep > 0.05f ? (1.0f / sqKeep) : 1.0f;
@@ -1478,6 +1479,27 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
         }
     } else {
         u.torch_pos = (hm_vec4){ g->skier.x + sinf(g->skier.heading) * 6.0f, g->skier.y + 3.0f, g->skier.z + cosf(g->skier.heading) * 6.0f, 48.0f };
+        /* Outdoors at night/dusk, upload the 16 nearest Threewaters village lamps & rink torches into `u.dungeon_lights`! */
+        if (g->night_amt > 0.02f && g->world.lamp_light_count > 0) {
+            hm_vec4 cands[HM_MAX_LAMP_LIGHTS];
+            int nc = g->world.lamp_light_count;
+            if (nc > HM_MAX_LAMP_LIGHTS) nc = HM_MAX_LAMP_LIGHTS;
+            for (int i = 0; i < nc; i++) cands[i] = g->world.lamp_lights[i];
+            float ref_x = (g->cam_mode == HM_CAM_FREE) ? g->cam_pos.x : g->skier.x;
+            float ref_z = (g->cam_mode == HM_CAM_FREE) ? g->cam_pos.z : g->skier.z;
+            for (int li = 0; li < 16 && li < nc; li++) {
+                int best = li;
+                float best_d2 = 1e30f;
+                for (int j = li; j < nc; j++) {
+                    float dx = cands[j].x - ref_x, dz = cands[j].z - ref_z;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 < best_d2) { best_d2 = d2; best = j; }
+                }
+                if (best_d2 > 220.0f * 220.0f) break;
+                hm_vec4 tmp = cands[li]; cands[li] = cands[best]; cands[best] = tmp;
+                u.dungeon_lights[li] = (hm_vec4){ cands[li].x, cands[li].y, cands[li].z, cands[li].w * g->night_amt };
+            }
+        }
     }
     if (!inDungeon && g->village.in_interior) {
         u.room_cut = (hm_vec4){ g->village.room_x, g->village.room_z, g->village.room_r, g->village.room_cut_y };
@@ -2109,8 +2131,8 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
     int bw = r->bloom_w, bh = r->bloom_h;
     hm_gpu_post_uniforms pu;
     memset(&pu, 0, sizeof(pu));
-    /* The browser's exposure (`toneMappingExposure` in `game/slope.ts`), whichever curve */
-    float tmExposure = 1.02f;
+    /* Calibrated AgX exposure (1.15) keeps sunlit snow crisp white while preserving fire/glint hues; ACES/Neutral stay at 1.02. */
+    float tmExposure = (g->tonemap_mode == HM_TONE_AGX) ? 1.15f : 1.02f;
     pu.params0   = (hm_vec4){ g->bloom_on ? 0.24f : 0.0f /* the near and wide glare together, 0.1 + 0.14 */, g->combat.hurt_flash, g->night_amt, g->whiteout_amt };
     pu.texel_dir = (hm_vec4){ 1.0f / fmaxf(vw, 1.0f), 1.0f / fmaxf(vh, 1.0f), 1.05f /* glare from (`glareOf`) */, tmExposure };
     pu.params1   = (hm_vec4){ (float)g->tonemap_mode, (g->aa_mode == HM_AA_FXAA) ? 1.0f : 0.0f,

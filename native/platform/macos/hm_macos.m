@@ -443,6 +443,39 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
         hm_pg_reset(&pg);
         hm_proc_build_house(&desc, &pg);
         mb_append_proc_geom(mb, &pg);
+
+        /* Crystalline glacial-blue icicles hanging along chalet eaves (shaded by `prop_fragment`'s glacial ice branch). */
+        if (!h->is_chapel) {
+            float eave_y = h->y + h->h + 0.06f;
+            float over_d = h->d * 0.5f + 0.42f;
+            float span_w = h->w + 0.2f;
+            int n_ic = (int)(span_w * 1.6f);
+            if (n_ic > 18) n_ic = 18;
+            for (int side = -1; side <= 1; side += 2) {
+                for (int k = 0; k < n_ic; k++) {
+                    uint32_t ih = (uint32_t)(i * 97 + (side + 2) * 31 + k * 131);
+                    ih = (ih ^ (ih >> 13)) * 1274126177u;
+                    float rnd = (float)((ih ^ (ih >> 16)) & 0xFFFFu) / 65535.0f;
+                    if (rnd < 0.28f) continue;
+                    float u_off = ((float)k + 0.35f + rnd * 0.3f) / (float)n_ic - 0.5f;
+                    float lx = u_off * span_w;
+                    float lz = (float)side * over_d;
+                    float wx = h->x + fz * lx + fx * lz;
+                    float wz = h->z - fx * lx + fz * lz;
+                    float drop = 0.20f + 0.38f * ((ih & 255u) / 255.0f);
+                    float rad = 0.028f + 0.022f * (drop / 0.58f);
+                    hm_vec3 tip = hm_v3(wx, eave_y - drop, wz);
+                    hm_vec3 b0 = hm_v3(wx - rad, eave_y, wz - rad);
+                    hm_vec3 b1 = hm_v3(wx + rad, eave_y, wz - rad);
+                    hm_vec3 b2 = hm_v3(wx + rad, eave_y, wz + rad);
+                    hm_vec3 b3 = hm_v3(wx - rad, eave_y, wz + rad);
+                    mb_tri(mb, b0, b1, tip, 0.72f, 0.90f, 1.0f, 0.0f);
+                    mb_tri(mb, b1, b2, tip, 0.72f, 0.90f, 1.0f, 0.0f);
+                    mb_tri(mb, b2, b3, tip, 0.72f, 0.90f, 1.0f, 0.0f);
+                    mb_tri(mb, b3, b0, tip, 0.72f, 0.90f, 1.0f, 0.0f);
+                }
+            }
+        }
     }
     hm_pg_free(&pg);
 
@@ -1633,14 +1666,15 @@ static void build_boulder_mesh(mesh_buf *mb) {
         self.dynPropPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.dynPropPipe) return NO;
 
+        id<MTLFunction> actorFrag = [lib newFunctionWithName:@"actor_fragment"];
         pd.vertexDescriptor = skinVD;
         pd.vertexFunction = [lib newFunctionWithName:@"foe_vertex"];
-        pd.fragmentFunction = propFrag;
+        pd.fragmentFunction = actorFrag;
         self.foePipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.foePipe) return NO;
 
         pd.vertexFunction = [lib newFunctionWithName:@"skier_vertex"];
-        pd.fragmentFunction = propFrag;
+        pd.fragmentFunction = actorFrag;
         self.skierPipe = [device newRenderPipelineStateWithDescriptor:pd error:outError];
         if (!self.skierPipe) return NO;
 
@@ -2208,7 +2242,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
     u.piste_size    = (hm_vec4){ (float)g->slice.piste_nx, (float)g->slice.piste_nz, 0.0f, 0.0f };
     /* The resort's haze, from 380 to 5200 m (`fog` in `game/slopeLand.ts`) */
     u.flags         = (hm_vec4){ g->lod_heatmap ? 1.0f : 0.0f, 380.0f, 5200.0f, (float)HM_CDLOD_PATCH_RES };
-    u.fx_flags      = (hm_vec4){ g->shadows_on ? 1.0f : 0.0f, g->weather_on ? 1.0f : 0.0f, g->cam_yaw, 0.0f };
+    u.fx_flags      = (hm_vec4){ g->shadows_on ? 1.0f : 0.0f, g->weather_on ? 1.0f : 0.0f, g->cam_yaw, g->snow_dust };
     float sqAbove   = g->slice.run_count > 0 ? g->slice.runs[0].squash_above : 300.0f;
     float sqKeep    = g->slice.run_count > 0 ? g->slice.runs[0].squash_keep  : 0.5f;
     float invSqKeep = sqKeep > 0.05f ? (1.0f / sqKeep) : 1.0f;
@@ -2257,6 +2291,27 @@ static void build_boulder_mesh(mesh_buf *mb) {
         }
     } else {
         u.torch_pos = (hm_vec4){ g->skier.x + sinf(g->skier.heading) * 6.0f, g->skier.y + 3.0f, g->skier.z + cosf(g->skier.heading) * 6.0f, 48.0f };
+        /* Outdoors at night/dusk, upload the 16 nearest Threewaters village lamps & rink torches into `u.dungeon_lights`! */
+        if (g->night_amt > 0.02f && g->world.lamp_light_count > 0) {
+            hm_vec4 cands[HM_MAX_LAMP_LIGHTS];
+            int nc = g->world.lamp_light_count;
+            if (nc > HM_MAX_LAMP_LIGHTS) nc = HM_MAX_LAMP_LIGHTS;
+            for (int i = 0; i < nc; i++) cands[i] = g->world.lamp_lights[i];
+            float ref_x = (g->cam_mode == HM_CAM_FREE) ? g->cam_pos.x : g->skier.x;
+            float ref_z = (g->cam_mode == HM_CAM_FREE) ? g->cam_pos.z : g->skier.z;
+            for (int li = 0; li < 16 && li < nc; li++) {
+                int best = li;
+                float best_d2 = 1e30f;
+                for (int j = li; j < nc; j++) {
+                    float dx = cands[j].x - ref_x, dz = cands[j].z - ref_z;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 < best_d2) { best_d2 = d2; best = j; }
+                }
+                if (best_d2 > 220.0f * 220.0f) break;
+                hm_vec4 tmp = cands[li]; cands[li] = cands[best]; cands[best] = tmp;
+                u.dungeon_lights[li] = (hm_vec4){ cands[li].x, cands[li].y, cands[li].z, cands[li].w * g->night_amt };
+            }
+        }
     }
     if (!inDungeon && g->village.in_interior) {
         u.room_cut = (hm_vec4){ g->village.room_x, g->village.room_z, g->village.room_r, g->village.room_cut_y };
@@ -2691,6 +2746,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
             [enc setCullMode:MTLCullModeNone];
             [enc setVertexBuffer:self.treeDiscVB offset:0 atIndex:0];
             [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+            [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
             if (g->world.visible_tree_count > 0) {
                 [enc setVertexBuffer:self.treeInstanceBuf offset:0 atIndex:2];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:self.treeDiscVertCount
@@ -3109,8 +3165,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
     NSUInteger bw = self.bloomTexA.width, bh = self.bloomTexA.height;
     hm_gpu_post_uniforms pu;
     memset(&pu, 0, sizeof(pu));
-    /* The browser's exposure (`toneMappingExposure` in `game/slope.ts`), whichever curve */
-    float tmExposure = 1.02f;
+    /* Calibrated AgX exposure (1.15) keeps sunlit snow crisp white while preserving fire/glint hues; ACES/Neutral stay at 1.02. */
+    float tmExposure = (g->tonemap_mode == HM_TONE_AGX) ? 1.15f : 1.02f;
     pu.params0   = (hm_vec4){ g->bloom_on ? 0.24f : 0.0f /* the near and wide glare together, 0.1 + 0.14 */, g->combat.hurt_flash, g->night_amt, g->whiteout_amt };
     pu.texel_dir = (hm_vec4){ 1.0f / fmaxf(vw, 1.0f), 1.0f / fmaxf(vh, 1.0f), 1.05f /* glare from (`glareOf`) */, tmExposure };
     pu.params1   = (hm_vec4){ (float)g->tonemap_mode, (g->aa_mode == HM_AA_FXAA) ? 1.0f : 0.0f,

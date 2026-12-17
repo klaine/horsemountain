@@ -317,6 +317,7 @@ typedef struct {
     hm_vec3 sun_dir;
     float   night_amt;
     float   whiteout_amt;
+    float   snow_dust;      /* 0..1 dynamic powder dusting clinging to horse, rider & skis */
     float   proj_scale_y;
     float   fps_smooth;
     float   frame_ms;

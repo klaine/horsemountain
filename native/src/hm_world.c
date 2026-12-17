@@ -1020,6 +1020,100 @@ void hm_world_build(hm_world *w, hm_slice *slice, const char *village_path) {
     populate_boulders(w, slice);
     populate_pistes_and_kickers(w, slice);
 
+    /* 3b. Collect Threewaters village street lamps, square brazier, bridge lamps, shore lamps & rink torches
+     *     so both Windows and macOS upload the 16 nearest warm pools outdoors at night (`u.dungeon_lights`). */
+    w->lamp_light_count = 0;
+    if (w->square.valid) {
+        const hm_level_square *sq = &w->square;
+        float al = sq->along, ac = sq->across;
+        static const float sq_lp[6][2] = { {-1,-1}, {1,-1}, {1,1}, {-1,1}, {0,-1}, {0,1} };
+        for (int i = 0; i < 6 && w->lamp_light_count < HM_MAX_LAMP_LIGHTS; i++) {
+            float lx = sq->x + sq->ax * sq_lp[i][0] * (al - 0.6f) - sq->az * sq_lp[i][1] * (ac - 0.6f);
+            float lz = sq->z + sq->az * sq_lp[i][0] * (al - 0.6f) + sq->ax * sq_lp[i][1] * (ac - 0.6f);
+            w->lamp_lights[w->lamp_light_count++] = (hm_vec4){ lx, hm_slice_height(slice, lx, lz) + 3.45f, lz, 1.38f };
+        }
+        if (w->lamp_light_count < HM_MAX_LAMP_LIGHTS) {
+            float fx = sq->x + sq->ax * 6.0f - sq->az * 5.5f;
+            float fz = sq->z + sq->az * 6.0f + sq->ax * 5.5f;
+            w->lamp_lights[w->lamp_light_count++] = (hm_vec4){ fx, hm_slice_height(slice, fx, fz) + 1.35f, fz, 1.65f };
+        }
+    }
+    if (w->lake.street_count > 1) {
+        float s = 0.0f, next = 6.0f;
+        int side = 1;
+        for (int k = 0; k + 1 < w->lake.street_count && w->lamp_light_count < HM_MAX_LAMP_LIGHTS; k++) {
+            float ax = w->lake.street[k].x, az = w->lake.street[k].y;
+            float bx = w->lake.street[k + 1].x, bz = w->lake.street[k + 1].y;
+            float l = hypotf(bx - ax, bz - az);
+            if (l < 0.1f) continue;
+            float dx = (bx - ax) / l, dz = (bz - az) / l;
+            while (next <= s + l && w->lamp_light_count < HM_MAX_LAMP_LIGHTS) {
+                float a = next - s;
+                float lx = ax + dx * a - dz * (float)side * 3.1f;
+                float lz = az + dz * a + dx * (float)side * 3.1f;
+                bool in_sq = false;
+                if (w->square.valid) {
+                    const hm_level_square *sq = &w->square;
+                    float du = fabsf((lx - sq->x) * sq->ax + (lz - sq->z) * sq->az);
+                    float dv = fabsf(-(lx - sq->x) * sq->az + (lz - sq->z) * sq->ax);
+                    in_sq = (du < sq->along + 3.0f && dv < sq->across + 3.0f);
+                }
+                if (!in_sq) {
+                    w->lamp_lights[w->lamp_light_count++] = (hm_vec4){ lx, hm_slice_height(slice, lx, lz) + 3.45f, lz, 1.35f };
+                }
+                next += 21.0f;
+                side = -side;
+            }
+            s += l;
+        }
+    }
+    if (w->lake.valid) {
+        if (w->lake.has_bridge) {
+            hm_vec2 a = w->lake.bridge[0], b = w->lake.bridge[1];
+            float blen = hypotf(b.x - a.x, b.y - a.y);
+            if (blen > 0.5f) {
+                float dx = (b.x - a.x) / blen, dz = (b.y - a.y) / blen;
+                for (int ti = 0; ti < 2 && w->lamp_light_count < HM_MAX_LAMP_LIGHTS; ti++) {
+                    float px = (ti == 0 ? a.x : b.x) - dz * 1.7f;
+                    float pz = (ti == 0 ? a.y : b.y) + dx * 1.7f;
+                    w->lamp_lights[w->lamp_light_count++] = (hm_vec4){ px, hm_slice_height(slice, px, pz) + 3.45f, pz, 1.35f };
+                }
+            }
+        }
+        if (w->lake.shore_count > 1) {
+            float s = 0.0f, next = 10.0f;
+            for (int k = 0; k + 1 < w->lake.shore_count && w->lamp_light_count < HM_MAX_LAMP_LIGHTS; k++) {
+                float ax = w->lake.shore[k].x, az = w->lake.shore[k].y;
+                float bx = w->lake.shore[k + 1].x, bz = w->lake.shore[k + 1].y;
+                float l = hypotf(bx - ax, bz - az);
+                if (l < 0.1f) continue;
+                float dx = (bx - ax) / l, dz = (bz - az) / l;
+                while (next <= s + l && w->lamp_light_count < HM_MAX_LAMP_LIGHTS) {
+                    float a = next - s, mx = ax + dx * a, mz = az + dz * a;
+                    float h_pos = hm_slice_height(slice, mx - dz * 3.0f, mz + dx * 3.0f);
+                    float h_neg = hm_slice_height(slice, mx + dz * 3.0f, mz - dx * 3.0f);
+                    int side = (h_pos >= h_neg) ? 1 : -1;
+                    float lx = mx - dz * (float)side * 2.2f, lz = mz + dx * (float)side * 2.2f;
+                    float ly = hm_slice_height(slice, lx, lz);
+                    if (ly > w->lake.level + 0.3f) {
+                        w->lamp_lights[w->lamp_light_count++] = (hm_vec4){ lx, ly + 3.45f, lz, 1.32f };
+                    }
+                    next += 24.0f;
+                }
+                s += l;
+            }
+        }
+        if (w->lake.has_rink) {
+            float ry = fmaxf(w->lake.level, hm_slice_height(slice, w->lake.rink_x, w->lake.rink_z)) + 0.10f;
+            for (int ri = 0; ri < 4 && w->lamp_light_count < HM_MAX_LAMP_LIGHTS; ri++) {
+                float ang = (float)ri * 1.5707963f + 0.785398f;
+                float rx = w->lake.rink_x + cosf(ang) * (w->lake.rink_r + 1.0f);
+                float rz = w->lake.rink_z + sinf(ang) * (w->lake.rink_r + 1.0f);
+                w->lamp_lights[w->lamp_light_count++] = (hm_vec4){ rx, ry + 1.85f, rz, 1.25f };
+            }
+        }
+    }
+
     for (int i = 0; i < HM_MAX_SNOW_FLAKES; i++) {
         w->snow_offsets[i * 4 + 0] = wrng_f(&w->rng_state) * 140.0f;
         w->snow_offsets[i * 4 + 1] = wrng_f(&w->rng_state) * 60.0f;
@@ -1180,6 +1274,10 @@ void hm_world_update_fx(hm_world *w,
                         float skier_speed,
                         float skier_skid,
                         bool skier_airborne,
+                        bool on_foot,
+                        bool in_interior,
+                        float breath_h,
+                        float breath_fwd,
                         float land_impulse,
                         float snow_intensity,
                         float dt,
@@ -1191,7 +1289,48 @@ void hm_world_update_fx(hm_world *w,
     float deep = 1.0f - (float)sample_piste(slice, skier_pos.x, skier_pos.z) / 255.0f;
     float skid_clamped = hm_clampf(skier_skid, 0.0f, 1.0f);
 
-    if (skier_airborne) {
+    if (on_foot && !skier_airborne && !in_interior) {
+        /* Stamp alternating compact boot/hoof prints into snow while walking outdoors. */
+        w->track_active = false;
+        float ddx = skier_pos.x - w->last_foot_x;
+        float ddz = skier_pos.z - w->last_foot_z;
+        if (ddx * ddx + ddz * ddz > 0.62f * 0.62f) {
+            float fx = sinf(skier_heading), fz = cosf(skier_heading);
+            float rx = cosf(skier_heading), rz = -sinf(skier_heading);
+            float side = w->foot_step_left ? -0.15f : 0.15f;
+            w->foot_step_left = !w->foot_step_left;
+            float cx = skier_pos.x + rx * side;
+            float cz = skier_pos.z + rz * side;
+            float bx = cx - fx * 0.14f, bz = cz - fz * 0.14f;
+            float tx = cx + fx * 0.16f, tz = cz + fz * 0.16f;
+            hm_vec3 nrm = hm_slice_normal(slice, cx, cz);
+
+            hm_track_node heel;
+            heel.lx = bx; heel.lz = bz; heel.ly = hm_slice_height(slice, bx, bz) + 0.045f;
+            heel.rx = bx; heel.rz = bz; heel.ry = heel.ly;
+            heel.heading = skier_heading;
+            heel.age = 0.08f;
+            heel.half_w = 0.085f;
+            heel.skid = 0.18f;
+            heel.deep = deep;
+            heel.norm = nrm;
+            heel.connected = false;
+            w->track_ring[w->track_head] = heel;
+            w->track_head = (w->track_head + 1) % HM_TRACK_MAX_SEGMENTS;
+            if (w->track_count < HM_TRACK_MAX_SEGMENTS) w->track_count++;
+
+            hm_track_node toe = heel;
+            toe.lx = tx; toe.lz = tz; toe.ly = hm_slice_height(slice, tx, tz) + 0.045f;
+            toe.rx = tx; toe.rz = tz; toe.ry = toe.ly;
+            toe.connected = true;
+            w->track_ring[w->track_head] = toe;
+            w->track_head = (w->track_head + 1) % HM_TRACK_MAX_SEGMENTS;
+            if (w->track_count < HM_TRACK_MAX_SEGMENTS) w->track_count++;
+
+            w->last_foot_x = skier_pos.x;
+            w->last_foot_z = skier_pos.z;
+        }
+    } else if (skier_airborne || on_foot) {
         w->track_active = false;
     } else {
         float ddx = skier_pos.x - w->last_track_x;
@@ -1252,7 +1391,7 @@ void hm_world_update_fx(hm_world *w,
     }
 
     int spawn = 0;
-    if (!skier_airborne && skier_speed > 5.0f) {
+    if (!skier_airborne && !on_foot && skier_speed > 5.0f) {
         spawn = (int)((skier_speed * 0.18f + skier_skid * 8.0f) * (dt * 60.0f));
         if (spawn > 12) spawn = 12;
     }
@@ -1278,7 +1417,7 @@ void hm_world_update_fx(hm_world *w,
     }
 
     int grain_spawn = 0;
-    if (!skier_airborne && skier_speed > 4.0f) {
+    if (!skier_airborne && !on_foot && skier_speed > 4.0f) {
         grain_spawn = (int)((skier_speed * 0.12f + skid_clamped * 7.0f + deep * 3.5f) * (dt * 60.0f));
         if (grain_spawn > 10) grain_spawn = 10;
     }
@@ -1330,7 +1469,7 @@ void hm_world_update_fx(hm_world *w,
 
         w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
             px, py, pz, (0.09f + 0.06f * sinf(ph)) * (1.0f + gale * 0.65f),
-            hm_lerpf(0.68f, 0.92f, gale), 0.0f, 0.0f, 0.0f
+            hm_lerpf(0.68f, 0.92f, gale), 0.0f, ph, gale
         };
     }
 
@@ -1346,9 +1485,13 @@ void hm_world_update_fx(hm_world *w,
         p->vz *= expf(-2.5f * dt);
 
         float t = p->life / p->max_life;
-        float alpha = (1.0f - t) * (1.0f - t) * 0.65f;
+        float sz = p->size * (1.0f + t * 2.2f);
+        float gy = hm_slice_height(slice, p->x, p->z);
+        /* Soft ground-clearance fade prevents powder spray billboards from clipping the snow slope with sharp seams. */
+        float clr = hm_clampf((p->y - gy + sz * 0.25f) / fmaxf(0.18f, sz * 0.75f), 0.0f, 1.0f);
+        float alpha = (1.0f - t) * (1.0f - t) * 0.65f * clr * clr * (3.0f - 2.0f * clr);
         w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
-            p->x, p->y, p->z, p->size * (1.0f + t * 2.2f), alpha, 1.0f, 0.0f, 0.0f
+            p->x, p->y, p->z, sz, alpha, 1.0f, 0.0f, 0.0f
         };
     }
 
@@ -1367,6 +1510,45 @@ void hm_world_update_fx(hm_world *w,
         float alpha = (1.0f - t) * 0.92f;
         w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
             gp->x, gp->y, gp->z, gp->size * (1.0f - t * 0.35f), alpha, 3.0f, gp->phase, 0.0f
+        };
+    }
+
+    /* Rhythmic cold-air breath vapor exhaled from horse muzzle or rider in sub-zero alpine air */
+    if (!in_interior && breath_h > 0.2f) {
+        float cadence = hm_lerpf(1.85f, 1.05f, hm_clampf(skier_speed / 24.0f, 0.0f, 1.0f));
+        w->breath_timer -= dt;
+        if (w->breath_timer <= 0.0f) {
+            w->breath_timer = cadence + (wrng_f(&w->rng_state) - 0.5f) * 0.35f;
+            for (int b = 0; b < 2; b++) {
+                hm_spray_part *bp = &w->breath[w->breath_cursor];
+                w->breath_cursor = (w->breath_cursor + 1) % HM_MAX_BREATH_PARTS;
+                float side = (b == 0 ? -0.07f : 0.07f) + (wrng_f(&w->rng_state) - 0.5f) * 0.05f;
+                bp->x = skier_pos.x + fx * breath_fwd + rx * side;
+                bp->y = skier_pos.y + breath_h + (wrng_f(&w->rng_state) - 0.5f) * 0.06f;
+                bp->z = skier_pos.z + fz * breath_fwd + rz * side;
+                bp->vx = fx * (skier_speed * 0.45f + 0.65f) + rx * (side * 3.2f);
+                bp->vy = 0.48f + wrng_f(&w->rng_state) * 0.28f;
+                bp->vz = fz * (skier_speed * 0.45f + 0.65f) + rz * (side * 3.2f);
+                bp->life = 0.0f;
+                bp->max_life = 0.72f + wrng_f(&w->rng_state) * 0.38f;
+                bp->size = 0.14f + wrng_f(&w->rng_state) * 0.09f;
+            }
+        }
+    }
+    for (int i = 0; i < HM_MAX_BREATH_PARTS && w->gpu_particle_count < HM_MAX_TOTAL_PARTS; i++) {
+        hm_spray_part *bp = &w->breath[i];
+        if (bp->max_life <= 0.0f || bp->life >= bp->max_life) continue;
+        bp->life += dt;
+        bp->x += bp->vx * dt;
+        bp->y += bp->vy * dt;
+        bp->z += bp->vz * dt;
+        bp->vx *= expf(-2.6f * dt);
+        bp->vz *= expf(-2.6f * dt);
+        bp->vy += 0.35f * dt;
+        float t = bp->life / bp->max_life;
+        float env = hm_clampf(t / 0.18f, 0.0f, 1.0f) * (1.0f - t) * (1.0f - t);
+        w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
+            bp->x, bp->y, bp->z, bp->size * (1.0f + t * 2.6f), env * 0.34f, 4.0f, (float)i * 1.13f, 0.0f
         };
     }
 

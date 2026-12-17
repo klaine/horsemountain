@@ -188,7 +188,7 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
 
     g->fovy_deg = 54.0f;
     g->aa_mode = HM_AA_MSAA4;
-    g->tonemap_mode = HM_TONE_ACES; /* the browser's `ACESFilmicToneMapping`, at its exposure, 1.02 */
+    g->tonemap_mode = HM_TONE_AGX; /* calibrated AgX at exposure 1.15 matching browser Phase 1 */
     g->lod_preset = 2;
     g->lod_scale = LOD_PRESET_SCALES[2];
     g->micro_detail = true;
@@ -2492,7 +2492,17 @@ post_physics:;
     hm_vec3 focus = (g->cam_mode == HM_CAM_FREE)
         ? hm_v3_add(g->cam_pos, hm_v3_scale(hm_v3_norm(hm_v3_sub(g->cam_target, g->cam_pos)), 45.0f))
         : hm_v3(sk->x + sinf(sk->heading) * 28.0f, sk->y, sk->z + cosf(sk->heading) * 28.0f);
-    focus.x = floorf(focus.x); focus.y = floorf(focus.y); focus.z = floorf(focus.z);
+    /* Snap focus onto the shadow camera's light-space texel grid (`190 / 2048`) to eliminate shadow-edge shimmer while moving. */
+    {
+        hm_vec3 ref_up = (fabsf(g->sun_dir.y) > 0.98f) ? hm_v3(0.0f, 0.0f, 1.0f) : hm_v3(0.0f, 1.0f, 0.0f);
+        hm_vec3 s_right = hm_v3_norm(hm_v3_cross(ref_up, g->sun_dir));
+        hm_vec3 s_up    = hm_v3_norm(hm_v3_cross(g->sun_dir, s_right));
+        float texel = 190.0f / 2048.0f;
+        float rx = floorf(hm_v3_dot(focus, s_right) / texel + 0.5f) * texel;
+        float ry = floorf(hm_v3_dot(focus, s_up) / texel + 0.5f) * texel;
+        float rz = hm_v3_dot(focus, g->sun_dir);
+        focus = hm_v3_add(hm_v3_add(hm_v3_scale(s_right, rx), hm_v3_scale(s_up, ry)), hm_v3_scale(g->sun_dir, rz));
+    }
     hm_vec3 sun_eye = hm_v3_add(focus, hm_v3_scale(g->sun_dir, 180.0f));
     g->shadow_vp = hm_mat4_mul(hm_mat4_ortho_metal(-95.0f, 95.0f, -95.0f, 95.0f, 10.0f, 420.0f),
                                hm_mat4_look_at(sun_eye, focus, hm_v3(0.0f, 1.0f, 0.0f)));
@@ -2503,7 +2513,30 @@ post_physics:;
     int pmode = g->score.run_finished ? 2 : (sk->on_foot ? 1 : 0);
     hm_peers_step(&g->peers, ppos, sk->heading, sk->speed, g->active_run, pmode, dt, g->time_sec);
 
+    /* Dynamic powder snow dusting accumulating on horse, rider & skis from powder, skids, crashes, and snowfall. */
+    {
+        float out_m = hm_slice_outside_pistes(&g->slice, -1, sk->x, sk->z);
+        float deep_here = hm_clampf(out_m / 6.0f, 0.0f, 1.0f);
+        bool in_indoor = g->village.in_interior || (g->dungeon.mode != HM_CAVE_NONE);
+        if (in_indoor) {
+            g->snow_dust = fmaxf(0.0f, g->snow_dust - sim_dt * 0.35f);
+        } else {
+            float gain = 0.0f;
+            if (!sk->airborne && !sk->on_foot && sk->speed > 3.5f) {
+                gain += (deep_here * 0.14f + sk->skid * 0.24f) * hm_clampf(sk->speed / 16.0f, 0.2f, 1.2f);
+            }
+            if (sk->fallen) gain += 0.65f;
+            if (g->weather == HM_WX_SNOW)     gain += 0.05f;
+            if (g->weather == HM_WX_WHITEOUT) gain += 0.14f;
+            float shed = (sk->speed > 18.0f && deep_here < 0.25f) ? 0.055f : 0.015f;
+            g->snow_dust = hm_clampf(g->snow_dust + (gain - shed) * sim_dt, 0.0f, 1.0f);
+        }
+    }
+
     float snow_int = (g->weather == HM_WX_WHITEOUT) ? 1.0f : (g->weather == HM_WX_SNOW ? 0.55f : 0.0f);
+    float breath_h   = (g->rider_kind == HM_RIDER_SKIER) ? 1.56f : 1.72f;
+    float breath_fwd = (g->rider_kind == HM_RIDER_SKIER) ? 0.26f : 0.88f;
     hm_world_update_fx(&g->world, &g->slice, g->cam_pos, ppos, sk->heading, sk->speed, sk->skid,
-                       sk->airborne || sk->on_foot || sk->fallen, sk->land_impulse, snow_int, sim_dt, g->time_sec);
+                       sk->airborne || sk->fallen, sk->on_foot, g->village.in_interior,
+                       breath_h, breath_fwd, sk->land_impulse, snow_int, sim_dt, g->time_sec);
 }

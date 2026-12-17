@@ -242,11 +242,10 @@ float4 tree_bark_fragment(BarkOut IN) : SV_Target {
     float invMax = rsqrt(max(dot(T, T), dot(B, B)) + 1e-6f);
     float3 N = normalize(Ng + (T * invMax * bNrm.x + B * invMax * bNrm.y) * 1.65f);
 
-    /* Baked bark albedo tinted by species bark color + subtle winter snow dusting on upper side of thick limbs */
-    /* (The baked bark and the species' tint as they are: the boost they had stood in for an encoding the screen was never given.) */
+    /* Baked bark albedo tinted by species bark color + wind-packed winter snow ridges on upper limbs & leaning trunks */
     float3 albedo = bTex.rgb * IN.color;
-    float limbSnow = smoothstep(0.62f, 0.88f, Ng.y) * (0.45f + 0.55f * farNoise(P.xz * 0.85f + 2.1f)) * 0.55f;
-    albedo = lerp(albedo, float3(0.80f, 0.84f, 0.90f), limbSnow);
+    float limbSnow = smoothstep(0.45f, 0.78f, Ng.y) * smoothstep(0.32f, 0.72f, farNoise(P.xz * 0.85f + 2.1f));
+    albedo = lerp(albedo, float3(0.89f, 0.92f, 0.97f), limbSnow);
 
     float sh = sampleSunShadow(shadowMap, u.shadowVP, P, Ng, L, u.fxFlags.x, ultra);
     float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
@@ -254,10 +253,12 @@ float4 tree_bark_fragment(BarkOut IN) : SV_Target {
 
     float open = clamp(0.32f + 0.68f * IN.openAO, 0.30f, 1.0f);
     float ndl = max(dot(N, L), 0.0f);
+    float wrapSnow = max((dot(N, L) + 0.24f) / 1.24f - ndl, 0.0f) * limbSnow;
     BrowserLight bl = browserLightOf(u);
 
-    /* Matte bark (`matt: true`, high roughness `bTex.a`): zero glossy sky-mirror reflection */
+    /* Matte bark with cool-blue snow subsurface wrap on snow-ridged upper boughs */
     float3 lit = albedo * (actorSkyLight(bl, N.y) * open + bl.sun * (ndl * directLit))
+               + bl.sun * (float3(0.68f, 0.84f, 1.00f) * (wrapSnow * 0.22f * directLit))
                + albedo * evalTorchLight(P, N, u);
     lit = applyAlpineFog(lit, P, u);
     return float4(maybeToneMap(lit, u), 1.0f);
@@ -336,21 +337,19 @@ float4 tree_foliage_fragment(FoliageOut IN,
     float3 V = viewVec / max(dist, 1e-4f);
     bool ultra = (u.matParams.z > 0.5f);
 
-    /* Exact world-space directional winter snow pillows (`game/slopeTrees.ts` L194-207):
-     * Convert painted sRGB card tone to linear (matching Three.js `SRGBColorSpace` canvas textures)
-     * so rich deep alpine evergreens stay vibrant while crisp snow rests naturally on upper boughs! */
+    /* Per-texel winter snow pillows on upper conifer boughs (`vegetation.ts` Phase 2): crisp SNOW_COL pillows with cool-blue snow
+     * subsurface scattering, powder sheen, and suppressed yellow-green leaf translucency over deep spruce undersides. */
     float drift = farNoise(float2(P.x * 0.45f + 3.1f, P.z * 0.45f + P.y * 0.25f)) * 0.67f
                 + farNoise(float2(P.x * 0.90f + 6.2f, P.z * 0.90f + P.y * 0.50f)) * 0.33f;
+    float lump  = 0.5f + 0.5f * sin(P.x * 5.3f + P.z * 3.7f) * sin(P.z * 6.1f - P.y * 4.3f);
     float crownUp = max(N.y, 0.0f);
-    float snowAmt = smoothstep(0.0f, 1.0f, (crownUp * 0.52f + IN.faceUp * 0.36f + (drift - 0.50f) * 0.45f - 0.58f) / 0.34f);
-    float snowW = snowAmt * 0.28f;
+    float snowW = smoothstep(0.0f, 1.0f, (crownUp * 0.52f + IN.faceUp * 0.38f + (drift - 0.46f) * 0.48f + (lump - 0.5f) * 0.24f - 0.48f) / 0.32f);
 
-    /* (Decoded as three decodes an sRGB texture, and not boosted: the boost had stood in for the screen's encoding.) */
     float3 cardLin = srgbToLinear(card.rgb);
     float3 evergreen = IN.color * cardLin;
-    float3 snowCol   = float3(0.80f, 0.84f, 0.90f) * (0.72f + 0.28f * card.r);
+    float3 snowCol   = float3(0.89f, 0.92f, 0.97f) * (0.86f + 0.14f * card.r);
     float sideShade = frontFacing ? 1.0f : 0.84f;
-    float3 albedo = lerp(evergreen, snowCol, snowW) * sideShade;
+    float3 albedo = lerp(evergreen, snowCol, snowW * 0.82f) * sideShade;
 
     float sh = sampleSunShadow(shadowMap, u.shadowVP, P, N, L, u.fxFlags.x, ultra);
     float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
@@ -358,23 +357,27 @@ float4 tree_foliage_fragment(FoliageOut IN,
     float nightAmt = u.wxParams.x;
     BrowserLight bl = browserLightOf(u);
 
-    float ndl = max(dot(N, L), 0.0f);
-    /* Exact `LeafLighting` in `src/render/vegetation.ts` L41-53:
-     * warm backlit translucency through evergreen needles + matte suppression (`indirectSpecular = 0`, `gleam = 0.2`) */
+    float ndlRaw = dot(N, L);
+    float ndl = max(ndlRaw, 0.0f);
+    float ndv = saturate(dot(N, V));
+    /* Bare needles transmit warm yellow-green light; snow pillows suppress green transmission and take cool-blue snow SSS instead. */
     float against = pow(max(dot(-V, L), 0.0f), 3.0f);
-    float behind  = max(-dot(N, L), 0.0f);
-    float3 trans  = albedo * float3(1.20f, 1.25f, 0.55f) * (against * 0.90f + behind * 0.22f) * (1.0f - snowW * 0.72f);
+    float behind  = max(-ndlRaw, 0.0f);
+    float3 trans  = albedo * float3(1.20f, 1.25f, 0.55f) * (against * 0.90f + behind * 0.22f) * (1.0f - snowW);
+    float wrapS = max((ndlRaw + 0.24f) / 1.24f - ndl, 0.0f);
+    float3 snowSss = (float3(0.68f, 0.84f, 1.00f) * (wrapS * 0.24f) + float3(0.95f, 0.98f, 1.00f) * (pow(1.0f - ndv, 3.2f) * ndl * 0.20f)) * snowW;
 
     float3 H = normalize(L + V);
-    float directSpec = pow(max(dot(N, H), 0.0f), 18.0f) * 0.06f * directLit * (1.0f - snowW * 0.5f);
+    float directSpec = pow(max(dot(N, H), 0.0f), lerp(18.0f, 34.0f, snowW)) * lerp(0.06f, 0.22f, snowW) * directLit;
 
-    float3 lit = albedo * (actorSkyLight(bl, N.y) + bl.sun * (ndl * directLit))
-               + bl.sun * (trans * (directLit * 0.50f) + directSpec);
+    float3 skyIrr = lerp(actorSkyLight(bl, N.y), landSkyLight(bl, N.y), snowW * 0.65f);
+    float3 lit = albedo * (skyIrr + bl.sun * (ndl * directLit))
+               + bl.sun * ((trans * 0.50f + snowSss) * directLit + directSpec);
 
-    /* Subtle snow crystal sparkle on sunlit snow-pillowed upper boughs */
+    /* Crisp snow crystal sparkle on sunlit snow-pillowed upper boughs */
     if (snowW > 0.18f && directLit > 0.15f && nightAmt < 0.5f) {
-        float3 glint = computeSnowGlint(P, N, L, V, dist, 0.18f * snowW, ultra);
-        lit += bl.sun * glint * (directLit * 0.65f * 3.14159265f);
+        float3 glint = computeSnowGlint(P, N, L, V, dist, 0.30f * snowW, ultra);
+        lit += bl.sun * glint * (directLit * 0.72f * 3.14159265f);
     }
 
     lit += albedo * evalTorchLight(P, N, u);
@@ -442,7 +445,7 @@ TreeDiscOut tree_shadow_disc_vertex(FoliageVertex IN,
                                     uint iid : SV_InstanceID) {
     TreeInstance inst = trees[instBase + iid];
     float r = inst.scale * 0.48f;
-    float3 wp = float3(inst.x + IN.pos.x * r, inst.y + 0.42f, inst.z + IN.pos.z * r);
+    float3 wp = float3(inst.x + IN.pos.x * r, inst.y + 0.10f, inst.z + IN.pos.z * r);
     TreeDiscOut OUT;
     OUT.position = mul(float4(wp, 1.0f), u.viewProj);
     OUT.uv = IN.uv;
@@ -454,9 +457,12 @@ TreeDiscOut tree_shadow_disc_vertex(FoliageVertex IN,
 
 float4 tree_shadow_disc_fragment(TreeDiscOut IN) : SV_Target {
     float d = length(IN.uv - (float2)0.5f);
-    float a = smoothstep(0.50f, 0.08f, d) * 0.34f * (1.0f - IN.nightAmt * 0.72f) * IN.distFade;
+    float a = smoothstep(0.50f, 0.08f, d) * 0.40f * IN.distFade;
     if (a < 0.01f) discard;
-    return float4(0.20f, 0.27f, 0.42f, a);
+    /* Modulate contact-shadow color by live sky irradiance so tree bases never glow slate-blue in dark ridge shadows or at night. */
+    BrowserLight bl = browserLightOf(u);
+    float3 shadowCol = bl.land * float3(0.24f, 0.30f, 0.42f);
+    return float4(maybeToneMap(shadowCol, u), a);
 }
 
 /* ---------------- 3e. 1:1 Sculpted Snow Kickers (`kickerParts.snow` + `kickerParts.dye` in `game/slope.ts` L1425-1450) ---------------- */
@@ -523,14 +529,15 @@ static float3 shadeKickerSurface(float3 P, float3 N, float3 albedo, float glintA
 float4 kicker_snow_fragment(KickerOut IN) : SV_Target {
     /* Metal's `sWrap` here (linear, mip linear, repeat) is the host's `sWrap`. */
     float3 P = IN.worldPos;
+    float deckMask = smoothstep(0.72f, 0.92f, normalize(IN.worldNormal).y);
     float kRidgePos = (IN.uv.x * 9.0f) / 0.06f;
     float2 dr = float2(ddx(kRidgePos), ddy(kRidgePos));
-    float kRidgeSeen = 1.0f - smoothstep(0.08f, 0.22f, length(dr));
+    float kRidgeSeen = (1.0f - smoothstep(0.08f, 0.22f, length(dr))) * deckMask;
     float kRidge = sin(frac(kRidgePos) * 6.2831853f) * kRidgeSeen;
     float kMacro = turfMap.Sample(sWrap, P.xz / 41.0f + 0.37f).r;
 
-    /* Seamless match to groomed piste snow albedo in `terrain_fragment` (`0.79, 0.83, 0.90`) */
-    float3 albedo = float3(0.79f, 0.83f, 0.90f) * lerp(0.94f, 1.04f, kMacro) * (1.0f + kRidge * 0.015f);
+    /* Seamless match to groomed piste snow albedo (`0.89, 0.92, 0.97` SNOW_COL), corduroy fading smoothly off kicker side-walls */
+    float3 albedo = float3(0.89f, 0.92f, 0.97f) * lerp(0.94f, 1.04f, kMacro) * (1.0f + kRidge * 0.015f);
     float3 cordTilt = IN.acrossDir * (cos(frac(kRidgePos) * 6.2831853f) * 0.10f * kRidgeSeen);
     float3 N = normalize(IN.worldNormal + cordTilt);
 
@@ -626,25 +633,35 @@ float4 boulder_fragment(PropOut IN) : SV_Target {
 
     float broad = farNoise(P.xz * 0.55f + P.y * 0.35f + 2.3f);
     float fine  = farNoise(P.xz * 3.4f  + P.y * 2.1f  + 7.1f);
+    /* Finite-difference 3D granite fracture micro-normals so 320-tri facets read as chiseled alpine granite up close. */
+    float2 gA = farNoiseSlope(P.xz * 2.1f + P.y * 1.4f + 4.7f) * 0.28f;
+    float2 gB = farNoiseSlope(P.xz * 7.2f - P.y * 4.5f + 11.3f) * 0.14f;
+    float3 rockN = normalize(N - float3(gA.x + gB.x, (gA.x - gB.y) * 0.35f, gA.y + gB.y));
     float lichen = smoothstep(0.56f, 0.78f, farNoise(P.xz * 1.8f + 14.7f)) * smoothstep(0.05f, 0.55f, N.y);
 
     float3 rockBase = lerp(float3(0.24f, 0.245f, 0.26f), float3(0.42f, 0.40f, 0.38f), broad) * lerp(0.82f, 1.12f, fine);
     float3 rock = lerp(rockBase, float3(0.46f, 0.42f, 0.30f), lichen * 0.32f);
 
     float cap = smoothstep(0.46f, 0.70f, N.y + (broad - 0.5f) * 0.24f + (fine - 0.5f) * 0.14f);
-    float lipAo = 1.0f - cap * (1.0f - cap) * 0.32f;
-    float3 snow = float3(0.78f, 0.81f, 0.86f) * lerp(0.95f, 1.04f, broad);
+    float lipAo = 1.0f - cap * (1.0f - cap) * 0.34f;
+    float3 snow = float3(0.89f, 0.92f, 0.97f) * lerp(0.95f, 1.04f, broad);
     float3 albedo = lerp(rock, snow, cap) * lipAo;
+    float3 finalN = normalize(lerp(rockN, N, cap * 0.75f));
 
-    float pcf = sampleSunShadow(shadowMap, u.shadowVP, P, N, L, u.fxFlags.x, ultra);
+    float pcf = sampleSunShadow(shadowMap, u.shadowVP, P, finalN, L, u.fxFlags.x, ultra);
     float cloudLit = sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     float sunVis = min(pcf, IN.ridgeLit) * cloudLit;
 
-    float ndl = max(dot(N, L), 0.0f);
+    float ndlRaw = dot(finalN, L);
+    float ndl = max(ndlRaw, 0.0f);
+    float ndv = saturate(dot(finalN, V));
     BrowserLight bl = browserLightOf(u);
-    float3 glint = computeSnowGlint(P, N, L, V, dist, cap * 0.42f, ultra) * sunVis;
+    float wrapS = max((ndlRaw + 0.24f) / 1.24f - ndl, 0.0f);
+    float3 sss = (float3(0.68f, 0.84f, 1.00f) * (wrapS * 0.22f) + float3(0.95f, 0.98f, 1.00f) * (pow(1.0f - ndv, 3.2f) * ndl * 0.22f)) * cap * sunVis;
+    float3 glint = computeSnowGlint(P, finalN, L, V, dist, cap * 0.42f, ultra) * sunVis;
 
-    float3 lit = albedo * (actorSkyLight(bl, N.y) + bl.sun * (ndl * sunVis) + evalTorchLight(P, N, u)) + bl.sun * (glint * 3.14159265f);
+    float3 lit = albedo * (landSkyLight(bl, finalN.y) + bl.sun * (ndl * sunVis) + evalTorchLight(P, finalN, u))
+               + bl.sun * (sss + glint * 3.14159265f);
     lit = applyAlpineFog(lit, P, u);
     return float4(maybeToneMap(lit, u), 1.0f);
 }

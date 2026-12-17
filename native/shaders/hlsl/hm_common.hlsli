@@ -660,11 +660,14 @@ static BrowserLight browserLightOf(FrameUniforms fu) {
     b.land = lerp(float3(0.64f, 0.78f, 1.08f), float3(1.05f, 1.08f, 1.15f), overB) * ((1.0f - 0.72f * night) * INV_PI);
     b.bounce = (float3(0.64f, 0.78f, 1.08f) * wSky + sunCol * (3.25f * wSun * sunUp)) * (0.8f * 0.35f * INV_PI);
     b.hemiSky = lerp(float3(0.539f, 0.672f, 1.0f), float3(0.9f, 0.92f, 0.96f), overB) * (wSky * INV_PI);
-    b.hemiGround = float3(1.8f, 1.629f, 1.452f) * (wSky * INV_PI);
-    /* (The sky's picture as a rough surface sees it: the blue overhead with a little of the pale horizon, and below, the snow's light.) */
+    /* Weather-aware underside snow bounce and analytic sky IBL: cool under overcast clouds, deep indigo moonlight at night. */
+    float3 groundCol = lerp(lerp(float3(1.8f, 1.629f, 1.452f), float3(1.58f, 1.64f, 1.73f), overB), float3(0.24f, 0.32f, 0.48f), night);
+    b.hemiGround = groundCol * (wSky * INV_PI);
     float env = 0.55f * min(1.15f, wSky);
-    b.envUp = float3(0.176f, 0.351f, 0.734f) * env;
-    b.envDown = float3(0.80f, 0.85f, 0.92f) * env;
+    float3 envUpCol = lerp(lerp(float3(0.176f, 0.351f, 0.734f), float3(0.68f, 0.72f, 0.79f), overB), float3(0.04f, 0.06f, 0.14f), night);
+    float3 envDnCol = lerp(lerp(float3(0.80f, 0.85f, 0.92f), float3(0.62f, 0.65f, 0.72f), overB), float3(0.06f, 0.08f, 0.13f), night);
+    b.envUp = envUpCol * env;
+    b.envDown = envDnCol * env;
     return b;
 }
 

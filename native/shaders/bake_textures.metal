@@ -510,7 +510,11 @@ kernel void bake_conifer_atlas(texture2d<float, access::write> outAtlas [[textur
                     if (a > bestA) {
                         bestA = a;
                         float hT = hash21(float2(float(k) * 13.1f + floor(p.x * 16.0f), 5.7f));
-                        bestT = saturate(0.50f + 0.22f * hT + 0.26f * (1.0f - f) + 0.10f * u);
+                        float tierFrac = saturate((p.y - topY) / max(botY - topY, 1e-4f));
+                        /* Snow pillow cap along upper edge of each drooping tier over dark shadowed evergreen underside */
+                        float snowCap = 1.0f - smoothstep(0.28f, 0.54f, tierFrac + (hT - 0.5f) * 0.14f);
+                        float darkUnder = 0.34f + 0.18f * hT + 0.14f * (1.0f - f);
+                        bestT = saturate(mix(darkUnder, 0.90f + 0.10f * hT, snowCap));
                     }
                 }
             }

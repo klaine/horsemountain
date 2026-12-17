@@ -165,7 +165,7 @@ float4 track_fragment(TrackOut IN) : SV_Target {
     /* (Lit as the browser's tracks are, a `MeshStandardNodeMaterial` in the scene's lights, and painted its colours, linear: the blue a
      * groove is in the sun's shadow under a clear sky, paled toward the snow's white under cloud or by night (`stepWeather`).) */
     BrowserLight bl = browserLightOf(u);
-    float3 irradiance = actorSkyLight(bl, N.y);
+    float3 irradiance = landSkyLight(bl, N.y);
     float pale = max(max(smoothstep(0.0f, 0.45f, u.wxParams.y) * 0.9f, smoothstep(0.45f, 1.00f, u.wxParams.y)), u.wxParams.x);
     float3 paint = 1.0f + float3(0.9f, 0.5f, 0.15f) * pale;
 
@@ -175,7 +175,10 @@ float4 track_fragment(TrackOut IN) : SV_Target {
     float grooveAo = lerp(0.82f, 1.08f, smoothstep(0.32f, 0.78f, ax));
     float3 albedo = lerp(lerp(carvedCol, scrapedCol, skid), trenchCol, 0.55f * deep) * paint * grooveAo;
 
-    float directDiff = max(dot(N, L), 0.0f);
+    float ndlRaw = dot(N, L);
+    float directDiff = max(ndlRaw, 0.0f);
+    float wrapS = max((ndlRaw + 0.24f) / 1.24f - directDiff, 0.0f);
+    float3 sss = float3(0.68f, 0.84f, 1.00f) * (wrapS * 0.20f * sunVis);
     float3 H = normalize(L + V);
     float rough = lerp(0.46f, 0.82f, smoothstep(0.28f, 0.82f, ax));
     float spec = pow(max(dot(N, H), 0.0f), lerp(12.0f, 54.0f, 1.0f - rough)) * 0.36f * sunVis;
@@ -183,7 +186,7 @@ float4 track_fragment(TrackOut IN) : SV_Target {
     float3 glint = computeSnowGlint(P, N, L, V, dist, bermMask * 0.48f, ultra) * sunVis;
     float3 torchLit = evalTorchLight(P, N, u);
 
-    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit) + bl.sun * (spec + glint * 3.14159265f);
+    float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit) + bl.sun * (sss + spec + glint * 3.14159265f);
     lit = applyAlpineFog(lit, P, u);
     float alpha = (1.0f - age) * smoothstep(1.0f, 0.72f, ax) * lerp(0.68f, 0.88f, max(1.0f - skid, deep));
     return float4(maybeToneMap(lit, u), alpha);
@@ -211,7 +214,19 @@ PartOut particle_vertex(uint vid : SV_VertexID,
     float3 toCam = normalize(u.camPosTime.xyz - center);
     float3 right = normalize(cross(float3(0.0f, 1.0f, 0.0f), toCam));
     float3 up    = cross(toCam, right);
-    float3 wp = center + (right * q.x + up * q.y) * pt.size;
+    float3 wp;
+    if (pt.kind < 0.5f && pt.pad1 > 0.05f) {
+        /* Stretch falling snowflakes along screen-projected wind/fall direction during whiteout gales. */
+        float3 windDir = normalize(float3(lerp(2.8f, 18.5f, pt.pad1), -lerp(4.4f, 9.2f, pt.pad1), lerp(1.2f, 8.5f, pt.pad1)));
+        float wxScr = dot(windDir, right), wyScr = dot(windDir, up);
+        float wLen = max(length(float2(wxScr, wyScr)), 0.001f);
+        float3 along = right * (wxScr / wLen) + up * (wyScr / wLen);
+        float3 across = right * (-wyScr / wLen) + up * (wxScr / wLen);
+        float stretch = 1.0f + pt.pad1 * 2.6f;
+        wp = center + (across * q.x + along * (q.y * stretch)) * pt.size;
+    } else {
+        wp = center + (right * q.x + up * q.y) * pt.size;
+    }
     PartOut OUT;
     OUT.position = mul(float4(wp, 1.0f), u.viewProj);
     OUT.worldPos = wp;
@@ -240,25 +255,37 @@ float4 particle_fragment(PartOut IN) : SV_Target {
     float sunVis = min(shadow, IN.ridgeLit) * sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     float3 torchLit = evalTorchLight(P, float3(0.0f, 1.0f, 0.0f), u);
 
+    if (IN.kind > 3.5f) {
+        /* Cold-air exhaled breath vapor: soft sunlit/torchlit mist drifting off horse muzzle and rider head. */
+        float wisp = 0.72f + 0.28f * sin(IN.uv.x * 4.5f + IN.phase) * cos(IN.uv.y * 4.5f - IN.phase);
+        float soft = pow(max(1.0f - r2, 0.0f), 1.9f) * wisp;
+        float fwd = pow(max(dot(-V, L), 0.0f), 2.2f);
+        float3 breathLit = float3(0.95f, 0.97f, 1.00f) * (ambient * 0.80f + sunColor * ((0.52f + 0.75f * fwd) * sunVis) + torchLit * 1.4f);
+        breathLit = applyAlpineFog(breathLit, P, u);
+        return float4(maybeToneMap(breathLit, u), soft * IN.alpha);
+    }
+
     if (IN.kind > 2.5f) {
-        /* Sparkling airborne ice-crystal grains kicked up by skis */
+        /* Sparkling airborne ice-crystal grains kicked up by skis (respects live sun/cloud/night lighting). */
         float r = sqrt(r2);
         float star = max(exp(-abs(IN.uv.x) * 7.0f) * (1.0f - r), exp(-abs(IN.uv.y) * 7.0f) * (1.0f - r));
         float core = pow(max(1.0f - r2, 0.0f), 2.4f);
         float twinkle = pow(max(0.5f + 0.5f * sin(u.camPosTime.w * 19.0f + IN.phase + dot(V, L) * 9.0f), 0.0f), 3.0f);
         float3 prism = 1.0f + 0.22f * cos(IN.phase + float3(0.0f, 2.094f, 4.188f));
-        float3 grainLit = (ambient * 0.55f + sunColor * (0.45f + twinkle * 2.8f) * sunVis + torchLit) * prism;
+        float3 grainLit = (ambient * 0.32f + sunColor * (0.45f + twinkle * 2.8f) * sunVis + torchLit * 1.25f) * prism;
         grainLit = applyAlpineFog(grainLit, P, u);
         float a = saturate((core * 0.7f + star * 0.9f) * (0.35f + 0.65f * twinkle) * IN.alpha);
         return float4(maybeToneMap(grainLit, u), a);
     }
 
     if (IN.kind > 1.5f) {
-        /* Warm village hearth chimney smoke lit by ambient sky, sun & fog */
-        float puff = pow(1.0f - r2, 1.4f);
-        float3 smokeLit = float3(0.76f, 0.78f, 0.82f) * (ambient * 0.80f + sunColor * (0.45f * sunVis) + torchLit * 0.5f);
+        /* Warm village hearth chimney smoke with subtle organic curl breakup and live sky/dusk tinting. */
+        float curl = 0.76f + 0.24f * sin(IN.uv.x * 5.2f + u.camPosTime.w * 1.1f + IN.phase) * cos(IN.uv.y * 4.8f - IN.phase);
+        float puff = pow(max(1.0f - r2, 0.0f), 1.5f) * curl;
+        float3 smokeTint = lerp(float3(0.86f, 0.88f, 0.92f), float3(1.02f, 0.78f, 0.64f), u.wxParams.x * 0.45f);
+        float3 smokeLit = smokeTint * (ambient * 0.85f + sunColor * (0.45f * sunVis) + torchLit * 0.5f);
         smokeLit = applyAlpineFog(smokeLit, P, u);
-        return float4(maybeToneMap(smokeLit, u), puff * IN.alpha * 0.65f);
+        return float4(maybeToneMap(smokeLit, u), puff * IN.alpha * 0.68f);
     }
 
     if (IN.kind > 0.5f) {
@@ -270,9 +297,9 @@ float4 particle_fragment(PartOut IN) : SV_Target {
         return float4(maybeToneMap(sprayLit, u), soft * IN.alpha);
     }
 
-    /* Falling snowflakes tinted by sky, sun, night & fog */
+    /* Falling snowflakes tinted by sky, sun, warm night torchlight, and fog */
     float soft = smoothstep(1.0f, 0.15f, r2);
-    float3 flakeLit = float3(0.98f, 0.99f, 1.00f) * (ambient * 0.78f + sunColor * (0.48f * sunVis) + torchLit);
+    float3 flakeLit = float3(0.98f, 0.99f, 1.00f) * (ambient * 0.78f + sunColor * (0.48f * sunVis) + torchLit * 1.8f);
     flakeLit = applyAlpineFog(flakeLit, P, u);
     return float4(maybeToneMap(flakeLit, u), soft * IN.alpha);
 }
@@ -369,16 +396,24 @@ static float3 applySelectedToneMap(float3 hdr, float mode) {
     return saturate(acesFilm(max(hdr, (float3)0.0f)));
 }
 
-/* The browser's grade of the finished picture (`grade` in `game/slope.ts`, its look 'current'), on its sRGB tones: drawn a little apart
- * (an S-curve, 0.22), a little more colour (1.12), the corners a little darker (0.2, from 0.32 to 0.8 of the way out), and each point
- * nudged by less than a step of the screen's 256, so that a broad smooth fall of tone does not come out in bands (Jimenez's noise). */
-static float3 browserGrade(float3 c, float2 uv, float2 pixel) {
+/* Weather-adaptive alpine color grading matching browser Phase 1 (`LOOKS.alpine` -> `overcast` -> `night`): shadow/highlight split tint,
+ * adaptive S-curve/saturation/vignette, and Jimenez IGN anti-banding dither. */
+static float3 browserGrade(float3 c, float2 uv, float2 pixel, float night, float over) {
     const float3 W = float3(0.2126f, 0.7152f, 0.0722f);
-    float3 curved = lerp(c, c * c * (3.0f - 2.0f * c), 0.22f);
-    float3 rich = lerp((float3)dot(curved, W), curved, 1.12f);
+    float3 shTint = lerp(lerp(float3(0.91f, 0.97f, 1.09f), float3(0.97f, 1.00f, 1.03f), over), float3(0.88f, 0.94f, 1.12f), night);
+    float3 hiTint = lerp(lerp(float3(1.03f, 1.00f, 0.96f), float3(1.00f, 1.00f, 1.01f), over), float3(1.04f, 0.98f, 0.94f), night);
+    float l0 = dot(c, W);
+    float3 tinted = c * lerp(shTint, hiTint, smoothstep(0.15f, 0.75f, l0));
+    float curve = lerp(0.25f, 0.12f, over) + 0.04f * night;
+    float sat   = lerp(1.06f, 0.84f, over);
+    float fade  = lerp(0.01f, 0.04f, over);
+    float vig   = 0.22f + 0.06f * night;
+    float3 curved = lerp(tinted, tinted * tinted * (3.0f - 2.0f * tinted), curve);
+    float3 rich = lerp((float3)dot(curved, W), curved, sat);
+    float3 faded = lerp(rich, (float3)1.0f, fade);
     float edge = length((uv - 0.5f) * float2(1.0f, 0.78f));
     float grain = (frac(frac(dot(pixel, float2(0.06711056f, 0.00583715f))) * 52.9829189f) - 0.5f) / 255.0f;
-    return rich * lerp(1.0f, 0.8f, smoothstep(0.32f, 0.8f, edge)) + grain;
+    return faded * lerp(1.0f, 1.0f - vig, smoothstep(0.32f, 0.8f, edge)) + grain;
 }
 
 static float lumaOf(float3 c) {
@@ -456,8 +491,8 @@ float4 composite_agx_fragment(PostOut IN) : SV_Target {
         }
     }
 
-    /* The browser's grade, its vignette with it; and the combat hurt crimson edge pulse */
-    col = browserGrade(col, IN.uv, IN.position.xy);
+    /* Weather-adaptive alpine grade, vignette, and combat hurt crimson edge pulse */
+    col = browserGrade(col, IN.uv, IN.position.xy, pu.params0.z, pu.params0.w);
     float2 centered = IN.uv * 2.0f - 1.0f;
     float r2 = dot(centered, centered);
     if (pu.params0.y > 0.01f) {

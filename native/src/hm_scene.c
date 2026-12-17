@@ -349,6 +349,39 @@ static void build_static_world_mesh(mesh_buf *mb, const hm_world *w, const hm_sl
         hm_pg_reset(&pg);
         hm_proc_build_house(&desc, &pg);
         mb_append_proc_geom(mb, &pg);
+
+        /* Crystalline glacial-blue icicles hanging along chalet eaves (shaded by `prop_fragment`'s glacial ice branch). */
+        if (!h->is_chapel) {
+            float eave_y = h->y + h->h + 0.06f;
+            float over_d = h->d * 0.5f + 0.42f;
+            float span_w = h->w + 0.2f;
+            int n_ic = (int)(span_w * 1.6f);
+            if (n_ic > 18) n_ic = 18;
+            for (int side = -1; side <= 1; side += 2) {
+                for (int k = 0; k < n_ic; k++) {
+                    uint32_t ih = (uint32_t)(i * 97 + (side + 2) * 31 + k * 131);
+                    ih = (ih ^ (ih >> 13)) * 1274126177u;
+                    float rnd = (float)((ih ^ (ih >> 16)) & 0xFFFFu) / 65535.0f;
+                    if (rnd < 0.28f) continue;
+                    float u_off = ((float)k + 0.35f + rnd * 0.3f) / (float)n_ic - 0.5f;
+                    float lx = u_off * span_w;
+                    float lz = (float)side * over_d;
+                    float wx = h->x + fz * lx + fx * lz;
+                    float wz = h->z - fx * lx + fz * lz;
+                    float drop = 0.20f + 0.38f * ((ih & 255u) / 255.0f);
+                    float rad = 0.028f + 0.022f * (drop / 0.58f);
+                    hm_vec3 tip = hm_v3(wx, eave_y - drop, wz);
+                    hm_vec3 b0 = hm_v3(wx - rad, eave_y, wz - rad);
+                    hm_vec3 b1 = hm_v3(wx + rad, eave_y, wz - rad);
+                    hm_vec3 b2 = hm_v3(wx + rad, eave_y, wz + rad);
+                    hm_vec3 b3 = hm_v3(wx - rad, eave_y, wz + rad);
+                    mb_tri(mb, b0, b1, tip, 0.72f, 0.90f, 1.0f, 0.0f);
+                    mb_tri(mb, b1, b2, tip, 0.72f, 0.90f, 1.0f, 0.0f);
+                    mb_tri(mb, b2, b3, tip, 0.72f, 0.90f, 1.0f, 0.0f);
+                    mb_tri(mb, b3, b0, tip, 0.72f, 0.90f, 1.0f, 0.0f);
+                }
+            }
+        }
     }
     hm_pg_free(&pg);
 

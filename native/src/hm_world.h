@@ -32,7 +32,9 @@
 #define HM_MAX_SNOW_FLAKES       2400
 #define HM_MAX_SPRAY_PARTS        768
 #define HM_MAX_GRAIN_PARTS        512
-#define HM_MAX_TOTAL_PARTS     (HM_MAX_SNOW_FLAKES + HM_MAX_SPRAY_PARTS + HM_MAX_GRAIN_PARTS)
+#define HM_MAX_BREATH_PARTS        32
+#define HM_MAX_LAMP_LIGHTS         64
+#define HM_MAX_TOTAL_PARTS     (HM_MAX_SNOW_FLAKES + HM_MAX_SPRAY_PARTS + HM_MAX_GRAIN_PARTS + HM_MAX_BREATH_PARTS + 64)
 
 typedef struct {
     float x, y, z;
@@ -239,6 +241,8 @@ typedef struct {
     hm_vec2 village_foot;
     bool has_village_foot;
     hm_lake lake;
+    hm_vec4 lamp_lights[HM_MAX_LAMP_LIGHTS]; /* xyz = lantern bulb pos, w = base intensity */
+    int lamp_light_count;
 
     /* Soaring alpine birds (`slopeAir.ts`) & Forgotten Slope backcountry trail (`slopeTrail.ts`) */
     hm_bird birds[HM_MAX_BIRDS];
@@ -259,6 +263,11 @@ typedef struct {
     int spray_cursor;
     hm_grain_part grains[HM_MAX_GRAIN_PARTS];
     int grain_cursor;
+    hm_spray_part breath[HM_MAX_BREATH_PARTS];
+    int breath_cursor;
+    float breath_timer;
+    float last_foot_x, last_foot_z;
+    bool foot_step_left;
     hm_gpu_particle gpu_particles[HM_MAX_TOTAL_PARTS];
     int gpu_particle_count;
     uint32_t rng_state;
@@ -291,6 +300,10 @@ void hm_world_update_fx(hm_world *w,
                         float skier_speed,
                         float skier_skid,
                         bool skier_airborne,
+                        bool on_foot,
+                        bool in_interior,
+                        float breath_h,
+                        float breath_fwd,
                         float land_impulse,
                         float snow_intensity,
                         float dt,
