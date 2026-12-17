@@ -741,48 +741,54 @@ export const groundUniforms: { uGrassRange: { value: number }; uSward: { value: 
  * how squarely the surface faces the lantern. No shadows: a lamp's light reaches round a corner a little way, as it would by what
  * the walls throw back. Only where the graphics card can read one more texture, and only when the lamps are lit.
  */
-const lampTex = new DataTexture(new Float32Array(4), 1, 1, RGBAFormat, FloatType);
+const LAMP_GRID = 64;
+const lampTex = new DataTexture(new Float32Array(LAMP_GRID * LAMP_GRID * 4), LAMP_GRID, LAMP_GRID, RGBAFormat, FloatType);
 lampTex.magFilter = lampTex.minFilter = NearestFilter;
 lampTex.generateMipmaps = false;
 lampTex.needsUpdate = true;
 const lampNode: N = texture(lampTex);
 /** Where the lattice begins and how many points to a metre (x0, z0, 1/cell), and how bright the lamps are; how many points it has each way. */
-export const lampUniforms: { uLamps: { value: Vector4 }; uLampSize: { value: Vector2 } } = { uLamps: uniform(new Vector4(0, 0, 1 / 8, 0)) as N, uLampSize: uniform(new Vector2(1, 1)) as N };
-let lampsOn = false;
+export const lampUniforms: { uLamps: { value: Vector4 }; uLampSize: { value: Vector2 } } = { uLamps: uniform(new Vector4(0, 0, 1 / 8, 0)) as N, uLampSize: uniform(new Vector2(LAMP_GRID, LAMP_GRID)) as N };
+let lampsOn = true;
 const LAMP_CELL = 8, LAMP_REACH = 8;
-/** Gives the lit materials a town's lamps (`strength` 0 by day), before they are first drawn; or none. */
+/** Gives the lit materials a town's lamps (`strength` 0 by day) in a fixed 64×64 grid without disposing/recreating GPU textures. */
 export function setLamps(list: [number, number, number][] | undefined, strength: number, on = true): void {
-  lampsOn = !!list?.length && on && strength > 0;
-  if (!lampsOn || !list) { lampUniforms.uLamps.value.w = 0; return; }
-  // (Two empty points about the edge, so that what is read beyond it, clamped to the edge, finds nothing and not a lamp twice.)
-  const x0 = Math.min(...list.map((l) => l[0])) - 2 * LAMP_CELL, z0 = Math.min(...list.map((l) => l[2])) - 2 * LAMP_CELL;
-  const nx = Math.ceil((Math.max(...list.map((l) => l[0])) - x0) / LAMP_CELL) + 3, nz = Math.ceil((Math.max(...list.map((l) => l[2])) - z0) / LAMP_CELL) + 3;
-  const data = new Float32Array(nx * nz * 4);
+  if (!list?.length || !on) { lampUniforms.uLamps.value.w = 0; return; }
+  const data = lampTex.image.data as Float32Array;
+  data.fill(0);
+  const minX = Math.min(...list.map((l) => l[0])), maxX = Math.max(...list.map((l) => l[0]));
+  const minZ = Math.min(...list.map((l) => l[2])), maxZ = Math.max(...list.map((l) => l[2]));
+  const span = Math.max(maxX - minX, maxZ - minZ, LAMP_CELL * 4);
+  const cell = Math.max(LAMP_CELL, Math.ceil(span / (LAMP_GRID - 5)));
+  const x0 = minX - 2 * cell, z0 = minZ - 2 * cell;
   for (const [x, y, z] of list) {
-    const k = (Math.floor((z - z0) / LAMP_CELL) * nx + Math.floor((x - x0) / LAMP_CELL)) * 4;
-    // (Lamps stand a dozen metres apart or more; should two fall to one point, the second is left out.)
+    const ix = Math.max(1, Math.min(LAMP_GRID - 2, Math.floor((x - x0) / cell)));
+    const iz = Math.max(1, Math.min(LAMP_GRID - 2, Math.floor((z - z0) / cell)));
+    const k = (iz * LAMP_GRID + ix) * 4;
     if (data[k + 3] === 0) data.set([x, y, z, 1], k);
   }
-  lampTex.dispose();
-  lampTex.image = { data, width: nx, height: nz } as N;
   lampTex.needsUpdate = true;
-  lampUniforms.uLamps.value.set(x0, z0, 1 / LAMP_CELL, strength);
-  lampUniforms.uLampSize.value.set(nx, nz);
+  lampUniforms.uLamps.value.set(x0, z0, 1 / cell, strength);
+  lampUniforms.uLampSize.value.set(LAMP_GRID, LAMP_GRID);
 }
-const lampLight = (P: N, n: N): N => {
+const lampLight = (P: N, n: N): N => Fn(() => {
   const L: N = lampUniforms.uLamps, S: N = lampUniforms.uLampSize;
-  const c: N = floor(P.xz.sub(L.xy).mul(L.z)).toVar();
-  let sum: N = float(0);
-  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-    const t: N = lampNode.load(ivec2(clamp(c.add(vec2(dx, dz)), vec2(0, 0), S.sub(1)))).toVar();
-    const d: N = t.xyz.sub(P), d2: N = max(dot(d, d), 0.01);
-    const window: N = clamp(one(d2.div(LAMP_REACH * LAMP_REACH)), 0, 1);
-    // (A lantern's cap shades what is above it: without that the roofs about a lamp glowed as if the house were afire.)
-    const capped: N = mix(1, 0.06, smoothstep(-0.2, 1.6, P.y.sub(t.y)));
-    sum = sum.add(t.w.mul(window.mul(window)).mul(capped).div(d2.mul(0.6).add(1)).mul(max(dot(n, d.mul(d2.inverseSqrt())), 0).mul(0.85).add(0.15)));
-  }
-  return vec3(1.0, 0.6, 0.28).mul(sum).mul(L.w);
-};
+  const out: N = vec3(0).toVar();
+  If(L.w.greaterThan(0.001), () => {
+    const c: N = floor(P.xz.sub(L.xy).mul(L.z)).toVar();
+    const sum: N = float(0).toVar();
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const t: N = lampNode.load(ivec2(clamp(c.add(vec2(dx, dz)), vec2(0, 0), S.sub(1)))).toVar();
+      const d: N = t.xyz.sub(P), d2: N = max(dot(d, d), 0.01);
+      const window: N = clamp(one(d2.div(LAMP_REACH * LAMP_REACH)), 0, 1);
+      // (A lantern's cap shades what is above it: without that the roofs about a lamp glowed as if the house were afire.)
+      const capped: N = mix(1, 0.06, smoothstep(-0.2, 1.6, P.y.sub(t.y)));
+      sum.addAssign(t.w.mul(window.mul(window)).mul(capped).div(d2.mul(0.6).add(1)).mul(max(dot(n, d.mul(d2.inverseSqrt())), 0).mul(0.85).add(0.15)));
+    }
+    out.assign(vec3(1.0, 0.6, 0.28).mul(sum).mul(L.w));
+  });
+  return out;
+})();
 
 /**
  * Which way a town's paving is laid (`PaveFrame`, made by the town), read point by point without a filter: a lattice of a metre,
@@ -1452,6 +1458,46 @@ export function snowLit(m: MeshStandardNodeMaterial, o: { snowSss?: N; glint?: N
     glint: o.glint,
     snowSss: o.snowSss ?? float(1),
   });
+}
+
+/**
+ * Shared glacial ice material (for `IceJump`, arena `Spires`, and village icicles): Snell-refracted parallax fracture cracks,
+ * frost veining, grazing Fresnel sky reflections driven by live `uFallback`, micro-faceted normals, and prismatic ice glints.
+ */
+export function makeGlacialIceMaterial(o: { tone?: [number, number, number]; glow?: number; roughness?: number; opacity?: number; flat?: boolean } = {}): MeshStandardNodeMaterial {
+  const op = o.opacity ?? 1;
+  const m = new MeshStandardNodeMaterial({
+    roughness: o.roughness ?? 0.14,
+    metalness: 0.04,
+    transparent: op < 1,
+    opacity: op,
+    flatShading: !!o.flat,
+  });
+  const P: N = positionWorld, wn: N = normalize(normalWorldGeometry);
+  const V: N = normalize((cameraPosition as N).sub(P));
+  const ndotv: N = clamp(dot(wn, V), 0, 1);
+  const fresnel: N = pow(one(ndotv), 3.4);
+  // Parallax-shifted internal fracture layers along view direction (ior = 1.31).
+  const refr: N = V.negate().mul(0.32);
+  const p1: N = P.add(refr), p2: N = P.add(refr.mul(2.1));
+  const ridge = (q: N): N => smoothstep(0.84, 0.98, one(abs(farNoise(q.xz.add(q.y.mul(0.73))).mul(2).sub(1))));
+  const cracks: N = clamp(ridge(p1.mul(0.9)).mul(0.75).add(ridge(p2.mul(1.7).add(5.3)).mul(0.5)), 0, 1);
+  const frost: N = farNoise(P.xz.mul(1.4).add(P.y.mul(0.9))).mul(0.45).add(farNoise(P.xz.mul(4.2).sub(P.y.mul(2.1))).mul(0.3));
+  const baseTone: N = vec3(...(o.tone ?? [0.46, 0.74, 0.92]));
+  const deepIce: N = baseTone.mul(vec3(0.42, 0.62, 0.78));
+  const interior: N = mix(deepIce, baseTone, clamp(frost.add(0.25), 0, 1)).add(vec3(0.55, 0.82, 0.96).mul(cracks.mul(0.55)));
+  const skyEdge: N = uFallback.mul(0.95).add(vec3(0.18, 0.28, 0.36));
+  m.colorNode = vec4(mix(interior, skyEdge, fresnel.mul(0.62)), 1);
+  m.roughnessNode = clamp(float(o.roughness ?? 0.14).add(frost.mul(0.14)).sub(cracks.mul(0.05)), 0.06, 0.42);
+  if (!o.flat) {
+    const sl: N = farNoiseSlope(P.xz.mul(2.6).add(P.y.mul(1.3))).mul(0.12);
+    m.normalNode = transformNormalToView(normalize(wn.add(vec3(sl.x, sl.x.mul(0.4), sl.y))));
+  }
+  const glow = o.glow ?? 0;
+  if (glow > 0) m.emissiveNode = vec3(0.12, 0.34, 0.52).mul(cracks.mul(0.7).add(fresnel.mul(0.8)).add(0.35)).mul(glow);
+  if (op < 1) m.opacityNode = clamp(float(op).add(fresnel.mul(0.14)).add(cracks.mul(0.08)), 0, 0.98);
+  glinting(m, snowGlints(float(0.32)));
+  return m;
 }
 
 /**

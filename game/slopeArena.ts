@@ -21,6 +21,7 @@ import {
   AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, ConeGeometry, Euler, Group, InstancedMesh, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, OctahedronGeometry,
   type Object3D, Quaternion, Sprite, SpriteMaterial, TorusGeometry, Vector3,
 } from 'three';
+import { makeGlacialIceMaterial } from '../src/render/siteMaterial';
 
 /**
  * The pipe's measures: its curve's radius, the steepest its face comes to at the lip, how long its level deck is, how fast its back
@@ -259,7 +260,7 @@ export class Boosters {
 export class Spires {
   readonly group = new Group();
   private readonly shape = new ConeGeometry(0.85, 1, 5, 1).translate(0, 0.5, 0);
-  private readonly ice = new MeshStandardMaterial({ color: 0xc4e2ff, roughness: 0.16, emissive: 0x2f5f94, emissiveIntensity: 0.45, flatShading: true });
+  private readonly ice = makeGlacialIceMaterial({ tone: [0.64, 0.86, 1.0], glow: 0.45, roughness: 0.14, flat: true });
   private mesh: InstancedMesh;
   private cap = 64;
   private readonly items: { x: number; y: number; z: number; tall: number; q: Quaternion; sx: number }[] = [];

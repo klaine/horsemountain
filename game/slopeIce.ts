@@ -6,8 +6,9 @@
  * into the ground. Built along its own +z, from its foot (0, 0, 0), as tall as it is asked to be; risen out of the ground as far as the
  * page says (`slope.ts`), which also has the skier slide down its track.
  */
-import { BufferGeometry, ConeGeometry, CylinderGeometry, Float32BufferAttribute, Group, Mesh, MeshStandardMaterial, Quaternion, Vector3 } from 'three';
+import { BufferGeometry, ConeGeometry, CylinderGeometry, Float32BufferAttribute, Group, type Material, Mesh, MeshStandardMaterial, Quaternion, Vector3 } from 'three';
 import type { Rng } from '../src/core/rng';
+import { makeGlacialIceMaterial, makeRoofSnowMaterial } from '../src/render/siteMaterial';
 
 /**
  * The in-run's measures: how long its steep part is and how steeply it falls; the curve out and the table's own slope (down, more than
@@ -20,8 +21,8 @@ export const ICE = { inrun: 55, steep: (33 * Math.PI) / 180, curve: 20, table: (
 export class IceJump {
   readonly group = new Group();
   private readonly built = new Group();
-  private readonly ice: MeshStandardMaterial;
-  private readonly snow: MeshStandardMaterial;
+  private readonly ice: Material;
+  private readonly snow: Material;
   private readonly cut: MeshStandardMaterial;
   /** The track's points along the deck's middle, on its surface, from the top; and how far along it each is. */
   private points: Vector3[] = [];
@@ -30,9 +31,9 @@ export class IceJump {
   tall = 60;
 
   constructor(private readonly rng: Rng) {
-    this.ice = new MeshStandardMaterial({ color: 0xbfe4fb, roughness: 0.12, metalness: 0.05, transparent: true, opacity: 0.84, emissive: 0x1c4a6c, emissiveIntensity: 0.35 });
-    this.snow = new MeshStandardMaterial({ color: 0xf6f8fb, roughness: 0.85 });
-    this.cut = new MeshStandardMaterial({ color: 0x9fb4c8, roughness: 0.6 });
+    this.ice = makeGlacialIceMaterial({ tone: [0.56, 0.82, 0.96], glow: 0.28, roughness: 0.12, opacity: 0.88 });
+    this.snow = makeRoofSnowMaterial();
+    this.cut = new MeshStandardMaterial({ color: 0x9fb4c8, roughness: 0.52 });
     this.group.add(this.built);
     this.group.visible = false;
     this.group.name = 'ice jump';
@@ -58,7 +59,7 @@ export class IceJump {
     this.points = pts;
     this.along = pts.map((_, i) => i);
     // The deck: a strip of snow along the track, a slab of ice under it, two tracks cut in it, a rail of ice each side.
-    const strip = (half: number, up: number, down: number, mat: MeshStandardMaterial) => {
+    const strip = (half: number, up: number, down: number, mat: Material) => {
       const pos: number[] = [], idx: number[] = [];
       pts.forEach((q, i) => {
         const prev = pts[Math.max(0, i - 1)], next = pts[Math.min(pts.length - 1, i + 1)], d = next.clone().sub(prev).normalize(), n = new Vector3(0, d.z, -d.y);

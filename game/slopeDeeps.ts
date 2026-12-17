@@ -22,7 +22,7 @@ import {
   IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, PlaneGeometry, type PointLight, Quaternion, SphereGeometry, type Texture, Vector3,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
-import { attribute, float, frontFacing, lights, mix, mx_fractal_noise_float, normalMap, positionWorld, select, sin, smoothstep as smoothNode, texture, time, uniform, uv, vec3 } from 'three/tsl';
+import { attribute, clamp as clampNode, cos, dot, float, frontFacing, lights, mix, mx_fractal_noise_float, normalMap, normalWorld, normalize, positionWorld, select, sin, smoothstep as smoothNode, texture, time, transformNormalToView, uniform, uv, vec3 } from 'three/tsl';
 import { Rng, valueNoise2 } from '../src/core/rng';
 import { DARK, formed, Key, paintsOf, Shape, STUFF_LOOK, STUFF_PAINT, thingLight, TORCH_LIGHT, TORCH_REACH, webTexture } from './slopeDungeon';
 import { type PropKind, Props, type Stuff } from './slopeProps';
@@ -1176,14 +1176,26 @@ export class Deeps {
       // (`both`: drawn from either side, not dark behind: a floor, whose quads fold over one another on the inside of a bend, the folded
       // ones facing down and, drawn from one side only, gone: black wedges cut into the floor there.)
       const m = new MeshStandardNodeMaterial({ roughness, metalness: 0, side: backed || both ? DoubleSide : undefined });
-      const k = attribute('aMix', 'float') as N, albedo = mix(texture(a.map, uv()).rgb as N, texture(b.map, uv()).rgb as N, k);
+      const k = attribute('aMix', 'float') as N, baseAlbedo = mix(texture(a.map, uv()).rgb as N, texture(b.map, uv()).rgb as N, k);
+      const floor = attribute('aFloor', 'float') as N;
+      // Weathering in the deeps: damp lower walls, glossy floor puddles, and subtle upper-wall torch soot matching Cave stone.
+      const up = (positionWorld.y as N).sub(floor);
+      const isFloor = smoothNode(0.65, 0.9, (normalWorld as N).y);
+      const moist = mx_fractal_noise_float(vec3((positionWorld as N).x.mul(0.18), (positionWorld as N).z.mul(0.18), float(2.7))).mul(0.5).add(0.5);
+      const puddle = isFloor.mul(smoothNode(0.56, 0.76, moist));
+      const dampFloor = isFloor.mul(smoothNode(0.42, 0.64, moist));
+      const lowWall = float(1).sub(up.div(1.5).clamp(0, 1)).mul(float(1).sub(isFloor));
+      const soot = smoothNode(2.2, 4.2, up).mul(float(1).sub(isFloor)).mul(0.24);
+      const albedo = baseAlbedo.mul(float(1).sub(lowWall.mul(0.22))).mul(float(1).sub(puddle.mul(0.32))).mul(float(1).sub(soot));
       const dark = vec3(0.035, 0.031, 0.028);
       m.colorNode = (inRock ? dark : backed ? select(frontFacing, albedo, dark) : albedo) as N;
-      m.normalNode = normalMap(mix(texture(a.normal, uv()) as N, texture(b.normal, uv()) as N, k));
-      const lit = this.hazed((albedo as N).mul((attribute('aLight', 'vec3') as N).add(this.bright)).mul(this.flicker));
+      m.roughnessNode = mix(mix(float(roughness), float(0.42), dampFloor), float(0.11), puddle);
+      const nTex = mix(texture(a.normal, uv()) as N, texture(b.normal, uv()) as N, k);
+      m.normalNode = normalMap(nTex);
+      const bumpContrast = clampNode(dot((nTex as N).xyz.mul(2).sub(1), vec3(0.36, 0.56, 0.74)), 0.54, 1.38);
+      const lit = this.hazed((albedo as N).mul((attribute('aLight', 'vec3') as N).add(this.bright)).mul(bumpContrast).mul(this.flicker));
       m.emissiveNode = (inRock ? dark.mul(0.25) : backed ? select(frontFacing, lit, dark.mul(0.25)) : lit) as N;
       m.lightsNode = lights([this.shared.lantern, this.shared.fire]);
-      const floor = attribute('aFloor', 'float') as N;
       // (Seen from above: gone over the height it is cut at over its own floor, and all of a floor above the one on foot's; a back, not
       // when the backs are not drawn.)
       const gone = positionWorld.y.greaterThan(floor.add(this.cutOver)).or(floor.greaterThan((this.under as N).add(2)));
@@ -1769,11 +1781,18 @@ export class Deeps {
       for (let i = 0; i <= n; i++) { const a = (i / n) * 2 * Math.PI, ex = Math.cos(a) * q.rx, ez = Math.sin(a) * q.rz; pos.push(q.x + ex * Math.cos(q.turn) - ez * Math.sin(q.turn), q.y, q.z + ex * Math.sin(q.turn) + ez * Math.cos(q.turn)); }
       for (let i = 1; i <= n; i++) idx.push(0, i + 1, i);
       g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3)); g.setIndex(idx); g.computeVertexNormals();
-      const water = new MeshStandardNodeMaterial({ color: 0x0a161e, roughness: 0.08, metalness: 0.4 });
+      const water = new MeshStandardNodeMaterial({ color: 0x0a161e, roughness: 0.07, metalness: 0.12 });
+      const wx = (positionWorld as N).x, wz = (positionWorld as N).z;
+      const w1 = sin(wx.mul(2.1).add(time.mul(0.95))).mul(cos(wz.mul(1.8).sub(time.mul(0.75))));
+      const w2 = sin(wx.mul(4.7).sub(wz.mul(3.9)).add(time.mul(1.45)));
+      water.normalNode = transformNormalToView(normalize(vec3(w1.mul(0.06).add(w2.mul(0.028)), float(1), w1.mul(-0.05).add(w2.mul(0.032)))));
       water.lightsNode = lights([this.shared.lantern, this.shared.fire]);
-      // (A vast cavern's pool glowing of itself, slowly brighter and dimmer.)
-      water.emissiveNode = q.glow ? vec3(...q.glow).mul(sin(time.mul(0.4)).mul(0.15).add(1)) : vec3(0.03, 0.05, 0.07);
-      this.group.add(new Mesh(g, water));
+      // (A vast cavern's pool glowing of itself, slowly brighter and dimmer, with animated ripple highlights.)
+      const shimmer = w1.mul(0.18).add(1);
+      water.emissiveNode = q.glow ? vec3(...q.glow).mul(sin(time.mul(0.4)).mul(0.15).add(1)).mul(shimmer) : vec3(0.024, 0.045, 0.064).mul(shimmer);
+      const poolMesh = new Mesh(g, water);
+      poolMesh.receiveShadow = true;
+      this.group.add(poolMesh);
     }
   }
 

@@ -22,9 +22,9 @@
  * narrowed through it as the slice is read (`narrowPistes`), alike in both, which carry the same two lines; the caves and the
  * forgotten slope's way are then found clear of it (`villageClear`), and its ground levelled (`levelVillage`).
  */
-import { BufferAttribute, BufferGeometry, CanvasTexture, Color, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh, Material, Matrix4, Mesh, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3, Vector4 } from 'three';
+import { BufferAttribute, BufferGeometry, CanvasTexture, Color, ConeGeometry, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh, Material, Matrix4, Mesh, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3, Vector4 } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
-import { abs, attribute, cameraPosition, clamp, cos, dot, float, floor, fract, length, max, min, mix, normalMap, normalize, positionWorld, pow, select, sin, smoothstep, texture, transformNormalToView, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { abs, attribute, cameraPosition, clamp, cos, dot, float, floor, fract, length, max, min, mix, normalMap, normalize, positionWorld, pow, select, sin, smoothstep, texture, time, transformNormalToView, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 import { dealChapel, footprintOf, planTimber, TIMBER, timberFloor, timberStair } from '../src/core/building';
 import { clearOfWays, type GivenWay, type GrowLand, type GrowOptions, growWays, lineWays, type Pt } from '../src/core/grown';
 import { Rng } from '../src/core/rng';
@@ -39,7 +39,7 @@ import {
 import { makeBuiltMaterials, makeWindowFor } from '../src/render/builtMaterials';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import type { Colour } from '../src/render/planting';
-import { glinting, makeRoofSnowMaterial, makeSiteMaterial, siteUniforms, snowGlints, snowLit, snowUniforms } from '../src/render/siteMaterial';
+import { glinting, lampUniforms, makeGlacialIceMaterial, makeRoofSnowMaterial, makeSiteMaterial, setLamps, siteUniforms, snowGlints, snowLit, snowUniforms } from '../src/render/siteMaterial';
 import { generateTextureSet, type TextureSet } from '../src/render/textures';
 import type { Branch } from './slopeLand';
 
@@ -875,6 +875,9 @@ export class VillageLook {
   private readonly geometries: BufferGeometry[] = [];
   /** The smoke from its chimneys and huts: where each column rises from (and its own moment, `w`), the puffs, and how faded each is. */
   private smoke: { spots: { x: number; y: number; z: number; w: number }[]; mesh: InstancedMesh; fade: InstancedBufferAttribute; tex: CanvasTexture } | null = null;
+  /** Street-lamp coordinates in the land's frame, uploaded to `siteMaterial.setLamps` so lamps cast warm golden pools on dusk/night snow. */
+  private readonly lampSpots: [number, number, number][] = [];
+  private lampsBound = false;
   /** The lakeside's bridge, as walked: its two ends and its deck's height along it (`deckAt`). */
   private bridge: { a: Pt; b: Pt; y: (t: number) => number } | null = null;
   /** The houses walked into: their rooms and what is in the way in them (`walkedHouse`). */
@@ -954,7 +957,11 @@ export class VillageLook {
     }
     lamps(street, sq, lake, ground, wood, metal, glow);
     if (lake?.shore) shoreLamps(lake.shore, lake.level, ground, wood, metal, glow);
+    this.lampSpots.push(...glow);
     this.group.add(lampGlass(glow));
+    // Instanced glacial icicles hanging along house eaves, bridge decks, and lakeside huts.
+    const icicles = iciclesOf(this.houses, lake, ground, new Rng(`${v.name} icicles`));
+    if (icicles) { this.geometries.push(icicles.geometry); this.group.add(icicles.mesh); }
     // (Smoke from most of the houses' chimneys, at a ridge's end, and from each hut's stovepipe.)
     const spots: { x: number; y: number; z: number; w: number }[] = [];
     const sr = new Rng(`${v.name} smoke`);
@@ -1091,14 +1098,27 @@ export class VillageLook {
   private readonly smokeSc = new Vector3();
   private readonly smokeP = new Vector3();
 
-  update(dt: number, seconds: number, eye: Vector3): void {
+  private readonly lampOffset = new Vector3(NaN, NaN, NaN);
+  update(dt: number, seconds: number, eye: Vector3, worldOffset?: Vector3): void {
+    // Sync village street-lamp coordinates into `siteMaterial`'s fixed 64×64 lamp grid and modulate dusk/night pools on snow & walls.
+    if (this.lampSpots.length) {
+      const ox = worldOffset?.x ?? 0, oy = worldOffset?.y ?? 0, oz = worldOffset?.z ?? 0;
+      if (!this.lampsBound || Math.abs(ox - this.lampOffset.x) > 0.05 || Math.abs(oz - this.lampOffset.z) > 0.05) {
+        this.lampsBound = true;
+        this.lampOffset.set(ox, oy, oz);
+        const worldLamps: [number, number, number][] = this.lampSpots.map(([x, y, z]) => [x + ox, y + oy, z + oz]);
+        setLamps(worldLamps, 0, true);
+      }
+      lampUniforms.uLamps.value.w = villageDusk.value > 0.02 ? 0.35 + villageDusk.value * 3.8 : 0;
+    }
     const s = this.smoke;
     if (!s) return;
     const m = this.smokeM, q = this.smokeQ, sc = this.smokeSc, p = this.smokeP;
     s.spots.forEach((at, i) => {
       for (let k = 0; k < SMOKE.puffs; k++) {
         const n = i * SMOKE.puffs + k, life = fract1(seconds / SMOKE.rise + k / SMOKE.puffs + at.w), size = SMOKE.size[0] + (SMOKE.size[1] - SMOKE.size[0]) * life;
-        p.set(at.x + Math.sin(seconds * 0.4 + n) * 0.3 * life + SMOKE.drift[0] * life, at.y + life * SMOKE.high, at.z + SMOKE.drift[1] * life);
+        const swayX = Math.sin(seconds * 0.55 + n * 1.7) * 0.42 * life, swayZ = Math.cos(seconds * 0.42 + n * 1.3) * 0.3 * life;
+        p.set(at.x + swayX + SMOKE.drift[0] * life, at.y + life * SMOKE.high, at.z + swayZ + SMOKE.drift[1] * life);
         q.setFromAxisAngle(UP, Math.atan2(eye.x - p.x, eye.z - p.z));
         s.mesh.setMatrixAt(n, m.compose(p, q, sc.set(size, size, 1)));
         s.fade.setX(n, 0.42 * Math.min(1, life / 0.12) * (1 - life));
@@ -1110,6 +1130,7 @@ export class VillageLook {
   }
 
   dispose(): void {
+    if (this.lampsBound) { lampUniforms.uLamps.value.w = 0; this.lampsBound = false; }
     for (const g of this.geometries) g.dispose();
     this.smoke?.tex.dispose();
     this.group.removeFromParent();
@@ -1146,14 +1167,20 @@ export const villageDusk = uniform(0);
 /** How well the village is doing (0 to 1), more of its windows lit the more (asked: "houses light up as the town does well"): the game's, by the dungeons cleared. */
 export const villageCheer = uniform(0);
 
-/** The village's windows lit (asked: "lit windows"): warm, each pane its own by where it is, a third of them by day and most at dusk. */
+/** The village's windows lit: layered warm interior gradient, subtle curtain/mullion mask, and gentle per-window hearth fire flicker. */
 function litWindows(m: MeshStandardNodeMaterial): void {
   if (m.userData.lit) return;
   m.userData.lit = true;
   const p = positionWorld as N, cell = p.xz.div(1.3).floor().add(p.y.div(2.6).floor().mul(7.31)) as N;
   const seed = fract(sin(cell.dot(vec2(12.9898, 78.233))).mul(43758.5453)) as N;
   const on = smoothstep(float(0.66).sub((villageDusk as N).mul(0.5)).sub((villageCheer as N).mul(0.3)), float(0.7).sub((villageDusk as N).mul(0.5)).sub((villageCheer as N).mul(0.3)), seed) as N;
-  m.emissiveNode = vec3(1.0, 0.62, 0.3).mul(on).mul(float(0.35).add((villageDusk as N).mul(1.6)));
+  // Warm interior room depth: brighter amber hearth near lower half of pane, soft curtain shadow at top, gentle candle/fire flicker.
+  const localY = fract(p.y.div(1.2));
+  const localX = fract(p.x.add(p.z).mul(0.9));
+  const curtain = float(1).sub(smoothstep(0.68, 0.96, localY).mul(0.35)).mul(float(1).sub(smoothstep(0.36, 0.5, abs(localX.sub(0.5))).mul(0.28)));
+  const warmTone = mix(vec3(1.08, 0.68, 0.32), vec3(0.96, 0.52, 0.24), localY);
+  const flicker = sin((time as N).mul(seed.mul(3.4).add(3.6)).add(seed.mul(41))).mul(0.08).add(sin((time as N).mul(9.7).add(seed.mul(19))).mul(0.035)).add(0.94);
+  m.emissiveNode = warmTone.mul(curtain).mul(flicker).mul(on).mul(float(0.38).add((villageDusk as N).mul(1.75)));
 }
 
 /**
@@ -1477,6 +1504,44 @@ function boatsBy(b: VillageHouse, level: number, ground: (x: number, z: number) 
   appendLakesideVertsToBuilders(bh.verts, bh.count, wood, wood, 1.18);
 }
 
+/** Instanced crystalline icicles hanging along village house eaves and lakeside huts. */
+function iciclesOf(houses: VillageHouse[], lake: Lakeside | null, ground: (x: number, z: number) => number, rng: Rng): { mesh: InstancedMesh; geometry: BufferGeometry } | null {
+  const mats: Matrix4[] = [], m = new Matrix4(), q = new Quaternion(), sc = new Vector3(), p = new Vector3();
+  for (const b of houses) {
+    if (b.style === 'chapel') continue;
+    const eaveY = b.y + (b.basement ?? 0) + b.heights.reduce((a, h) => a + h, 0) - 0.05;
+    for (const side of [0, b.d]) {
+      const steps = Math.max(3, Math.floor(b.w / 1.15));
+      for (let i = 0; i <= steps; i++) {
+        if (!rng.chance(0.58)) continue;
+        const u = -b.w * 0.48 + (b.w * 0.96 * i) / steps + rng.range(-0.14, 0.14);
+        const v = side === 0 ? -0.35 : b.d + 0.35;
+        const [x, z] = turnedPoint(b, u, v);
+        const len = rng.range(0.22, 0.62), rad = rng.range(0.025, 0.048);
+        q.setFromAxisAngle(UP, rng.range(0, Math.PI * 2));
+        mats.push(m.compose(p.set(x, eaveY - len * 0.5, z), q, sc.set(rad, len, rad)).clone());
+      }
+    }
+  }
+  if (lake) {
+    for (const [hx, hz] of lake.huts) {
+      const hy = Math.max(lake.level, ground(hx, hz)) + 2.05;
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2 + rng.range(-0.2, 0.2), len = rng.range(0.2, 0.48), rad = rng.range(0.024, 0.042);
+        mats.push(m.compose(p.set(hx + Math.cos(a) * 1.1, hy - len * 0.5, hz + Math.sin(a) * 1.1), q.identity(), sc.set(rad, len, rad)).clone());
+      }
+    }
+  }
+  if (!mats.length) return null;
+  const g = new ConeGeometry(1, 1, 5, 1).rotateX(Math.PI);
+  const iceMat = makeGlacialIceMaterial({ tone: [0.76, 0.91, 1.0], roughness: 0.1, opacity: 0.86, flat: true });
+  const mesh = new InstancedMesh(g, iceMat, mats.length);
+  mats.forEach((mat, i) => mesh.setMatrixAt(i, mat));
+  mesh.computeBoundingSphere();
+  mesh.name = 'village icicles';
+  return { mesh, geometry: g };
+}
+
 /** The lanterns' glass, glowing warm: faint by day, bright at dusk (`villageDusk`). */
 function lampGlass(at: [number, number, number][]): Group {
   const g = new Group();
@@ -1506,7 +1571,9 @@ function smokeOf(spots: { x: number; y: number; z: number; w: number }[], into: 
   const g = new PlaneGeometry(1, 1);
   g.setAttribute('aFade', fade);
   const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
-  m.colorNode = vec3(0.86, 0.86, 0.88);
+  // Respond to live sky irradiance and dusk warm alpenglow so chimney plumes never float as flat unlit grey circles at night/dusk.
+  const duskTint = mix(vec3(1.0, 1.0, 1.02), vec3(1.18, 0.84, 0.68), (villageDusk as N).mul(0.65));
+  m.colorNode = (siteUniforms.uFallback as N).mul(0.88).add(vec3(0.18, 0.19, 0.21)).mul(duskTint);
   m.opacityNode = (texture(tex, uv()) as N).a.mul(attribute('aFade', 'float') as N);
   const mesh = new InstancedMesh(g, m, n);
   mesh.frustumCulled = false;

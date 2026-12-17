@@ -657,6 +657,17 @@ async function start() {
   // had every shader in the scene made again each time.
   // (And the lights that move, `Cave.glows`: two, set where what matters most near the one on foot is, `placeGlows`.)
   const caveLights = { lantern: new PointLight(0xffc690, 0, 20, 1.6), fire: new PointLight(0xff9440, 0, 24, 2), glows: [new PointLight(0xffffff, 0, 16, 1.8), new PointLight(0xffffff, 0, 16, 1.8), new PointLight(0xffffff, 0, 16, 1.8), new PointLight(0xffffff, 0, 16, 1.8)] };
+  // Real-time 360° torchlight shadows on desktop (`autoUpdate = false`, updated only when lantern is lit underground or on night runs
+  // so daytime outdoor runs pay zero cubemap shadow cost and never trigger runtime shader recompiles).
+  if (safe.level === 0) {
+    caveLights.lantern.castShadow = true;
+    caveLights.lantern.shadow.mapSize.set(512, 512);
+    caveLights.lantern.shadow.camera.near = 0.25;
+    caveLights.lantern.shadow.camera.far = 22;
+    caveLights.lantern.shadow.bias = -0.0015;
+    caveLights.lantern.shadow.normalBias = 0.03;
+    caveLights.lantern.shadow.autoUpdate = false;
+  }
   scene.add(caveLights.lantern, caveLights.fire, ...caveLights.glows);
   const camera = new PerspectiveCamera(50, 1, 0.1, 1200);
   const controls = new OrbitControls(camera, canvas);
@@ -11873,6 +11884,7 @@ async function start() {
     rideTrackGroup.visible = (mode === 'ride' || tracksWatched) && !under;
     gloom(dt);
     torch(now / 1000);
+    if (caveLights.lantern.castShadow && caveLights.lantern.intensity > 0.05) caveLights.lantern.shadow.needsUpdate = true;
     stepGhost();
     stepPeers(now);
     stepRidge(dt);
@@ -11881,7 +11893,7 @@ async function start() {
     if (kickersOn) { placeKickers(at.down); flutter(now / 1000); }
     // (The village's smoke drifting, its windows and lamps as the light goes.)
     const look = (land as VillageLand).village;
-    if (look) { villageDusk.value = Math.max(dusk, wx.night); look.update(realDt, now / 1000, villageEye.subVectors(camera.position, land.group.position)); }
+    if (look) { villageDusk.value = Math.max(dusk, wx.night); look.update(realDt, now / 1000, villageEye.subVectors(camera.position, land.group.position), land.group.position); }
     if (mode === 'ride' && cat) placeCatapultView(dt); else if (mode === 'ride' && foot) (arrival ? placeArrivalView : placeIsoView)(dt); else placeView(at, dt);
     shiftView(dt);
     // (After the view is placed: the ice is turned to the eye where it now is.)

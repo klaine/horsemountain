@@ -22,11 +22,11 @@
  */
 import {
   AdditiveBlending, BoxGeometry, CatmullRomCurve3, TorusGeometry, CircleGeometry, ConeGeometry, IcosahedronGeometry, RingGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DodecahedronGeometry, DoubleSide,
-  DataTexture, Group, InstancedBufferAttribute, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, Matrix4, Mesh, NearestFilter, PlaneGeometry, PointLight, Quaternion, RepeatWrapping, RGBAFormat,
+  DataTexture, Group, InstancedBufferAttribute, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, LinearFilter, Matrix4, Mesh, PlaneGeometry, PointLight, Quaternion, RepeatWrapping, RGBAFormat,
   type Material, SphereGeometry, SRGBColorSpace, Texture, Vector3,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
-import { attribute, float, lights, max, mix, normalWorld, positionWorld, select, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { abs, attribute, cameraPosition, clamp as clampNode, cos, dot, float, floor as floorNode, fract, lights, max, mix, normalView, normalWorld, normalize, positionViewDirection, positionWorld, pow, select, sin, smoothstep, texture, time, transformNormalToView, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 import { buildCaveMouthWasm, HM_MAT, HM_PROC_MOUND_ROWS, HM_PROC_MOUND_W, HM_PROC_VERT_FLOATS } from '../src/procgen/wasm';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Rng, valueNoise2 } from '../src/core/rng';
@@ -1505,7 +1505,8 @@ export class Cave {
     for (const k of this.plot.chasm?.band ?? []) this.pit.add(k);
     this.seen = new Uint8Array(this.layout.cols * this.layout.rows);
     this.fogMap = new DataTexture(new Uint8Array(this.layout.cols * this.layout.rows * 4), this.layout.cols, this.layout.rows, RGBAFormat);
-    this.fogMap.magFilter = this.fogMap.minFilter = NearestFilter;
+    // Bilinear filtering yields soft, organic fog-of-war falloff along unseen corridors instead of sharp 3 m square blocks.
+    this.fogMap.magFilter = this.fogMap.minFilter = LinearFilter;
     this.fogMap.needsUpdate = true;
     this.frame.position.set(site.mouth.x, 0, site.mouth.z);
     this.frame.rotation.y = Math.atan2(site.ax, site.az);
@@ -1557,7 +1558,11 @@ export class Cave {
       if (paint === P.rock) m.normalScale.set(1.8, 1.8);
       m.colorNode = w.look;
       m.roughnessNode = mix(mix(float(roughness), float(0.42), w.dampFloor), float(0.11), w.puddle);
-      m.emissiveNode = w.look.mul(attribute('aLight', 'vec3')).mul(this.flicker);
+      // Modulate baked torchlight by stone normal-map relief so mortar joints and chiseled rock catch directional torch contrast
+      // instead of washing out as flat emissive lighting.
+      const nMap: N = (texture(paint.normal, uv()) as N).xyz.mul(2).sub(1);
+      const bumpContrast: N = clampNode(dot(nMap, vec3(0.36, 0.56, 0.74)), 0.54, 1.38);
+      m.emissiveNode = w.look.mul(attribute('aLight', 'vec3')).mul(bumpContrast).mul(this.flicker);
       m.lightsNode = lights([this.lantern, this.fireLight, ...this.glows]);
       // (Seen from above, gone over the height it is cut at: its roof and the tops of its walls.)
       m.opacityNode = select(positionWorld.y.greaterThan((attribute('aFloor', 'float') as N).add(this.cutOver)), float(0), float(1)).mul(this.fog());
@@ -2840,11 +2845,27 @@ export class Cave {
       for (let k = 0; k < across; k++) { const a = i * (across + 1) + k, b = a + 1, c = a + across + 1, d = c + 1; floor.tri(a, c, b); floor.tri(b, c, d); }
     }
     wall.smoothNormals();
-    // (Ice: pale blue, glowing a little of itself, and glinting where the light carried in catches it; cut away from above as the stone is.)
+    // Glacial ice escape tunnel: Snell-refracted parallax internal fracture cracks, Fresnel rim highlights, and crisp ice normals.
+    const iceHash = (q: N): N => fract(sin(dot(q, vec2(127.1, 311.7))).mul(43758.5453));
+    const iceNoise = (q: N): N => {
+      const i: N = floorNode(q), f: N = fract(q), u: N = f.mul(f).mul(float(3).sub(f.mul(2)));
+      return mix(mix(iceHash(i), iceHash(i.add(vec2(1, 0))), u.x), mix(iceHash(i.add(vec2(0, 1))), iceHash(i.add(vec2(1, 1))), u.x), u.y);
+    };
+    const iceCrack = (q: N): N => smoothstep(0.88, 0.985, float(1).sub(abs(iceNoise(q).mul(2).sub(1))));
     const iceOf = (tone: [number, number, number], glow: number, roughness: number) => {
       const m = new MeshStandardNodeMaterial({ color: new Color(...tone), roughness, metalness: 0.05 });
-      const grain = (texture(P.rock.map, uv().mul(0.6)) as N).r, glint = smoothstep(0.6, 0.66, (texture(P.rock.map, uv().mul(2.3)) as N).r);
-      m.emissiveNode = vec3(0.14, 0.3, 0.42).mul(grain.mul(0.8).add(0.4)).mul(glow).add(vec3(0.6, 0.85, 1).mul(glint).mul(0.5));
+      const Pw: N = positionWorld, V: N = normalize((cameraPosition as N).sub(Pw)), nw: N = normalize(normalWorld);
+      const fresnel: N = pow(clampNode(float(1).sub(abs(dot(nw, V))), 0, 1), 3.2);
+      const refr: N = V.negate().mul(0.35);
+      const p1: N = Pw.add(refr), p2: N = Pw.add(refr.mul(2.1));
+      const cracks: N = clampNode(iceCrack(p1.xz.add(p1.y.mul(0.7)).mul(0.85)).mul(0.75).add(iceCrack(p2.xz.sub(p2.y.mul(0.6)).mul(1.5).add(4.1)).mul(0.55)), 0, 1);
+      const grain: N = (texture(P.rock.map, uv().mul(0.6)) as N).r;
+      const glint: N = smoothstep(0.58, 0.66, (texture(P.rock.map, uv().mul(2.3)) as N).r);
+      const nPert: N = vec2(iceNoise(Pw.xz.mul(1.9).add(vec2(0.12, 0))).sub(iceNoise(Pw.xz.mul(1.9).sub(vec2(0.12, 0)))), iceNoise(Pw.xz.mul(1.9).add(vec2(0, 0.12))).sub(iceNoise(Pw.xz.mul(1.9).sub(vec2(0, 0.12)))));
+      m.normalNode = transformNormalToView(normalize(nw.add(vec3(nPert.x.mul(0.24), nPert.x.mul(0.1), nPert.y.mul(0.24)))));
+      m.colorNode = vec4(mix(vec3(...tone).mul(grain.mul(0.35).add(0.72)), vec3(0.72, 0.9, 1.0), clampNode(cracks.mul(0.65).add(fresnel.mul(0.55)), 0, 1)), 1);
+      m.roughnessNode = clampNode(float(roughness).add(grain.mul(0.12)).sub(cracks.mul(0.06)), 0.05, 0.36);
+      m.emissiveNode = vec3(0.14, 0.32, 0.46).mul(grain.mul(0.6).add(0.45).add(cracks.mul(0.75)).add(fresnel.mul(0.65))).mul(glow).add(vec3(0.65, 0.88, 1).mul(glint).mul(0.55));
       m.lightsNode = lights([this.lantern, ...this.glows]);
       m.opacityNode = select(positionWorld.y.greaterThan((attribute('aFloor', 'float') as N).add(this.cutOver)), float(0), float(1));
       m.alphaTestNode = float(0.5);
@@ -3286,29 +3307,40 @@ export class Cave {
         this.traps.push({ at: at.setY(y), from, to, wait: 0, fly: 9, seen: false });
       }
     }
-    // The flooded room: still black water over its floor, the torchlight broken on it.
+    // The flooded room: normal-mapped reflective subterranean water catching real-time lantern & torchlight specular ripples.
     if (plot.flooded >= 0) {
       const room = this.layout.rooms[plot.flooded], x0 = this.latOf(room.c0) - half, t0 = this.tOf(room.r0) - half, x1 = x0 + room.w * CAVE.cell, t1 = t0 + room.h * CAVE.cell, y = deep + room.level * DROP + 0.3;
       this.lightAt(new Vector3((x0 + x1) / 2, y + 1, (t0 + t1) / 2), UP, c);
-      const pool = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
-      const ripple = sin((positionWorld.x as N).mul(2.3).add(time.mul(0.9))).mul(sin((positionWorld.z as N).mul(1.9).sub(time.mul(0.7)))).mul(0.5).add(0.5);
-      pool.colorNode = vec3(0.012, 0.03, 0.035).add(vec3(c.r, c.g, c.b).mul(0.22).mul((ripple as N).pow(3).mul(1.6).add(0.2)));
-      pool.opacityNode = float(0.86).mul(this.fog());
+      const pool = new MeshStandardNodeMaterial({ roughness: 0.07, metalness: 0.08, transparent: true, depthWrite: false });
+      const wx = (positionWorld.x as N), wz = (positionWorld.z as N);
+      const w1 = sin(wx.mul(2.4).add(time.mul(1.1))).mul(cos(wz.mul(2.1).sub(time.mul(0.85))));
+      const w2 = sin(wx.mul(5.3).sub(wz.mul(4.1)).add(time.mul(1.7)));
+      const waterN = normalize(vec3(w1.mul(0.065).add(w2.mul(0.03)), float(1), w1.mul(-0.055).add(w2.mul(0.035))));
+      pool.normalNode = transformNormalToView(waterN);
+      const ripple = w1.mul(0.5).add(0.5);
+      pool.colorNode = vec4(0.015, 0.042, 0.052, 1);
+      pool.emissiveNode = vec3(c.r, c.g, c.b).mul(0.24).mul((ripple as N).pow(3).mul(1.6).add(0.18));
+      pool.lightsNode = lights([this.lantern, this.fireLight, ...this.glows]);
+      pool.opacityNode = float(0.88).mul(this.fog());
       const surface = new Mesh(new PlaneGeometry(x1 - x0, t1 - t0).rotateX(-Math.PI / 2), pool);
       surface.position.set((x0 + x1) / 2, y, (t0 + t1) / 2);
+      surface.receiveShadow = true;
       surface.renderOrder = 2;
       this.inner.add(surface);
       this.water = { x0, t0, x1, t1, y };
     }
-    // The crack of day: its light coming down in beams, and the snow it has let in, heaped, and still falling.
+    // The crack of day: volumetric-feeling sunbeams with view-angle Fresnel edge fade (no harsh X-quads from above) and drifting dust waves.
     if (!Number.isNaN(this.shaftLocal.x)) {
       const s = this.shaftLocal, beam = new MeshBasicNodeMaterial({ map: this.keepTex(beamPicture()), transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide });
-      beam.colorNode = vec3(DAYLIGHT.r, DAYLIGHT.g, DAYLIGHT.b).mul((texture(beam.map!, uv()) as N).a).mul(0.32);
+      const edgeSoft: N = pow(abs(dot(normalView, positionViewDirection)), 1.5);
+      const dustWave: N = sin((positionWorld.y as N).mul(1.4).add(time.mul(0.55))).mul(0.18).add(sin((positionWorld.x as N).mul(2.8).sub(time.mul(0.35))).mul(0.12)).add(0.86);
+      beam.colorNode = vec3(DAYLIGHT.r, DAYLIGHT.g, DAYLIGHT.b).mul((texture(beam.map!, uv()) as N).a).mul(edgeSoft).mul(dustWave).mul(0.42);
       beam.opacityNode = this.fog();
       for (let k = 0; k < 3; k++) {
-        const m = new Mesh(new PlaneGeometry(1.9, CAVE.room), beam);
+        const m = new Mesh(new PlaneGeometry(2.0, CAVE.room), beam);
         m.position.set(s.x, s.y + CAVE.room / 2, s.z);
         m.rotation.y = (k * Math.PI) / 3;
+        m.rotation.z = 0.14;
         this.inner.add(m);
       }
       this.lightAt(s.clone().setY(s.y + 0.5), UP, c);
@@ -4068,9 +4100,9 @@ export class Cave {
    */
   private fog(): N {
     const L = this.layout, p = (this.toFrame as N).mul(vec4((positionWorld as N).add((normalWorld as N).mul(0.35)), 1)).xyz;
-    const c = p.x.div(CAVE.cell).add(L.cols / 2).floor(), r = p.z.sub(this.site.length).div(CAVE.cell).floor();
-    const seen = (texture(this.fogMap, vec2(c.add(0.5).div(L.cols), r.add(0.5).div(L.rows))) as N).r;
-    return select(r.lessThan(0), float(1), mix(float(1), seen, this.fogOn));
+    const cu = p.x.div(CAVE.cell).add(L.cols / 2).div(L.cols), rv = p.z.sub(this.site.length).div(CAVE.cell);
+    const seen = smoothstep(0.14, 0.78, (texture(this.fogMap, vec2(cu, rv.div(L.rows))) as N).r);
+    return select(rv.lessThan(0), float(1), mix(float(1), seen, this.fogOn));
   }
   /** A square seen, and the rock about it with it (its walls' tops, its caps), the picture of what is seen made again. */
   private see(c: number, r: number): boolean {
