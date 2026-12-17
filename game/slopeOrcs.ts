@@ -226,15 +226,34 @@ export class Horde {
       // (A tea tray, its rim turned up, under its feet.)
       g.add(new Mesh(k.sledBase, k.tray), new Mesh(k.sledRim, k.tray));
       g.position.set(0, 0.02, 0);
+      g.scale.setScalar(1 / Math.max(0.5, b.gait.model.scale.x || 1));
+      b.gait.model.add(g);
     } else if (role === 'shield') {
       g.add(new Mesh(k.shieldDisc, k.wood), new Mesh(k.shieldRim, k.iron), new Mesh(k.shieldBoss, k.iron));
-      g.position.set(0.28, 0.95, 0.38);
+      const arm = b.gait.model.getObjectByName('lowerarm_l');
+      if (arm) {
+        // Attach to the left forearm bone so the shield swings naturally with the foe's stride and attacks instead of floating rigidly.
+        g.position.set(0, 0.14, 0.09);
+        g.rotation.set(Math.PI * 0.5, 0, 0);
+        arm.add(g);
+      } else {
+        g.position.set(0.28, 0.95, 0.38);
+        g.scale.setScalar(1 / Math.max(0.5, b.gait.model.scale.x || 1));
+        b.gait.model.add(g);
+      }
     } else {
       g.add(new Mesh(k.bow, k.wood));
-      g.position.set(-0.3, 0.8, 0.3);
+      const hand = b.gait.model.getObjectByName('hand_l');
+      if (hand) {
+        g.position.set(0, 0.06, 0.04);
+        g.rotation.set(0, Math.PI * 0.5, Math.PI * 0.5);
+        hand.add(g);
+      } else {
+        g.position.set(-0.3, 0.8, 0.3);
+        g.scale.setScalar(1 / Math.max(0.5, b.gait.model.scale.x || 1));
+        b.gait.model.add(g);
+      }
     }
-    g.scale.setScalar(1 / Math.max(0.5, b.gait.model.scale.x || 1));
-    b.gait.model.add(g);
     b.gear = g;
   }
   /** The arrows loosed by archers, in flight: where each is, how fast and which way, how long it has flown, and who loosed it. */

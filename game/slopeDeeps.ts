@@ -24,7 +24,7 @@ import {
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { attribute, float, frontFacing, lights, mix, mx_fractal_noise_float, normalMap, positionWorld, select, sin, smoothstep as smoothNode, texture, time, uniform, uv, vec3 } from 'three/tsl';
 import { Rng, valueNoise2 } from '../src/core/rng';
-import { DARK, formed, Key, paintsOf, Shape, STUFF_LOOK, STUFF_PAINT, thingLight, TORCH_LIGHT, TORCH_REACH } from './slopeDungeon';
+import { DARK, formed, Key, paintsOf, Shape, STUFF_LOOK, STUFF_PAINT, thingLight, TORCH_LIGHT, TORCH_REACH, webTexture } from './slopeDungeon';
 import { type PropKind, Props, type Stuff } from './slopeProps';
 
 /** A door of a dungeon the deeps go from or to: where its doorway is (its floor), and which way it looks out into the rock. */
@@ -2069,6 +2069,7 @@ export class Deeps {
     const T = paintsOf(), stuffOf = (stuff: Stuff) => {
       const paint = STUFF_PAINT[stuff], m = new MeshStandardNodeMaterial({ vertexColors: true, ...STUFF_LOOK[stuff] });
       if (paint) { m.map = T[paint].map; m.normalMap = T[paint].normal; }
+      if (stuff === 'web') { m.map = webTexture(); m.transparent = true; m.depthWrite = false; m.alphaTest = 0.08; }
       return m;
     };
     for (const { stuff, shape, at: list } of props.parts()) {

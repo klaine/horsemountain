@@ -1413,6 +1413,23 @@ export function makeKickerSnowMaterial(): MeshStandardNodeMaterial {
   return m;
 }
 
+/**
+ * Drifted winter snow for village roofs, eaves, and snowbanks: matches slope snow albedo, subsurface scattering, sky bounce, and
+ * prismatic glints without groomed ski-cat corduroy lines, adding gentle world-space wind-drift normal undulation.
+ */
+export function makeRoofSnowMaterial(): MeshStandardNodeMaterial {
+  const m = new MeshStandardNodeMaterial({ roughness: 0.64, metalness: 0, color: new Color(1, 1, 1) });
+  const P: N = positionWorld;
+  const macro: N = farNoise(P.xz.div(27).add(0.41)).mul(0.08).add(0.95);
+  const driftSlope: N = farNoiseSlope(P.xz.mul(0.65)).mul(0.085).add(farNoiseSlope(P.xz.mul(2.4)).mul(0.03));
+  const wn: N = normalize(normalWorldGeometry);
+  const perturbed: N = normalize(vec3(wn.x.sub(driftSlope.x), wn.y, wn.z.sub(driftSlope.y)));
+  m.colorNode = vec4(vec3(...SNOW).mul(macro), 1);
+  m.normalNode = transformNormalToView(perturbed);
+  lit(m, { irradiance: uFallback.mul(float(0.58).add(wn.y.mul(0.42))).add(bounceOf(wn)), sky: float(0.32), gleam: float(0.55), glint: snowGlints(float(0.34)), snowSss: float(1) });
+  return m;
+}
+
 
 /**
  * The near ground let go of into the far land laid just under it, across a band inside its edge (`edge` in `makeSnowMaterial`; the

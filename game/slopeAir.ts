@@ -19,7 +19,7 @@
  */
 import { AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, PlaneGeometry, Vector3 } from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
-import { attribute, float, fract, length, positionLocal, pow, sin, smoothstep, time, uniform, uv, vec3 } from 'three/tsl';
+import { attribute, dot, float, fract, length, max, normalize, positionLocal, pow, sin, smoothstep, time, uniform, uv, vec3 } from 'three/tsl';
 import type { Rng } from '../src/core/rng';
 
 /** The ice in the air: the box of it kept about the eye (metres across and high), how large a crystal is, and how the wind carries them (metres a second; they sink a little). */
@@ -48,6 +48,10 @@ export class Air {
   private readonly uFallen = uniform(new Vector3());
   private readonly uSnow = uniform(0);
   private readonly uLit = uniform(1);
+  private readonly uGale = uniform(0);
+  private readonly uWindDir = uniform(new Vector3(0.4, -0.85, 0.2).normalize());
+  private readonly uTorchPos = uniform(new Vector3());
+  private readonly uTorchPower = uniform(0);
   private snowing = { now: 0, to: 0, gale: 0, galeTo: 0 };
   private readonly birds: InstancedMesh;
   private flights: { at: Vector3; round: number; speed: number; phase: number; way: number; bob: number }[] = [];
@@ -80,17 +84,27 @@ export class Air {
     // shown as it snows hard (`uSnow`: a flake is shown once that passes its own number), none drawn when it does not snow (the
     // count, not `visible`: its shader is then made with the others as the game opens, and not as the first flake falls).
     {
-      const dot = new PlaneGeometry(1, 1), fs = new Float32Array(flakes * 4), fr = rng.fork('flakes');
+      const flakeQuad = new PlaneGeometry(1, 1), fs = new Float32Array(flakes * 4), fr = rng.fork('flakes');
       for (let i = 0; i < fs.length; i++) fs[i] = fr.next();
-      dot.setAttribute('aSeed', new InstancedBufferAttribute(fs, 4));
+      flakeQuad.setAttribute('aSeed', new InstancedBufferAttribute(fs, 4));
       const white = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
       const fbox: N = vec3(...FLAKE.box), t: N = time, sway: N = vec3(sin(t.mul(seed.w.mul(1.3).add(0.8)).add(seed.x.mul(40))), float(0), sin(t.mul(seed.w.add(0.7)).add(seed.z.mul(40)))).mul(0.012);
       const frel: N = fract(seed.xyz.add(this.uFallen.sub(this.uEye).div(fbox)).add(sway).add(0.5)).sub(0.5);
-      const fcorner: N = positionLocal.xy.mul(float(FLAKE.size).mul(seed.w.mul(0.8).add(0.6)));
-      white.positionNode = frel.mul(fbox).add(this.uEye).add((this.uRight as N).mul(fcorner.x)).add((this.uUp as N).mul(fcorner.y));
-      white.colorNode = vec3(0.94, 0.96, 1).mul(this.uLit);
+      const worldCenter: N = frel.mul(fbox).add(this.uEye);
+      const sz: N = float(FLAKE.size).mul(seed.w.mul(0.8).add(0.6));
+      // During a whiteout gale, stretch flakes along the screen-projected wind/fall direction so driving snow reads as streaks.
+      const wxScr: N = dot(this.uWindDir as N, this.uRight as N), wyScr: N = dot(this.uWindDir as N, this.uUp as N);
+      const wLen: N = max(length(vec3(wxScr, wyScr, float(0))), float(0.001));
+      const along: N = (this.uRight as N).mul(wxScr.div(wLen)).add((this.uUp as N).mul(wyScr.div(wLen)));
+      const across: N = (this.uRight as N).mul(wyScr.negate().div(wLen)).add((this.uUp as N).mul(wxScr.div(wLen)));
+      const stretch: N = float(1).add((this.uGale as N).mul(2.8));
+      white.positionNode = worldCenter.add(across.mul(positionLocal.x.mul(sz))).add(along.mul(positionLocal.y.mul(sz.mul(stretch))));
+      // Catch warm orange-gold light from the rider's night torch when near it, while remaining cool grey-white in moonlight/overcast.
+      const dTorch: N = length(worldCenter.sub(this.uTorchPos as N));
+      const torchWarm: N = (this.uTorchPower as N).div(float(1).add(dTorch.mul(dTorch).mul(0.035)));
+      white.colorNode = vec3(0.94, 0.96, 1).mul(this.uLit).add(vec3(1.15, 0.72, 0.36).mul(torchWarm));
       white.opacityNode = smoothstep(0.5, 0.18, length(uv().sub(0.5))).mul(smoothstep(0.5, 0.38, length(frel))).mul(smoothstep(0.02, 0.07, length(frel))).mul(smoothstep(0, 0.06, (this.uSnow as N).sub(seed.y))).mul(0.85);
-      this.flakes = new InstancedMesh(dot, white, flakes);
+      this.flakes = new InstancedMesh(flakeQuad, white, flakes);
       this.flakes.count = 0;
       this.flakes.frustumCulled = false;
       this.flakes.name = 'snow falling';
@@ -156,8 +170,11 @@ export class Air {
     // (Kept within the box, which is all one: a flake is where it is by what is left over of its box, and a sum that grew for an hour
     // would lose the fineness a flake's sway is told in.)
     const f = this.uFallen.value, wrap = (v: number, by: number) => v - Math.floor(v / by) * by;
-    f.set(wrap(f.x + wx * dt, FLAKE.box[0]), wrap(f.y - FLAKE.fall * (1 + 0.6 * sn.gale) * dt, FLAKE.box[1]), wrap(f.z + wz * dt, FLAKE.box[2]));
+    const fy = -FLAKE.fall * (1 + 0.6 * sn.gale);
+    f.set(wrap(f.x + wx * dt, FLAKE.box[0]), wrap(f.y + fy * dt, FLAKE.box[1]), wrap(f.z + wz * dt, FLAKE.box[2]));
     this.uSnow.value = sn.now;
+    this.uGale.value = sn.gale;
+    this.uWindDir.value.set(wx, fy, wz).normalize();
     this.flakes.count = sn.now > 0.004 ? this.flakes.instanceMatrix.count : 0;
     const m = this.birdM, x = this.birdX, y = this.birdY, z = this.birdZ, p = this.birdP;
     this.flights.forEach((f, i) => {
@@ -184,4 +201,10 @@ export class Air {
 
   /** The ice shown so much (none, 0; all of it, 1): for a land or a view that wants less of it. */
   showIce(shown: number): void { this.uShown.value = shown; }
+
+  /** Rider's night torch position and strength (`0` off) so nearby falling flakes catch warm firelight. */
+  torch(at: Vector3, power: number): void {
+    this.uTorchPos.value.copy(at);
+    this.uTorchPower.value = power;
+  }
 }

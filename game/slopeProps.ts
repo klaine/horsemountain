@@ -12,8 +12,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Rng } from '../src/core/rng';
 
 /** What a part is made of: each drawn with its own material. */
-export type Stuff = 'wood' | 'iron' | 'stone' | 'bone' | 'gold' | 'cloth' | 'wax' | 'straw' | 'clay' | 'coal' | 'fungus';
-export const STUFFS: Stuff[] = ['wood', 'iron', 'stone', 'bone', 'gold', 'cloth', 'wax', 'straw', 'clay', 'coal', 'fungus'];
+export type Stuff = 'wood' | 'iron' | 'stone' | 'bone' | 'gold' | 'cloth' | 'wax' | 'straw' | 'clay' | 'coal' | 'fungus' | 'water' | 'web';
+export const STUFFS: Stuff[] = ['wood', 'iron', 'stone', 'bone', 'gold', 'cloth', 'wax', 'straw', 'clay', 'coal', 'fungus', 'water', 'web'];
 
 export type PropKind =
   | 'barrel' | 'crate' | 'sack' | 'table' | 'desk' | 'stool' | 'bench' | 'bookcase' | 'books' | 'scroll' | 'candlestick' | 'candelabrum'
@@ -225,7 +225,7 @@ const MODELS: Record<PropKind, () => Model> = {
       r: 0,
     };
   },
-  cobweb: () => ({ parts: [part(placed(new PlaneGeometry(0.9, 0.9), [0, 0, 0], [0, Math.PI / 4, 0]), 'cloth', 0xcfcfd4)], r: 0 }),
+  cobweb: () => ({ parts: [part(placed(new PlaneGeometry(0.9, 0.9), [0, 0, 0], [0, Math.PI / 4, 0]), 'web', 0xdde2e8)], r: 0 }),
   // ------------------------------------------------------------------------------------------- a smithy's and a mine's
   anvil: () => ({
     parts: [
@@ -310,7 +310,7 @@ const MODELS: Record<PropKind, () => Model> = {
   },
   // ---------------------------------------------------------------------------------------------- water and old stone
   well: () => {
-    const parts = [part(lathe([[0.5, 0], [0.72, 0], [0.74, 0.7], [0.66, 0.78], [0.5, 0.74], [0.5, 0]], 18), 'stone', 0x9a948a), part(placed(new CylinderGeometry(0.5, 0.5, 0.02, 16), [0, 0.35, 0]), 'iron', 0x2a3a46)];
+    const parts = [part(lathe([[0.5, 0], [0.72, 0], [0.74, 0.7], [0.66, 0.78], [0.5, 0.74], [0.5, 0]], 18), 'stone', 0x9a948a), part(placed(new CylinderGeometry(0.5, 0.5, 0.02, 16), [0, 0.35, 0]), 'water', 0x203a48)];
     for (const s of [-1, 1]) parts.push(part(placed(new BoxGeometry(0.1, 1.7, 0.1), [s * 0.62, 1.4, 0]), 'wood', 0x6e5038));
     parts.push(part(placed(new CylinderGeometry(0.06, 0.06, 1.3, 8), [0, 2.05, 0], [0, 0, Math.PI / 2]), 'wood', 0x7a5a3c), part(placed(new CylinderGeometry(0.008, 0.008, 1.0, 4), [0, 1.55, 0]), 'straw', 0xc8a870));
     parts.push(part(lathe([[0, 0], [0.11, 0], [0.13, 0.22], [0, 0.22]], 10).translate(0, 0.95, 0), 'wood', 0x8a6a4a));
@@ -319,14 +319,14 @@ const MODELS: Record<PropKind, () => Model> = {
   trough: () => ({
     parts: [
       part(placed(new BoxGeometry(1.5, 0.45, 0.55), [0, 0.225, 0]), 'stone', 0x8a847a),
-      part(placed(new BoxGeometry(1.36, 0.02, 0.41), [0, 0.4, 0]), 'iron', 0x2a3a46),
+      part(placed(new BoxGeometry(1.36, 0.02, 0.41), [0, 0.4, 0]), 'water', 0x203a48),
     ],
     r: 0.78,
   }),
   basin: () => ({
     parts: [
       part(lathe([[0, 0], [0.3, 0], [0.18, 0.12], [0.14, 0.6], [0.6, 0.72], [0.66, 0.9], [0.58, 0.9], [0, 0.8]], 18), 'stone', 0xb0a89a),
-      part(placed(new CylinderGeometry(0.56, 0.56, 0.02, 18), [0, 0.84, 0]), 'iron', 0x2a3a46),
+      part(placed(new CylinderGeometry(0.56, 0.56, 0.02, 18), [0, 0.84, 0]), 'water', 0x203a48),
     ],
     r: 0.68,
   }),

@@ -562,7 +562,7 @@ const HOUSE_MAT_NAMES: Record<number, string> = {
   [HM_MAT.METAL]: 'metal',
   [HM_MAT.GLASS]: 'glass',
   [HM_MAT.WINDOW]: 'window',
-  [HM_MAT.SNOW]: 'plaster',
+  [HM_MAT.SNOW]: 'snow',
   [HM_MAT.FLAME]: 'window',
 };
 
@@ -576,10 +576,10 @@ export function appendHouseVertsToMeshBuilders(
     const k0 = t * HM_PROC_VERT_FLOATS;
     const matId = Math.round(verts[k0 + 13]);
     const r0 = verts[k0 + 8], g0 = verts[k0 + 9], b0 = verts[k0 + 10];
-    // Painted clapboard siding & white/cream trim use `plaster` (neutral light albedo) so Three.js's dark-oak
-    // `wood` texture does not darken yellow/red/white painted facades, while structural oak timbers keep `wood`.
+    // Painted clapboard siding & white/cream trim use `paintedWood` (neutral light albedo with wood grain/bevels) so Three.js's
+    // dark-oak `wood` texture does not darken painted facades while preserving timber grain instead of lime plaster trowel marks.
     const isPaintedWood = matId === HM_MAT.WOOD && (r0 >= 0.42 || g0 >= 0.34 || b0 >= 0.34);
-    const matName = isPaintedWood ? 'plaster' : (HOUSE_MAT_NAMES[matId] ?? 'plaster');
+    const matName = isPaintedWood ? 'paintedWood' : (HOUSE_MAT_NAMES[matId] ?? 'plaster');
     const boost = matId === HM_MAT.SNOW ? 1.0 : isPaintedWood ? 1.24 : matId === HM_MAT.WOOD ? 1.45 : matId === HM_MAT.PLASTER ? 1.16 : 1.08;
     const mb = getMesh(matName);
     const ids: [number, number, number] = [0, 0, 0];

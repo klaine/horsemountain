@@ -16,7 +16,7 @@
  * painted cards are made at once for every tree; the trees whole and simply are grown in blocks of thirty-two metres about the eye as
  * it goes, the nearest first, a few a frame, coming in over half a second (`treeGrownMap`), and let go of once far behind.
  */
-import { BufferAttribute, Group, InstancedMesh, type Material, Matrix4, Mesh, type Object3D, PlaneGeometry, Quaternion, type Texture, Vector3 } from 'three';
+import { BufferAttribute, Group, InstancedMesh, type Material, Matrix4, Mesh, MultiplyBlending, type Object3D, PlaneGeometry, Quaternion, type Texture, Vector3 } from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { attribute, length, mix, positionLocal, smoothstep, step, uv, vec3 } from 'three/tsl';
 import { fbm2 } from '../src/core/rng';
@@ -324,9 +324,12 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
   if (all.length) {
     const disc = new PlaneGeometry(1, 1);
     disc.rotateX(-Math.PI / 2);
-    const shadeMat = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-    shadeMat.colorNode = vec3(0.2, 0.27, 0.42);
-    shadeMat.opacityNode = smoothstep(0.5, 0.08, length(uv().sub(0.5))).mul(0.36);
+    const shadeMat = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: MultiplyBlending, premultipliedAlpha: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+    // Multiplicative grounding shadow (`dst * mix(1, tint, mask)`): stays cool blue-grey on sunlit snow and darkens proportionally
+    // inside ridge shadows and at night instead of glowing as an unlit blue disc.
+    const shadeMask = smoothstep(0.5, 0.08, length(uv().sub(0.5))).mul(0.52);
+    shadeMat.colorNode = vec3(0.42, 0.50, 0.66).mul(shadeMask);
+    shadeMat.opacityNode = shadeMask;
     const blobs = new InstancedMesh(disc, shadeMat, all.length);
     const m4 = new Matrix4(), q = new Quaternion(), sc = new Vector3(), p = new Vector3(), n = new Vector3(), up = new Vector3(0, 1, 0);
     all.forEach((t, i) => {

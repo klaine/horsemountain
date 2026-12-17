@@ -1017,8 +1017,49 @@ export const STUFF_LOOK: Record<Stuff, { color?: number; roughness: number; meta
   wood: { roughness: 0.85 }, iron: { color: 0x55555c, roughness: 0.45, metalness: 0.7 }, stone: { color: 0xd0c8bc, roughness: 0.9 },
   bone: { color: 0xd8cfb8, roughness: 0.7 }, gold: { color: 0xffc040, roughness: 0.3, metalness: 1 }, cloth: { color: 0xf0f0f0, roughness: 0.95, side: DoubleSide },
   wax: { color: 0xeee2c4, roughness: 0.6 }, straw: { color: 0xffe0a0, roughness: 1 }, clay: { color: 0xd09070, roughness: 0.8 }, coal: { color: 0x201812, roughness: 1 },
-  fungus: { color: 0xc8f0e0, roughness: 0.55 },
+  fungus: { color: 0xc8f0e0, roughness: 0.55 }, water: { color: 0x16303e, roughness: 0.06, metalness: 0.05 }, web: { color: 0xe6eaf0, roughness: 0.9, side: DoubleSide },
 };
+
+/** Procedural radial spiderweb alpha map so dungeon `cobweb` props read as delicate strands instead of opaque grey squares. */
+let webTex: CanvasTexture | null = null;
+export function webTexture(): CanvasTexture {
+  if (webTex) return webTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, 128, 128);
+  const cx = 14, cy = 14;
+  g.strokeStyle = 'rgba(235, 240, 248, 0.65)';
+  g.lineWidth = 1.4;
+  const spokes = 9;
+  for (let i = 0; i < spokes; i++) {
+    const a = (i / (spokes - 1)) * (Math.PI * 0.5);
+    g.beginPath();
+    g.moveTo(cx, cy);
+    g.lineTo(cx + Math.cos(a) * 116, cy + Math.sin(a) * 116);
+    g.stroke();
+  }
+  g.lineWidth = 1.05;
+  for (let r = 16; r <= 104; r += 13) {
+    g.strokeStyle = `rgba(235, 240, 248, ${(0.55 - (r / 120) * 0.28).toFixed(2)})`;
+    g.beginPath();
+    for (let i = 0; i < spokes; i++) {
+      const a = (i / (spokes - 1)) * (Math.PI * 0.5);
+      const px = cx + Math.cos(a) * r, py = cy + Math.sin(a) * r;
+      if (i === 0) g.moveTo(px, py);
+      else {
+        const prev = ((i - 1) / (spokes - 1)) * (Math.PI * 0.5);
+        const mid = (a + prev) * 0.5;
+        const sag = r * 0.87;
+        g.quadraticCurveTo(cx + Math.cos(mid) * sag, cy + Math.sin(mid) * sag, px, py);
+      }
+    }
+    g.stroke();
+  }
+  webTex = new CanvasTexture(c);
+  webTex.colorSpace = SRGBColorSpace;
+  return webTex;
+}
 
 // ------------------------------------------------------------------------------------------------------------------------ shapes
 
@@ -2014,6 +2055,7 @@ export class Cave {
   private stuffOf(stuff: Stuff): MeshStandardNodeMaterial {
     const P = paintsOf(), paint = STUFF_PAINT[stuff], m = new MeshStandardNodeMaterial({ vertexColors: true, ...STUFF_LOOK[stuff] });
     if (paint) { m.map = P[paint].map; m.normalMap = P[paint].normal; }
+    if (stuff === 'web') { m.map = webTexture(); m.transparent = true; m.depthWrite = false; m.alphaTest = 0.08; }
     // (The coals in a brazier glow of themselves.)
     if (stuff === 'coal') m.userData.glow = vec3(1.6, 0.5, 0.12).mul(sin(time.mul(3.1)).mul(0.15).add(0.85));
     // (The fungi glow of themselves too, cold, slowly brighter and back.)
@@ -2504,7 +2546,7 @@ export class Cave {
       const mesh = new InstancedMesh(shape, this.lit(this.stuffOf(stuff), shape, list.map((x) => new Vector3().setFromMatrixPosition(x)), STUFF_PAINT[stuff] ? P[STUFF_PAINT[stuff]!].map : undefined, true), list.length);
       list.forEach((x, i) => mesh.setMatrixAt(i, x));
       mesh.receiveShadow = true;
-      mesh.castShadow = stuff !== 'cloth';
+      mesh.castShadow = stuff !== 'cloth' && stuff !== 'web';
       this.inner.add(mesh);
     }
     const woodM = () => this.stuffOf('wood');

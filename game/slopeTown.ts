@@ -15,7 +15,8 @@ import { attribute, float, lights as tslLights, positionWorld, select, sin, text
 import { Rng } from '../src/core/rng';
 import { Folk } from './slopeFolk';
 import { type PropKind, Props } from './slopeProps';
-import { paintsOf, STUFF_LOOK, STUFF_PAINT, themePaints } from './slopeDungeon';
+import { paintsOf, STUFF_LOOK, STUFF_PAINT, themePaints, webTexture } from './slopeDungeon';
+import { makeRoofSnowMaterial } from '../src/render/siteMaterial';
 
 type V3 = ReturnType<typeof vec3>;
 
@@ -246,16 +247,14 @@ export class Town {
     // The rink (asked: "the lake frozen over, with ice-fishing huts and a rink to skate on"): a round of the ice swept smooth, the snow banked
     // about it, torches at its edge, and skaters going round it.
     if (plan.lake) {
-      // (Swept to the ice, blue and glossy, a hand over the snow lying on the lake about it, which would otherwise cover it.)
-      const [rx, rz, rr] = plan.lake.rink, y = Math.max(plan.lake.level, this.ground(rx, rz)) + 0.1;
+      // `frozenLake` in `slopeVillage.ts` already renders the swept rink directly into the ice sheet (with Snell-refracted cracks,
+      // frozen bubbles, and criss-cross skate swirls); keep only the banked snow rim here so the flat disc does not hide it.
+      const [rx, rz, rr] = plan.lake.rink, y = Math.max(plan.lake.level, this.ground(rx, rz)) + 0.06;
       this.rink = { x: rx, z: rz, r: rr, y };
-      const ice = new Mesh(new CircleGeometry(rr, 48).rotateX(-Math.PI / 2), new MeshStandardNodeMaterial({ color: 0x9cc4dc, roughness: 0.04, metalness: 0.35, polygonOffset: true, polygonOffsetFactor: -2 }));
-      ice.position.set(rx, y, rz);
-      ice.receiveShadow = true;
-      const bank = new Mesh(new TorusGeometry(rr + 0.45, 0.5, 6, 48).rotateX(Math.PI / 2).scale(1, 0.5, 1), new MeshStandardNodeMaterial({ color: 0xf0f4f8, roughness: 0.92 }));
+      const bank = new Mesh(new TorusGeometry(rr + 0.45, 0.5, 8, 48).rotateX(Math.PI / 2).scale(1, 0.5, 1), makeRoofSnowMaterial());
       bank.position.set(rx, y, rz);
       bank.receiveShadow = bank.castShadow = true;
-      this.group.add(ice, bank);
+      this.group.add(bank);
       for (let k = 0; k < 4; k++) { const a = (k * Math.PI) / 2 + 0.4; put('standingTorch', new Vector3(rx + Math.cos(a) * (rr + 1.5), 0, rz + Math.sin(a) * (rr + 1.5)), 0, 1, 0.3); }
       const skating = [{ robe: 0x8a2a2a, hood: 0xe8e0d0 }, { robe: 0x2a4a7a, hood: 0xd8c090 }, { robe: 0x4a6a3a, hood: 0x8a3a2a }];
       skating.forEach((look, i) => { const f = new Folk(look, 'stand', outdoor); this.group.add(f.group); this.skaters.push({ folk: f, r: rr * (0.35 + 0.2 * i), a: rng.range(0, 6.3), w: (i % 2 ? -1 : 1) * rng.range(0.28, 0.42) }); });
@@ -471,6 +470,7 @@ export class Town {
     for (const { stuff, shape, at } of props.parts()) {
       const paint = STUFF_PAINT[stuff], m = new MeshStandardNodeMaterial({ vertexColors: true, ...STUFF_LOOK[stuff] });
       if (paint) { m.map = P[paint].map; m.normalMap = P[paint].normal; }
+      if (stuff === 'web') { m.map = webTexture(); m.transparent = true; m.depthWrite = false; m.alphaTest = 0.08; }
       const mesh = new InstancedMesh(shape as BufferGeometry, m, at.length);
       at.forEach((x, i) => mesh.setMatrixAt(i, x));
       mesh.castShadow = mesh.receiveShadow = true;
@@ -763,6 +763,7 @@ export class Interior {
     for (const { stuff, shape, at: list } of props.parts()) {
       const paint = STUFF_PAINT[stuff], m = new MeshStandardNodeMaterial({ vertexColors: true, ...STUFF_LOOK[stuff] });
       if (paint) { m.map = P[paint].map; m.normalMap = P[paint].normal; }
+      if (stuff === 'web') { m.map = webTexture(); m.transparent = true; m.depthWrite = false; m.alphaTest = 0.08; }
       litOf(m, 0.12);
       m.emissiveNode = (m.map ? (texture(m.map, uv()).rgb as unknown as V3).mul(attribute('color', 'vec3') as unknown as V3) : (attribute('color', 'vec3') as unknown as V3)).mul(0.14);
       const mesh = new InstancedMesh(shape, m, list.length);

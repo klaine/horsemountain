@@ -39,7 +39,7 @@ import {
 import { makeBuiltMaterials, makeWindowFor } from '../src/render/builtMaterials';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import type { Colour } from '../src/render/planting';
-import { glinting, snowGlints, snowUniforms } from '../src/render/siteMaterial';
+import { glinting, makeRoofSnowMaterial, makeSiteMaterial, snowGlints, snowUniforms } from '../src/render/siteMaterial';
 import { generateTextureSet, type TextureSet } from '../src/render/textures';
 import type { Branch } from './slopeLand';
 
@@ -821,11 +821,19 @@ function kitOf(size: number) {
   const pane = new MeshStandardNodeMaterial({ color: 0xa8bccb, roughness: 0.06, metalness: 0.1, transparent: true, opacity: 0.22, depthWrite: false });
   const paneLit = new MeshStandardNodeMaterial({ color: 0xa8bccb, roughness: 0.06, metalness: 0.1, transparent: true, opacity: 0.3, depthWrite: false });
   litWindows(paneLit);
-  Object.assign(materials, { pane, paneLit });
+  Object.assign(materials, {
+    pane, paneLit,
+    snow: makeRoofSnowMaterial(),
+    paintedWood: makeSiteMaterial(textures.wood, textures.moss, { snowed: true, normalScale: 0.72, bevel: 0.012, chips: true, weather: true, paint: [0.95, 0.94, 0.92] }),
+  });
   // (Every run is in winter: the snow on its roofs as on the land, which the game's look of the land says, and the plain look did not.)
   snowUniforms.uSnow.value = 1;
   // (And the same without the snow, for what is indoors in the houses walked into: snowed, every floor and table in them lay under snow.)
   const indoors = makeBuiltMaterials({ ...textures, redBrick: textures.plaster, buffBrick: textures.plaster }, { weathered: true, snowed: false });
+  Object.assign(indoors, {
+    snow: materials.snow,
+    paintedWood: makeSiteMaterial(textures.wood, textures.moss, { snowed: false, normalScale: 0.72, bevel: 0.012, chips: true, weather: true, paint: [0.95, 0.94, 0.92] }),
+  });
   for (const m of [...Object.values(materials), ...Object.values(indoors)]) m.userData.shared = true;
   kit = { textures, materials, indoors };
   return kit;

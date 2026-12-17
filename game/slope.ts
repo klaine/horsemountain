@@ -41,7 +41,7 @@
 import {
   ACESFilmicToneMapping, AdditiveBlending, AgXToneMapping, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DataTexture, DirectionalLight, DoubleSide,
   EquirectangularReflectionMapping, FloatType, Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, LinearFilter, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NeutralToneMapping, Object3D,
-  PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, RGBAFormat, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, UnsignedByteType, Vector2, Vector3, Vector4,
+  PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, RGBAFormat, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, type Texture, UnsignedByteType, Vector2, Vector3, Vector4,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshStandardNodeMaterial, PMREMGenerator, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { abs, attribute, cameraPosition, clamp as clampNode, cos, cross, dFdx, dFdy, diffuseColor, dot, exp, float, floor, fog as fogOf, fract, Fn, If, int, length, Loop, materialColor, max, min, mix, mrt, normalize, normalMap, normalView, normalViewGeometry, normalWorld, output, pass, PCFShadowFilter, positionGeometry, positionLocal, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, select, sign, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexColor, vertexStage } from 'three/tsl';
@@ -88,7 +88,7 @@ import { type Fold, Folding, heightIn } from './slopeInvert';
 import { CART_DECK, RocketCart } from './slopeCart';
 import { CaveEcho } from './slopeEcho';
 import { SnowSound } from './slopeSnow';
-import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT } from './slopeDungeon';
+import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT, webTexture } from './slopeDungeon';
 import { PROP_KINDS, Props } from './slopeProps';
 import { forkSign } from './slopeSign';
 import { FINISH_BEFORE, finishMarks } from './slopeFinish';
@@ -638,10 +638,11 @@ async function start() {
   };
   // (How finely: see *Resolution*, below.)
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  // (`?tone=agx` or `neutral` and `?exposure=`, for trying another: ACES at 0.92 kept the snow in sun white and its shading readable
-  // where AgX went flat and grey, the neutral curve greyer, and more light washed out the snow facing the sun.)
-  renderer.toneMapping = query.get('tone') === 'agx' ? AgXToneMapping : query.get('tone') === 'neutral' ? NeutralToneMapping : ACESFilmicToneMapping;
-  const EXPOSURE = Number(query.get('exposure')) || 1.02;
+  // Default to AgX with calibrated exposure (1.15) so sunlit snow stays crisp white while torches, fire, and glints preserve hue
+  // instead of skewing yellow under ACES; `?tone=aces` or `?tone=neutral` remain available for comparison.
+  const toneAsked = query.get('tone');
+  renderer.toneMapping = toneAsked === 'aces' ? ACESFilmicToneMapping : toneAsked === 'neutral' ? NeutralToneMapping : AgXToneMapping;
+  const EXPOSURE = Number(query.get('exposure')) || (renderer.toneMapping === AgXToneMapping ? 1.15 : 1.02);
   renderer.toneMappingExposure = EXPOSURE;
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.shadowMap.enabled = true;
@@ -671,45 +672,92 @@ async function start() {
   scene.add(sky);
   const sun = new DirectionalLight(0xffecd8, 3.25);
   const sunFrom = new Vector3(-0.55, 0.75, -0.35).normalize();
-  // Environment reflections of the alpine sky and the snow below: without one, steel (tack, weapons, ski poles, dungeon iron),
-  // window glass, ice, horse eyes and the horse's coat throw back nothing of the sky or the sunlit snow around them, and dark metals
-  // go nearly black. Synthesized once into a small equirectangular HDR picture and prefiltered for PBR roughness. (`?ibl=0` none.)
+  // Environment reflections of the alpine sky and snow below: pre-baked once at startup into three tiny PMREMs (`clear`, `overcast`,
+  // `night`) so switching runs or weather never creates/disposes GPU textures mid-frame, and aligned to each land's sun azimuth via
+  // `scene.environmentRotation.y`. (`?ibl=0` none.)
   const IBL_STRENGTH = query.get('ibl') === '0' ? 0 : 0.55;
+  type EnvMode = 'clear' | 'overcast' | 'night';
+  const envMaps: Partial<Record<EnvMode, Texture>> = {};
+  let envModeNow: EnvMode = 'clear';
+  const baseEnvAzimuth = Math.atan2(sunFrom.z, sunFrom.x);
   if (IBL_STRENGTH > 0) {
-    const ew = 128, eh = 64, envData = new Float32Array(ew * eh * 4);
-    for (let y = 0; y < eh; y++) {
-      const v = (y + 0.5) / eh, theta = (1 - v) * Math.PI, sinT = Math.sin(theta), cosT = Math.cos(theta);
-      for (let x = 0; x < ew; x++) {
-        const u = (x + 0.5) / ew, phi = u * Math.PI * 2;
-        const dx = -sinT * Math.cos(phi), dy = cosT, dz = -sinT * Math.sin(phi);
-        let r: number, g: number, b: number;
-        if (dy >= 0) {
-          const h = Math.pow(1 - dy, 4.2), toSun = Math.max(0, dx * sunFrom.x + dy * sunFrom.y + dz * sunFrom.z);
-          const halo = Math.pow(toSun, 6) * 0.35 + Math.pow(toSun, 48) * 1.4 + Math.pow(toSun, 320) * 6.0;
-          r = 0.14 + (0.72 - 0.14) * h + halo * 1.0;
-          g = 0.32 + (0.82 - 0.32) * h + halo * 0.9;
-          b = 0.72 + (0.94 - 0.72) * h + halo * 0.72;
-        } else {
-          // Sunlit snow bounce from below: bright cool-white near the horizon, slightly warmer where the snow faces the sun.
-          const down = Math.min(1, -dy * 2.2), sunSide = Math.max(0, dx * sunFrom.x + dz * sunFrom.z) * 0.15;
-          r = 0.68 + 0.16 * down + sunSide;
-          g = 0.74 + 0.14 * down + sunSide * 0.85;
-          b = 0.85 + 0.08 * down + sunSide * 0.6;
-        }
-        const k = (y * ew + x) * 4;
-        envData[k] = r; envData[k + 1] = g; envData[k + 2] = b; envData[k + 3] = 1;
-      }
-    }
-    const envTex = new DataTexture(envData, ew, eh, RGBAFormat, FloatType);
-    envTex.mapping = EquirectangularReflectionMapping;
-    envTex.magFilter = envTex.minFilter = LinearFilter;
-    envTex.needsUpdate = true;
     const pmrem = new PMREMGenerator(renderer);
-    scene.environment = pmrem.fromEquirectangular(envTex).texture;
-    scene.environmentIntensity = IBL_STRENGTH;
-    envTex.dispose();
+    const bakeEnv = (mode: EnvMode): Texture => {
+      const ew = 128, eh = 64, envData = new Float32Array(ew * eh * 4);
+      for (let y = 0; y < eh; y++) {
+        const v = (y + 0.5) / eh, theta = (1 - v) * Math.PI, sinT = Math.sin(theta), cosT = Math.cos(theta);
+        for (let x = 0; x < ew; x++) {
+          const u = (x + 0.5) / ew, phi = u * Math.PI * 2;
+          const dx = -sinT * Math.cos(phi), dy = cosT, dz = -sinT * Math.sin(phi);
+          let r: number, g: number, b: number;
+          if (mode === 'overcast') {
+            if (dy >= 0) {
+              const h = Math.pow(1 - dy, 2.2);
+              r = 0.62 + 0.16 * h; g = 0.66 + 0.16 * h; b = 0.74 + 0.14 * h;
+            } else {
+              const down = Math.min(1, -dy * 2.2);
+              r = 0.58 + 0.1 * down; g = 0.61 + 0.1 * down; b = 0.68 + 0.08 * down;
+            }
+          } else if (mode === 'night') {
+            if (dy >= 0) {
+              const h = Math.pow(1 - dy, 3.5), toMoon = Math.max(0, dx * sunFrom.x + dy * sunFrom.y + dz * sunFrom.z);
+              const halo = Math.pow(toMoon, 10) * 0.12 + Math.pow(toMoon, 120) * 0.9;
+              r = 0.02 + 0.04 * h + halo * 0.65; g = 0.035 + 0.06 * h + halo * 0.78; b = 0.09 + 0.1 * h + halo * 1.05;
+            } else {
+              const down = Math.min(1, -dy * 2);
+              r = 0.05 + 0.03 * down; g = 0.065 + 0.035 * down; b = 0.11 + 0.05 * down;
+            }
+          } else if (dy >= 0) {
+            const h = Math.pow(1 - dy, 4.2), toSun = Math.max(0, dx * sunFrom.x + dy * sunFrom.y + dz * sunFrom.z);
+            const halo = Math.pow(toSun, 6) * 0.35 + Math.pow(toSun, 48) * 1.4 + Math.pow(toSun, 320) * 6.0;
+            r = 0.14 + (0.72 - 0.14) * h + halo * 1.0;
+            g = 0.32 + (0.82 - 0.32) * h + halo * 0.9;
+            b = 0.72 + (0.94 - 0.72) * h + halo * 0.72;
+          } else {
+            // Sunlit snow bounce from below: bright cool-white near the horizon, slightly warmer where the snow faces the sun.
+            const down = Math.min(1, -dy * 2.2), sunSide = Math.max(0, dx * sunFrom.x + dz * sunFrom.z) * 0.15;
+            r = 0.68 + 0.16 * down + sunSide;
+            g = 0.74 + 0.14 * down + sunSide * 0.85;
+            b = 0.85 + 0.08 * down + sunSide * 0.6;
+          }
+          const k = (y * ew + x) * 4;
+          envData[k] = r; envData[k + 1] = g; envData[k + 2] = b; envData[k + 3] = 1;
+        }
+      }
+      const envTex = new DataTexture(envData, ew, eh, RGBAFormat, FloatType);
+      envTex.mapping = EquirectangularReflectionMapping;
+      envTex.magFilter = envTex.minFilter = LinearFilter;
+      envTex.needsUpdate = true;
+      const out = pmrem.fromEquirectangular(envTex).texture;
+      envTex.dispose();
+      return out;
+    };
+    envMaps.clear = bakeEnv('clear');
+    envMaps.overcast = bakeEnv('overcast');
+    envMaps.night = bakeEnv('night');
     pmrem.dispose();
+    scene.environment = envMaps.clear;
+    scene.environmentIntensity = IBL_STRENGTH;
   }
+  const setEnvMode = (mode: EnvMode) => {
+    if (IBL_STRENGTH <= 0 || envModeNow === mode || !envMaps[mode]) return;
+    envModeNow = mode;
+    scene.environment = envMaps[mode]!;
+  };
+  const shadowRight = new Vector3(), shadowUp = new Vector3(), snappedFocus = new Vector3();
+  /** Snap the directional shadow focus onto the shadow camera's texel grid in light space to eliminate shadow-edge shimmer while moving. */
+  const placeSunShadow = (focus: Vector3) => {
+    const cam = sun.shadow.camera, span = cam.right - cam.left, texel = span / Math.max(1, sun.shadow.mapSize.x);
+    const refUp = Math.abs(sunFrom.y) > 0.98 ? new Vector3(0, 0, 1) : UP;
+    shadowRight.crossVectors(refUp, sunFrom).normalize();
+    shadowUp.crossVectors(sunFrom, shadowRight).normalize();
+    const rx = Math.round(focus.dot(shadowRight) / texel) * texel;
+    const ry = Math.round(focus.dot(shadowUp) / texel) * texel;
+    const rz = focus.dot(sunFrom);
+    snappedFocus.set(0, 0, 0).addScaledVector(shadowRight, rx).addScaledVector(shadowUp, ry).addScaledVector(sunFrom, rz);
+    sun.position.copy(snappedFocus).addScaledVector(sunFrom, 85);
+    sun.target.position.copy(snappedFocus);
+  };
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   // Wide enough (~68 m square, biased ahead of the skier) that upcoming kickers, flags, slalom gates, boulders, nearby trees, foes
@@ -1225,6 +1273,7 @@ async function start() {
     // (A world's mountainside is lit by a lower sun and less of the sky, so that its slopes shade one from another: lit as the groomed
     // slope is, its snow was white all over and its shape could not be read.)
     sunFrom.set(...land.sun).normalize();
+    if (IBL_STRENGTH > 0) scene.environmentRotation.y = baseEnvAzimuth - Math.atan2(sunFrom.z, sunFrom.x);
     sky.intensity = land.sky;
     uFogNear.value = land.fog[0]; uFogFar.value = land.fog[1];
     // (And the far land's woods as high as this land's reach.)
@@ -1554,8 +1603,10 @@ async function start() {
     const edge = pow(float(1).sub(clampNode(dot(normalView, positionViewDirection), 0, 1)), 3.5);
     const against = smoothstep(-0.2, 0.8, dot(normalize(positionWorld.sub(cameraPosition)), uSun));
     const leaning = max(dot(normalWorld, uSun), 0).mul(0.6).add(0.4);
-    // (And none of it in a mountain's shadow, `ridgeLit`, where no sun is behind it.)
-    return diffuseColor.rgb.mul(2.8).add(0.05).mul(vec3(1, 0.88, 0.72)).mul(edge.mul(leaning).mul(against.mul(0.85).add(0.1))).mul(ridgeLit);
+    // Modulate by live directional sun radiance, mountain shadows, and cloud shadows so characters never retain a warm sunlit rim
+    // during night runs, whiteouts, cloud shadow passes, or inside caves.
+    const sunShare = (uSunLight as SkyN).div(3.25).mul(ridgeLit).mul(cloudLit);
+    return diffuseColor.rgb.mul(2.8).add(0.05).mul(sunShare).mul(edge.mul(leaning).mul(against.mul(0.85).add(0.1)));
   })();
   const rimmed = new Map<Material, Material>();
   const KEPT = ['name', 'color', 'roughness', 'metalness', 'map', 'normalMap', 'normalScale', 'roughnessMap', 'metalnessMap', 'aoMap', 'vertexColors', 'side', 'transparent', 'opacity', 'alphaTest', 'depthWrite', 'flatShading'] as const;
@@ -1985,7 +2036,10 @@ async function start() {
   // than the snow, added to the picture.)
   const grainPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending });
   const grainOf = attribute('aGrain', 'vec2'), twinkle = pow(sin(time.mul(21).add(grainOf.y.mul(57))).mul(0.5).add(0.5), 10);
-  grainPaint.colorNode = vec3(1, 0.96, 0.88).mul(twinkle.mul(9).add(0.35)).mul(grainOf.x);
+  // Modulate ice-crystal glints by live sunlight, mountain/cloud shadows, and a subtle ambient floor so crystals don't blaze sunlit gold at night.
+  const grainSun = (uSunLight as SkyN).div(3.25).mul(ridgeLit).mul(cloudLit);
+  const grainLightCol = grainSun.mul(twinkle.mul(9).add(0.35)).add((siteUniforms.uFallback as SkyN).mul(0.16));
+  grainPaint.colorNode = grainLightCol.mul(grainOf.x);
   grainPaint.opacityNode = smoothstep(0.5, 0.06, length(uv().sub(0.5)));
   const puffs = new InstancedMesh(puffShape, puffPaint, PUFFS), grains = new InstancedMesh(grainShape, grainPaint, GRAINS);
   for (const m of [puffs, grains]) { m.frustumCulled = false; m.renderOrder = 2; scene.add(m); }
@@ -4922,8 +4976,11 @@ async function start() {
   let weather: Weather = weatherAsked === 'any' ? 'clear' : weatherAsked;
   /** The weather as it is drawn this frame, come round to `weather` over some seconds (`stepWeather`). */
   const wx = { sun: 1, sky: 1, over: 0, night: 0, near: 1e6, far: 1e6, lit: 1, laid: null as Land | null };
-  const SUN_COLOR = sun.color.clone(), MOON_COLOR = new Color(0.62, 0.74, 1), SKY_COLOR = sky.color.clone(), CLOUD_COLOR = new Color(0.9, 0.92, 0.96);
+  const SUN_COLOR = sun.color.clone(), MOON_COLOR = new Color(0.62, 0.74, 1), DUSK_COLOR = new Color(1, 0.56, 0.34);
+  const SKY_COLOR = sky.color.clone(), CLOUD_COLOR = new Color(0.9, 0.92, 0.96);
+  const GROUND_COLOR = sky.groundColor.clone(), GROUND_CLOUD = new Color(0.88, 0.91, 0.96).multiplyScalar(Number(query.get('bounce')) || 1.8), GROUND_NIGHT = new Color(0.16, 0.22, 0.34);
   const LAND_SKY = new Vector3(0.64, 0.78, 1.08), LAND_CLOUD = new Vector3(1.05, 1.08, 1.15);
+  let syncWeatherLook: (over: number, night: number, duskAmt: number) => void = () => {};
   const stepWeather = (dt: number) => {
     const w = WEATHER[weather], k = wx.laid === null ? 1 : 1 - Math.exp(-dt / 2.2);
     wx.sun += (w.sun - wx.sun) * k; wx.sky += (w.sky - wx.sky) * k; wx.over += (w.over - wx.over) * k; wx.night += (w.night - wx.night) * k; wx.lit += (w.lit - wx.lit) * k;
@@ -4934,9 +4991,14 @@ async function start() {
     wx.laid = land;
     uOver.value = wx.over; uNight.value = wx.night;
     uFogNear.value = wx.near; uFogFar.value = wx.far;
-    sun.color.copy(SUN_COLOR).lerp(MOON_COLOR, wx.night);
+    sun.color.copy(SUN_COLOR).lerp(DUSK_COLOR, dusk * 0.8).lerp(MOON_COLOR, wx.night);
     // (The sky's light is the blue of a clear sky, which is what shadows on snow are; under an overcast one it is the cloud's grey.)
     sky.color.copy(SKY_COLOR).lerp(CLOUD_COLOR, wx.over);
+    // Underside snow bounce cools under overcast clouds and dims to deep cold moonlight at night.
+    sky.groundColor.copy(GROUND_COLOR).lerp(GROUND_CLOUD, wx.over).lerp(GROUND_NIGHT, wx.night);
+    // Swap prefiltered environment reflection map to match current sky condition.
+    if (IBL_STRENGTH > 0) setEnvMode(wx.night > 0.5 ? 'night' : wx.over > 0.55 ? 'overcast' : 'clear');
+    syncWeatherLook(wx.over, wx.night, dusk);
     // (And the light the land's own snow and rock take from the sky, which they keep for themselves (`uFallback` in
     // `siteMaterial.ts`): the same blue by day, grey and stronger under cloud, where it is all the light there is, and little at night.)
     siteUniforms.uFallback.value.copy(LAND_SKY).lerp(LAND_CLOUD, wx.over).multiplyScalar(1 - 0.72 * wx.night);
@@ -5044,6 +5106,7 @@ async function start() {
     camera.updateMatrixWorld();
     aloft.snow(WEATHER[weather].snow, WEATHER[weather].gale, wx.lit);
     aloft.showIce(1 - Math.max(wx.over, wx.night));
+    aloft.torch(caveLights.lantern.position, wx.night > 0.02 && !under && !inside && caveDark < 0.3 ? caveLights.lantern.intensity * 0.12 : 0);
     aloft.step(dt, camera.position, aloftRight.setFromMatrixColumn(camera.matrixWorld, 0), aloftUp.setFromMatrixColumn(camera.matrixWorld, 1), !under);
   };
   /** The spent parachute, a step on: sinking down behind where it came down, flattening out on the snow, and gone. */
@@ -9055,8 +9118,7 @@ async function start() {
     camera.lookAt(a.look.clone().setY(a.look.y + 1));
     if (Math.abs(camera.fov - FOV) > 0.01) { camera.fov = fovNow = FOV; camera.updateProjectionMatrix(); }
     placed = true;
-    sun.position.copy(a.to).addScaledVector(sunFrom, 85);
-    sun.target.position.copy(a.to);
+    placeSunShadow(a.to);
   };
   /** The skis on again where it has walked out of the camp, and on down the run the way it was walking, pushing off. */
   /**
@@ -10094,8 +10156,7 @@ async function start() {
     if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fovNow = fov; camera.updateProjectionMatrix(); }
     lastRider.copy(target);
     placed = true;
-    sun.position.copy(target).addScaledVector(sunFrom, 85);
-    sun.target.position.copy(target);
+    placeSunShadow(target);
     // (Walking the town: its houses between the eye and the one on foot cut away, `seeThrough`.)
     seeThrough.on.value = f.town && !f.indoor ? 1 : 0;
     if (f.town) { seeThrough.eye.value.copy(camera.position); seeThrough.at.value.set(f.x, f.y + 1, f.z); }
@@ -10515,7 +10576,7 @@ async function start() {
       camera.lookAt(at.clone().add(lookOff));
       // (A blow of the sword struck home felt: the view jolted a moment, the more the harder the blow.)
       bladeJolt *= Math.exp(-dt * 14);
-      if (bladeJolt > 0.003) {
+      if (bladeJolt > 0.003 && !calm.matches) {
         const w = performance.now() / 1000, j = 0.09 * bladeJolt;
         camera.position.add(new Vector3(Math.sin(w * 71) * j, Math.sin(w * 89 + 1) * j * 0.7, Math.sin(w * 67 + 2) * j));
         camera.rotateZ(Math.sin(w * 53) * 0.02 * bladeJolt);
@@ -10534,10 +10595,9 @@ async function start() {
     if (view !== 'free') keepInPicture(at);
     lastRider.copy(at);
     placed = true;
-    // Bias the shadow frustum 14 m ahead along the camera view so shadows reach ~48 m downslope ahead of the skier.
+    // Bias the shadow frustum 14 m ahead along the camera view so shadows reach ~48 m downslope ahead of the skier, snapped to texels.
     const sunFocus = at.clone().addScaledVector(camera.getWorldDirection(new Vector3()).setY(0).normalize(), 14);
-    sun.position.copy(sunFocus).addScaledVector(sunFrom, 85);
-    sun.target.position.copy(sunFocus);
+    placeSunShadow(sunFocus);
   };
   /** How quickly the run's end's view turns to what it looks at, as it begins: slowly at first, so that it turns rather than swings. */
   const turnIn = (c: Catapult) => 0.12 + 0.88 * smooth(c.t / 0.9);
@@ -10720,8 +10780,7 @@ async function start() {
     const fov = c.fly ? FOV : WAYS[c.by].fov;
     e.fov += (fov - e.fov) * ease(dt, 2);
     if (Math.abs(camera.fov - e.fov) > 0.01) { camera.fov = fovNow = e.fov; camera.updateProjectionMatrix(); }
-    sun.position.copy(sunAt).addScaledVector(sunFrom, 85);
-    sun.target.position.copy(sunAt);
+    placeSunShadow(sunAt);
   };
   /**
    * Where the view the rider rides in stands as the run begins at the top (as `placeView` puts it, the skier there going straight down
@@ -10940,26 +10999,44 @@ async function start() {
     // Teal shadows against orange highlights.
     cinema: { shadow: [0.8, 0.98, 1.1], high: [0.98, 1.0, 1.05], curve: 0.3, sat: 1.0, fade: 0.02, vignette: 0.3 },
   };
-  const setLook = (name: string) => {
-    const k = LOOKS[name] ?? LOOKS.current;
+  let lookPinned = false;
+  const setLook = (name: string, pin = true) => {
+    lookPinned = pin && name !== 'auto';
+    const k = LOOKS[name] ?? LOOKS.alpine;
     uShadowTint.value.set(k.shadow[0], k.shadow[1], k.shadow[2]); uHighTint.value.set(k.high[0], k.high[1], k.high[2]);
     uCurve.value = k.curve; uSat.value = k.sat; uFade.value = k.fade; uVignette.value = k.vignette;
     return Object.keys(LOOKS);
   };
-  setLook('current');
+  syncWeatherLook = (over: number, night: number, duskAmt: number) => {
+    if (lookPinned) return;
+    // Crisp clear alpine daylight by default, shifting smoothly toward muted overcast, warm alpenglow dusk, or deep blue night.
+    const base = LOOKS.alpine, ov = LOOKS.overcast, gd = LOOKS.golden;
+    const mix3 = (a: number[], b: number[], t: number) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    let sh = mix3(base.shadow, ov.shadow, over);
+    let hi = mix3(base.high, ov.high, over);
+    if (duskAmt > 0.01) { sh = mix3(sh, gd.shadow, duskAmt * 0.7); hi = mix3(hi, gd.high, duskAmt * 0.7); }
+    if (night > 0.01) { sh = mix3(sh, [0.88, 0.94, 1.12], night); hi = mix3(hi, [1.04, 0.98, 0.94], night); }
+    uShadowTint.value.set(sh[0], sh[1], sh[2]);
+    uHighTint.value.set(hi[0], hi[1], hi[2]);
+    uCurve.value = base.curve + (ov.curve - base.curve) * over + 0.04 * night;
+    uSat.value = base.sat + (ov.sat - base.sat) * over;
+    uFade.value = base.fade + (ov.fade - base.fade) * over;
+    uVignette.value = base.vignette + 0.06 * night;
+  };
+  setLook('alpine', false);
   const pipeline = new RenderPipeline(renderer), glared = mix(smeared, soft, away).add(glareOf(picture));
-  if (msaa) pipeline.outputNode = glared;
-  else { pipeline.outputColorTransform = false; pipeline.outputNode = grade(fxaa(renderOutput(glared))); }
+  pipeline.outputColorTransform = false;
+  pipeline.outputNode = msaa ? grade(renderOutput(glared)) : grade(fxaa(renderOutput(glared)));
   // (With no blur, the scene alone, smoothed the same way: drawn straight to the canvas, it had its four times over, and cost more
   // than with the blur. Its glare too.)
   const sharp = new RenderPipeline(renderer), sharpPass = pass(scene, camera, { samples: msaa ? 4 : 0 }), sharpGlared = sharpPass.add(glareOf(sharpPass.getTextureNode()));
-  if (msaa) sharp.outputNode = sharpGlared;
-  else { sharp.outputColorTransform = false; sharp.outputNode = grade(fxaa(renderOutput(sharpGlared))); }
+  sharp.outputColorTransform = false;
+  sharp.outputNode = msaa ? grade(renderOutput(sharpGlared)) : grade(fxaa(renderOutput(sharpGlared)));
   // (And without its glare, the same scene drawn: where *Auto* has let the blur go for frames that come slowly, the glare goes with it,
   // none of its passes drawn, `sharpNow`.)
   const bare = new RenderPipeline(renderer);
-  if (msaa) bare.outputNode = sharpPass;
-  else { bare.outputColorTransform = false; bare.outputNode = grade(fxaa(renderOutput(sharpPass))); }
+  bare.outputColorTransform = false;
+  bare.outputNode = msaa ? grade(renderOutput(sharpPass)) : grade(fxaa(renderOutput(sharpPass)));
   // Made ready ahead of need (asked: "there are still some unexplainable stutters that might happen just around when "something exciting
   // is about to happen" on mobile as well.. can there be somehow improved caching or any way to prepare for smoother experience?"; "can
   // happen also when orcs appear or when your starting to shoot at them or in the beginning of a transition to back up"): each thing
@@ -12097,6 +12174,7 @@ async function start() {
       for (const { stuff, shape, at } of props.parts()) {
         const look = STUFF_LOOK[stuff], paint = STUFF_PAINT[stuff], m = new MeshStandardMaterial({ vertexColors: true, color: look.color ?? 0xffffff, roughness: look.roughness, metalness: look.metalness ?? 0, side: look.side });
         if (paint) m.map = P[paint].map as unknown as MeshStandardMaterial['map'];
+        if (stuff === 'web') { m.map = webTexture(); m.transparent = true; m.depthWrite = false; m.alphaTest = 0.08; }
         if (stuff === 'coal' || stuff === 'fungus' || stuff === 'wax') { m.emissive.set(stuff === 'coal' ? 0xff6a20 : stuff === 'fungus' ? 0x60e0b0 : 0x806a40); m.emissiveIntensity = stuff === 'coal' ? 1.2 : 0.6; }
         const mesh = new InstancedMesh(shape, m, at.length);
         at.forEach((x, k) => mesh.setMatrixAt(k, x));
