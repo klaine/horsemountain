@@ -40,13 +40,15 @@
  */
 import {
   ACESFilmicToneMapping, AdditiveBlending, AgXToneMapping, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DataTexture, DirectionalLight, DoubleSide,
-  EquirectangularReflectionMapping, FloatType, Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, LinearFilter, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NeutralToneMapping, Object3D,
+  EquirectangularReflectionMapping, FloatType, Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, LinearFilter, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, MultiplyBlending, NeutralToneMapping, Object3D,
   PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, RGBAFormat, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, type Texture, UnsignedByteType, Vector2, Vector3, Vector4,
 } from 'three';
-import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshStandardNodeMaterial, PMREMGenerator, RenderPipeline, WebGPURenderer } from 'three/webgpu';
-import { abs, attribute, cameraPosition, clamp as clampNode, cos, cross, dFdx, dFdy, diffuseColor, dot, exp, float, floor, fog as fogOf, fract, Fn, If, int, length, Loop, materialColor, max, min, mix, mrt, normalize, normalMap, normalView, normalViewGeometry, normalWorld, output, pass, PCFShadowFilter, positionGeometry, positionLocal, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, select, sign, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexColor, vertexStage } from 'three/tsl';
+import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, PMREMGenerator, RenderPipeline, WebGPURenderer } from 'three/webgpu';
+import { abs, attribute, cameraPosition, clamp as clampNode, cos, cross, dFdx, dFdy, diffuseColor, dot, exp, float, floor, fog as fogOf, fract, Fn, If, int, length, Loop, materialColor, max, min, mix, mrt, mx_noise_float, normalize, normalMap, normalView, normalViewGeometry, normalWorld, output, pass, PCFShadowFilter, positionGeometry, positionLocal, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, select, sign, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexColor, vertexStage } from 'three/tsl';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BODIES, FigureLibrary, figureBytes } from '../src/figures/library';
 import { putOn, skiMaterial } from '../src/figures/gear';
@@ -745,6 +747,8 @@ async function start() {
     scene.environment = envMaps[mode]!;
   };
   const shadowRight = new Vector3(), shadowUp = new Vector3(), snappedFocus = new Vector3();
+  const useCsm = safe.level === 0 && query.get('csm') !== '0';
+  let csm: CSMShadowNode | null = null, csmPatched = false, csmFov = 0, csmAspect = 0, csmFar = 0;
   /** Snap the directional shadow focus onto the shadow camera's texel grid in light space to eliminate shadow-edge shimmer while moving. */
   const placeSunShadow = (focus: Vector3) => {
     const cam = sun.shadow.camera, span = cam.right - cam.left, texel = span / Math.max(1, sun.shadow.mapSize.x);
@@ -757,11 +761,22 @@ async function start() {
     snappedFocus.set(0, 0, 0).addScaledVector(shadowRight, rx).addScaledVector(shadowUp, ry).addScaledVector(sunFrom, rz);
     sun.position.copy(snappedFocus).addScaledVector(sunFrom, 85);
     sun.target.position.copy(snappedFocus);
+    if (csm && csm.camera) {
+      if (!csmPatched && csm.lights.length) {
+        csmPatched = true;
+        const fn = (sun.shadow as unknown as { filterNode: unknown }).filterNode;
+        for (const lw of csm.lights) (lw.shadow as unknown as { filterNode: unknown }).filterNode = fn;
+      }
+      if (Math.abs(camera.fov - csmFov) > 1.5 || Math.abs(camera.aspect - csmAspect) > 0.01 || Math.abs(camera.far - csmFar) > 5) {
+        csmFov = camera.fov; csmAspect = camera.aspect; csmFar = camera.far;
+        csm.updateFrustums();
+      }
+    }
   };
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  // Wide enough (~68 m square, biased ahead of the skier) that upcoming kickers, flags, slalom gates, boulders, nearby trees, foes
-  // and village buildings cast real directional shadows well before the skier reaches them while keeping ~3.3 cm/texel on the hero.
+  // Two-cascade CSM on desktop gives ~1.6 cm/texel near shadows on the horse, skis, and nearby trees while extending shadows out to
+  // 150 m across upcoming kickers, conifers, and village buildings; mobile/safe mode falls back to a single 2048 frustum.
+  sun.shadow.mapSize.set(useCsm ? 1536 : 2048, useCsm ? 1536 : 2048);
   Object.assign(sun.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, near: 1, far: 190 });
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.04;
@@ -774,6 +789,14 @@ async function start() {
   type ShadowN = any; // eslint-disable-line @typescript-eslint/no-explicit-any
   (sun.shadow as unknown as { filterNode: (i: { shadowCoord: ShadowN }) => ShadowN }).filterNode = (i) =>
     i.shadowCoord.z.lessThan(0).select(float(1), (PCFShadowFilter as unknown as (i: unknown) => ShadowN)(i));
+  if (useCsm) {
+    csm = new CSMShadowNode(sun, {
+      cascades: 2, maxFar: 150, mode: 'custom', lightMargin: 120,
+      customSplitsCallback: (_n: number, _near: number, _far: number, out: number[]) => { out.push(0.22, 1); },
+    });
+    csm.fade = true;
+    (sun.shadow as unknown as { shadowNode: unknown }).shadowNode = csm;
+  }
   scene.add(sun, sun.target);
   // The mountains' own shadows (`ridgeShade` in `slopeLand.ts`), over all that the sun lights: its light at each point taken as much as
   // the land's picture of them says reaches there, the country's and, finer, the land about the run's (each faded out at its edges, and
@@ -1482,9 +1505,20 @@ async function start() {
   };
   const kickerParts = (() => {
     const pole = new CylinderGeometry(0.03, 0.03, 1.7, 6).translate(0, 0.85, 0);
-    const flag = new BufferGeometry();
-    flag.setAttribute('position', new BufferAttribute(new Float32Array([0, 1.68, 0, 0, 1.28, 0, 0, 1.48, -0.55]), 3));
+    // Subdivided pennant along `-z` so cloth waves naturally in the wind instead of pivoting as a rigid single triangle.
+    const flag = new BufferGeometry(), fp: number[] = [], fi: number[] = [], segs = 4;
+    for (let i = 0; i <= segs; i++) {
+      const f = i / segs, z = -0.55 * f, halfH = 0.2 * (1 - f);
+      fp.push(0, 1.48 + halfH, z, 0, 1.48 - halfH, z);
+      if (i < segs) { const a = i * 2; fi.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    }
+    flag.setAttribute('position', new BufferAttribute(new Float32Array(fp), 3));
+    flag.setIndex(fi);
     flag.computeVertexNormals();
+    const flagCloth = new MeshStandardNodeMaterial({ color: 0xf07a1a, roughness: 0.72, side: DoubleSide });
+    const kOut: SkyN = smoothstep(0, -0.55, positionLocal.z);
+    const kWave: SkyN = sin(time.mul(7.2).add(positionLocal.z.mul(12)).add(positionWorld.x.mul(0.8))).mul(0.055).mul(kOut);
+    flagCloth.positionNode = positionLocal.add(vec3(kWave, kWave.mul(0.25), float(0)));
     // Match the piste's snow material (`makeSnowMaterial`) so kickers blend seamlessly with surrounding groomed snow.
     const snow = makeKickerSnowMaterial();
     // Lip dye as sprayed alpine blue food-colouring soaked into snow: feathered edges, mottled grain, and snow glints through it.
@@ -1499,7 +1533,7 @@ async function start() {
     return {
       pole, flag, snow, dye,
       wood: new MeshStandardMaterial({ color: 0x23262b, roughness: 0.55 }),
-      cloth: new MeshStandardMaterial({ color: 0xf07a1a, roughness: 0.72, side: DoubleSide }),
+      cloth: flagCloth,
     };
   })();
   const buildKicker = (k: Kicker) => {
@@ -1736,15 +1770,24 @@ async function start() {
       if (m.name === 'Outfit_Cloth') m.material = clothM;
       else if (m.name === 'Outfit_Cloak') m.material = cloakM;
     });
-    // Subtle wind wave on the horse's tail strands so the tail flows dynamically with speed rather than freezing stiff.
+    // Anisotropic-sheen hair shader with dynamic wind wave on BOTH horse tail and mane strands.
     const hair = horse.model.getObjectByName('Horse_Hair') as Mesh | undefined;
     if (hair) {
-      const hairM = new MeshLambertNodeMaterial({ vertexColors: true, side: DoubleSide });
+      const hairM = new MeshPhysicalNodeMaterial({ roughness: 0.46, metalness: 0, side: DoubleSide });
+      const hp: SkyN = positionGeometry;
+      const strand: SkyN = mx_noise_float(vec3(hp.x.mul(140), hp.y.mul(16), hp.z.mul(140))).mul(0.5).add(0.5);
+      const hairCol: SkyN = vertexColor().rgb.mul(mix(float(0.84), float(1.22), strand));
+      hairM.colorNode = vec4(hairCol, 1);
+      hairM.roughnessNode = mix(float(0.36), float(0.62), strand);
+      hairM.sheenNode = mix(hairCol, vec3(0.22, 0.16, 0.12), 0.38);
+      hairM.sheenRoughnessNode = float(0.32);
       hairM.emissiveNode = rimLight;
-      const tailMask: SkyN = smoothstep(-0.88, -1.06, positionGeometry.z);
+      const tailMask: SkyN = smoothstep(-0.88, -1.06, hp.z);
+      const maneMask: SkyN = smoothstep(1.2, 1.38, hp.y).mul(smoothstep(0.04, 0.28, hp.z)).mul(smoothstep(0.02, 0.12, abs(hp.x)));
       const spd: SkyN = (heroWindUniforms.uSpeed as unknown as SkyN).clamp(0, 2.2);
-      const wave: SkyN = sin(time.mul(spd.mul(8).add(5)).add(positionGeometry.y.mul(16)).add(positionGeometry.x.mul(11))).mul(tailMask).mul(spd.mul(0.018).add(0.003));
-      hairM.positionNode = positionLocal.add(vec3(wave, wave.mul(0.35), float(0)));
+      const tWave: SkyN = sin(time.mul(spd.mul(8).add(5)).add(hp.y.mul(16)).add(hp.x.mul(11))).mul(tailMask).mul(spd.mul(0.02).add(0.003));
+      const mWave: SkyN = sin(time.mul(spd.mul(10).add(6)).sub(hp.z.mul(18)).add(hp.y.mul(14))).mul(maneMask).mul(spd.mul(0.012).add(0.002));
+      hairM.positionNode = positionLocal.add(vec3(tWave.add(mWave), tWave.mul(0.35), mWave.mul(-0.6)));
       rimmed.set(hairM, hairM);
       hair.material = hairM;
     }
@@ -2133,6 +2176,93 @@ async function start() {
     puffs.visible = puffsUp > 0; grains.visible = grainsUp > 0;
   };
   const clearSpray = () => { for (const b of [...puffBits, ...grainBits]) b.age = b.life = 0; sprayAir = false; };
+
+  // Cold-air breath vapor: rhythmic warm condensation clouds exhaled from the horse's muzzle and rider's head in alpine winter air.
+  const BREATH = 32;
+  const breathShape = new PlaneGeometry(1, 1), breathFade = new InstancedBufferAttribute(new Float32Array(BREATH), 1);
+  breathShape.setAttribute('aFade', breathFade);
+  const breathMesh = new InstancedMesh(breathShape, puffPaint, BREATH);
+  breathMesh.frustumCulled = false; breathMesh.renderOrder = 2; breathMesh.visible = false;
+  scene.add(breathMesh);
+  const breathBits = bits(BREATH);
+  let nextBreath = 0, breathTimer = 0;
+  const breathPos = new Vector3(), breathVel = new Vector3();
+  const emitBreath = (origin: Vector3, fwd: Vector3, spd: number, big = 1) => {
+    for (let k = 0; k < 2; k++) {
+      const b = breathBits[nextBreath++ % BREATH];
+      b.p.copy(origin).addScaledVector(fwd, 0.08 * k);
+      b.v.copy(fwd).multiplyScalar(0.55 + spd * 0.25).addScaledVector(UP, 0.45 + sprayRng.range(0, 0.25));
+      b.v.x += sprayRng.range(-0.22, 0.22); b.v.z += sprayRng.range(-0.22, 0.22);
+      b.age = 0; b.life = sprayRng.range(0.65, 1.05); b.size = sprayRng.range(0.11, 0.17) * big; b.grow = sprayRng.range(0.28, 0.46) * big;
+    }
+  };
+  const stepBreath = (dt: number, now: Now | null) => {
+    if (dt > 0 && now && !under && !inside && !crash && !cat) {
+      breathTimer -= dt;
+      if (breathTimer <= 0) {
+        breathTimer = 1.65 + sprayRng.range(0, 0.9);
+        const headObj = who === 'person' ? live.model.getObjectByName('head') : horse.model.getObjectByName('head');
+        if (headObj) {
+          headObj.getWorldPosition(breathPos);
+          breathVel.set(0, 0, 1).applyQuaternion(headObj.getWorldQuaternion(new Quaternion())).normalize();
+          if (who !== 'person') breathPos.addScaledVector(breathVel, 0.42).addScaledVector(UP, -0.18);
+          else breathPos.addScaledVector(breathVel, 0.16).addScaledVector(UP, 0.04);
+          emitBreath(breathPos, breathVel, now.speed, who === 'person' ? 0.72 : 1.08);
+        }
+      }
+    }
+    let up = 0, changed = false;
+    const drag = Math.exp(-2.2 * dt);
+    breathBits.forEach((b, i) => {
+      if (b.age >= b.life) { if (b.shown) { b.shown = false; changed = true; breathMesh.setMatrixAt(i, hidden); breathFade.setX(i, 0); } return; }
+      b.shown = true; up++;
+      b.age += dt; b.v.multiplyScalar(drag); b.v.y += 0.28 * dt; b.p.addScaledVector(b.v, dt);
+      const k = Math.min(1, b.age / b.life);
+      breathMesh.setMatrixAt(i, m4.compose(b.p, camera.quaternion, size.setScalar(b.size + b.grow * Math.sqrt(k))));
+      breathFade.setX(i, smooth(b.age / 0.12) * (1 - k) ** 1.5 * 0.42);
+    });
+    if (up || changed) breathMesh.instanceMatrix.needsUpdate = breathFade.needsUpdate = true;
+    breathMesh.visible = up > 0;
+  };
+
+  // On-foot snow footprints: subtle pressed cool-shadow decals stamped along the walker's stride on outdoor snow.
+  const PRINTS = 96;
+  const printGeo = new PlaneGeometry(0.19, 0.34).rotateX(-Math.PI / 2);
+  const printMat = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: MultiplyBlending, premultipliedAlpha: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const printMask = smoothstep(0.5, 0.18, length(uv().sub(0.5))).mul(0.46);
+  printMat.colorNode = vec3(0.52, 0.62, 0.78).mul(printMask);
+  printMat.opacityNode = printMask;
+  const prints = new InstancedMesh(printGeo, printMat, PRINTS);
+  prints.frustumCulled = false; prints.renderOrder = 1; prints.count = 0;
+  scene.add(prints);
+  let printCursor = 0, printTotal = 0, printStepDist = 0, printSide = 1;
+  const lastPrintPos = new Vector3(NaN, NaN, NaN), printQ = new Quaternion(), printUp = new Vector3(), printFwd = new Vector3(), printRight = new Vector3(), printAt = new Vector3(), printM = new Matrix4();
+  const stepPrints = () => {
+    if (!foot || foot.indoor || townInside || foot.slide || under || !foot.town) { lastPrintPos.set(NaN, NaN, NaN); return; }
+    if (!Number.isFinite(lastPrintPos.x)) { lastPrintPos.set(foot.x, foot.y, foot.z); return; }
+    const dist = Math.hypot(foot.x - lastPrintPos.x, foot.z - lastPrintPos.z);
+    if (dist > 6) { lastPrintPos.set(foot.x, foot.y, foot.z); return; }
+    printStepDist += dist;
+    lastPrintPos.set(foot.x, foot.y, foot.z);
+    if (printStepDist < 0.62) return;
+    printStepDist = 0;
+    printSide = -printSide;
+    const fy = foot.heading;
+    printFwd.set(Math.sin(fy), 0, Math.cos(fy)).normalize();
+    printRight.set(printFwd.z, 0, -printFwd.x);
+    printAt.set(foot.x + printRight.x * 0.13 * printSide, 0, foot.z + printRight.z * 0.13 * printSide);
+    const py = ground(printAt.x, printAt.z);
+    const gx = (ground(printAt.x + 0.4, printAt.z) - ground(printAt.x - 0.4, printAt.z)) / 0.8;
+    const gz = (ground(printAt.x, printAt.z + 0.4) - ground(printAt.x, printAt.z - 0.4)) / 0.8;
+    printUp.set(-gx, 1, -gz).normalize();
+    printFwd.addScaledVector(printUp, -printFwd.dot(printUp)).normalize();
+    printRight.crossVectors(printUp, printFwd).normalize();
+    printM.makeBasis(printRight, printUp, printFwd).setPosition(printAt.x, py + 0.03, printAt.z);
+    prints.setMatrixAt(printCursor++ % PRINTS, printM);
+    printTotal = Math.min(PRINTS, printTotal + 1);
+    prints.count = printTotal;
+    prints.instanceMatrix.needsUpdate = true;
+  };
 
   // ---------------------------------------------------------------- riding: the skier as the pointer and the slope have it
   /**
@@ -11026,12 +11156,30 @@ async function start() {
     uVignette.value = base.vignette + 0.06 * night;
   };
   setLook('alpine', false);
-  const pipeline = new RenderPipeline(renderer), glared = mix(smeared, soft, away).add(glareOf(picture));
+  // Half-resolution Ground-Truth Ambient Occlusion (desktop only, skipped with MSAA or `?ao=0`): reconstructs normals from the
+  // reversed-Z depth buffer with zero extra geometry pass and tints crevices with cool alpine shadow blue, fading out past 95 m.
+  const aoOn = safe.level === 0 && query.get('ao') !== '0' && !msaa;
+  const applyAo = (src: N, depthTex: N, viewZ: N): N => {
+    if (!aoOn) return src;
+    const gtao = ao(depthTex, null as unknown as N, camera);
+    gtao.resolutionScale = 0.5;
+    gtao.samples.value = 9;
+    gtao.radius.value = 0.65;
+    gtao.scale.value = 0.85;
+    gtao.distanceExponent.value = 1.5;
+    const occ: N = gtao.getTextureNode().r.clamp(0.38, 1);
+    const nearW: N = smoothstep(95, 32, viewZ);
+    const aoTint: N = mix(vec3(1), mix(vec3(0.68, 0.78, 0.94), vec3(1), occ), nearW.mul(0.82));
+    return vec4(src.rgb.mul(aoTint), src.a);
+  };
+  const pipeline = new RenderPipeline(renderer), glared = applyAo(mix(smeared, soft, away), scenePass.getTextureNode('depth'), depthHere).add(glareOf(picture));
   pipeline.outputColorTransform = false;
   pipeline.outputNode = msaa ? grade(renderOutput(glared)) : grade(fxaa(renderOutput(glared)));
   // (With no blur, the scene alone, smoothed the same way: drawn straight to the canvas, it had its four times over, and cost more
   // than with the blur. Its glare too.)
-  const sharp = new RenderPipeline(renderer), sharpPass = pass(scene, camera, { samples: msaa ? 4 : 0 }), sharpGlared = sharpPass.add(glareOf(sharpPass.getTextureNode()));
+  const sharp = new RenderPipeline(renderer), sharpPass = pass(scene, camera, { samples: msaa ? 4 : 0 });
+  const sharpDepth: N = sharpPass.getViewZNode().negate();
+  const sharpGlared = applyAo(sharpPass.getTextureNode(), sharpPass.getTextureNode('depth'), sharpDepth).add(glareOf(sharpPass.getTextureNode()));
   sharp.outputColorTransform = false;
   sharp.outputNode = msaa ? grade(renderOutput(sharpGlared)) : grade(fxaa(renderOutput(sharpGlared)));
   // (And without its glare, the same scene drawn: where *Auto* has let the blur go for frames that come slowly, the glare goes with it,
@@ -11707,6 +11855,13 @@ async function start() {
     }
     // (The tommy gun in the hands of whoever carries it, after the pose it was put in, and fired; or put away.)
     heroWindUniforms.uSpeed.value += (clamp(at.speed / 14, 0, 2.2) - heroWindUniforms.uSpeed.value) * Math.min(1, dt * 8);
+    // Dynamic snow dusting accumulates on horse coat & rider shoulders during powder skiing, skidding, snowfall, and crashes,
+    // gradually shaking off on clear groomed runs.
+    const snowAdd = (crash ? 0.9 : 0) + (at.deep ?? 0) * Math.min(1, at.speed / 12) * 0.32 + at.skid * 0.2 + WEATHER[weather].snow * 0.14;
+    const snowShake = under || inside ? 0.45 : (0.045 + Math.min(0.14, at.speed * 0.005)) * (1 - WEATHER[weather].snow * 0.7);
+    heroWindUniforms.uSnowDust.value = clamp(heroWindUniforms.uSnowDust.value + (snowAdd - snowShake) * dt, 0, 1);
+    stepBreath(playing && !menuOpen ? dt : 0, playing ? at : null);
+    stepPrints();
     armUp(dt, at);
     stepLoot(mode === 'ride' && playing && !menuOpen ? dt : 0);
     stepMaking();

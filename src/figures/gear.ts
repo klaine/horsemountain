@@ -1,5 +1,6 @@
 import { BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, type Material, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, SkinnedMesh, Vector3 } from 'three';
 import { MeshPhysicalNodeMaterial } from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
@@ -42,10 +43,23 @@ const material = (colour: number, metal = 0) => {
   return m;
 };
 let skiPaint: MeshPhysicalNodeMaterial | null = null;
-/** Glossy varnished topsheet + steel-edge material for vertex-coloured skis, catching alpine sky reflections via IBL. */
+/** Glossy varnished ski topsheet decoupled from matte gunmetal bindings and bare metallic steel edges via vertex-colour masks. */
 export function skiMaterial(): MeshPhysicalNodeMaterial {
   if (!skiPaint) {
-    skiPaint = new MeshPhysicalNodeMaterial({ vertexColors: true, roughness: 0.28, metalness: 0.14, clearcoat: 0.72, clearcoatRoughness: 0.18 });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { dot, float, max, min, mix, smoothstep, vec3, vertexColor } = TSL as any;
+    const m = new MeshPhysicalNodeMaterial({ vertexColors: true, roughness: 0.24, metalness: 0.12, clearcoat: 0.85, clearcoatRoughness: 0.14 });
+    const vc = vertexColor().rgb;
+    const lum = dot(vc, vec3(0.299, 0.587, 0.114));
+    const chroma = max(vc.r, max(vc.g, vc.b)).sub(min(vc.r, min(vc.g, vc.b)));
+    // Bright neutral grey-silver (`edgeCol` ~0xcbd2db) = bare steel edge; dark neutral gunmetal = bindings/sole.
+    const steelEdge = smoothstep(0.55, 0.72, lum).mul(smoothstep(0.14, 0.04, chroma)).toVar();
+    const binding = smoothstep(0.26, 0.12, lum).mul(smoothstep(0.12, 0.03, chroma)).toVar();
+    m.roughnessNode = mix(mix(float(0.22), float(0.54), binding), float(0.24), steelEdge);
+    m.metalnessNode = mix(mix(float(0.08), float(0.48), binding), float(0.92), steelEdge);
+    m.clearcoatNode = mix(mix(float(0.86), float(0.08), binding), float(0.12), steelEdge);
+    m.clearcoatRoughnessNode = float(0.14);
+    skiPaint = m;
   }
   return skiPaint;
 }

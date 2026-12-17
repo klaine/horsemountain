@@ -1,6 +1,7 @@
 import { Color, Vector3 } from 'three';
 import { MeshPhysicalNodeMaterial } from 'three/webgpu';
 import * as TSL from 'three/tsl';
+import { heroWindUniforms } from './outfitShader';
 
 /**
  * A horse's coat as hair (asked: "improve for desktop player the horse material, now it looks like modelling clay shiny, now textured
@@ -25,7 +26,7 @@ import * as TSL from 'three/tsl';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
 const {
-  abs, cross, dFdx, dFdy, dot, float, Fn, fwidth, If, length, mix, mx_noise_float, normalViewGeometry, normalize, positionGeometry, positionView, select, sign,
+  abs, clamp, cross, dFdx, dFdy, dot, float, Fn, fwidth, If, length, mix, mx_noise_float, normalViewGeometry, normalWorld, normalize, positionGeometry, positionView, select, sign,
   smoothstep, vec3, vec4, vertexColor,
 } = TSL as N;
 
@@ -71,21 +72,29 @@ export function horseCoatMaterial(): MeshPhysicalNodeMaterial {
     });
     return sum;
   })().toVar();
-  // Broad patches over the muscles, a hand or two across; and light snow dusting near the fetlocks and hooves.
+  // Broad patches over the muscles, fetlock snow dusting, dynamic snow settling on withers/croup/neck, and hard keratin horn on hooves.
   const patches: N = mx_noise_float(p.mul(3.1).add(5.1)).mul(0.65).add(mx_noise_float(p.mul(7.7).add(11.3)).mul(0.35));
-  const frost: N = smoothstep(0.3, 0.05, p.y).mul(smoothstep(0.35, 0.72, mx_noise_float(p.mul(19).add(4.2)).mul(0.5).add(0.5))).mul(0.34).toVar();
+  const vc: N = vertexColor().rgb;
+  const hoof: N = smoothstep(0.13, 0.085, p.y).toVar();
+  const hornGrain: N = mx_noise_float(vec3(p.x.mul(95), p.y.mul(14), p.z.mul(95))).mul(0.08);
+  const frostNoise: N = mx_noise_float(p.mul(19).add(4.2)).mul(0.5).add(0.5);
+  const fetlockFrost: N = smoothstep(0.32, 0.07, p.y).mul(float(1).sub(hoof)).mul(smoothstep(0.35, 0.72, frostNoise)).mul(0.34);
+  const backDust: N = smoothstep(0.42, 0.8, normalWorld.y).mul(smoothstep(0.3, 0.72, frostNoise)).mul((heroWindUniforms.uSnowDust as N).mul(0.65));
+  const frost: N = clamp(fetlockFrost.add(backDust), 0, 0.75).toVar();
   // (Lighter along the lighter hair and warmer, as a bay's hair is redder and more golden at its tips; times the coat's colour.)
-  const coated: N = vertexColor().rgb.mul(vec3(1).add(hair.mul(vec3(0.6, 0.5, 0.38))).add(patches.mul(0.1)));
-  m.colorNode = vec4(mix(coated, vec3(0.84, 0.87, 0.92), frost), 1);
-  // Its shine: broken up along the hair, the lighter hair glossier and the darker rougher, so that the light it catches is streaked
-  // as a groomed coat's is, not one smooth spot; and a sheen, as short hair has, of the coat's own colour, browner.
-  m.roughnessNode = mix(float(0.58).sub(hair.mul(0.3)), float(0.72), frost);
+  const coated: N = vc.mul(vec3(1).add(hair.mul(vec3(0.6, 0.5, 0.38)).mul(float(1).sub(hoof))).add(patches.mul(0.1)).add(hornGrain.mul(hoof)));
+  m.colorNode = vec4(mix(coated, vec3(0.89, 0.92, 0.97), frost), 1);
+  // Its shine: broken up along the hair; hooves drop to glossy striated horn with subtle clearcoat and zero fur sheen.
+  const coatRough: N = mix(float(0.58).sub(hair.mul(0.3)), float(0.36), hoof);
+  m.roughnessNode = mix(coatRough, float(0.68), frost);
   m.specularIntensityNode = float(0.8);
-  m.sheenNode = mix(vertexColor().rgb, vec3(0.1, 0.075, 0.055), 0.45);
+  m.clearcoatNode = hoof.mul(0.45);
+  m.clearcoatRoughnessNode = float(0.28);
+  m.sheenNode = mix(vc, vec3(0.1, 0.075, 0.055), 0.45).mul(float(1).sub(hoof)).mul(float(1).sub(frost));
   m.sheenRoughnessNode = float(0.38);
   // The surface ruffled by the hair: its slope bent by how the streaks rise and fall across the picture, as a bump map bends it
   // (the coat lifted a millimetre or two along the lighter hair).
-  const rise: N = hair.mul(0.0016);
+  const rise: N = mix(hair.mul(0.0016), hornGrain.mul(0.002), hoof);
   const dx: N = dFdx(positionView), dy: N = dFdy(positionView), nv: N = normalViewGeometry;
   const r1: N = cross(dy, nv), r2: N = cross(nv, dx), det: N = dot(dx, r1);
   const grad: N = sign(det).mul(dFdx(rise).mul(r1).add(dFdy(rise).mul(r2)));

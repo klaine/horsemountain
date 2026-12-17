@@ -12,12 +12,15 @@ import * as TSL from 'three/tsl';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
 const {
-  abs, cross, dFdx, dFdy, dot, float, fwidth, length, mix, mx_noise_float, normalViewGeometry, normalize, positionGeometry, positionLocal, positionView, select, sign,
+  abs, clamp, cross, dFdx, dFdy, dot, float, fwidth, length, mix, mx_noise_float, normalViewGeometry, normalWorld, normalize, positionGeometry, positionLocal, positionView, select, sign,
   sin, smoothstep, time, uniform, vec3, vec4, vertexColor,
 } = TSL as N;
 
-/** Shared rider speed (0 standing, ~1 cruising, ~2 fast tuck) for cloak and horse tail wind flutter. */
-export const heroWindUniforms: { uSpeed: { value: number } } = { uSpeed: uniform(0) as N };
+/** Shared rider speed (0 standing, ~1 cruising, ~2 fast tuck) and dynamic snow dusting (`0..1`) for cloak, horse coat, and hair. */
+export const heroWindUniforms: { uSpeed: { value: number }; uSnowDust: { value: number } } = {
+  uSpeed: uniform(0) as N,
+  uSnowDust: uniform(0) as N,
+};
 
 export function outfitClothMaterial(o: { cloak?: boolean } = {}): MeshPhysicalNodeMaterial {
   // (`vertexColors` omitted because `colorNode` reads `vertexColor()` directly so boot frost is not tinted dark.)
@@ -34,19 +37,22 @@ export function outfitClothMaterial(o: { cloak?: boolean } = {}): MeshPhysicalNo
   const slub: N = mx_noise_float(p.mul(28).add(3.7)).mul(midSeen).toVar();
   const broad: N = mx_noise_float(p.mul(6.2).add(11.4)).toVar();
 
-  // Subtle snow/frost dusting near the soles of boots and trouser cuffs (none on the cloak, which hangs high).
+  // Boot/cuff frost plus dynamic snow dusting settling on upward-facing shoulders, hood, mantle, and cloak during powder & snowfall.
   const frostNoise: N = mx_noise_float(p.mul(18).add(7.1)).mul(0.5).add(0.5);
-  const frost: N = o.cloak ? float(0) : smoothstep(0.32, 0.04, p.y).mul(smoothstep(0.38, 0.72, frostNoise)).mul(0.38).toVar();
+  const bootFrost: N = o.cloak ? float(0) : smoothstep(0.32, 0.04, p.y).mul(smoothstep(0.38, 0.72, frostNoise)).mul(0.38);
+  const shoulderDust: N = smoothstep(0.38, 0.78, normalWorld.y).mul(smoothstep(0.32, 0.74, frostNoise)).mul((heroWindUniforms.uSnowDust as N).mul(0.68));
+  const frost: N = clamp(bootFrost.add(shoulderDust), 0, 0.78).toVar();
 
-  // Leather parts (dark brown boots, gloves, bracers, belt) have lower luminance and a warmer brown cast: slightly smoother than wool.
+  // Leather parts (dark warm-brown boots, gloves, bracers, belt) require both low luminance and warm brown cast so dark wool stays matt.
   const vc: N = vertexColor().rgb;
   const lum: N = dot(vc, vec3(0.3, 0.55, 0.15));
-  const leather: N = o.cloak ? float(0) : smoothstep(0.14, 0.055, lum).toVar();
+  const warmBrown: N = smoothstep(0.98, 1.22, vc.r.div(vc.b.max(0.01)));
+  const leather: N = o.cloak ? float(0) : smoothstep(0.16, 0.055, lum).mul(warmBrown).toVar();
 
   const shade: N = vec3(1).add(weave.mul(0.1)).add(slub.mul(0.08)).add(broad.mul(0.07));
-  m.colorNode = vec4(mix(vc.mul(shade), vec3(0.84, 0.87, 0.92), frost), 1);
-  m.roughnessNode = mix(mix(float(0.88), float(0.56), leather).sub(slub.mul(0.06)), float(0.72), frost);
-  m.sheenNode = mix(mix(vc, vec3(0.22, 0.2, 0.18), 0.35), vec3(0.04), leather);
+  m.colorNode = vec4(mix(vc.mul(shade), vec3(0.89, 0.92, 0.97), frost), 1);
+  m.roughnessNode = mix(mix(float(0.88), float(0.48), leather).sub(slub.mul(0.06)), float(0.68), frost);
+  m.sheenNode = mix(mix(vc, vec3(0.22, 0.2, 0.18), 0.35), vec3(0.03), leather);
   m.sheenRoughnessNode = float(0.62);
 
   // Micro-bump from the weave and fabric slub.

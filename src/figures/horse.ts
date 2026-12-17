@@ -1,7 +1,9 @@
 import {
-  Bone, BoxGeometry, BufferAttribute, BufferGeometry, DoubleSide, Group, Matrix4, Mesh, MeshLambertMaterial, MeshStandardMaterial, Object3D,
+  Bone, BoxGeometry, BufferAttribute, BufferGeometry, DoubleSide, Group, type Material, Matrix4, Mesh, MeshLambertMaterial, MeshStandardMaterial, Object3D,
   Quaternion, Skeleton, SkinnedMesh, SphereGeometry, Vector3,
 } from 'three';
+import { MeshPhysicalNodeMaterial } from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { type AirControls, type AlpineArm, type AlpineFoot, type AlpinePose, lifeAt, type RideControls, strideAt } from './alpine';
 import type { BodySpec } from './ragdoll';
@@ -205,7 +207,7 @@ export class Horse {
       }));
       return { coat: merge(made.coat), hair: merge(made.hair), eyes: merge(made.eyes), tack: merge(made.tack), steel: merge(made.steel) };
     })());
-    const skinned = (geometry: BufferGeometry, material: MeshStandardMaterial | MeshLambertMaterial) => {
+    const skinned = (geometry: BufferGeometry, material: Material) => {
       const mesh = new SkinnedMesh(geometry, material);
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.frustumCulled = false;
@@ -218,9 +220,30 @@ export class Horse {
     // (Hair gives back no sheen at all: thin strands seen edge on caught the sky, however matt, and showed grey.)
     const hairMesh = skinned(looks.hair, new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }));
     hairMesh.name = 'Horse_Hair';
-    skinned(looks.eyes, new MeshStandardMaterial({ vertexColors: true, roughness: 0.12 }));
+    // Glossy cornea clearcoat on horse eyes so they catch lively alpine sky & snow highlights.
+    skinned(looks.eyes, new MeshPhysicalNodeMaterial({ vertexColors: true, roughness: 0.04, clearcoat: 1, clearcoatRoughness: 0.03, ior: 1.42 }));
+    // Separate leather saddle/bridle (pebbled micro-bump, roughness ~0.46) from woven wool saddle cloth (matt + velvet sheen) and gold trim.
+    const tackMat = (() => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { abs, cross, dFdx, dFdy, dot, float, mix, mx_noise_float, normalViewGeometry, normalize, positionGeometry, positionView, select, sign, smoothstep, vec3, vertexColor } = TSL as any;
+      const m = new MeshPhysicalNodeMaterial({ vertexColors: true, roughness: 0.6, metalness: 0, side: DoubleSide });
+      const vc = vertexColor().rgb, p = positionGeometry;
+      const wool = smoothstep(1.06, 1.26, vc.b.div(vc.r.max(0.01))).toVar();
+      const gold = smoothstep(0.45, 0.62, vc.r).mul(smoothstep(0.32, 0.48, vc.g)).mul(smoothstep(0.38, 0.24, vc.b)).toVar();
+      const grain = mx_noise_float(p.mul(145).add(2.1)).mul(0.5).add(mx_noise_float(p.mul(52).add(7.3)).mul(0.5)).toVar();
+      m.roughnessNode = mix(mix(float(0.46).sub(grain.mul(0.08)), float(0.88), wool), float(0.32), gold);
+      m.metalnessNode = gold.mul(0.75);
+      m.sheenNode = mix(vec3(0.03), vc.mul(0.6).add(0.08), wool);
+      m.sheenRoughnessNode = float(0.68);
+      const rise = grain.mul(mix(float(0.0014), float(0.0008), wool));
+      const dx = dFdx(positionView), dy = dFdy(positionView), nv = normalViewGeometry;
+      const r1 = cross(dy, nv), r2 = cross(nv, dx), det = dot(dx, r1);
+      const grad = sign(det).mul(dFdx(rise).mul(r1).add(dFdy(rise).mul(r2)));
+      m.normalNode = select(abs(det).greaterThan(1e-10), normalize(abs(det).max(1e-12).mul(nv).sub(grad)), nv);
+      return m;
+    })();
     this.tack = [
-      skinned(looks.tack, new MeshStandardMaterial({ vertexColors: true, roughness: 0.75, side: DoubleSide })),
+      skinned(looks.tack, tackMat),
       skinned(looks.steel, new MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.85 })),
     ];
     // The reins, from the bit's rings to a rider's hands, drawn anew each time they are moved (`setReins`).

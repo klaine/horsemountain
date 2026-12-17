@@ -11,6 +11,8 @@ import {
   type AnimationAction, AnimationMixer, type AnimationClip, BufferAttribute, BufferGeometry, Color, ConeGeometry, CylinderGeometry, Group, LoopOnce,
   Euler, Matrix3, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, type Object3D, SkinnedMesh, SphereGeometry, Vector3,
 } from 'three';
+import { MeshPhysicalNodeMaterial } from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { clone as cloneRigged } from 'three/addons/utils/SkeletonUtils.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { fbm3, hash1 } from '../src/core/rng';
@@ -397,8 +399,9 @@ function furCoat(model: Object3D, skin: SkinnedMesh) {
   geo.setAttribute('skinWeight', new BufferAttribute(sw, 4));
   geo.setIndex(tris.map((v) => remap.get(v)!));
   geo.computeVertexNormals();
-  // (Smoothly shaded: drawn in facets, the coat at its points' spacing had come out as large flat planes, paper crumpled, not shag.)
-  const fur = new SkinnedMesh(geo, Object.assign(new MeshStandardMaterial({ vertexColors: true, roughness: 1 }), { name: 'Fur' }));
+  // (Smoothly shaded with directional fur sheen so shaggy coats catch grazing alpine rim light.)
+  yetiFurMat ??= Object.assign(makeFurMaterial(0.86, 26), { name: 'Fur' });
+  const fur = new SkinnedMesh(geo, yetiFurMat);
   fur.name = 'Yeti_Fur';
   fur.position.copy(skin.position); fur.quaternion.copy(skin.quaternion); fur.scale.copy(skin.scale);
   fur.castShadow = fur.receiveShadow = true;
@@ -410,6 +413,21 @@ function furCoat(model: Object3D, skin: SkinnedMesh) {
   skin.geometry = face1;
 }
 
+/** Directional fur sheen material shared by yetis and wolves so coats read as shaggy hair instead of flat matte clay. */
+function makeFurMaterial(rough = 0.88, scale = 32): MeshPhysicalNodeMaterial {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { float, mix, mx_noise_float, positionGeometry, vec3, vec4, vertexColor } = TSL as any;
+  const m = new MeshPhysicalNodeMaterial({ roughness: rough, metalness: 0 });
+  const p = positionGeometry;
+  const streak = mx_noise_float(vec3(p.x.mul(scale), p.y.mul(scale * 0.35), p.z.mul(scale))).mul(0.14);
+  const vc = vertexColor().rgb;
+  m.colorNode = vec4(vc.mul(float(1).add(streak)), 1);
+  m.roughnessNode = float(rough).sub(streak.mul(0.5)).clamp(0.58, 0.98);
+  m.sheenNode = mix(vc, vec3(0.85, 0.9, 0.96), 0.35);
+  m.sheenRoughnessNode = float(0.52);
+  return m;
+}
+let yetiFurMat: MeshPhysicalNodeMaterial | null = null;
 const ORC_SKIN = new MeshStandardMaterial({ color: 0x6f8a4a, roughness: 0.7 });
 const IVORY = new MeshStandardMaterial({ color: 0xe8e0c8, roughness: 0.45 });
 const EAR = new ConeGeometry(0.03, 0.13, 6).translate(0, 0.065, 0), TUSK = new ConeGeometry(0.011, 0.045, 6).translate(0, 0.022, 0);
@@ -490,8 +508,8 @@ const wolfShade = (tone: 'fur' | 'dark' | 'pale' | 'legs', base: Color, pale: Co
   return into.multiplyScalar(1 - 0.32 * s(0.3, 0.95, up)).lerp(pale, 0.75 * s(0.05, 0.8, -up));
 };
 
-/** The wolves' fur, one paint coloured by its points (each coat's colours, `WOLF.coats`); and each part's shape, by coat, made once. */
-const WOLF_FUR = new MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+/** The wolves' fur, one paint coloured by its points with directional fur streaks and grazing velvet sheen. */
+const WOLF_FUR = makeFurMaterial(0.88, 38);
 const WOLF_SHAPES = new Map<string, BufferGeometry>();
 
 /** How high a wolf's body is carried, running, over its paws; how high it lies on its side, fallen. */

@@ -13,7 +13,10 @@
  * gates is three draws and not a hundred and fifty.
  */
 import { BoxGeometry, Color, CylinderGeometry, DoubleSide, Group, InstancedMesh, Matrix4, MeshStandardMaterial, PlaneGeometry, Vector3 } from 'three';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
+import { dot, float, floor, fract, mix, positionLocal, positionWorld, sin, smoothstep, time, uv, vec2, vec3, vec4 } from 'three/tsl';
 import type { Land } from './slopeLand';
+import { snowGlints, snowLit } from '../src/render/siteMaterial';
 
 /**
  * A gate's measures: how far apart its poles stand and how tall they are; how far outside a pole a skier still counts as through it
@@ -45,16 +48,28 @@ export class Gates {
     this.gates = spots.map((g) => ({ ...g, state: 'ahead' as GateState }));
     const n = Math.max(1, spots.length);
     const pole = new CylinderGeometry(0.035, 0.04, GATE.tall, 6).translate(0, GATE.tall / 2, 0);
-    // (A flag hangs from each pole toward the gate's middle, a thin board, so that it is seen from up the run and from below.)
-    const flag = new BoxGeometry(0.78, 0.5, 0.025).translate(0.43, GATE.tall - 0.3, 0);
+    // Subdivided flag banner fluttering gently in the mountain wind from the pole outward.
+    const flag = new BoxGeometry(0.78, 0.5, 0.02, 4, 2, 1).translate(0.43, GATE.tall - 0.3, 0);
     const line = new PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-    const cloth = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
-    // (The dye lies on the snow: drawn a little toward the eye, so that it does not flicker in and out of the snow under it.)
-    const dyed = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, transparent: true, opacity: 0.6, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, depthWrite: false });
-    this.poles = new InstancedMesh(pole, cloth, n * 2);
+    const poleMat = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.58 });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    type N = any;
+    const cloth = new MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.78, side: DoubleSide });
+    const flagOut: N = smoothstep(0.06, 0.78, positionLocal.x);
+    const flagWave: N = sin((time as N).mul(6.5).sub(positionLocal.x.mul(7)).add(positionWorld.z.mul(0.7))).mul(0.042).mul(flagOut);
+    cloth.positionNode = positionLocal.add(vec3(float(0), flagWave.mul(0.22), flagWave));
+    // Feathered sprayed-dye line soaked into snow with mottled edges and snow glints matching the kickers' sprayed lip dye.
+    const dyed = new MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.68, metalness: 0, transparent: true, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, depthWrite: false });
+    const duv: N = uv(), sprayN: N = fract(sin(dot(floor(positionWorld.xz.mul(18)), vec2(12.9898, 78.233))).mul(43758.5453));
+    const spraySoft: N = sin(positionWorld.x.mul(6.7).add(positionWorld.z.mul(4.9))).mul(0.14).add(sin(positionWorld.x.mul(17.3).sub(positionWorld.z.mul(13.1))).mul(0.08));
+    const edgeV: N = smoothstep(0.0, 0.3, duv.y.add(spraySoft)).mul(smoothstep(1.0, 0.7, duv.y.sub(spraySoft)));
+    const edgeU: N = smoothstep(0.0, 0.05, duv.x).mul(smoothstep(1.0, 0.95, duv.x));
+    dyed.opacityNode = edgeV.mul(edgeU).mul(sprayN.mul(0.2).add(0.56));
+    snowLit(dyed, { snowSss: float(0.75), glint: snowGlints(float(0.22)), gleam: float(0.42) });
+    this.poles = new InstancedMesh(pole, poleMat, n * 2);
     this.flags = new InstancedMesh(flag, cloth, n * 2);
     this.dye = new InstancedMesh(line, dyed, n);
-    this.disposables.push(pole, flag, line, cloth, dyed);
+    this.disposables.push(pole, flag, line, poleMat, cloth, dyed);
     for (const m of [this.poles, this.flags, this.dye]) { m.frustumCulled = false; m.count = spots.length; }
     this.poles.count = this.flags.count = spots.length * 2;
     this.poles.castShadow = this.flags.castShadow = true;
