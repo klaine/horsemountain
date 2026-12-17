@@ -942,8 +942,8 @@ static hm_vec3 horse_sdf_surface(const horse_mass *ms, int nm, hm_vec3 from, hm_
 void hm_models_build_skier(hm_skin_mesh *out, const char *glb_path) {
     memset(out, 0, sizeof(*out));
     const float bind0[1] = { -0.04f };
-    add_twintip_ski_skin(out, -0.17f, 1.68f, 0.082f, 0.88f, 0.020f, 0xc0322b, bind0, 1, (float)HM_BONE_ROOT);
-    add_twintip_ski_skin(out,  0.17f, 1.68f, 0.082f, 0.88f, 0.020f, 0xc0322b, bind0, 1, (float)HM_BONE_ROOT);
+    add_twintip_ski_skin(out, -0.17f, 1.68f, 0.082f, 0.88f, 0.020f, 0xc0322b, bind0, 1, (float)HM_BONE_SKI_R);
+    add_twintip_ski_skin(out,  0.17f, 1.68f, 0.082f, 0.88f, 0.020f, 0xc0322b, bind0, 1, (float)HM_BONE_SKI_L);
 
     if (!load_glb_human_skinned(out, glb_path, GLB_POSE_SKIER)) {
         hm_vec3 tun = hex_rgb(0x41613a), clk = hex_rgb(0x7a3023);
@@ -997,8 +997,8 @@ void hm_models_build_horse(hm_skin_mesh *out, const char *glb_path, bool with_ri
 
     /* 1. Exact Twin-Tip Horse Pair Skis (`horse.ts`: length=2.88m, ahead=1.49m, width=0.11m) */
     const float hbinds[2] = { -0.55f, 0.68f };
-    add_twintip_ski_skin(out, -0.17f, 2.88f, 0.115f, 1.49f, 0.028f, 0xc0322b, hbinds, 2, (float)HM_BONE_H_SKIS);
-    add_twintip_ski_skin(out,  0.17f, 2.88f, 0.115f, 1.49f, 0.028f, 0xc0322b, hbinds, 2, (float)HM_BONE_H_SKIS);
+    add_twintip_ski_skin(out, -0.17f, 2.88f, 0.115f, 1.49f, 0.028f, 0xc0322b, hbinds, 2, (float)HM_BONE_H_SKI_R);
+    add_twintip_ski_skin(out,  0.17f, 2.88f, 0.115f, 1.49f, 0.028f, 0xc0322b, hbinds, 2, (float)HM_BONE_H_SKI_L);
 
     /* 2. Exact Sculpted Organic Horse Solid (`horseMasses` + Surface Nets at 0.030 m) */
     horse_mass ms[96];

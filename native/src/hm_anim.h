@@ -27,6 +27,8 @@ enum {
     HM_BONE_CALF_L      = 9,
     HM_BONE_THIGH_R     = 10,
     HM_BONE_CALF_R      = 11,
+    HM_BONE_SKI_L       = 12,
+    HM_BONE_SKI_R       = 13,
 
     HM_BONE_H_SKIS      = 16,
     HM_BONE_H_BARREL    = 17,
@@ -40,7 +42,9 @@ enum {
     HM_BONE_H_HIND_UL   = 25,
     HM_BONE_H_HIND_LL   = 26,
     HM_BONE_H_HIND_UR   = 27,
-    HM_BONE_H_HIND_LR   = 28
+    HM_BONE_H_HIND_LR   = 28,
+    HM_BONE_H_SKI_L     = 29,
+    HM_BONE_H_SKI_R     = 30
 };
 
 typedef enum {
@@ -50,6 +54,63 @@ typedef enum {
     HM_GRAB_SPREAD = 3,
     HM_GRAB_LAYOUT = 4
 } hm_grab_style;
+
+/* Exact browser RideControls + AirControls + weapon/foot animation inputs (`alpine.ts` & `horse.ts`) */
+typedef struct {
+    bool  mounted;
+    bool  on_foot;
+    bool  airborne;
+    bool  armed;
+    int   weapon_kind;
+    float aim_yaw_local;
+    float aim_pitch;
+    bool  swing_active;
+    float swing_phase;
+    float swing_side;
+    float recoil_kick;
+    bool  riding_switch;
+    hm_grab_style grab;
+
+    /* RideControls (`alpine.ts` L435) */
+    float speed;
+    float lean_s;       /* browser `s` (-1.5..+1.5, already mirrored for switch) */
+    float ski_rel;      /* skis yaw relative to body facing (rad, left +) */
+    float tuck;         /* 0..1 */
+    float tall;         /* 0..1 */
+    float brake;        /* 0..1 */
+    float skid;         /* 0..1 */
+    float absorb;       /* 0..1 */
+    float flick_l;      /* 0..1 left pole flick / horse nod */
+    float flick_r;      /* 0..1 right pole flick / horse nod */
+    float pop;          /* 0..1 kicker lip pop */
+    float flex;         /* -1..+1 terrain undulation knee flex */
+    float back;         /* 0..1 switch look-back blend */
+    float press;        /* -1 tail butter .. +1 nose butter */
+    float skate;        /* 0..1 skating blend */
+    float stride;       /* 0..1 skating stride phase */
+    float powder;       /* 0..1 deep powder planing */
+    float foot_turn;    /* on-foot turn rate (-1..1) */
+
+    /* AirControls (`alpine.ts` L650) */
+    float air_tuck;     /* 0..1 */
+    float air_flight;   /* 0..1 ski-jump V-flight */
+    float air_open;     /* 0..1 opening up to land */
+    float air_throw;    /* 0..1 backflip throw */
+    float air_wrap;     /* 0..1 spin wrap */
+    float air_pop;      /* 0..1 fading lip pop */
+    float air_set;      /* 0..1 tall set for backflip */
+    float air_lead;     /* rad remaining spin lead */
+    float air_spot;     /* 0..1 spotting snow in flip */
+    float air_layout;   /* 0..1 layout flip */
+    float air_spread;   /* 0..1 spread eagle / capriole */
+    float air_mute;     /* 0..1 mute grab / whip left / superman */
+    float air_tail;     /* 0..1 tail grab / whip right / superman */
+    float air_reach;    /* 0..1 reaching legs for snow */
+    float air_cross;    /* 0..1 iron cross */
+
+    float time_sec;
+    float dt;
+} hm_anim_pose_in;
 
 typedef struct {
     bool  active;
@@ -80,28 +141,7 @@ void hm_anim_stop_ragdoll(hm_anim_state *a);
 /* Step multi-body ragdoll physics against the mountain heightfield. */
 void hm_anim_step_ragdoll(hm_anim_state *a, const hm_slice *slice, float dt);
 
-/* Evaluate all 32 GPU bone skinning matrices for the current frame (incl. exact `alpine.ts` weapon stances & slashes). */
-void hm_anim_eval(hm_anim_state *a,
-                  bool mounted,
-                  bool on_foot,
-                  bool airborne,
-                  bool armed,
-                  int  weapon_kind,
-                  float aim_yaw_local,
-                  float aim_pitch,
-                  bool swing_active,
-                  float swing_phase,
-                  float swing_side,
-                  float recoil_kick,
-                  bool riding_switch,
-                  hm_grab_style grab,
-                  float speed,
-                  float lean_angle,
-                  float tuck_amt,
-                  float absorb,
-                  float skid,
-                  float brake_amt,
-                  float time_sec,
-                  float dt);
+/* Evaluate all 32 GPU bone skinning matrices matching browser `alpine.ts`, `horse.ts`, `slopeFoot.ts`. */
+void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p);
 
 #endif /* HM_ANIM_H */

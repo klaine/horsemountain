@@ -88,8 +88,9 @@ const char *hm_game_tonemap_name(hm_tonemap_mode m) {
 const char *hm_game_cam_name(hm_cam_mode m) {
     switch (m) {
         case HM_CAM_BEHIND: return "Behind";
+        case HM_CAM_BESIDE: return "Beside";
         case HM_CAM_ISO:    return "Iso";
-        case HM_CAM_HIGH:   return "High";
+        case HM_CAM_CINEMA: return "Cinema";
         case HM_CAM_FREE:   return "Free";
         default:            return "Behind";
     }
@@ -186,7 +187,7 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
     hm_spectacle_init(&g->spectacle);
     hm_peers_init(&g->peers);
 
-    g->fovy_deg = 54.0f;
+    g->fovy_deg = 50.0f;
     g->aa_mode = HM_AA_MSAA4;
     g->tonemap_mode = HM_TONE_AGX; /* calibrated AgX at exposure 1.15 matching browser Phase 1 */
     g->lod_preset = 2;
@@ -250,8 +251,13 @@ void hm_game_reset_run(hm_game *g, int run_index) {
     g->skier.y = hm_slice_height(&g->slice, p0.x, p0.y);
     g->skier.start_y = g->skier.y;
     g->skier.heading = heading;
+    g->skier.facing  = heading;
     g->skier.ski_yaw = heading;
+    g->skier.ski_rel = 0.0f;
     g->skier.brake_side = 1.0f;
+    g->skier.shove_timer = 1.6f; /* exact browser `pushOff()` (`SHOVE.long = 1.6`) */
+    g->skier.flick_l = 0.3f;
+    g->skier.flick_r = 0.3f;
     g->skier.ground_n = hm_slice_normal(&g->slice, p0.x, p0.y);
     g->skier.speed = 6.5f;
     g->skier.vx = sinf(heading) * g->skier.speed;
@@ -278,13 +284,24 @@ void hm_game_reset_run(hm_game *g, int run_index) {
     if (g->king_due) g->king_due = false;
 
     hm_vec3 fwd0 = hm_v3(sinf(heading), 0.0f, cosf(heading));
-    g->cam_ahead = fwd0;
-    g->cam_follow = hm_v3(g->skier.x, g->skier.y, g->skier.z);
-    g->cam_pos = hm_v3(g->skier.x - fwd0.x * 9.2f, g->skier.y + 3.6f, g->skier.z - fwd0.z * 9.2f);
-    g->cam_target = hm_v3(g->skier.x + fwd0.x * 7.0f, g->skier.y + 1.1f, g->skier.z + fwd0.z * 7.0f);
+    hm_vec3 left0 = hm_v3(fwd0.z, 0.0f, -fwd0.x);
+    g->cam_ahead    = fwd0;
+    g->cam_travel   = fwd0;
+    g->cam_iso_turn = hm_v3_norm(hm_v3_add(hm_v3_scale(fwd0, 0.70710678f), hm_v3_scale(left0, 0.70710678f)));
+    g->cam_follow   = hm_v3(g->skier.x, g->skier.y, g->skier.z);
+    g->cam_eye_off  = hm_v3(-fwd0.x * 9.0f, 3.4f, -fwd0.z * 9.0f);
+    g->cam_look_off = hm_v3( fwd0.x * 6.0f, 0.6f,  fwd0.z * 6.0f);
+    g->cam_pos      = hm_v3_add(g->cam_follow, g->cam_eye_off);
+    g->cam_target   = hm_v3_add(g->cam_follow, g->cam_look_off);
+    g->cam_placed   = false;
+    g->cam_was_foot = false;
+    g->slow_active  = false;
+    g->slow_after   = 0.0f;
+    g->cinema_air_shot_set = false;
+    g->cinema_shot_t1 = -1.0f;
     g->cam_yaw = heading;
     g->cam_pitch = -0.18f;
-    g->fovy_deg = 54.0f;
+    g->fovy_deg = 50.0f;
 
     float gt = 0.0f;
     hm_score_medal_times(r, &gt, NULL, NULL);
@@ -315,7 +332,7 @@ void hm_game_goto_village(hm_game *g) {
 
     g->skier.x = vx; g->skier.z = vz;
     g->skier.y = hm_slice_height(&g->slice, vx, vz);
-    g->skier.heading = heading; g->skier.ski_yaw = heading;
+    g->skier.heading = heading; g->skier.facing = heading; g->skier.ski_yaw = heading; g->skier.ski_rel = 0.0f;
     g->skier.ground_n = hm_slice_normal(&g->slice, vx, vz);
     g->skier.speed = 0.0f; g->skier.vx = 0.0f; g->skier.vz = 0.0f;
     g->skier.airborne = false; g->skier.fallen = false; g->skier.on_foot = true; g->skier.vy = 0.0f;
@@ -323,10 +340,15 @@ void hm_game_goto_village(hm_game *g) {
 
     hm_vec3 fwd0 = hm_v3(sinf(heading), 0.0f, cosf(heading));
     g->cam_ahead = fwd0;
-    g->cam_follow = hm_v3(g->skier.x, g->skier.y, g->skier.z);
-    g->cam_pos = hm_v3(g->skier.x - fwd0.x * 7.2f, g->skier.y + 3.2f, g->skier.z - fwd0.z * 7.2f);
-    g->cam_target = hm_v3(g->skier.x + fwd0.x * 6.0f, g->skier.y + 1.2f, g->skier.z + fwd0.z * 6.0f);
+    g->cam_travel = fwd0;
+    g->cam_follow = hm_v3(g->skier.x, g->skier.y + 1.0f, g->skier.z);
+    g->cam_placed = false;
+    g->cam_was_foot = true;
+    g->cam_swing_t = 10.0f;
+    g->cam_pos = hm_v3(g->skier.x - fwd0.x * 14.9f, g->skier.y + 11.1f, g->skier.z - fwd0.z * 14.9f);
+    g->cam_target = g->cam_follow;
     g->cam_yaw = heading;
+    g->fovy_deg = 38.0f;
     hm_score_banner(&g->score, "THREEWATERS VILLAGE", "Walk inside the Inn, Ylva's Stall, or Lake Lodge! ([E] interact · [T] skis/walk)", 4.2f);
 }
 
@@ -350,13 +372,16 @@ void hm_game_enter_cave(hm_game *g) {
         hm_dungeon_exit_to_slope(&g->dungeon, &g->slice,
                                  &g->skier.x, &g->skier.y, &g->skier.z,
                                  &g->skier.heading, &g->skier.speed, &g->skier.vy, &g->skier.airborne);
-        g->skier.on_foot = false; g->skier.fallen = false; g->skier.ski_yaw = g->skier.heading;
+        g->skier.on_foot = false; g->skier.fallen = false; g->skier.facing = g->skier.heading; g->skier.ski_yaw = g->skier.heading; g->skier.ski_rel = 0.0f;
         hm_vec3 fwd0 = hm_v3(sinf(g->skier.heading), 0.0f, cosf(g->skier.heading));
-        g->cam_ahead = fwd0;
+        g->cam_ahead = fwd0; g->cam_travel = fwd0;
         g->cam_follow = hm_v3(g->skier.x, g->skier.y, g->skier.z);
-        g->cam_pos = hm_v3(g->skier.x - fwd0.x * 9.2f, g->skier.y + 3.6f, g->skier.z - fwd0.z * 9.2f);
-        g->cam_target = hm_v3(g->skier.x + fwd0.x * 7.0f, g->skier.y + 1.1f, g->skier.z + fwd0.z * 7.0f);
-        g->fovy_deg = 54.0f;
+        g->cam_eye_off = hm_v3(-fwd0.x * 9.0f, 3.4f, -fwd0.z * 9.0f);
+        g->cam_look_off = hm_v3(fwd0.x * 6.0f, 0.6f, fwd0.z * 6.0f);
+        g->cam_pos = hm_v3_add(g->cam_follow, g->cam_eye_off);
+        g->cam_target = hm_v3_add(g->cam_follow, g->cam_look_off);
+        g->cam_placed = false; g->cam_was_foot = false;
+        g->fovy_deg = 50.0f;
         return;
     }
     hm_dungeon_enter(&g->dungeon, g->active_run, &g->score, g->daily_dungeon, false, false);
@@ -1092,6 +1117,8 @@ static void skier_take_off(hm_game *g, hm_vec3 v, float nose, float pop, bool pl
     sk->air_nose = nose;
     sk->air_open = 0.0f;
     sk->air_pop0 = pop;
+    sk->air_set  = sk->tall_amt;
+    sk->air_roll_tuck = 0.0f;
     sk->air_plain = plain;
     sk->air_hand = (!plain && !plan && g->tricks_by_hand && !g->demo_mode);
     sk->air_from_switch = sk->riding_switch;
@@ -1135,6 +1162,47 @@ static bool resolve_obstacle(hm_game *g, hm_hit_info h, hm_vec3 go) {
     return false;
 }
 
+/* Exact `chestTo(way)` (`slope.ts` L3376): human chest stays turned downhill (0.5), horse follows skis (0.95). */
+static float chest_to(float way, float f) {
+    float a = fabsf(way), q = (float)M_PI * 0.5f;
+    if (a <= q) return f * way;
+    return (way >= 0.0f ? 1.0f : -1.0f) * (f * q + (a - q) * (2.0f - f));
+}
+
+/* Exact `standCamera(p, up, to)` (`slope.ts` L10469): keeps camera over snow & raises it if terrain blocks sightline to `to`. */
+static hm_vec3 stand_camera(const hm_game *g, hm_vec3 p, float up, hm_vec3 to) {
+    float gh = ground_with_kickers(g, p.x, p.z) + up;
+    if (p.y < gh) p.y = gh;
+    for (int tries = 0; tries < 4; tries++) {
+        float worst = -1e9f;
+        for (int i = 1; i < 12; i++) {
+            float u = (float)i / 12.0f;
+            float qx = hm_lerpf(p.x, to.x, u);
+            float qy = hm_lerpf(p.y, to.y, u);
+            float qz = hm_lerpf(p.z, to.z, u);
+            float d = ground_with_kickers(g, qx, qz) + 0.4f - qy;
+            if (d > worst) worst = d;
+        }
+        if (worst <= 0.0f) break;
+        p.y += worst + 0.5f;
+    }
+    return p;
+}
+
+static inline hm_vec3 over_snow(const hm_game *g, hm_vec3 p, float up) {
+    p.y = ground_with_kickers(g, p.x, p.z) + up;
+    return p;
+}
+
+static uint32_t cam_rng_u32(uint32_t s) {
+    s ^= s >> 13; s *= 0x5bd1e995u; s ^= s >> 15;
+    return s;
+}
+
+static float cam_rng_01(uint32_t s) {
+    return (float)(cam_rng_u32(s) & 0xFFFFu) / 65536.0f;
+}
+
 void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, float viewport_h) {
     if (dt > 0.05f) dt = 0.05f;
     if (dt < 1e-4f) dt = 1.0f / 60.0f;
@@ -1142,12 +1210,39 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
     g->frame_ms = dt * 1000.0f;
     g->fps_smooth = hm_lerpf(g->fps_smooth, 1.0f / dt, 0.08f);
 
-    /* Exact `SLOWMO` curve from `game/slope.ts` L10323: scale 0.35, min T 0.6s, releases 0.45s before landing! */
-    bool want_slow = g->slow_mo_jumps && g->skier.airborne && g->skier.from_kicker
-                  && g->skier.air_T > 0.6f && g->skier.air_left > 0.45f;
-    float want_ts = want_slow ? 0.35f : 1.0f;
-    float ts_rate = (want_ts < g->time_scale) ? 10.0f : 5.0f;
-    g->time_scale += (want_ts - g->time_scale) * (1.0f - expf(-ts_rate * dt));
+    /* Exact browser `stepSlowmo` (`slope.ts` L10562-10598):
+     *   - Slows to 0.35x during kicker flights with T > 0.6s
+     *   - Switches automatically to side-of-kicker Cinema shot during the jump
+     *   - Holds the shot for 0.45s AFTER landing, then eases time back & restores the previous view! */
+    {
+        bool may = g->slow_mo_jumps && !g->paused && g->dungeon.mode == HM_CAVE_NONE
+                && !g->skier.on_foot && g->ret.mode == HM_RET_NONE && g->cam_mode != HM_CAM_FREE;
+        if (may && g->skier.airborne && g->skier.from_kicker && g->skier.air_T > 0.6f && !g->slow_active) {
+            g->slow_active = true;
+            g->slow_prev_cam = g->cam_mode;
+            g->slow_after = 0.45f;
+            if (g->cam_mode != HM_CAM_CINEMA) {
+                g->cam_mode = HM_CAM_CINEMA;
+                g->cam_placed = false;
+            }
+        }
+        if (g->slow_active) {
+            if (!g->skier.airborne) g->slow_after -= dt;
+            if (!may || g->slow_after <= 0.0f) {
+                if (g->cam_mode == HM_CAM_CINEMA && g->slow_prev_cam != HM_CAM_CINEMA) {
+                    g->cam_mode = g->slow_prev_cam;
+                    g->cam_placed = false;
+                }
+                g->slow_active = false;
+            }
+        }
+        float want_ts = (g->slow_active && g->skier.airborne) ? 0.35f : 1.0f;
+        float ts_rate = (want_ts < g->time_scale) ? 10.0f : 5.0f;
+        g->time_scale += (want_ts - g->time_scale) * (1.0f - expf(-ts_rate * dt));
+        if (fabsf(g->time_scale - want_ts) < 0.005f || (!g->slow_mo_jumps && !g->slow_active)) {
+            g->time_scale = want_ts;
+        }
+    }
     float sim_dt = dt * g->time_scale;
     if (!g->paused) g->time_sec += sim_dt;
 
@@ -1183,11 +1278,21 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
         if (captive_freed) hm_village_add_freed_captive(&g->village, &g->world, &g->slice);
         if (g->dungeon.prompt[0]) snprintf(g->context_prompt, sizeof(g->context_prompt), "%s", g->dungeon.prompt);
 
-        hm_anim_eval(&g->anim, false, !is_ice, false, !is_ice,
-                     (int)g->combat.weapon, 0.0f, 0.0f,
-                     g->anim.swing_timer > 0.1f, 1.0f - g->anim.swing_timer, 1.0f, 0.0f, false,
-                     HM_GRAB_NONE, is_ice ? g->dungeon.ice_speed : g->dungeon.move_speed,
-                     g->dungeon.ice_bank, 0.0f, 0.0f, 0.0f, 0.0f, g->time_sec, dt);
+        {
+            hm_anim_pose_in dap;
+            memset(&dap, 0, sizeof(dap));
+            dap.on_foot = !is_ice;
+            dap.armed = !is_ice;
+            dap.weapon_kind = (int)g->combat.weapon;
+            dap.swing_active = (g->anim.swing_timer > 0.1f);
+            dap.swing_phase = 1.0f - g->anim.swing_timer;
+            dap.swing_side = 1.0f;
+            dap.speed = is_ice ? g->dungeon.ice_speed : g->dungeon.move_speed;
+            dap.lean_s = g->dungeon.ice_bank;
+            dap.time_sec = g->time_sec;
+            dap.dt = dt;
+            hm_anim_eval(&g->anim, &dap);
+        }
 
         /* Emit glowing red wind-up telegraph rings under dungeon foes (`windRings` in `slope.ts` L9369)! */
         g->spectacle.dyn_prop_count = 0;
@@ -1290,18 +1395,36 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
         eff_left = (demo_steer_l > 0.2f);
         eff_right = (demo_steer_l < -0.2f);
     } else if (g->cam_mode == HM_CAM_ISO && !sk->on_foot && !sk->fallen) {
-        /* Exact `askIso` (`slope.ts` L6091-6125): screen-relative steering while skiing in Isometric View! */
+        /* Exact `askIso` (`slope.ts` L6338-6359): screen-relative steering while skiing in Isometric View! */
         float sx = (in->right ? 1.0f : 0.0f) - (in->left ? 1.0f : 0.0f);
         float sy = (in->forward ? 1.0f : 0.0f) - (in->stand_tall ? 1.0f : 0.0f);
-        if (fabsf(sx) < 0.01f && fabsf(sy) < 0.01f && g->mouse_steer && in->mouse_in_window) {
-            sx = in->mouse_steer_x;
-            sy = in->mouse_steer_y;
+        if (fabsf(sx) < 0.01f && fabsf(sy) < 0.01f) {
+            if (g->mouse_steer && in->mouse_aim_active && in->mouse_in_window) {
+                /* Project skier onto screen and measure pointer vector from skier, compensating for ISO pitch foreshortening! */
+                const float *vp = g->view_proj.m;
+                float cx = vp[0] * sk->x + vp[4] * sk->y + vp[8]  * sk->z + vp[12];
+                float cy = vp[1] * sk->x + vp[5] * sk->y + vp[9]  * sk->z + vp[13];
+                float cw = vp[3] * sk->x + vp[7] * sk->y + vp[11] * sk->z + vp[15];
+                float sk_nx = (fabsf(cw) > 1e-4f) ? (cx / cw) : 0.0f;
+                float sk_ny = (fabsf(cw) > 1e-4f) ? (cy / cw) : 0.0f;
+                float vw = fmaxf(viewport_w, 1.0f), vh = fmaxf(viewport_h, 1.0f);
+                float dx = (in->mouse_ndc_x - sk_nx) * 0.5f * vw;
+                float dy = (in->mouse_ndc_y - sk_ny) * 0.5f * vh / sinf(56.0f * (float)M_PI / 180.0f);
+                float l = hypotf(dx, dy);
+                float reach = hm_clampf(0.30f * fminf(vw, vh), 120.0f, 340.0f);
+                if (l > 0.12f * reach) { sx = dx / l; sy = dy / l; }
+            } else if (hypotf(in->steer_axis, in->steer_y_axis) > 0.12f) {
+                sx = in->steer_axis;
+                sy = in->steer_y_axis;
+            }
         }
         float amt = fminf(1.0f, hypotf(sx, sy));
         if (amt > 0.12f) {
-            float cy = g->cam_yaw;
-            float ux = sinf(cy), uz = cosf(cy);
-            float rx = -cosf(cy), rz = sinf(cy);
+            hm_vec3 cdir = hm_v3_sub(g->cam_target, g->cam_pos);
+            float cl = hypotf(cdir.x, cdir.z);
+            float ux = (cl > 1e-4f) ? (cdir.x / cl) : sinf(g->cam_yaw);
+            float uz = (cl > 1e-4f) ? (cdir.z / cl) : cosf(g->cam_yaw);
+            float rx = -uz, rz = ux;
             float gx = ux * sy + rx * sx, gz = uz * sy + rz * sx;
             float want_hdg = atan2f(gx, gz);
             float sh = wrap_angle(want_hdg - sk->heading);
@@ -1320,15 +1443,15 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
         bool keyed = in->left || in->right || in->forward || in->stand_tall;
         if (in->left != in->right) sk->held_turn += sim_dt;
         else sk->held_turn = 0.0f;
-        /* Exact `pushed = 0.62 + 0.38 * smooth((held - 0.35) / 0.9)` from `slope.ts` L3112 */
+        /* Exact `pushed = 0.62 + 0.38 * smooth((held - 0.35) / 0.9)` from `slope.ts` L3335 */
         float pushed = 0.62f + 0.38f * smooth01((sk->held_turn - 0.35f) / 0.9f);
         if (keyed) {
             target_ask_x = ((in->right ? 1.0f : 0.0f) - (in->left ? 1.0f : 0.0f)) * pushed;
             target_ask_y = (in->forward ? 1.0f : 0.0f) - (in->stand_tall ? 1.0f : 0.0f);
-        } else if (fabsf(in->steer_axis) > 0.05f) {
+        } else if (fabsf(in->steer_axis) > 0.05f || fabsf(in->steer_y_axis) > 0.05f) {
             target_ask_x = hm_clampf(in->steer_axis, -1.0f, 1.0f);
-            target_ask_y = 0.0f;
-        } else if (g->mouse_steer && in->mouse_in_window) {
+            target_ask_y = hm_clampf(in->steer_y_axis, -1.0f, 1.0f);
+        } else if (g->mouse_steer && in->mouse_aim_active && in->mouse_in_window) {
             target_ask_x = hm_clampf(in->mouse_steer_x, -1.0f, 1.0f);
             target_ask_y = hm_clampf(in->mouse_steer_y, -1.0f, 1.0f);
         }
@@ -1632,38 +1755,67 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                 sk->ski_yaw = sk->heading;
             }
         } else if (sk->on_foot) {
-            /* Exact browser screen-relative on-foot movement (`stepFoot` in `slope.ts` L9868-9902) for Village & Cave Camp! */
+            /* Exact browser screen-relative on-foot movement (`stepFoot` + `FOOT` + `DODGE` in `slope.ts` L9099, L9588, L10108) */
             float sx = (in->right ? 1.0f : 0.0f) - (in->left ? 1.0f : 0.0f);
             float sy = (in->forward ? 1.0f : 0.0f) - (in->stand_tall ? 1.0f : 0.0f);
+            if (fabsf(sx) < 0.01f && fabsf(sy) < 0.01f && hypotf(in->steer_axis, in->steer_y_axis) > 0.12f) {
+                sx = in->steer_axis; sy = in->steer_y_axis;
+            }
             float iy = g->cam_yaw;
             float mx = sinf(iy) * sy - cosf(iy) * sx;
             float mz = cosf(iy) * sy + sinf(iy) * sx;
             float mlen = hypotf(mx, mz);
-            if (mlen < 0.01f && in->mouse_right_down && in->mouse_in_window) {
+            bool mouse_walk = (in->mouse_right_down || (in->mouse_left_down && !g->combat.enabled));
+            if (mlen < 0.01f && mouse_walk && in->mouse_in_window) {
                 float wx = sk->x, wz = sk->z;
                 if (raycast_plane_y(&g->inv_view_proj, g->cam_pos, in->mouse_ndc_x, in->mouse_ndc_y, sk->y + 0.1f, &wx, &wz)) {
                     float dx = wx - sk->x, dz = wz - sk->z;
                     float dl = hypotf(dx, dz);
-                    if (dl > 0.4f) { mx = dx / dl; mz = dz / dl; mlen = 1.0f; }
+                    if (dl > 0.3f) { mx = dx / dl; mz = dz / dl; mlen = 1.0f; }
                 }
             }
-            float goal_spd = (mlen > 0.01f) ? (in->brake ? 2.8f : 6.4f) : 0.0f;
+            sk->dodge_left = fmaxf(0.0f, sk->dodge_left - sim_dt);
+            sk->dodge_cool = fmaxf(0.0f, sk->dodge_cool - sim_dt);
+            if (in->dodge && sk->dodge_cool <= 0.0f) {
+                sk->dodge_left = 0.24f;
+                sk->dodge_cool = 1.04f;
+                if (mlen > 0.01f) { sk->dodge_dx = mx / mlen; sk->dodge_dz = mz / mlen; }
+                else { sk->dodge_dx = -sinf(sk->heading); sk->dodge_dz = -cosf(sk->heading); }
+            }
+            bool horse_foot = (g->rider_kind == HM_RIDER_HORSE);
+            float walk_spd = horse_foot ? 2.0f : 1.9f;
+            float run_spd  = horse_foot ? 4.2f : 4.4f;
+            float amt = fminf(1.0f, mlen);
+            float goal_spd = amt * (in->brake ? walk_spd : run_spd);
             sk->speed += (goal_spd - sk->speed) * ease_rate(sim_dt, goal_spd > sk->speed ? 10.0f : 14.0f);
-            if (mlen > 0.01f) {
+            float was_h = sk->heading;
+            if (sk->dodge_left > 0.0f) {
+                sk->speed = 9.5f;
+                sk->vx = sk->dodge_dx * sk->speed;
+                sk->vz = sk->dodge_dz * sk->speed;
+                sk->heading = atan2f(sk->dodge_dx, sk->dodge_dz);
+            } else if (mlen > 0.01f) {
                 mx /= mlen; mz /= mlen;
                 float want_h = atan2f(mx, mz);
                 sk->heading = wrap_angle(sk->heading + hm_clampf(wrap_angle(want_h - sk->heading), -14.0f * sim_dt, 14.0f * sim_dt));
                 sk->vx = mx * sk->speed;
                 sk->vz = mz * sk->speed;
             } else {
-                sk->vx *= 0.8f; sk->vz *= 0.8f;
+                sk->vx *= expf(-14.0f * sim_dt);
+                sk->vz *= expf(-14.0f * sim_dt);
             }
+            float turn_now = (sim_dt > 1e-4f) ? (wrap_angle(sk->heading - was_h) / sim_dt / 3.0f) : 0.0f;
+            sk->foot_turn += (turn_now - sk->foot_turn) * ease_rate(sim_dt, 8.0f);
+            sk->facing  = sk->heading;
             sk->ski_yaw = sk->heading;
+            sk->ski_rel = 0.0f;
             sk->x += sk->vx * sim_dt;
             sk->z += sk->vz * sim_dt;
-            sk->y = hm_slice_height(&g->slice, sk->x, sk->z);
+            float fl = hm_slice_height(&g->slice, sk->x, sk->z);
+            sk->y = (fabsf(fl - sk->y) > 1.0f) ? fl : (sk->y + (fl - sk->y) * ease_rate(sim_dt, 18.0f));
 
-            hm_hit_info hh = hm_world_collide_house(&g->world, sk->x, sk->z, sk->y, 0.42f, true);
+            float foot_r = horse_foot ? 0.62f : 0.35f;
+            hm_hit_info hh = hm_world_collide_house(&g->world, sk->x, sk->z, sk->y, foot_r, true);
             if (hh.hit) {
                 sk->x += hh.nx * hh.into;
                 sk->z += hh.nz * hh.into;
@@ -1671,6 +1823,8 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             }
             sk->ground_n = hm_v3(0.0f, 1.0f, 0.0f);
             sk->lean_angle = 0.0f; sk->tuck_amt = 0.0f; sk->tall_amt = 0.0f; sk->absorb = 0.0f; sk->skid = 0.0f; sk->airborne = false;
+            sk->vis_spin = 0.0f; sk->vis_flip = 0.0f; sk->vis_roll = 0.0f; sk->vis_pitch = 0.0f; sk->vis_cork = 0.0f;
+            sk->g180_shift_x = 0.0f; sk->g180_shift_z = 0.0f; sk->g180_lift = 0.0f; sk->g180_press = 0.0f;
         } else {
             /* Fixed 120 Hz substepping (`STEP = 1/120` in `game/slope.ts`) so kicker takeoff, carving & landings are 100% frame-rate independent! */
             const float G = 9.81f;
@@ -1758,8 +1912,13 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     sk->z = hm_clampf(sk->z, g->cdlod.world_z0 + 64.0f, g->cdlod.world_z1 - 64.0f);
                     sk->speed = hypotf(sk->vx, sk->vz);
                     if (sk->speed > 0.5f) sk->heading = atan2f(sk->vx, sk->vz);
-                    /* Continuous switch orientation: exact 0 or PI (NEVER lagged `switch_blend`!) */
-                    sk->ski_yaw = sk->heading + (sk->riding_switch ? (float)M_PI : 0.0f);
+                    /* Exact `ride.facing += wrapAngle(ride.way + switched() - ride.facing) * ease(dt, 6)` (`slope.ts` L5432) */
+                    float air_sw = sk->riding_switch ? (float)M_PI : 0.0f;
+                    sk->facing  = wrap_angle(sk->facing + wrap_angle(sk->heading + air_sw - sk->facing) * ease_rate(sdt, 6.0f));
+                    sk->ski_yaw = sk->facing;
+                    sk->ski_rel = wrap_angle(sk->heading + air_sw - sk->facing);
+                    sk->flick_l = 0.0f; sk->flick_r = 0.0f;
+                    sk->g180_shift_x = 0.0f; sk->g180_shift_z = 0.0f; sk->g180_lift = 0.0f; sk->g180_press = 0.0f;
 
                     /* Mid-air tree / house crash check */
                     float body_r = (g->rider_kind == HM_RIDER_SKIER) ? 0.35f : 0.60f;
@@ -1889,7 +2048,10 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                         hm_lerpf(sk->ground_n.z, air_n.z, ne)
                     ));
                     sk->lean_angle = 0.0f;
-                    sk->vis_cork  = sk->air_cork * (1.0f - sk->air_open) * (sk->air_spin_dir >= 0.0f ? 1.0f : -1.0f);
+                    /* Browser `rollTuck` (`slope.ts` L5437): tucks knees cleanly through the middle of a barrel roll */
+                    float roll_u = (sk->air_roll_to != 0.0f) ? hm_clampf((sk->air_time - sk->air_roll_at) / fmaxf(sk->air_roll_for, 0.2f), 0.0f, 1.0f) : 0.0f;
+                    sk->air_roll_tuck = (sk->air_roll_to != 0.0f) ? (0.9f * smooth01(roll_u / 0.25f) * (1.0f - smooth01((roll_u - 0.72f) / 0.28f))) : 0.0f;
+                    sk->vis_cork  = sk->air_cork * (1.0f - sk->air_open); /* sign handled in shader `bodyTurn` from `spin >= 0` */
                     sk->vis_spin  = g->score.spin_rad;
                     sk->vis_flip  = g->score.flip_rad;
                     sk->vis_roll  = g->score.roll_rad;
@@ -1960,15 +2122,20 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                             hm_score_banner(&g->score, "A heavy landing", "off a drop · speed lost", 2.0f);
                         }
 
-                        /* Toggle switch immediately inside `land_()` so `ski_yaw + vis_spin` is 100% continuous with ZERO snap! */
+                        /* Toggle switch immediately inside `land_()` so `facing + vis_spin` is 100% continuous with ZERO snap! */
                         int landed_halves = (int)floorf(fabsf(sk->air_spin_to) / (float)M_PI + 0.5f);
-                        if (landed_halves & 1) sk->riding_switch = !sk->riding_switch;
-                        sk->ski_yaw   = sk->heading + (sk->riding_switch ? (float)M_PI : 0.0f);
+                        if (landed_halves & 1) {
+                            sk->riding_switch = !sk->riding_switch;
+                            sk->facing = wrap_angle(sk->facing + (float)M_PI);
+                        }
+                        sk->ski_yaw   = sk->facing;
+                        sk->ski_rel   = wrap_angle(sk->heading + (sk->riding_switch ? (float)M_PI : 0.0f) - sk->facing);
                         sk->vis_spin  = sk->settle_spin;
                         sk->vis_flip  = sk->settle_flip;
                         sk->vis_roll  = 0.0f;
                         sk->vis_pitch = 0.0f;
                         sk->vis_cork  = 0.0f;
+                        sk->air_roll_tuck = 0.0f;
                         g->score.spin_rad = 0.0f;
                         g->score.flip_rad = 0.0f;
                         g->score.roll_rad = 0.0f;
@@ -2026,14 +2193,16 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                         }
                     }
 
-                    /* Exact `shape180` Ground 180 animation (`Pop / Nose butter / Smooth / Tail butter`, `slope.ts` L3091-3100) */
-                    float g180_side_on = 0.0f, g180_slow = 0.0f;
+                    /* Exact `shape180` Ground 180 animation (`Pop / Nose butter / Smooth / Tail butter`, `slope.ts` L3314-3323) */
+                    float g180_side_on = 0.0f, g180_slow = 0.0f, g180_scrape = 0.0f;
                     sk->g180_rot = 0.0f; sk->g180_lift = 0.0f; sk->g180_pitch = 0.0f; sk->g180_sink = 0.0f;
+                    sk->g180_press = 0.0f; sk->g180_shift_x = 0.0f; sk->g180_shift_z = 0.0f;
                     if (sk->g180_active) {
                         static const float g180_T[4] = { 0.62f, 1.05f, 0.85f, 1.05f };
                         sk->g180_t += sdt;
                         float dur = g180_T[sk->g180_kind & 3];
                         if (sk->g180_t >= dur) {
+                            sk->facing = wrap_angle(sk->facing + sk->g180_dir * (float)M_PI);
                             sk->riding_switch = !sk->riding_switch;
                             sk->g180_active = false;
                             hm_score_add_points(&g->score, 90, 0.25f, sk->riding_switch ? "180 -> Switch!" : "180 -> Regular");
@@ -2052,15 +2221,28 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                                 float b = smooth01(p / 0.20f) * (1.0f - smooth01((p - 0.80f) / 0.20f));
                                 sk->g180_rot  = smooth01((p - 0.04f) / 0.86f);
                                 sk->g180_sink = 0.35f * b;
+                                g180_scrape = 1.0f;
                                 g180_slow = 3.0f;
                             } else {
                                 float press = smooth01(p / 0.18f) * (1.0f - smooth01((p - 0.82f) / 0.18f));
                                 bool is_nose = (sk->g180_kind == 1);
                                 sk->g180_rot   = smooth01((p - 0.15f) / 0.70f);
+                                sk->g180_press = is_nose ? press : -press;
                                 sk->g180_pitch = (is_nose ? -17.0f : 15.0f) * ((float)M_PI / 180.0f) * press;
-                                sk->g180_lift  = 0.80f * sinf(fabsf(sk->g180_pitch)) * 0.5f;
-                                sk->g180_sink  = 0.18f * press;
+                                sk->g180_sink  = 0.15f * press;
+                                g180_scrape = 0.5f;
                                 g180_slow = 2.0f;
+                                /* Exact browser butter pivot (`slope.ts` L5640-5644): keep pressed ski tips/tails on snow */
+                                float reach = is_nose ? (g->rider_kind == HM_RIDER_SKIER ? 0.85f : 1.10f)
+                                                      : -(g->rider_kind == HM_RIDER_SKIER ? 0.78f : 1.00f);
+                                float ax0 = sinf(sk->facing) * reach, az0 = cosf(sk->facing) * reach;
+                                float rot_a = sk->g180_dir * (float)M_PI * sk->g180_rot;
+                                float cr = cosf(rot_a), sr = sinf(rot_a);
+                                float ax1 = ax0 * cr + az0 * sr, az1 = -ax0 * sr + az0 * cr;
+                                float fade = 1.0f - smooth01((p - 0.65f) / 0.35f);
+                                sk->g180_shift_x = (ax0 - ax1) * fade;
+                                sk->g180_shift_z = (az0 - az1) * fade;
+                                sk->g180_lift    = fabsf(reach) * sinf(fabsf(sk->g180_pitch));
                             }
                             g180_side_on = fabsf(sinf((float)M_PI * sk->g180_rot));
                         }
@@ -2076,42 +2258,50 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     float level = 1.0f / sqrtf(1.0f + rise * rise);
                     float into = G / sqrtf(1.0f + gx * gx + gz * gz);
 
-                    /* Exact `DEEP` powder off-piste + `STONES` rocky grit (`slope.ts` L2208-2249) */
+                    /* Exact `DEEP` powder off-piste + `STONES` rocky grit (`slope.ts` L2431-2472) */
                     float out_edge = fmaxf(fmaxf(lo - sk->left_off, sk->left_off - hi), -4.0f - sk->down_s);
                     float bare = (out_edge > 0.5f && sk->ground_n.y < 0.72f) ? smooth01((0.72f - sk->ground_n.y) / 0.16f) : 0.0f;
                     sk->stones += (bare - sk->stones) * ease_rate(sdt, 12.0f);
                     float want_deep = g->demo_mode ? 0.0f : smooth01((out_edge + 1.0f) / 6.0f) * (1.0f - bare);
                     sk->deep += (want_deep - sk->deep) * ease_rate(sdt, want_deep < sk->deep ? 25.0f : 4.0f);
+                    sk->powder = sk->deep * smooth01((0.5f - bare) / 0.5f);
                     float sink_max = (g->rider_kind == HM_RIDER_SKIER) ? 0.17f : 0.22f;
-                    sk->sunk = sk->deep * sink_max * (1.0f - 0.5f * smooth01((sk->speed - 8.0f) / 12.0f));
+                    sk->sunk = sk->powder * sink_max * (1.0f - 0.5f * smooth01((sk->speed - 8.0f) / 12.0f));
 
-                    /* Exact `SKATE` + `SKATE_BOOST` (auto-skates when slow < 4.5 m/s, or Spacebar boosts up to 8..24 m/s!) */
+                    /* Exact browser `SHOVE` (run start) + `SKATE` + `SKATE_BOOST` + uphill climb (`slope.ts` L2380-2422)! */
+                    sk->shove_timer = fmaxf(0.0f, sk->shove_timer - sdt);
+                    float shove_push = (braking || g->score.run_finished) ? 0.0f : (3.5f * smooth01(sk->shove_timer / 1.6f));
+                    const float SK_BELOW = 10.0f / 3.6f, SK_UNTIL = 25.0f / 3.6f;
+                    const float SK_PUSH = 3.6f, SK_RATE = 0.75f, SK_STEEP = 0.57f, SK_CLIMB = 2.0f, STRIDE_SHARE = 0.375f;
                     bool can_skate = !braking && !sk->g180_active && !g->score.run_finished;
-                    bool boost_skate = can_skate && eff_jump;
-                    if (!can_skate || (!boost_skate && sk->speed >= 5.5f)) sk->skating = false;
-                    else if (boost_skate || sk->speed < 4.5f) sk->skating = true;
+                    bool boost_skate = can_skate && eff_jump && !sk->plan.active;
+                    if (!can_skate || (!boost_skate && sk->speed >= SK_UNTIL)) sk->skating = false;
+                    else if (boost_skate || sk->speed < SK_BELOW) sk->skating = true;
                     sk->skate += ((sk->skating ? 1.0f : 0.0f) - sk->skate) * ease_rate(sdt, 4.0f);
+                    float quick_s = 1.0f + 0.6f * smooth01((sk->speed - SK_BELOW) / (8.0f * 1.2f));
+                    if (sk->skate > 0.005f) sk->stride = fmodf(sk->stride + sdt * SK_RATE * quick_s, 1.0f);
                     float skate_push = 0.0f;
                     if (sk->skating) {
-                        float quick_s = 1.0f + 0.6f * smooth01((sk->speed - 4.5f) / 9.6f);
-                        sk->stride = fmodf(sk->stride + sdt * 1.15f * quick_s, 1.0f);
                         float q = fmodf(sk->stride, 0.5f) / 0.5f;
                         float swell = sinf((float)M_PI * fminf(1.0f, q / 0.75f));
                         swell *= swell;
+                        float against = G * rise * level + 0.12f * sk->deep * into;
+                        float uphill = fminf(fmaxf(0.0f, against), G * SK_STEEP) * (1.0f - smooth01((sk->speed - SK_CLIMB) / 1.5f));
                         float fading = 1.0f - smooth01((sk->speed - 8.0f) / 16.0f);
-                        skate_push = (4.2f * fading + 1.2f) * swell;
+                        skate_push = (SK_PUSH * fading + uphill / STRIDE_SHARE) * swell;
                     }
 
-                    /* Exact `drag` & `pull` from `slope.ts` L5294 & L5310! */
+                    /* Exact `drag` & `pull` from `slope.ts` L5528 & L5544! */
                     float top_mult = g->combat.speed_mult;
                     float drag = (0.0065f + (0.0037f - 0.0065f) * sk->tuck_amt + (0.012f - 0.0065f) * sk->tall_amt)
                                / (top_mult * top_mult);
-                    float pull = skate_push
+                    float pull = shove_push + skate_push
                                - G * rise * level
                                - (0.04f + 0.5f * sk->stones * smooth01(sk->speed / 6.0f) + 0.12f * sk->deep) * into
                                - (drag + 0.005f * sk->deep) * sk->speed * sk->speed
                                - 0.05f * fabsf(turning) * sk->speed
                                - 7.0f * sk->brake_amt
+                               - (g->camp_stopping ? 6.0f * sk->brake_amt : 0.0f)
                                - 6.0f * fabsf(sinf(pivot))
                                - g180_slow * g180_side_on;
                     sk->speed = fmaxf(0.0f, sk->speed + pull * sdt);
@@ -2163,7 +2353,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                         }
                     }
 
-                    /* Surface normal (`e = 0.5m`), carving lean, exact `bumpShare` pop & crouch (`slope.ts` L5362-5396) */
+                    /* Surface normal (`e = 0.5m`), exact browser `lean`, `flickL/R`, `facing`/`chestTo`, `flex`, `back`, `pop` (`slope.ts` L5596-5646) */
                     hm_vec3 raw_n = hm_v3_norm(hm_v3(-gx, 1.0f, -gz));
                     float ne = ease_rate(sdt, 14.0f);
                     sk->ground_n = hm_v3_norm(hm_v3(
@@ -2171,29 +2361,61 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                         hm_lerpf(sk->ground_n.y, raw_n.y, ne),
                         hm_lerpf(sk->ground_n.z, raw_n.z, ne)
                     ));
-                    float mirror = sk->riding_switch ? -1.0f : 1.0f;
                     float lean_target = hm_clampf(atanf((sk->speed * turning) / G) / (48.0f * (float)M_PI / 180.0f), -1.5f, 1.5f)
-                                      * (1.0f - sk->brake_amt) * (1.0f - 0.4f * sk->skid) * mirror;
-                    sk->lean_angle += (lean_target * 0.84f - sk->lean_angle) * ease_rate(sdt, 10.0f);
+                                      * (1.0f - sk->brake_amt) * (1.0f - 0.4f * sk->skid);
+                    sk->lean_angle += (lean_target - sk->lean_angle) * ease_rate(sdt, 10.0f);
+
+                    /* Inside pole flick / horse nod on turn initiation (`FLICK = 0.3`) */
+                    float turn_side = (fabsf(sk->lean_angle) > 0.2f) ? (sk->lean_angle > 0.0f ? 1.0f : -1.0f) : 0.0f;
+                    if (turn_side != 0.0f && turn_side != sk->lean_side) {
+                        if (turn_side > 0.0f) sk->flick_l = 0.3f; else sk->flick_r = 0.3f;
+                    }
+                    if (turn_side != 0.0f) sk->lean_side = turn_side;
+                    sk->flick_l = fmaxf(0.0f, sk->flick_l - sdt);
+                    sk->flick_r = fmaxf(0.0f, sk->flick_r - sdt);
+
+                    /* Body facing (`ride.facing` + `chestTo`): human chest stays turned downhill (0.5), horse follows skis (0.95)! */
+                    float run_yaw = atan2f(run_t.x, run_t.y);
+                    float way_rel = wrap_angle(sk->heading - run_yaw);
+                    float facing_f = (g->rider_kind == HM_RIDER_SKIER) ? 0.5f : 0.95f;
+                    float switch_yaw = sk->riding_switch ? (float)M_PI : 0.0f;
+                    float want_facing = wrap_angle(run_yaw + chest_to(way_rel, facing_f) + switch_yaw);
+                    sk->facing = wrap_angle(sk->facing + wrap_angle(want_facing - sk->facing) * ease_rate(sdt, 2.0f));
+
+                    /* Terrain undulation knee flex + high-speed chatter + stone jarring (`slope.ts` L5619-5624) */
+                    float g0_here = ground_with_kickers(g, sk->x, sk->z);
+                    float bend = ground_with_kickers(g, sk->x + go.x, sk->z + go.z) - 2.0f * g0_here
+                               + ground_with_kickers(g, sk->x - go.x, sk->z - go.z);
+                    float chatter = 0.05f * smooth01((sk->speed - 12.0f) / 10.0f)
+                                  * sinf(g->time_sec * 47.0f) * sinf(g->time_sec * 13.3f);
+                    float jar = 0.9f * sk->stones * smooth01(sk->speed / 8.0f)
+                              * sinf(g->time_sec * 19.0f) * sinf(g->time_sec * 7.3f + 1.0f);
+                    float want_flex = hm_clampf((bend * sk->speed * sk->speed) / 14.0f, -1.0f, 1.0f) + chatter + jar;
+                    sk->flex += (want_flex - sk->flex) * ease_rate(sdt, 9.0f);
+                    sk->back_blend += ((sk->riding_switch ? 1.0f : 0.0f) - sk->back_blend) * ease_rate(sdt, 3.0f);
+
                     sk->pop = (sk->out_bump > 0.02f && nose > 0.02f) ? smooth01((bump_share_now - 0.45f) / 0.45f) : 0.0f;
                     sk->sink = fmaxf(0.0f, sk->sink - sdt * 1.5f);
                     float ramp_crouch = (sk->out_bump > 0.05f) ? (0.5f * hm_clampf(sinf(nose) / 0.34f, 0.0f, 1.0f) * (1.0f - sk->pop)) : 0.0f;
                     float want_abs = fmaxf(fmaxf(ramp_crouch, sk->sink), sk->g180_sink);
                     sk->absorb += (want_abs - sk->absorb) * ease_rate(sdt, 16.0f);
 
-                    /* Smoothly settle any residual landing spin/flip over 0.25s (`ride.settle` in `slope.ts` L5380-5394)! */
+                    /* Smoothly settle any residual landing spin/flip over 0.25s (`ride.settle` in `slope.ts` L5614-5629)! */
                     float settling = smooth01(sk->settle_left / 0.25f);
                     sk->settle_left = fmaxf(0.0f, sk->settle_left - sdt);
 
                     float brake_pivot = sk->brake_side * (78.0f * (float)M_PI / 180.0f) * sk->brake_amt;
+                    float ski_world = sk->heading + pivot + brake_pivot;
                     float g180_yaw = sk->g180_active ? (sk->g180_dir * (float)M_PI * sk->g180_rot) : 0.0f;
-                    float switch_yaw = sk->riding_switch ? (float)M_PI : 0.0f;
-                    sk->ski_yaw   = sk->heading + pivot + brake_pivot + switch_yaw + g180_yaw;
-                    sk->vis_spin  = sk->settle_spin * settling;
+                    float horse_pow_pitch = (g->rider_kind == HM_RIDER_SKIER) ? 0.0f : ((7.0f * (float)M_PI / 180.0f) * sk->powder);
+                    sk->ski_yaw   = sk->facing;
+                    sk->ski_rel   = wrap_angle(ski_world + switch_yaw - sk->facing);
+                    sk->vis_spin  = sk->settle_spin * settling + g180_yaw;
                     sk->vis_flip  = sk->settle_flip * settling;
                     sk->vis_roll  = 0.0f;
-                    sk->vis_pitch = sk->g180_pitch;
+                    sk->vis_pitch = sk->g180_pitch + horse_pow_pitch;
                     sk->vis_cork  = 0.0f;
+                    (void)g180_scrape;
                 }
             }
         }
@@ -2376,20 +2598,78 @@ post_physics:;
     }
     if (boost_chime) g->sfx.gate_chime = true;
 
-    /* Evaluate 32-Bone GPU Skinning Palette for Skier / Walker / Horse / Mounted Rider (incl. exact `alpine.ts` weapon stances)! */
-    hm_anim_eval(&g->anim, g->rider_kind == HM_RIDER_MOUNTED, sk->on_foot, sk->airborne,
-                 g->combat.enabled && g->rider_kind != HM_RIDER_HORSE,
-                 (int)g->combat.weapon, g->combat.aim_yaw_local, g->combat.aim_pitch,
-                 g->combat.swing_active, g->combat.swing_phase, g->combat.swing_side, g->combat.recoil_kick,
-                 sk->riding_switch, (hm_grab_style)g->score.grab_kind,
-                 sk->speed, sk->lean_angle, sk->tuck_amt, sk->absorb, sk->skid, sk->brake_amt,
-                 g->time_sec, sim_dt);
+    /* Evaluate 32-Bone GPU Skinning Palette with exact browser `RideControls` & `AirControls` (`alpine.ts` & `horse.ts`)! */
+    {
+        hm_anim_pose_in ap;
+        memset(&ap, 0, sizeof(ap));
+        ap.mounted       = (g->rider_kind == HM_RIDER_MOUNTED);
+        ap.on_foot       = sk->on_foot;
+        ap.airborne      = sk->airborne;
+        ap.armed         = g->combat.enabled && g->rider_kind != HM_RIDER_HORSE;
+        ap.weapon_kind   = (int)g->combat.weapon;
+        ap.aim_yaw_local = g->combat.aim_yaw_local;
+        ap.aim_pitch     = g->combat.aim_pitch;
+        ap.swing_active  = g->combat.swing_active;
+        ap.swing_phase   = g->combat.swing_phase;
+        ap.swing_side    = g->combat.swing_side;
+        ap.recoil_kick   = g->combat.recoil_kick;
+        ap.riding_switch = sk->riding_switch;
+        ap.grab          = (hm_grab_style)g->score.grab_kind;
 
-    /* Update Outdoor Camera (Behind / Iso Skiing / On-Foot Isometric Town & Camp / High / Free) */
+        float mirror = sk->riding_switch ? -1.0f : 1.0f;
+        float bump_l = (sk->flick_l > 0.0f ? sinf((float)M_PI * (0.3f - sk->flick_l) / 0.3f) : 0.0f) * (1.0f - sk->tuck_amt);
+        float bump_r = (sk->flick_r > 0.0f ? sinf((float)M_PI * (0.3f - sk->flick_r) / 0.3f) : 0.0f) * (1.0f - sk->tuck_amt);
+
+        ap.speed     = sk->speed;
+        ap.lean_s    = sk->lean_angle * mirror;
+        ap.ski_rel   = sk->ski_rel;
+        ap.tuck      = sk->tuck_amt;
+        ap.tall      = sk->tall_amt;
+        ap.brake     = sk->brake_amt;
+        ap.skid      = sk->skid;
+        ap.absorb    = sk->absorb;
+        ap.flick_l   = sk->riding_switch ? bump_r : bump_l;
+        ap.flick_r   = sk->riding_switch ? bump_l : bump_r;
+        ap.pop       = sk->pop;
+        ap.flex      = sk->flex;
+        ap.back      = sk->back_blend;
+        ap.press     = sk->g180_press;
+        ap.skate     = sk->skate;
+        ap.stride    = sk->stride;
+        ap.powder    = sk->powder;
+        ap.foot_turn = sk->foot_turn;
+
+        if (sk->airborne) {
+            float flipped = (fabsf(sk->air_flip_to) > 1e-4f) ? (g->score.flip_rad / sk->air_flip_to) : 0.0f;
+            ap.air_tuck   = fmaxf(0.0f, fmaxf(sk->ask_y, sk->air_roll_tuck));
+            ap.air_flight = (sk->air_kind == HM_AIR_FLIGHT) ? smooth01(sk->air_time / 0.3f) : 0.0f;
+            ap.air_open   = sk->air_open;
+            ap.air_throw  = (sk->air_kind == HM_AIR_FLIP) ? ((1.0f - smooth01(sk->air_time / 0.35f)) * (1.0f - sk->air_style[3])) : 0.0f;
+            ap.air_wrap   = (fabsf(sk->air_spin_to) > 1e-4f) ? smooth01(sk->air_time / 0.2f) : 0.0f;
+            ap.air_pop    = sk->air_pop0 * (1.0f - smooth01(sk->air_time / 0.26f));
+            ap.air_set    = sk->air_set;
+            ap.air_lead   = (sk->air_spin_to - g->score.spin_rad) * smooth01(sk->air_time / 0.15f);
+            ap.air_spot   = smooth01((flipped - 0.45f) / 0.3f);
+            ap.air_layout = sk->air_style[3];
+            ap.air_spread = sk->air_style[2];
+            ap.air_mute   = sk->air_style[0];
+            ap.air_tail   = sk->air_style[1];
+            ap.air_reach  = (sk->air_kind == HM_AIR_HOP) ? 0.0f : (1.0f - smooth01(sk->air_left / 0.2f));
+            ap.air_cross  = (fabsf(sk->air_flip_to) > 1e-4f && fabsf(sk->air_spin_dir) > 0.1f) ? smooth01((sk->air_time - 0.15f) / 0.25f) : 0.0f;
+        }
+        ap.time_sec = g->time_sec;
+        ap.dt       = sim_dt;
+        hm_anim_eval(&g->anim, &ap);
+    }
+
+    /* ==================== EXACT BROWSER CAMERA SYSTEM (`placeView`, `placeCinema`, `placeIsoView` in `slope.ts` L10294-10760) ==================== */
+    if (g->sfx.hit) g->blade_jolt = fmaxf(g->blade_jolt, 0.75f);
+    g->blade_jolt *= expf(-14.0f * dt);
+
     if (g->cam_mode == HM_CAM_FREE) {
         if (in->mouse_look) {
-            g->cam_yaw  -= in->mouse_dx * 0.0045f;
-            g->cam_pitch = hm_clampf(g->cam_pitch - in->mouse_dy * 0.0045f, -1.45f, 1.45f);
+            g->cam_yaw   -= in->mouse_dx * 0.0045f;
+            g->cam_pitch  = hm_clampf(g->cam_pitch - in->mouse_dy * 0.0045f, -1.45f, 1.45f);
         }
         g->cam_yaw += ((in->left ? 1.0f : 0.0f) - (in->right ? 1.0f : 0.0f)) * 1.4f * dt;
         hm_vec3 fwd = hm_v3(sinf(g->cam_yaw) * cosf(g->cam_pitch), sinf(g->cam_pitch), cosf(g->cam_yaw) * cosf(g->cam_pitch));
@@ -2400,85 +2680,261 @@ post_physics:;
         float min_h = hm_slice_height(&g->slice, g->cam_pos.x, g->cam_pos.z) + 2.5f;
         if (g->cam_pos.y < min_h) g->cam_pos.y = min_h;
         g->cam_target = hm_v3_add(g->cam_pos, hm_v3_scale(fwd, 40.0f));
-    } else if (sk->on_foot || g->cam_mode == HM_CAM_ISO) {
-        /* Exact browser Isometric Camera (`ISO` in `slope.ts` L10054 & `ISO_RIDE` L8833):
-         *   - On-foot in Camp / Interior: 56° overhead, dist 16 m, FOV 38°
-         *   - On-foot in Threewaters Town: 34° town angle, dist 16 m, FOV 40°
-         *   - Iso Skiing: 50° overhead following the run tangent, dist 28 m, FOV 42° */
-        bool in_town = sk->on_foot && !g->village.in_interior && !hm_dungeon_in_camp(&g->dungeon, g->active_run, ppos, 18.0f);
-        float pitch = sk->on_foot ? (in_town ? 34.0f : 52.0f) * ((float)M_PI / 180.0f) : 48.0f * ((float)M_PI / 180.0f);
-        float dist  = (sk->on_foot ? (g->village.in_interior ? 11.5f : 16.5f) : 28.0f) * hm_clampf(g->cam_dist_mult, 0.65f, 1.75f);
-        float want_fov = sk->on_foot ? (in_town ? 40.0f : 38.0f) : 42.0f;
-
+        g->cam_placed = false;
+    } else if (sk->on_foot) {
+        /* Exact browser `placeIsoView` (`slope.ts` L10294-10323):
+         *   ISO = { pitch: 56°, far: 18, fov: 38°, swing: 0.9s, town: { pitch: 34°, far: 1.0 } } */
+        bool in_town = !g->village.in_interior && !hm_dungeon_in_camp(&g->dungeon, g->active_run, ppos, 18.0f);
+        float pitch = (in_town ? 34.0f : 56.0f) * ((float)M_PI / 180.0f);
+        float dist  = (g->village.in_interior ? 12.0f : 18.0f) * hm_clampf(g->cam_dist_mult, 0.5f, 3.0f);
         float iy = 0.78539816f;
-        if (sk->on_foot && hm_dungeon_in_camp(&g->dungeon, g->active_run, ppos, 18.0f)) {
+        if (hm_dungeon_in_camp(&g->dungeon, g->active_run, ppos, 18.0f)) {
             iy = g->dungeon.mouth_yaw[g->active_run] + (float)M_PI + 0.78539816f;
-        } else if (!sk->on_foot) {
-            const hm_run *r = &g->slice.runs[g->active_run];
-            hm_vec2 rdir2 = { sinf(sk->heading), cosf(sk->heading) };
-            float ds = sk->down_s, dl = 0.0f;
-            hm_run_frame(r, sk->x, sk->z, sk->down_s, &ds, &dl, &rdir2);
-            iy = atan2f(rdir2.x, rdir2.y);
         }
-        g->cam_follow.x = hm_lerpf(g->cam_follow.x, sk->x, 1.0f - expf(-9.0f * dt));
-        g->cam_follow.y = hm_lerpf(g->cam_follow.y, sk->y + 1.0f, 1.0f - expf(-12.0f * dt));
-        g->cam_follow.z = hm_lerpf(g->cam_follow.z, sk->z, 1.0f - expf(-9.0f * dt));
-        hm_vec3 want_pos = hm_v3(
+        hm_vec3 tgt = hm_v3(sk->x, sk->y + 1.0f, sk->z);
+        if (!g->cam_was_foot) {
+            g->cam_was_foot = true;
+            g->cam_swing_from = g->cam_pos;
+            g->cam_swing_tgt_from = g->cam_target;
+            g->cam_swing_t = 0.0f;
+            g->cam_follow = tgt;
+        }
+        g->cam_swing_t += dt;
+        float kf = ease_rate(dt, 9.0f);
+        g->cam_follow = hm_v3_add(g->cam_follow, hm_v3_scale(hm_v3_sub(tgt, g->cam_follow), kf));
+        hm_vec3 eye = hm_v3(
             g->cam_follow.x - sinf(iy) * dist * cosf(pitch),
             g->cam_follow.y + dist * sinf(pitch),
             g->cam_follow.z - cosf(iy) * dist * cosf(pitch)
         );
-        float ground_cam = hm_slice_height(&g->slice, want_pos.x, want_pos.z) + 2.0f;
-        if (want_pos.y < ground_cam) want_pos.y = ground_cam;
-        g->cam_pos    = hm_v3_add(g->cam_pos, hm_v3_scale(hm_v3_sub(want_pos, g->cam_pos), 1.0f - expf(-7.5f * dt)));
-        g->cam_target = g->cam_follow;
-        g->cam_yaw    = iy;
-        g->fovy_deg   = hm_lerpf(g->fovy_deg, want_fov, 1.0f - expf(-4.5f * dt));
+        float gc = hm_slice_height(&g->slice, eye.x, eye.z) + 1.4f;
+        if (eye.y < gc) eye.y = gc;
+        float k_sw = smooth01(g->cam_swing_t / 0.9f);
+        if (k_sw < 1.0f) {
+            g->cam_pos = hm_v3(hm_lerpf(g->cam_swing_from.x, eye.x, k_sw),
+                               hm_lerpf(g->cam_swing_from.y, eye.y, k_sw),
+                               hm_lerpf(g->cam_swing_from.z, eye.z, k_sw));
+            g->cam_target = hm_v3(hm_lerpf(g->cam_swing_tgt_from.x, g->cam_follow.x, k_sw),
+                                  hm_lerpf(g->cam_swing_tgt_from.y, g->cam_follow.y, k_sw),
+                                  hm_lerpf(g->cam_swing_tgt_from.z, g->cam_follow.z, k_sw));
+        } else {
+            g->cam_pos = eye;
+            g->cam_target = g->cam_follow;
+        }
+        g->cam_yaw  = iy;
+        g->fovy_deg = hm_lerpf(g->fovy_deg, 38.0f, ease_rate(dt, 4.5f));
+        g->cam_placed = false;
     } else {
+        /* Exact browser `placeView` + `placeCinema` (`slope.ts` L10601-10755)! */
+        g->cam_was_foot = false;
         const hm_run *r = &g->slice.runs[g->active_run];
         hm_vec2 run_dir2 = { sinf(sk->heading), cosf(sk->heading) };
         float dummy_s = sk->down_s, dummy_l = 0.0f;
         hm_run_frame(r, sk->x, sk->z, sk->down_s, &dummy_s, &dummy_l, &run_dir2);
-        hm_vec3 rdir = hm_v3_norm(hm_v3(run_dir2.x, 0.0f, run_dir2.y));
-        hm_vec3 sdir = hm_v3(sinf(sk->heading), 0.0f, cosf(sk->heading));
-        hm_vec3 want_ahead = hm_v3_norm(hm_v3_add(hm_v3_scale(rdir, 0.35f), hm_v3_scale(sdir, 0.65f)));
-        g->cam_ahead = hm_v3_norm(hm_v3_add(g->cam_ahead, hm_v3_scale(hm_v3_sub(want_ahead, g->cam_ahead), 1.0f - expf(-2.6f * dt))));
+        hm_vec3 down  = hm_v3_norm(hm_v3(run_dir2.x, 0.0f, run_dir2.y));
+        hm_vec3 aside = hm_v3(down.z, 0.0f, -down.x);
+        hm_vec3 sdir  = hm_v3(sinf(sk->heading), 0.0f, cosf(sk->heading));
+        hm_vec3 at    = hm_v3(sk->x, sk->y, sk->z);
 
-        /* Soft landing cushion dip in camera follow Y so touchdowns feel weighty & grounded */
-        float land_dip = sk->airborne ? 0.0f : (-sk->absorb * 0.26f);
-        g->cam_follow.x = hm_lerpf(g->cam_follow.x, sk->x, 1.0f - expf(-7.0f * dt));
-        g->cam_follow.y = hm_lerpf(g->cam_follow.y, sk->y + land_dip, 1.0f - expf(-14.0f * dt));
-        g->cam_follow.z = hm_lerpf(g->cam_follow.z, sk->z, 1.0f - expf(-7.0f * dt));
+        /* Exact longitudinal lock + lateral-only easing (`slope.ts` L10685-10690): ZERO high-speed rubber-band lag! */
+        if (!g->cam_placed) {
+            g->cam_follow = at;
+            g->cam_ahead  = hm_v3_norm(hm_v3_add(hm_v3_scale(down, 0.35f), hm_v3_scale(sdir, 0.65f)));
+            g->cam_travel = sdir;
+            g->cam_iso_turn = hm_v3_norm(hm_v3_add(hm_v3_scale(down, 0.70710678f), hm_v3_scale(aside, 0.70710678f)));
+        } else {
+            float dx = at.x - g->cam_follow.x, dz = at.z - g->cam_follow.z;
+            float on  = dx * down.x + dz * down.z;
+            float off = (dx * aside.x + dz * aside.z) * ease_rate(dt, 3.0f);
+            g->cam_follow.x += down.x * on + aside.x * off;
+            g->cam_follow.z += down.z * on + aside.z * off;
+            g->cam_follow.y  = at.y;
+            hm_vec3 want_ahead = hm_v3_norm(hm_v3_add(hm_v3_scale(down, 0.35f), hm_v3_scale(sdir, 0.65f)));
+            g->cam_ahead  = hm_v3_norm(hm_v3_add(g->cam_ahead,  hm_v3_scale(hm_v3_sub(want_ahead, g->cam_ahead),  ease_rate(dt, 2.0f))));
+            g->cam_travel = hm_v3_norm(hm_v3_add(g->cam_travel, hm_v3_scale(hm_v3_sub(sdir,       g->cam_travel), ease_rate(dt, 1.5f))));
+        }
 
-        float spd_t = hm_clampf((sk->speed - 14.0f) / 16.0f, 0.0f, 1.0f);
-        spd_t = spd_t * spd_t * (3.0f - 2.0f * spd_t);
-        float want_fov = 54.0f + 9.0f * spd_t;
-        g->fovy_deg = hm_lerpf(g->fovy_deg, want_fov, 1.0f - expf(-2.0f * dt));
+        float d = hm_clampf(g->cam_dist_mult, 0.5f, 3.0f);
 
-        float slow_side = (1.0f - g->time_scale) * 9.5f;
-        hm_vec3 cam_right = hm_v3(g->cam_ahead.z, 0.0f, -g->cam_ahead.x);
-        float dmul = hm_clampf(g->cam_dist_mult, 0.65f, 1.75f);
-        float dist = (g->cam_mode == HM_CAM_HIGH ? 26.0f : 9.2f) * dmul;
-        float elev = (g->cam_mode == HM_CAM_HIGH ? 14.0f : 3.4f) * (0.7f + 0.3f * dmul);
-        hm_vec3 want_pos = hm_v3(
-            g->cam_follow.x - g->cam_ahead.x * dist + cam_right.x * slow_side,
-            g->cam_follow.y + elev,
-            g->cam_follow.z - g->cam_ahead.z * dist + cam_right.z * slow_side
-        );
-        float ground_cam = hm_slice_height(&g->slice, want_pos.x, want_pos.z) + 1.4f;
-        if (want_pos.y < ground_cam) want_pos.y = ground_cam;
-        want_pos.y = fmaxf(want_pos.y, sk->y + 1.8f);
+        if (g->cam_mode == HM_CAM_CINEMA) {
+            /* Exact browser `placeCinema` + `rideShots` (`slope.ts` L10538-10629)! */
+            if (!sk->airborne) g->cinema_air_shot_set = false;
+            if (sk->airborne && sk->air_kind != HM_AIR_HOP && sk->air_T > 0.6f && !g->cinema_air_shot_set) {
+                g->cinema_air_shot_set = true;
+                uint32_t seed = (uint32_t)(++g->cinema_shot_seq * 2654435761u) ^ (uint32_t)(g->time_sec * 100.0f);
+                float side = (cam_rng_01(seed) < 0.5f) ? 1.0f : -1.0f;
+                float h = sk->air_T * 0.5f;
+                hm_vec3 mid = hm_v3(sk->x + sk->vx * h, sk->y + sk->vy * h - 0.5f * 9.81f * h * h, sk->z + sk->vz * h);
+                hm_vec3 vdir = hm_v3_norm(hm_v3(sk->vx, 0.0f, sk->vz));
+                hm_vec3 vleft = hm_v3(vdir.z, 0.0f, -vdir.x);
+                hm_vec3 raw_eye = hm_v3(mid.x + vleft.x * side * 11.0f, -1e5f, mid.z + vleft.z * side * 11.0f);
+                g->cinema_shot_kind = 1; /* stationary side-of-flight shot */
+                g->cinema_shot_t0   = g->time_sec;
+                g->cinema_shot_t1   = g->time_sec + sk->air_T + 1.1f;
+                g->cinema_shot_side = side;
+                g->cinema_shot_fov  = 36.0f;
+                g->cinema_shot_eye  = stand_camera(g, raw_eye, 1.4f, mid);
+                g->cam_placed = false;
+            } else if (!g->cam_placed || (g->time_sec > g->cinema_shot_t1 && !sk->airborne) || g->time_sec < g->cinema_shot_t0) {
+                uint32_t seed = (uint32_t)(++g->cinema_shot_seq * 2654435761u) ^ (uint32_t)(g->time_sec * 100.0f);
+                float r0 = cam_rng_01(seed), r1 = cam_rng_01(seed + 17u), r2 = cam_rng_01(seed + 53u);
+                int kind = 0; /* chase by default when riding so player can steer cleanly */
+                if (g->demo_mode) {
+                    static const int demo_kinds[6] = { 0, 2, 4, 0, 5, 2 };
+                    kind = demo_kinds[g->cinema_shot_seq % 6];
+                }
+                g->cinema_shot_kind = kind;
+                g->cinema_shot_t0   = g->time_sec;
+                g->cinema_shot_t1   = g->time_sec + 5.0f + 3.0f * r0;
+                g->cinema_shot_side = (r0 < 0.5f) ? 1.0f : -1.0f;
+                g->cinema_shot_high = 1.4f + 1.8f * r1;
+                g->cinema_shot_far  = 5.5f + 3.5f * r2;
+                g->cinema_shot_fov  = (kind == 2) ? 40.0f : (kind == 4 ? 46.0f : (kind == 5 ? 34.0f : 50.0f));
+                g->cam_placed = false;
+            }
 
-        hm_vec3 want_tgt = hm_v3(
-            g->cam_follow.x + g->cam_ahead.x * 7.5f,
-            g->cam_follow.y + 1.1f,
-            g->cam_follow.z + g->cam_ahead.z * 7.5f
-        );
-        float k_pos = 1.0f - expf(-6.0f * dt);
-        float k_tgt = 1.0f - expf(-7.5f * dt);
-        g->cam_pos    = hm_v3_add(g->cam_pos,    hm_v3_scale(hm_v3_sub(want_pos, g->cam_pos),    k_pos));
-        g->cam_target = hm_v3_add(g->cam_target, hm_v3_scale(hm_v3_sub(want_tgt, g->cam_target), k_tgt));
-        g->cam_yaw = atan2f(g->cam_ahead.x, g->cam_ahead.z);
+            hm_vec3 cdir  = g->cam_travel;
+            hm_vec3 cleft = hm_v3(cdir.z, 0.0f, -cdir.x);
+            hm_vec3 look  = hm_v3(at.x, at.y + 0.9f, at.z);
+            hm_vec3 eye   = at;
+            float ck = hm_clampf((g->time_sec - g->cinema_shot_t0) / fmaxf(0.1f, g->cinema_shot_t1 - g->cinema_shot_t0), 0.0f, 1.0f);
+            bool moving = true;
+
+            if (g->cinema_shot_kind == 1) {
+                eye = g->cinema_shot_eye;
+                moving = false;
+            } else if (g->cinema_shot_kind == 2) {
+                /* track alongside */
+                eye = hm_v3(at.x + cleft.x * g->cinema_shot_side * 9.0f + cdir.x * 2.0f,
+                            at.y + 1.4f,
+                            at.z + cleft.z * g->cinema_shot_side * 9.0f + cdir.z * 2.0f);
+                look = hm_v3_add(look, hm_v3_scale(cdir, 3.5f));
+            } else if (g->cinema_shot_kind == 4) {
+                /* aerial drone */
+                float ang = g->cinema_shot_side * (0.5f + 0.35f * ck);
+                float ca = cosf(ang), sa = sinf(ang);
+                hm_vec3 ad = hm_v3(cdir.x * ca + cdir.z * sa, 0.0f, -cdir.x * sa + cdir.z * ca);
+                eye = hm_v3(at.x + ad.x * 15.0f, at.y + 10.0f, at.z + ad.z * 15.0f);
+                look = hm_v3(at.x + cdir.x * 4.0f, at.y, at.z + cdir.z * 4.0f);
+            } else if (g->cinema_shot_kind == 5) {
+                /* ahead looking back */
+                float fd = 17.0f - 7.0f * ck;
+                eye = hm_v3(at.x + cdir.x * fd + cleft.x * g->cinema_shot_side * 2.5f,
+                            at.y + 1.1f,
+                            at.z + cdir.z * fd + cleft.z * g->cinema_shot_side * 2.5f);
+            } else {
+                /* chase */
+                eye = hm_v3(at.x - cdir.x * g->cinema_shot_far + cleft.x * g->cinema_shot_side * 1.6f,
+                            at.y + g->cinema_shot_high,
+                            at.z - cdir.z * g->cinema_shot_far + cleft.z * g->cinema_shot_side * 1.6f);
+                look = hm_v3(look.x + cdir.x * 5.0f, look.y - 0.3f, look.z + cdir.z * 5.0f);
+            }
+
+            if (moving) {
+                eye = stand_camera(g, eye, 0.5f, look);
+                hm_vec3 want_eo = hm_v3_sub(eye, at);
+                float ke = g->cam_placed ? ease_rate(dt, 4.0f) : 1.0f;
+                g->cam_eye_off = hm_v3_add(g->cam_eye_off, hm_v3_scale(hm_v3_sub(want_eo, g->cam_eye_off), ke));
+                g->cam_pos = hm_v3_add(at, g->cam_eye_off);
+            } else {
+                g->cam_pos = eye;
+                g->cam_eye_off = hm_v3_sub(eye, at);
+            }
+            float min_y = ground_with_kickers(g, g->cam_pos.x, g->cam_pos.z) + 0.4f;
+            if (g->cam_pos.y < min_y) g->cam_pos.y = min_y;
+
+            hm_vec3 want_lo = hm_v3_sub(look, at);
+            float kl = g->cam_placed ? ease_rate(dt, moving ? 6.0f : 9.0f) : 1.0f;
+            g->cam_look_off = hm_v3_add(g->cam_look_off, hm_v3_scale(hm_v3_sub(want_lo, g->cam_look_off), kl));
+            g->cam_target = hm_v3_add(at, g->cam_look_off);
+
+            /* Stationary jump cam zooms dynamically to keep ~7m framing (`keep = 3.5`, `slope.ts` L10626) */
+            float dist_at = fmaxf(1.0f, hm_v3_len(hm_v3_sub(g->cam_pos, at)));
+            float want_fov = moving ? g->cinema_shot_fov
+                                    : hm_clampf(2.0f * atanf(3.5f / dist_at) * (180.0f / (float)M_PI), 14.0f, g->cinema_shot_fov);
+            g->fovy_deg = g->cam_placed ? hm_lerpf(g->fovy_deg, want_fov, ease_rate(dt, 2.5f)) : want_fov;
+            hm_vec3 to_tgt = hm_v3_sub(g->cam_target, g->cam_pos);
+            g->cam_yaw = atan2f(to_tgt.x, to_tgt.z);
+        } else {
+            /* Behind, Beside, or Isometric skiing (`slope.ts` L10695-10744) */
+            float spd_t = smooth01((sk->speed - 14.0f) / 16.0f);
+            float want_fov = (g->cam_mode == HM_CAM_ISO) ? 38.0f
+                           : (50.0f + (g->cam_mode == HM_CAM_BEHIND ? 8.0f * spd_t : 0.0f));
+            g->fovy_deg = g->cam_placed ? hm_lerpf(g->fovy_deg, want_fov, ease_rate(dt, 1.8f)) : want_fov;
+
+            hm_vec3 want_at = at, aim = at;
+            if (g->cam_mode == HM_CAM_BEHIND) {
+                want_at = over_snow(g, hm_v3_sub(g->cam_follow, hm_v3_scale(g->cam_ahead, 9.0f * d)), 3.4f * d);
+                want_at.y = fmaxf(want_at.y, at.y + 1.6f * d);
+                aim = over_snow(g, hm_v3_add(g->cam_follow, hm_v3_scale(g->cam_ahead, 6.0f)), 0.6f);
+            } else if (g->cam_mode == HM_CAM_BESIDE) {
+                want_at = over_snow(g, hm_v3_add(hm_v3_add(g->cam_follow, hm_v3_scale(aside, 14.0f * d)),
+                                                 hm_v3_scale(down, -4.0f * d)), 2.2f * d);
+                want_at.y = fmaxf(want_at.y, at.y + 0.8f * d);
+                aim = hm_v3_add(hm_v3(at.x, at.y + 0.9f, at.z), hm_v3_scale(g->cam_travel, 4.5f * d));
+            } else {
+                /* Exact browser Iso skiing (`ISO.pitch = 56°`, `ISO_RIDE.far = 30`, 45°-diagonal `isoWay` eased at 0.7) */
+                hm_vec3 iw = hm_v3_norm(hm_v3_add(hm_v3_scale(down, 0.70710678f), hm_v3_scale(aside, 0.70710678f)));
+                g->cam_iso_turn = g->cam_placed
+                    ? hm_v3_norm(hm_v3_add(g->cam_iso_turn, hm_v3_scale(hm_v3_sub(iw, g->cam_iso_turn), ease_rate(dt, 0.7f))))
+                    : iw;
+                float D = 30.0f * d;
+                float ipitch = 56.0f * ((float)M_PI / 180.0f);
+                want_at = hm_v3(
+                    at.x - g->cam_iso_turn.x * D * cosf(ipitch),
+                    at.y + D * sinf(ipitch),
+                    at.z - g->cam_iso_turn.z * D * cosf(ipitch)
+                );
+                aim = hm_v3_add(at, hm_v3_scale(g->cam_travel, fminf(6.0f, sk->speed * 0.25f) * d));
+            }
+
+            /* Ease RELATIVE offsets (`eyeOff`, `lookOff`) so camera NEVER trails behind at 100 km/h! */
+            hm_vec3 want_eo = hm_v3_sub(want_at, at);
+            hm_vec3 want_lo = hm_v3_sub(aim, at);
+            float ke = g->cam_placed ? ease_rate(dt, 5.0f) : 1.0f;
+            float kl = g->cam_placed ? ease_rate(dt, 6.0f) : 1.0f;
+            g->cam_eye_off  = hm_v3_add(g->cam_eye_off,  hm_v3_scale(hm_v3_sub(want_eo, g->cam_eye_off),  ke));
+            g->cam_look_off = hm_v3_add(g->cam_look_off, hm_v3_scale(hm_v3_sub(want_lo, g->cam_look_off), kl));
+
+            g->cam_pos = hm_v3_add(at, g->cam_eye_off);
+            float min_y = ground_with_kickers(g, g->cam_pos.x, g->cam_pos.z) + 0.6f;
+            if (g->cam_pos.y < min_y) g->cam_pos.y = min_y;
+            g->cam_target = hm_v3_add(at, g->cam_look_off);
+
+            /* Melee impact camera jolt (`bladeJolt` in `slope.ts` L10738) */
+            if (g->blade_jolt > 0.003f) {
+                float j = 0.09f * g->blade_jolt;
+                g->cam_pos.x += sinf(g->time_sec * 71.0f) * j;
+                g->cam_pos.y += sinf(g->time_sec * 89.0f + 1.0f) * j * 0.7f;
+                g->cam_pos.z += sinf(g->time_sec * 67.0f + 2.0f) * j;
+            }
+            hm_vec3 to_tgt = hm_v3_sub(g->cam_target, g->cam_pos);
+            g->cam_yaw = atan2f(to_tgt.x, to_tgt.z);
+        }
+
+        /* Exact browser `keepInPicture(at)` (`slope.ts` L10637): keep skier inside 65% of frame bounds */
+        {
+            hm_vec3 fdir = hm_v3_norm(hm_v3_sub(g->cam_target, g->cam_pos));
+            hm_vec3 rdir = hm_v3_norm(hm_v3_cross(fdir, hm_v3(0.0f, 1.0f, 0.0f)));
+            hm_vec3 udir = hm_v3_cross(rdir, fdir);
+            hm_vec3 rel  = hm_v3_sub(hm_v3(at.x, at.y + 0.9f, at.z), g->cam_pos);
+            float px = hm_v3_dot(rel, rdir), py = hm_v3_dot(rel, udir), pz = hm_v3_dot(rel, fdir);
+            if (pz > 0.5f) {
+                float half_v = tanf(g->fovy_deg * (float)M_PI / 360.0f);
+                float max_v  = atanf(half_v) * 0.65f;
+                float max_h  = atanf(half_v * aspect) * 0.65f;
+                float ang_h  = atan2f(px, pz);
+                float ang_v  = atan2f(py, hypotf(px, pz));
+                float over_h = ang_h - hm_clampf(ang_h, -max_h, max_h);
+                float over_v = ang_v - hm_clampf(ang_v, -max_v, max_v);
+                if (fabsf(over_h) > 1e-4f || fabsf(over_v) > 1e-4f) {
+                    float tdist = fmaxf(1.0f, hm_v3_len(hm_v3_sub(g->cam_target, g->cam_pos)));
+                    hm_vec3 adj = hm_v3_norm(hm_v3_add(fdir, hm_v3_add(hm_v3_scale(rdir, tanf(over_h)), hm_v3_scale(udir, tanf(over_v)))));
+                    g->cam_target = hm_v3_add(g->cam_pos, hm_v3_scale(adj, tdist));
+                }
+            }
+        }
+        g->cam_placed = true;
     }
 
     float cur_fovy = g->fovy_deg * (float)(M_PI / 180.0);

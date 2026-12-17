@@ -1526,8 +1526,8 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
         su.ground_n_absorb = (hm_vec4){ 0.0f, 1.0f, 0.0f, 0.0f };
     } else {
         float vis_y = g->skier.y - (g->skier.airborne ? 0.0f : (g->skier.sunk - g->skier.g180_lift));
-        su.pos_heading     = (hm_vec4){ g->skier.x, vis_y, g->skier.z, g->skier.ski_yaw };
-        su.pose_params     = (hm_vec4){ g->skier.lean_angle, g->skier.tuck_amt, g->skier.vis_spin, g->skier.vis_flip };
+        su.pos_heading     = (hm_vec4){ g->skier.x + g->skier.g180_shift_x, vis_y, g->skier.z + g->skier.g180_shift_z, g->skier.ski_yaw };
+        su.pose_params     = (hm_vec4){ 0.0f, g->skier.tuck_amt, g->skier.vis_spin, g->skier.vis_flip };
         su.ground_n_absorb = (hm_vec4){ g->skier.ground_n.x, g->skier.ground_n.y, g->skier.ground_n.z, g->skier.absorb };
         su.extra_pose      = (hm_vec4){ g->skier.vis_roll, g->skier.vis_cork, g->anim.ragdoll.active ? 1.0f : 0.0f, g->skier.vis_pitch };
     }

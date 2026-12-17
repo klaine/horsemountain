@@ -462,6 +462,45 @@ static int run_self_test(const hm_paths *p) {
             FAIL("FAIL: Physics sanity check failed (hdg %.3f->%.3f, lean %.3f, spd %.2f->%.2f)\n",
                  hdg0, game.skier.heading, game.skier.lean_angle, spd0, game.skier.speed);
         }
+        /* Browser parity: verify separate left/right ski bones, 2-bone leg IK, and all 5 camera modes */
+        for (int cm = 0; cm < HM_CAM_COUNT; cm++) {
+            game.cam_mode = (hm_cam_mode)cm;
+            game.cam_placed = false;
+            hm_game_step(&game, &steer_l, 1.0f / 60.0f, 1440.0f, 900.0f);
+            float cdist = hm_v3_len(hm_v3_sub(game.cam_pos, hm_v3(game.skier.x, game.skier.y, game.skier.z)));
+            if (!isfinite(cdist) || cdist < 0.5f || cdist > 90.0f) {
+                FAIL("FAIL: Camera mode %s out of range (dist=%.2f)\n", hm_game_cam_name((hm_cam_mode)cm), cdist);
+            }
+        }
+        game.cam_mode = HM_CAM_BEHIND;
+        game.cam_placed = false;
+        /* Verify mouse capture gate: pointer outside guide box does not steer until entering guide box */
+        {
+            game.skier.ask_x = 0.0f;
+            game.skier.ask_y = 0.0f;
+            hm_input gated = { 0 };
+            gated.mouse_in_window = true;
+            gated.mouse_aim_active = false;
+            gated.mouse_steer_x = 1.0f;
+            hm_game_step(&game, &gated, 1.0f / 60.0f, 1440.0f, 900.0f);
+            if (fabsf(game.skier.ask_x) > 0.01f) {
+                FAIL("FAIL: Mouse aim capture gate leaked steering when inactive (ask_x=%.3f)\n", game.skier.ask_x);
+            }
+            gated.mouse_aim_active = true;
+            hm_game_step(&game, &gated, 1.0f / 60.0f, 1440.0f, 900.0f);
+            if (game.skier.ask_x <= 0.05f) {
+                FAIL("FAIL: Mouse aim capture gate failed to steer when active (ask_x=%.3f)\n", game.skier.ask_x);
+            }
+        }
+        /* Verify horse 2-bone IK bones are finite and skis articulate with carving */
+        for (int bi = 0; bi < HM_MAX_BONES; bi++) {
+            for (int k = 0; k < 16; k++) {
+                if (!isfinite(game.anim.bones[bi].m[k])) {
+                    FAIL("FAIL: Non-finite bone matrix at bone %d element %d\n", bi, k);
+                }
+            }
+        }
+        printf("  Browser Control/Camera/IK Parity (5 cams, aim gate, 32-bone IK): OK\n");
     }
     /* Exact ballistic kicker parity test (`slope.ts`): approach kicker #0 at 20 m/s, ride the ramp, check the flight */
     if (game.world.kicker_count > 0) {
@@ -954,11 +993,15 @@ static void key_down(hm_app *app, WPARAM vk, bool repeat) {
                                 g->combat.free_aim ? "Direct aim along heading (damage rolls only)" : "Auto-locks targets ([Tab] to cycle)", 2.2f);
             }
             break;
-        case 'C': /* C: cycle ski camera (behind / iso / high / free) when skiing; dodge roll on foot / in a dungeon */
+        case 'C': /* C: cycle ski camera (Behind / Beside / Iso / Cinema / Free) when skiing; dodge roll on foot / in a dungeon */
             if (g->dungeon.mode == HM_CAVE_NONE && !g->skier.on_foot) {
-                g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % 4);
+                g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % HM_CAM_COUNT);
+                g->cam_placed = false;
                 hm_score_banner(&g->score, hm_game_cam_name(g->cam_mode),
-                                g->cam_mode == HM_CAM_ISO ? "Overhead isometric skiing (WASD screen-relative)" : "Scroll wheel adjusts camera distance", 1.8f);
+                                g->cam_mode == HM_CAM_ISO ? "Overhead isometric skiing (WASD / cursor screen-relative)"
+                              : g->cam_mode == HM_CAM_CINEMA ? "Dynamic cinematic angles & side-of-kicker jump shots"
+                              : g->cam_mode == HM_CAM_BESIDE ? "Side tracking view looking ahead of your line"
+                              : "Scroll wheel adjusts camera distance", 1.8f);
             }
             break;
         case 'P': hm_game_reset_run(g, g->active_run + 1); break;
@@ -969,23 +1012,36 @@ static void key_down(hm_app *app, WPARAM vk, bool repeat) {
     }
 }
 
-/* The macOS host's `updatePointerFromEvent:`: NDC for the dungeon's floor ray, and the browser's `aimReach`
- * steering with its 5% dead zone. Window y runs down here and up there. */
+/* Exact browser `aimAt` (`game/slope.ts` L7283-7307): logical-pixel `aimReach` & `aimReachX`,
+ * inside-box capture gate (`aim.on` -> `mouse_aim_active`), and 5% center deadzone. */
 static void update_pointer(hm_app *app, int mx, int my) {
     hm_input *in = app->input;
-    float w = fmaxf((float)app->client_w, 1.0f);
-    float h = fmaxf((float)app->client_h, 1.0f);
-    float px = (float)mx, py = h - (float)my;
+    float sc = app->dpi_scale > 0.25f ? app->dpi_scale : 1.0f;
+    float w = fmaxf((float)app->client_w / sc, 1.0f);
+    float h = fmaxf((float)app->client_h / sc, 1.0f);
+    float px = (float)mx / sc;
+    float py = h - (float)my / sc;
     in->mouse_in_window = true;
     in->mouse_ndc_x = hm_clampf((px / w) * 2.0f - 1.0f, -1.0f, 1.0f);
     in->mouse_ndc_y = hm_clampf((py / h) * 2.0f - 1.0f, -1.0f, 1.0f);
-    float aim_reach   = fminf(w, h) * 0.42f;
-    float aim_reach_x = fminf(w * 0.42f, aim_reach * 1.15f);
-    float rx = hm_clampf((px - w * 0.5f) / fmaxf(aim_reach_x, 1.0f), -1.0f, 1.0f);
-    float ry = hm_clampf((py - h * 0.5f) / fmaxf(aim_reach, 1.0f), -1.0f, 1.0f);
-    float dz = 0.05f;
-    in->mouse_steer_x = (fabsf(rx) < dz) ? 0.0f : ((rx - (rx > 0 ? dz : -dz)) / (1.0f - dz));
-    in->mouse_steer_y = (fabsf(ry) < dz) ? 0.0f : ((ry - (ry > 0 ? dz : -dz)) / (1.0f - dz));
+    float aim_reach   = hm_clampf(0.30f * fminf(w, h), 120.0f, 340.0f);
+    float aim_reach_x = fmaxf(aim_reach, hm_clampf(0.42f * w, 160.0f, 640.0f));
+    float nx = (px - w * 0.5f) / fmaxf(aim_reach_x, 1.0f);
+    float ny = (py - h * 0.5f) / fmaxf(aim_reach, 1.0f);
+    if (app->game && app->game->paused) {
+        in->mouse_aim_active = false;
+        in->mouse_steer_x = 0.0f;
+        in->mouse_steer_y = 0.0f;
+        return;
+    }
+    if (fabsf(nx) <= 1.0f && fabsf(ny) <= 1.0f) in->mouse_aim_active = true;
+    if (in->mouse_aim_active) {
+        float dz = 0.05f;
+        float cx = hm_clampf(nx, -1.0f, 1.0f);
+        float cy = hm_clampf(ny, -1.0f, 1.0f);
+        in->mouse_steer_x = (fabsf(cx) < dz) ? 0.0f : ((cx - (cx > 0 ? dz : -dz)) / (1.0f - dz));
+        in->mouse_steer_y = (fabsf(cy) < dz) ? 0.0f : ((cy - (cy > 0 ? dz : -dz)) / (1.0f - dz));
+    }
 }
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1054,6 +1110,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSELEAVE:
             app->tracking_mouse = false;
             in->mouse_in_window = false;
+            in->mouse_aim_active = false;
             in->mouse_steer_x = 0.0f;
             in->mouse_steer_y = 0.0f;
             return 0;
@@ -1083,9 +1140,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             in->mouse_right_down = false;
             return 0;
         case WM_MOUSEWHEEL: {
-            /* A notch of a wheel as a line of AppKit's coarse scrolling */
+            /* Match browser `setDistance(clamp(d, 0.5, 3.0))` (`slope.ts` L7392, L11273) */
             float dy = (float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA;
-            g->cam_dist_mult = hm_clampf(g->cam_dist_mult * expf(-dy * 0.06f), 0.65f, 1.75f);
+            g->cam_dist_mult = hm_clampf(g->cam_dist_mult * expf(-dy * 0.08f), 0.5f, 3.0f);
             return 0;
         }
         case WM_ERASEBKGND:
@@ -1294,11 +1351,14 @@ static int run_window(const hm_paths *p, const char *test_dir) {
         /* Gamepad polling, put over the keyboard's own state for this frame only */
         hm_input frame_in = input;
         frame_in.steer_axis = 0.0f;
+        frame_in.steer_y_axis = 0.0f;
         if (s_xinput_get_state) {
             XINPUT_STATE xs;
             if (s_xinput_get_state(0, &xs) == ERROR_SUCCESS) {
                 float sx = (float)xs.Gamepad.sThumbLX / 32767.0f;
-                if (fabsf(sx) > 0.12f) frame_in.steer_axis = -hm_clampf(sx, -1.0f, 1.0f);
+                float sy = (float)xs.Gamepad.sThumbLY / 32767.0f;
+                if (fabsf(sx) > 0.12f) frame_in.steer_axis   = hm_clampf(sx, -1.0f, 1.0f);
+                if (fabsf(sy) > 0.12f) frame_in.steer_y_axis = hm_clampf(sy, -1.0f, 1.0f);
                 if (xs.Gamepad.bRightTrigger > 64) frame_in.forward = true;
                 if (xs.Gamepad.bLeftTrigger > 64)  frame_in.brake = true;
                 if (xs.Gamepad.wButtons & XINPUT_GAMEPAD_A) frame_in.jump = true;

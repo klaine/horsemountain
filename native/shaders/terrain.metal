@@ -2471,29 +2471,49 @@ static inline float3 skierSkinnedTransform(SkinVertex in,
 
     bool ragdoll = (su.extraPose.z > 0.5f);
     if (!ragdoll) {
-        /* Ground 180 butter / pop ski pitch (`extraPose.w`: +9° pop, -17° nose butter, +15° tail butter) around snow contact */
+        /* Exact browser `bodyTurn(spin, flip, cork)` (`posing.ts` L33-37) around body middle `(0, 1.08, 0)`:
+         * first flip about local X (`poseParams.w`), then spin (`poseParams.z`) about the cork-tilted axis (`extraPose.y`). */
+        float spin = su.poseParams.z;
+        float flip = su.poseParams.w;
+        float cork = su.extraPose.y;
+        if (abs(flip) > 1e-4f || abs(spin) > 1e-4f) {
+            float3 pivot = float3(0.0f, 1.08f, 0.0f);
+            float3 v = lp - pivot;
+            if (abs(flip) > 1e-4f) {
+                float cf = cos(flip), sf = sin(flip);
+                v  = float3(v.x,  v.y  * cf - v.z  * sf, v.y  * sf + v.z  * cf);
+                ln = float3(ln.x, ln.y * cf - ln.z * sf, ln.y * sf + ln.z * cf);
+            }
+            if (abs(spin) > 1e-4f) {
+                float outSign = (spin >= 0.0f) ? -1.0f : 1.0f;
+                float3 axis = (abs(cork) > 1e-4f)
+                    ? normalize(float3(0.75f * outSign * sin(cork), cos(cork), -0.66f * sin(cork)))
+                    : float3(0.0f, 1.0f, 0.0f);
+                float cs = cos(spin), ss = sin(spin);
+                v  = v  * cs + cross(axis, v)  * ss + axis * (dot(axis, v)  * (1.0f - cs));
+                ln = ln * cs + cross(axis, ln) * ss + axis * (dot(axis, ln) * (1.0f - cs));
+            }
+            lp = v + pivot;
+        }
+
+        /* Exact browser `standAt` nose-up pitch (`extraPose.w`: +pitch tips nose UP via `qx(-pitch)`) */
         if (abs(su.extraPose.w) > 1e-4f) {
-            float cp = cos(su.extraPose.w), sp = sin(su.extraPose.w);
+            float cp = cos(-su.extraPose.w), sp = sin(-su.extraPose.w);
             lp = float3(lp.x, lp.y * cp - lp.z * sp, lp.y * sp + lp.z * cp);
             ln = float3(ln.x, ln.y * cp - ln.z * sp, ln.y * sp + ln.z * cp);
         }
 
-        /* Aerial Frontflip / Backflip + landing settle flip (`poseParams.w`) around local X */
-        float cf = cos(su.poseParams.w), sf = sin(su.poseParams.w);
-        float3 piv = lp - float3(0.0f, 1.0f, 0.0f);
-        lp = float3(piv.x, piv.y * cf - piv.z * sf, piv.y * sf + piv.z * cf) + float3(0.0f, 1.0f, 0.0f);
-        ln = float3(ln.x, ln.y * cf - ln.z * sf, ln.y * sf + ln.z * cf);
-
-        /* Aerial Barrel Roll (`extraPose.x`) + Cork Off-Axis Tilt (`extraPose.y`) + Centripetal Carving Lean (`poseParams.x`) */
-        float rollZ = su.poseParams.x + su.extraPose.x + su.extraPose.y;
-        float cl = cos(rollZ), sl = sin(rollZ);
-        float3 pivZ = lp - float3(0.0f, 0.85f, 0.0f);
-        lp = float3(pivZ.x * cl + pivZ.y * sl, -pivZ.x * sl + pivZ.y * cl, pivZ.z) + float3(0.0f, 0.85f, 0.0f);
-        ln = float3(ln.x * cl + ln.y * sl, -ln.x * sl + ln.y * cl, ln.z);
+        /* Exact browser `rollAbout` barrel roll (`extraPose.x`) about local +Z spine axis through body center */
+        if (abs(su.extraPose.x) > 1e-4f) {
+            float cr = cos(su.extraPose.x), sr = sin(su.extraPose.x);
+            float3 pivZ = lp - float3(0.0f, 1.05f, 0.0f);
+            lp = float3(pivZ.x * cr - pivZ.y * sr, pivZ.x * sr + pivZ.y * cr, pivZ.z) + float3(0.0f, 1.05f, 0.0f);
+            ln = float3(ln.x * cr - ln.y * sr, ln.x * sr + ln.y * cr, ln.z);
+        }
     }
 
-    /* True 3D snow-surface slope alignment (`standAt` in `game/slope.ts`): skis & horse sit flush on every pitch & bank! */
-    float ang = su.posHeading.w + su.poseParams.z;
+    /* True 3D snow-surface slope alignment (`standAt` in `game/slope.ts`): body faces `posHeading.w` (`ride.facing`), skis flush on slope! */
+    float ang = su.posHeading.w;
     float3 fwdXZ = float3(sin(ang), 0.0f, cos(ang));
     float3 U = normalize(su.groundNAbsorb.xyz);
     float3 F = normalize(fwdXZ - U * dot(fwdXZ, U));

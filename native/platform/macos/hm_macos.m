@@ -2337,8 +2337,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
         su.ground_n_absorb = (hm_vec4){ 0.0f, 1.0f, 0.0f, 0.0f };
     } else {
         float vis_y = g->skier.y - (g->skier.airborne ? 0.0f : (g->skier.sunk - g->skier.g180_lift));
-        su.pos_heading     = (hm_vec4){ g->skier.x, vis_y, g->skier.z, g->skier.ski_yaw };
-        su.pose_params     = (hm_vec4){ g->skier.lean_angle, g->skier.tuck_amt, g->skier.vis_spin, g->skier.vis_flip };
+        su.pos_heading     = (hm_vec4){ g->skier.x + g->skier.g180_shift_x, vis_y, g->skier.z + g->skier.g180_shift_z, g->skier.ski_yaw };
+        su.pose_params     = (hm_vec4){ 0.0f, g->skier.tuck_amt, g->skier.vis_spin, g->skier.vis_flip };
         su.ground_n_absorb = (hm_vec4){ g->skier.ground_n.x, g->skier.ground_n.y, g->skier.ground_n.z, g->skier.absorb };
         su.extra_pose      = (hm_vec4){ g->skier.vis_roll, g->skier.vis_cork, g->anim.ragdoll.active ? 1.0f : 0.0f, g->skier.vis_pitch };
     }
@@ -3266,14 +3266,17 @@ static void build_boulder_mesh(mesh_buf *mb) {
     float dt = (float)((double)elapsed_ns * 1e-9);
     if (dt <= 0.0f || dt > 0.1f) dt = 1.0f / 60.0f;
 
-    /* Gamepad polling */
+    /* Gamepad polling (matches browser `slope.ts` and Windows XInput conventions) */
     if (self.input) {
         self.input->steer_axis = 0.0f;
+        self.input->steer_y_axis = 0.0f;
         NSArray<GCController *> *pads = [GCController controllers];
         if (pads.count > 0 && pads[0].extendedGamepad) {
             GCExtendedGamepad *gp = pads[0].extendedGamepad;
             float sx = gp.leftThumbstick.xAxis.value;
-            if (fabsf(sx) > 0.12f) self.input->steer_axis = -sx;
+            float sy = gp.leftThumbstick.yAxis.value;
+            if (fabsf(sx) > 0.12f) self.input->steer_axis   = hm_clampf(sx, -1.0f, 1.0f);
+            if (fabsf(sy) > 0.12f) self.input->steer_y_axis = hm_clampf(sy, -1.0f, 1.0f);
             if (gp.rightTrigger.value > 0.25f) self.input->forward = true;
             if (gp.leftTrigger.value > 0.25f)  self.input->brake = true;
             if (gp.buttonA.pressed) self.input->jump = true;
@@ -4027,7 +4030,7 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
             [self rebuildMenuPanel];
             break;
         case 240: g->mouse_steer = !g->mouse_steer; [self rebuildMenuPanel]; break;
-        case 241: g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % 4); [self rebuildMenuPanel]; break;
+        case 241: g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % HM_CAM_COUNT); g->cam_placed = false; [self rebuildMenuPanel]; break;
         case 99: [NSApp terminate:nil]; break;
         default: break;
     }
@@ -4390,11 +4393,15 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
                                 g->combat.free_aim ? "Direct aim along heading (damage rolls only)" : "Auto-locks targets ([Tab] to cycle)", 2.2f);
             }
             break;
-        case 8:  /* C: Cycle ski camera (Behind / Iso / High / Free) when skiing; Dodge Roll on foot/dungeon */
+        case 8:  /* C: Cycle ski camera (Behind / Beside / Iso / Cinema / Free) when skiing; Dodge Roll on foot/dungeon */
             if (g->dungeon.mode == HM_CAVE_NONE && !g->skier.on_foot) {
-                g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % 4);
+                g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % HM_CAM_COUNT);
+                g->cam_placed = false;
                 hm_score_banner(&g->score, hm_game_cam_name(g->cam_mode),
-                                g->cam_mode == HM_CAM_ISO ? "Overhead isometric skiing (WASD screen-relative)" : "Scroll wheel adjusts camera distance", 1.8f);
+                                g->cam_mode == HM_CAM_ISO ? "Overhead isometric skiing (WASD / cursor screen-relative)"
+                              : g->cam_mode == HM_CAM_CINEMA ? "Dynamic cinematic angles & side-of-kicker jump shots"
+                              : g->cam_mode == HM_CAM_BESIDE ? "Side tracking view looking ahead of your line"
+                              : "Scroll wheel adjusts camera distance", 1.8f);
             }
             break;
         case 35: hm_game_reset_run(g, g->active_run + 1); break;
@@ -4431,14 +4438,25 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
     self.input->mouse_in_window = true;
     self.input->mouse_ndc_x = hm_clampf((float)(p.x / w) * 2.0f - 1.0f, -1.0f, 1.0f);
     self.input->mouse_ndc_y = hm_clampf((float)(p.y / h) * 2.0f - 1.0f, -1.0f, 1.0f);
-    /* Exact browser `aimReach` & `aimReachX` with 5% deadzone (`game/slope.ts`) */
-    float aim_reach   = fminf(w, h) * 0.42f;
-    float aim_reach_x = fminf(w * 0.42f, aim_reach * 1.15f);
-    float rx = hm_clampf(((float)p.x - w * 0.5f) / fmaxf(aim_reach_x, 1.0f), -1.0f, 1.0f);
-    float ry = hm_clampf(((float)p.y - h * 0.5f) / fmaxf(aim_reach, 1.0f), -1.0f, 1.0f);
-    float dz = 0.05f;
-    self.input->mouse_steer_x = (fabsf(rx) < dz) ? 0.0f : ((rx - (rx > 0 ? dz : -dz)) / (1.0f - dz));
-    self.input->mouse_steer_y = (fabsf(ry) < dz) ? 0.0f : ((ry - (ry > 0 ? dz : -dz)) / (1.0f - dz));
+    /* Exact browser `aimReach`, `aimReachX`, inside-box capture gate (`aim.on`), and 5% deadzone (`game/slope.ts`) */
+    float aim_reach   = hm_clampf(0.30f * fminf(w, h), 120.0f, 340.0f);
+    float aim_reach_x = fmaxf(aim_reach, hm_clampf(0.42f * w, 160.0f, 640.0f));
+    float nx = ((float)p.x - w * 0.5f) / fmaxf(aim_reach_x, 1.0f);
+    float ny = ((float)p.y - h * 0.5f) / fmaxf(aim_reach, 1.0f);
+    if (self.game && self.game->paused) {
+        self.input->mouse_aim_active = false;
+        self.input->mouse_steer_x = 0.0f;
+        self.input->mouse_steer_y = 0.0f;
+        return;
+    }
+    if (fabsf(nx) <= 1.0f && fabsf(ny) <= 1.0f) self.input->mouse_aim_active = true;
+    if (self.input->mouse_aim_active) {
+        float dz = 0.05f;
+        float cx = hm_clampf(nx, -1.0f, 1.0f);
+        float cy = hm_clampf(ny, -1.0f, 1.0f);
+        self.input->mouse_steer_x = (fabsf(cx) < dz) ? 0.0f : ((cx - (cx > 0 ? dz : -dz)) / (1.0f - dz));
+        self.input->mouse_steer_y = (fabsf(cy) < dz) ? 0.0f : ((cy - (cy > 0 ? dz : -dz)) / (1.0f - dz));
+    }
 }
 
 - (void)mouseEntered:(NSEvent *)ev {
@@ -4447,6 +4465,7 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
 - (void)mouseExited:(NSEvent *)ev {
     (void)ev;
     self.input->mouse_in_window = false;
+    self.input->mouse_aim_active = false;
     self.input->mouse_steer_x = 0.0f;
     self.input->mouse_steer_y = 0.0f;
 }
@@ -4488,8 +4507,8 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
 }
 - (void)scrollWheel:(NSEvent *)ev {
     float dy = (float)ev.scrollingDeltaY;
-    float scale = ev.hasPreciseScrollingDeltas ? 0.004f : 0.06f;
-    self.game->cam_dist_mult = hm_clampf(self.game->cam_dist_mult * expf(-dy * scale), 0.65f, 1.75f);
+    float scale = ev.hasPreciseScrollingDeltas ? 0.004f : 0.08f;
+    self.game->cam_dist_mult = hm_clampf(self.game->cam_dist_mult * expf(-dy * scale), 0.5f, 3.0f);
 }
 
 @end

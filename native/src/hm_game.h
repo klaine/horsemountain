@@ -17,9 +17,11 @@
 
 typedef enum {
     HM_CAM_BEHIND = 0,
-    HM_CAM_ISO    = 1, /* Overhead isometric skiing (`view === 'iso'` in `slope.ts`) */
-    HM_CAM_HIGH   = 2,
-    HM_CAM_FREE   = 3
+    HM_CAM_BESIDE = 1, /* Side tracking camera looking ahead (`view === 'beside'` in `slope.ts`) */
+    HM_CAM_ISO    = 2, /* Overhead isometric skiing (`view === 'iso'` in `slope.ts`) */
+    HM_CAM_CINEMA = 3, /* Dynamic cinematic shots + side-of-kicker jump cam (`view === 'cinema'`) */
+    HM_CAM_FREE   = 4,
+    HM_CAM_COUNT  = 5
 } hm_cam_mode;
 
 typedef enum {
@@ -58,12 +60,14 @@ typedef struct {
     bool dodge;            /* [C] on-foot / dungeon dodge roll (`DODGE` in `slope.ts`) */
     bool skate_hold;       /* [Z] hold skate boost (exact browser key!) */
     bool free_up, free_down;
-    float steer_axis;
+    float steer_axis;      /* gamepad left stick X (-1 left .. +1 right) */
+    float steer_y_axis;    /* gamepad left stick Y (-1 tall .. +1 tuck) */
     float mouse_steer_x;   /* browser `aim.x` (-1..1, wide reach + 5% deadzone) */
     float mouse_steer_y;   /* browser `aim.y` (-1..1, +1 up=tuck, -1 down=tall) */
-    float mouse_ndc_x;     /* -1..1 viewport NDC for isometric dungeon floor raycast */
+    float mouse_ndc_x;     /* -1..1 viewport NDC for isometric floor raycast & iso ski steer */
     float mouse_ndc_y;
     bool  mouse_in_window; /* true while pointer is inside canvas */
+    bool  mouse_aim_active;/* browser `aim.on`: pointer captured inside guide box */
     bool  mouse_left_down; /* left button held (brake unarmed / attack armed / walk unarmed on foot) */
     bool  mouse_right_down;/* right button held (walk to cursor on foot) */
     float mouse_dx, mouse_dy;
@@ -95,13 +99,26 @@ typedef struct {
     float x, y, z;
     float vx, vy, vz;
     float heading;
-    float ski_yaw;
+    float facing;         /* body facing world yaw (`ride.facing` + `chestTo` in `slope.ts`) */
+    float ski_yaw;        /* root world yaw rendered by shader (matches `facing`) */
+    float ski_rel;        /* skis yaw relative to body facing (rad, left +) */
     float speed;
     float ask_x;          /* -1 left .. +1 right (exact `ask.x` in `slope.ts`) */
     float ask_y;          /* -1 tall .. +1 tuck  (exact `ask.y` in `slope.ts`) */
     float held_turn;      /* how long left/right key held (ramps carve -> skid) */
     float steer_rate;
-    float lean_angle;
+    float lean_angle;     /* browser `ride.lean` (-1.5..+1.5 normalized carve lean) */
+    float lean_side;      /* previous carve side for turn-initiation pole flick / horse nod */
+    float flick_l;        /* left pole flick timer (0..0.3s) */
+    float flick_r;        /* right pole flick timer (0..0.3s) */
+    float flex;           /* terrain undulation knee flex + chatter + stone jar (-1..+1) */
+    float back_blend;     /* 0..1 switch look-back blend (`ride.back`, ease 3) */
+    float shove_timer;    /* run-start pole push-off (`SHOVE = { 1.6, 3.5 }`) */
+    float powder;         /* 0..1 powder planing (`powderNow()`) */
+    float foot_turn;      /* smoothed on-foot turn rate (-1..1) */
+    float dodge_left;     /* outdoor on-foot dodge burst timer (`DODGE`) */
+    float dodge_cool;
+    float dodge_dx, dodge_dz;
     float tuck_amt;
     float tall_amt;       /* 0..1 standing tall (drag 0.012, backflip takeoff!) */
     float absorb;
@@ -183,6 +200,11 @@ typedef struct {
     /* Ground 180 butter/pop pitch & crouch + continuous rendered trick/settle angles */
     float g180_pitch;
     float g180_sink;
+    float g180_press;     /* +1 nose butter, -1 tail butter */
+    float g180_shift_x;   /* world pivot shift keeping pressed ski tips/tails on snow */
+    float g180_shift_z;
+    float air_set;        /* tall amount at lip takeoff (`a.set`) */
+    float air_roll_tuck;  /* barrel-roll mid-air knee tuck (`rollTuck`) */
     float vis_spin;
     float vis_flip;
     float vis_roll;
@@ -278,12 +300,38 @@ typedef struct {
     float time_scale;     /* smoothed time dilation (0.35 in slow-mo, 1.0 normal) */
     float phys_accum;     /* fixed 120 Hz physics accumulator (`STEP = 1/120` in `slope.ts`) */
 
-    /* Camera */
+    /* Camera (`placeView`, `placeIsoView`, `placeCinema`, `SLOWMO` in `game/slope.ts`) */
     hm_cam_mode cam_mode;
     hm_vec3 cam_pos;
     hm_vec3 cam_target;
     hm_vec3 cam_ahead;
+    hm_vec3 cam_travel;
     hm_vec3 cam_follow;
+    hm_vec3 cam_eye_off;
+    hm_vec3 cam_look_off;
+    hm_vec3 cam_iso_turn;
+    bool    cam_placed;
+    /* On-foot isometric camera swing transition (`ISO.swing = 0.9`) */
+    bool    cam_was_foot;
+    hm_vec3 cam_swing_from;
+    hm_vec3 cam_swing_tgt_from;
+    float   cam_swing_t;
+    /* Cinematic & Slow-Mo kicker jump camera (`rideShots`, `SLOWMO` in `slope.ts`) */
+    bool    slow_active;
+    hm_cam_mode slow_prev_cam;
+    float   slow_after;       /* holds 0.45s AFTER landing (`SLOWMO.hold`) */
+    int     cinema_shot_kind; /* 0=chase, 1=side, 2=track, 3=orbit, 4=aerial, 5=ahead */
+    float   cinema_shot_t0;
+    float   cinema_shot_t1;
+    float   cinema_shot_side;
+    float   cinema_shot_far;
+    float   cinema_shot_high;
+    float   cinema_shot_fov;
+    hm_vec3 cinema_shot_eye;
+    int     cinema_shot_seq;
+    bool    cinema_air_shot_set;
+    float   blade_jolt;       /* melee impact camera shake (`bladeJolt`) */
+    /* Free-cam orbit angles when dragging mouse in Free view */
     float cam_yaw;
     float cam_pitch;
     float fovy_deg;

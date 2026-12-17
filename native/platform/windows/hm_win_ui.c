@@ -571,7 +571,10 @@ static void on_menu_action(hm_ui *ui, int tag) {
             hm_game_set_lod_preset(g, tag - 230);
             break;
         case 240: g->mouse_steer = !g->mouse_steer; break;
-        case 241: g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % 4); break;
+        case 241:
+            g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % HM_CAM_COUNT);
+            g->cam_placed = false;
+            break;
         case 99: ui->quit = true; break;
         default: break;
     }
@@ -1217,6 +1220,32 @@ void hm_ui_draw(hm_ui *ui, ID3D11RenderTargetView *rtv, float w, float h, float 
     }
 
     /* Bottom to top, as the macOS host adds its views */
+    /* Browser-style desktop steering guide (`#aim` in `game/slope.ts` L7281-7407) when riding with mouse/touchpad steering */
+    if (g->mouse_steer && !g->demo_mode && !g->paused && !ui->menu_visible && !ui->pack_visible && !ui->map_visible
+        && g->dungeon.mode == HM_CAVE_NONE && !g->skier.on_foot && !g->skier.fallen
+        && g->cam_mode != HM_CAM_FREE && g->cam_mode != HM_CAM_ISO) {
+        float reach   = hm_clampf(0.30f * fminf(ui->W, ui->H), 120.0f, 340.0f);
+        float reach_x = fmaxf(reach, hm_clampf(0.42f * ui->W, 160.0f, 640.0f));
+        float cx = ui->W * 0.5f, cy = ui->H * 0.5f;
+        /* Subtle wide guide frame + skid threshold lines at +/- 0.8 (`SKID_FROM`), readable on snow & night sky */
+        stroke_rrect(ui, R(cx - reach_x, cy - reach, reach_x * 2.0f, reach * 2.0f), 26.0f, 2.0f, C(0.08f, 0.14f, 0.24f, 0.18f));
+        stroke_rrect(ui, R(cx - reach_x, cy - reach, reach_x * 2.0f, reach * 2.0f), 26.0f, 1.0f, W(1.0f, 0.26f));
+        float skid_x = reach_x * 0.80f;
+        line(ui, cx - skid_x, cy - reach * 0.35f, cx - skid_x, cy + reach * 0.35f, 1.25f, C(0.82f, 0.48f, 0.12f, 0.26f));
+        line(ui, cx + skid_x, cy - reach * 0.35f, cx + skid_x, cy + reach * 0.35f, 1.25f, C(0.82f, 0.48f, 0.12f, 0.26f));
+        /* Subtle Tuck / Straight hints */
+        label(ui, R(cx - 40.0f, cy + reach + 4.0f, 80.0f, 16.0f), "Tuck",     F(10.5f, WT_MEDIUM), C(0.10f, 0.18f, 0.28f, 0.42f), ALIGN_CENTER, false);
+        label(ui, R(cx - 40.0f, cy - reach - 18.0f, 80.0f, 16.0f), "Straight", F(10.5f, WT_MEDIUM), C(0.10f, 0.18f, 0.28f, 0.42f), ALIGN_CENTER, false);
+        /* Live steering mark at `(ask_x * reach_x, ask_y * reach)` only when actively steering off-center */
+        if (hypotf(g->skier.ask_x, g->skier.ask_y) > 0.04f) {
+            float dx = cx + hm_clampf(g->skier.ask_x, -1.0f, 1.0f) * reach_x;
+            float dy = cy + hm_clampf(g->skier.ask_y, -1.0f, 1.0f) * reach;
+            bool skidding = fabsf(g->skier.ask_x) >= 0.80f;
+            rgba dot_col = skidding ? C(1.0f, 0.72f, 0.24f, 0.92f) : C(0.28f, 0.80f, 0.96f, 0.88f);
+            fill_oval(ui, R(dx - 5.5f, dy - 5.5f, 11.0f, 11.0f), dot_col);
+            stroke_oval(ui, R(dx - 8.5f, dy - 8.5f, 17.0f, 17.0f), 1.5f, C(0.06f, 0.12f, 0.22f, 0.48f));
+        }
+    }
     draw_callouts(ui);
 
     /* Compact alpine HUD */

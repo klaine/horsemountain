@@ -268,8 +268,9 @@ static void hm_ios_audio_stop(hm_ios_audio *au) {
     (void)event;
     if (self.steerTouch && [touches containsObject:self.steerTouch]) {
         CGPoint p = [self.steerTouch locationInView:self.view];
-        _input.steer_axis = hm_clampf((float)((self.steerOrigin.x - p.x) / 72.0), -1.0f, 1.0f);
+        _input.steer_axis = hm_clampf((float)((p.x - self.steerOrigin.x) / 72.0), -1.0f, 1.0f);
         float dy = (float)((self.steerOrigin.y - p.y) / 72.0);
+        _input.steer_y_axis = hm_clampf(dy, -1.0f, 1.0f);
         _input.forward = (dy > 0.25f);
         _input.brake   = (dy < -0.35f);
     }
@@ -278,7 +279,7 @@ static void hm_ios_audio_stop(hm_ios_audio *au) {
     (void)event;
     if (self.steerTouch && [touches containsObject:self.steerTouch]) {
         self.steerTouch = nil;
-        _input.steer_axis = 0.0f; _input.forward = false; _input.brake = false;
+        _input.steer_axis = 0.0f; _input.steer_y_axis = 0.0f; _input.forward = false; _input.brake = false;
     }
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self touchesEnded:touches withEvent:event]; }
@@ -297,7 +298,9 @@ static void hm_ios_audio_stop(hm_ios_audio *au) {
     if (pads.count > 0 && pads[0].extendedGamepad) {
         GCExtendedGamepad *gp = pads[0].extendedGamepad;
         float sx = gp.leftThumbstick.xAxis.value;
-        if (fabsf(sx) > 0.12f) _input.steer_axis = -sx;
+        float sy = gp.leftThumbstick.yAxis.value;
+        _input.steer_axis   = (fabsf(sx) > 0.12f) ? hm_clampf(sx, -1.0f, 1.0f) : 0.0f;
+        _input.steer_y_axis = (fabsf(sy) > 0.12f) ? hm_clampf(sy, -1.0f, 1.0f) : 0.0f;
         if (gp.rightTrigger.value > 0.25f) _input.forward = true;
         if (gp.leftTrigger.value > 0.25f)  _input.brake = true;
         _input.jump = gp.buttonA.pressed;
