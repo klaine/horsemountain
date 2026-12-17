@@ -21,11 +21,11 @@
 
 #define SAFE_RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
 
-#define UI_MAX_VERTS   (6 * 24000)
-#define UI_MAX_BUTTONS 96
+#define UI_MAX_VERTS   (6 * 32000)
+#define UI_MAX_BUTTONS 160
 #define ATLAS_W 2048
 #define ATLAS_H 1024
-#define MAX_FONTS 40
+#define MAX_FONTS 48
 
 typedef struct { float x, y, w, h; } rectf;
 typedef struct { float r, g, b, a; } rgba;
@@ -52,6 +52,22 @@ typedef struct { float pt; int weight; font_face face; } font_spec;
 
 static font_spec F(float pt, int weight) { font_spec f = { pt, weight, FACE_SYSTEM }; return f; }
 static font_spec FM(float pt, int weight) { font_spec f = { pt, weight, FACE_MONO }; return f; }
+static font_spec FS(float pt, int weight) { font_spec f = { pt, weight, FACE_SERIF }; return f; }
+
+/* Browser "Dark Sheet & Brass" palette (`game.html` :root) */
+static rgba col_sheet(void)      { return C(0.043f, 0.039f, 0.035f, 0.80f); } /* rgba(11,10,9,.80) */
+static rgba col_menu_bg(void)    { return C(0.063f, 0.055f, 0.047f, 0.92f); } /* rgba(16,14,12,.92) */
+static rgba col_card_bg(void)    { return C(0.910f, 0.886f, 0.839f, 0.055f); }
+static rgba col_track_bg(void)   { return C(0.910f, 0.886f, 0.839f, 0.065f); }
+static rgba col_band(void)       { return C(0.910f, 0.886f, 0.839f, 0.13f); }
+static rgba col_ink(void)        { return C(0.910f, 0.886f, 0.839f, 1.00f); } /* #e8e2d6 */
+static rgba col_ink_dim(void)    { return C(0.910f, 0.886f, 0.839f, 0.62f); }
+static rgba col_rule(void)       { return C(0.910f, 0.886f, 0.839f, 0.20f); }
+static rgba col_edge(void)       { return C(0.910f, 0.886f, 0.839f, 0.40f); }
+static rgba col_brass(void)      { return C(0.878f, 0.690f, 0.439f, 1.00f); } /* #e0b070 */
+static rgba col_brass_wash(void) { return C(0.878f, 0.690f, 0.439f, 0.15f); }
+static rgba col_on_brass(void)   { return C(0.102f, 0.078f, 0.031f, 1.00f); } /* #1a1408 */
+static rgba col_warn(void)       { return C(0.878f, 0.439f, 0.314f, 1.00f); } /* #e07050 */
 
 typedef struct {
     uint32_t cp;
@@ -120,12 +136,18 @@ struct hm_ui {
     float W, H, scale;
     float mouse_x, mouse_y;  /* points */
 
-    /* Panels (`HMUIController`) */
+    /* Panels (`HMUIController`, browser right-docked 4-tab menu) */
     bool menu_visible, pack_visible, map_visible, finish_visible;
     int menu_tab;
+    float menu_scroll[4];
+    float menu_scroll_max;
     bool finish_sheet_shown;
     bool quit;
     char finish_body[512];
+
+    /* Optional vertical clip in points (origin bottom-left) for scrollable menu content */
+    bool  clip_on;
+    float clip_y0, clip_y1;
 
     /* HUD text, rewritten every fourth frame as the macOS host does */
     int hud_counter;
@@ -289,10 +311,34 @@ static void push(hm_ui *ui, float px, float py, float lx, float ly, rgba c, floa
 /* A quad given by its four pixel corners (top-left, top-right, bottom-right, bottom-left) and their local coords. */
 static void push_quad(hm_ui *ui, const float p[4][2], const float l[4][2], rgba c, float kind, float sx, float sy, float rad, float sw) {
     if (ui->vcount + 6 > UI_MAX_VERTS) return;
+    float qp[4][2], ql[4][2];
+    memcpy(qp, p, sizeof(qp));
+    memcpy(ql, l, sizeof(ql));
+    if (ui->clip_on && fabsf(qp[0][1] - qp[1][1]) < 0.01f && fabsf(qp[2][1] - qp[3][1]) < 0.01f) {
+        float ctop = (ui->H - ui->clip_y1) * ui->scale;
+        float cbot = (ui->H - ui->clip_y0) * ui->scale;
+        float y0 = qp[0][1], y1 = qp[2][1];
+        if (y1 <= ctop || y0 >= cbot) return;
+        float dy = y1 - y0;
+        if (dy > 1e-4f) {
+            if (y0 < ctop) {
+                float t = (ctop - y0) / dy;
+                qp[0][1] = qp[1][1] = ctop;
+                ql[0][1] = ql[0][1] + (ql[3][1] - ql[0][1]) * t;
+                ql[1][1] = ql[1][1] + (ql[2][1] - ql[1][1]) * t;
+            }
+            if (y1 > cbot) {
+                float t = (cbot - y0) / dy;
+                qp[2][1] = qp[3][1] = cbot;
+                ql[3][1] = l[0][1] + (l[3][1] - l[0][1]) * t;
+                ql[2][1] = l[1][1] + (l[2][1] - l[1][1]) * t;
+            }
+        }
+    }
     static const int order[6] = { 0, 1, 2, 0, 2, 3 };
     for (int i = 0; i < 6; i++) {
         int k = order[i];
-        push(ui, p[k][0], p[k][1], l[k][0], l[k][1], c, kind, sx, sy, rad, sw);
+        push(ui, qp[k][0], qp[k][1], ql[k][0], ql[k][1], c, kind, sx, sy, rad, sw);
     }
 }
 
@@ -427,31 +473,42 @@ static bool point_in(rectf r, float x, float y) {
     return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
 }
 
-static void styled_button(hm_ui *ui, rectf fr, const char *title, action_kind kind, int tag, btn_style style) {
-    rgba bg, border, text;
-    if (style == BTN_ACTIVE) {
-        bg = C(0.17f, 0.32f, 0.52f, 0.96f); border = C(0.98f, 0.86f, 0.46f, 0.82f); text = C(1.00f, 0.95f, 0.74f, 1.0f);
-    } else if (style == BTN_PRIMARY) {
-        bg = C(0.15f, 0.42f, 0.36f, 0.96f); border = C(0.50f, 0.95f, 0.82f, 0.65f); text = W(0.99f, 1.0f);
-    } else if (style == BTN_DANGER) {
-        bg = C(0.48f, 0.16f, 0.19f, 0.96f); border = C(1.00f, 0.52f, 0.52f, 0.58f); text = W(0.99f, 1.0f);
-    } else {
-        bg = C(0.14f, 0.22f, 0.34f, 0.95f); border = C(0.58f, 0.78f, 1.00f, 0.38f); text = W(0.97f, 1.0f);
+static void register_button(hm_ui *ui, rectf fr, action_kind kind, int tag) {
+    if (ui->button_count >= UI_MAX_BUTTONS) return;
+    if (ui->clip_on) {
+        float y0 = fmaxf(fr.y, ui->clip_y0);
+        float y1 = fminf(fr.y + fr.h, ui->clip_y1);
+        if (y1 <= y0) return;
+        fr = R(fr.x, y0, fr.w, y1 - y0);
     }
-    /* `NSButtonTypeMomentaryPushIn`: darker while held down */
-    if (ui->has_pressed && ui->pressed.kind == kind && ui->pressed.tag == tag && point_in(fr, ui->mouse_x, ui->mouse_y)) {
-        bg.r *= 0.72f; bg.g *= 0.72f; bg.b *= 0.72f;
-    }
-    fill_rrect(ui, fr, 7.0f, bg);
-    /* A layer's border lies inside its bounds */
-    stroke_rrect(ui, inset(fr, 0.575f), 6.4f, 1.15f, border);
+    button *b = &ui->buttons[ui->button_count++];
+    b->r = fr;
+    b->kind = kind;
+    b->tag = tag;
+}
 
-    font_spec fs = F(12.5f, WT_SEMIBOLD);
+static void styled_button_ex(hm_ui *ui, rectf fr, const char *title, action_kind kind, int tag, btn_style style, float rad, font_spec fs) {
+    bool hov = point_in(fr, ui->mouse_x, ui->mouse_y) && (!ui->clip_on || (ui->mouse_y >= ui->clip_y0 && ui->mouse_y <= ui->clip_y1));
+    rgba bg, border, text;
+    if (style == BTN_ACTIVE || style == BTN_PRIMARY) {
+        bg = col_brass(); border = col_brass(); text = col_on_brass();
+    } else if (style == BTN_DANGER) {
+        bg = C(0.878f, 0.439f, 0.314f, 0.14f); border = C(0.878f, 0.439f, 0.314f, 0.55f); text = col_warn();
+    } else {
+        bg = hov ? col_band() : C(0.043f, 0.039f, 0.035f, 0.60f);
+        border = hov ? col_brass() : col_edge();
+        text = col_ink();
+    }
+    if (ui->has_pressed && ui->pressed.kind == kind && ui->pressed.tag == tag && hov) {
+        bg.r *= 0.80f; bg.g *= 0.80f; bg.b *= 0.80f;
+    }
+    fill_rrect(ui, fr, rad, bg);
+    stroke_rrect(ui, inset(fr, 0.5f), fmaxf(rad - 0.5f, 1.0f), 1.0f, border);
+
     char buf[256];
     snprintf(buf, sizeof(buf), "%s", title);
     float maxw = fr.w - 10.0f;
     if (text_width(ui, buf, fs) > maxw) {
-        /* `NSLineBreakByTruncatingTail` */
         size_t n = strlen(buf);
         while (n > 0) {
             n--;
@@ -465,11 +522,46 @@ static void styled_button(hm_ui *ui, rectf fr, const char *title, action_kind ki
     float tw = text_width(ui, buf, fs);
     float lh = line_height(ui, fs);
     draw_text(ui, fr.x + (fr.w - tw) * 0.5f, fr.y + (fr.h - lh) * 0.5f, buf, fs, text);
-    if (ui->button_count < UI_MAX_BUTTONS) {
-        button *b = &ui->buttons[ui->button_count++];
-        b->r = fr;
-        b->kind = kind;
-        b->tag = tag;
+    register_button(ui, fr, kind, tag);
+}
+
+static void styled_button(hm_ui *ui, rectf fr, const char *title, action_kind kind, int tag, btn_style style) {
+    styled_button_ex(ui, fr, title, kind, tag, style, 8.0f, F(12.5f, WT_SEMIBOLD));
+}
+
+/* Browser `.seg` segmented control (`game.html` L98-102): one dark pill track, active segment lit in brass */
+static void seg_bar(hm_ui *ui, rectf fr, int n, const char *const *labels, const int *tags, int active_idx, float font_pt) {
+    fill_rrect(ui, fr, 10.0f, col_track_bg());
+    stroke_rrect(ui, inset(fr, 0.5f), 9.5f, 1.0f, col_rule());
+    float pad = 3.0f, gap = 2.0f;
+    float sw = (fr.w - pad * 2.0f - gap * (float)(n - 1)) / (float)n;
+    float sh = fr.h - pad * 2.0f;
+    font_spec fs = F(font_pt, WT_SEMIBOLD);
+    for (int i = 0; i < n; i++) {
+        rectf sr = R(fr.x + pad + (float)i * (sw + gap), fr.y + pad, sw, sh);
+        bool on = (i == active_idx);
+        bool hov = point_in(sr, ui->mouse_x, ui->mouse_y) && (!ui->clip_on || (ui->mouse_y >= ui->clip_y0 && ui->mouse_y <= ui->clip_y1));
+        if (on) fill_rrect(ui, sr, 7.0f, col_brass());
+        else if (hov) fill_rrect(ui, sr, 7.0f, col_band());
+        rgba tc = on ? col_on_brass() : (hov ? col_ink() : col_ink_dim());
+        char buf[128];
+        snprintf(buf, sizeof(buf), "%s", labels[i]);
+        float maxw = sw - 6.0f;
+        if (text_width(ui, buf, fs) > maxw) {
+            size_t len = strlen(buf);
+            while (len > 0) {
+                len--;
+                while (len > 0 && ((unsigned char)buf[len] & 0xC0) == 0x80) len--;
+                buf[len] = 0;
+                char tmp[136];
+                snprintf(tmp, sizeof(tmp), "%s\xE2\x80\xA6", buf);
+                if (text_width(ui, tmp, fs) <= maxw) { snprintf(buf, sizeof(buf), "%s", tmp); break; }
+            }
+        }
+        float tw = text_width(ui, buf, fs);
+        float lh = line_height(ui, fs);
+        draw_text(ui, sr.x + (sr.w - tw) * 0.5f, sr.y + (sr.h - lh) * 0.5f, buf, fs, tc);
+        register_button(ui, sr, ACT_MENU, tags[i]);
     }
 }
 
@@ -490,12 +582,22 @@ void hm_ui_toggle_menu(hm_ui *ui) {
 }
 
 void hm_ui_toggle_pack(hm_ui *ui) {
-    bool show = !ui->pack_visible;
-    hide_all_overlays(ui);
-    if (show) {
-        ui->pack_visible = true;
-        ui->game->paused = true;
+    /* Matches browser: Pack is a tab inside the menu (`#tabPack`); pressing [I] opens straight to Pack or closes if already there */
+    if (ui->menu_visible && ui->menu_tab == 1) {
+        hide_all_overlays(ui);
+        return;
     }
+    hide_all_overlays(ui);
+    ui->menu_visible = true;
+    ui->menu_tab = 1;
+    ui->game->paused = true;
+}
+
+void hm_ui_open_menu_tab(hm_ui *ui, int tab) {
+    hide_all_overlays(ui);
+    ui->menu_visible = true;
+    ui->menu_tab = (tab >= 0 && tab < 4) ? tab : 0;
+    ui->game->paused = true;
 }
 
 void hm_ui_toggle_map(hm_ui *ui) {
@@ -556,8 +658,10 @@ static void on_menu_action(hm_ui *ui, int tag) {
         case 22: hm_game_trigger_return(g, 3); hide_all_overlays(ui); break; /* World-inversion fold */
         case 23: hm_game_trigger_return(g, 4); hide_all_overlays(ui); break; /* Uphill rocket sled */
         case 24: hm_game_trigger_return(g, 0); hide_all_overlays(ui); break; /* Cycle all 7 summit returns */
-        case 100: ui->menu_tab = 0; break; /* Tab: Play & Pistes */
-        case 101: ui->menu_tab = 1; break; /* Tab: Graphics & Controls */
+        case 100: ui->menu_tab = 0; break; /* Tab: Play */
+        case 101: ui->menu_tab = 1; break; /* Tab: Pack */
+        case 102: ui->menu_tab = 2; break; /* Tab: Skier & view */
+        case 103: ui->menu_tab = 3; break; /* Tab: Settings */
         case 200: hm_game_set_aa_mode(g, HM_AA_MSAA4); break;
         case 201: hm_game_set_aa_mode(g, HM_AA_MSAA2); break;
         case 202: hm_game_set_aa_mode(g, HM_AA_FXAA); break;
@@ -577,6 +681,60 @@ static void on_menu_action(hm_ui *ui, int tag) {
             break;
         case 242: g->hud_on = !g->hud_on; break;
         case 243: g->steer_guide_on = !g->steer_guide_on; break;
+        /* Browser direct segmented-control setters (Play, Skier & view, Settings) */
+        case 250: if (g->demo_mode) hm_game_toggle_demo(g); hide_all_overlays(ui); break; /* Ride */
+        case 251: if (!g->demo_mode) hm_game_toggle_demo(g); break;                        /* Watch */
+        case 252: if (g->combat.enabled) hm_game_toggle_orcs(g); break;                    /* Orcs Off */
+        case 253: if (!g->combat.enabled) hm_game_toggle_orcs(g); break;                   /* Orcs On */
+        case 254: g->combat.free_aim = false; break;                                       /* Aiming Auto */
+        case 255: g->combat.free_aim = true;  break;                                       /* Aiming Free */
+        case 256: g->tricks_by_hand = false;  break;                                       /* Tricks Done for you */
+        case 257: g->tricks_by_hand = true;   break;                                       /* Tricks By hand */
+        case 258: g->trick_wildness = 0.35f;  break;                                       /* Mild */
+        case 259: g->trick_wildness = 0.78f;  break;                                       /* Wild */
+        case 260: g->trick_wildness = 1.00f;  break;                                       /* Crazy */
+        case 261: case 262: case 263: case 264:
+            g->weather = (hm_weather_kind)(tag - 261);
+            g->weather_on = (g->weather != HM_WX_CLEAR);
+            break;
+        case 265: g->daily_dungeon = false; break;                                         /* Random dungeons */
+        case 266: g->daily_dungeon = true;  break;                                         /* Daily dungeon */
+        case 267: g->off_piste_on = true;   break;                                         /* Off piste Allowed */
+        case 268: g->off_piste_on = false;  break;                                         /* Off piste Not allowed */
+        case 269: hm_peers_stop(&g->peers); break;
+        case 270: hm_peers_host(&g->peers, HM_PEER_PORT, "HostRider"); break;
+        case 271: hm_peers_join(&g->peers, "127.0.0.1", HM_PEER_PORT, "GuestRider"); break;
+        case 280: g->rider_kind = HM_RIDER_MOUNTED; break;
+        case 281: g->rider_kind = HM_RIDER_SKIER;   break;
+        case 282: g->rider_kind = HM_RIDER_HORSE;   break;
+        case 285: case 286: case 287: case 288: case 289:
+            g->cam_mode = (hm_cam_mode)(tag - 285);
+            g->cam_placed = false;
+            break;
+        case 290: g->cam_dist_mult = hm_clampf(g->cam_dist_mult - 0.20f, 0.5f, 3.0f); break;
+        case 291: g->cam_dist_mult = hm_clampf(g->cam_dist_mult + 0.20f, 0.5f, 3.0f); break;
+        case 292: g->cam_dist_mult = 0.70f; break;
+        case 293: g->cam_dist_mult = 1.00f; break;
+        case 294: g->cam_dist_mult = 1.50f; break;
+        case 295: g->cam_dist_mult = 2.20f; break;
+        case 296: g->slow_mo_jumps = false; break;
+        case 297: g->slow_mo_jumps = true;  break;
+        case 300: g->minimap_on = true;     break;
+        case 301: g->minimap_on = false;    break;
+        case 302: g->steer_guide_on = false; break;
+        case 303: g->steer_guide_on = true;  break;
+        case 304: g->hud_on = false;        break;
+        case 305: g->hud_on = true;         break;
+        case 306: g->mouse_steer = true;    break;
+        case 307: g->mouse_steer = false;   break;
+        case 308: g->show_debug_hud = false; break;
+        case 309: g->show_debug_hud = true;  break;
+        case 310: g->shadows_on = false;    break;
+        case 311: g->shadows_on = true;     break;
+        case 312: g->bloom_on = false;      break;
+        case 313: g->bloom_on = true;       break;
+        case 314: g->ultra_materials = false; break;
+        case 315: g->ultra_materials = true;  break;
         case 99: ui->quit = true; break;
         default: break;
     }
@@ -595,8 +753,22 @@ static void run_action(hm_ui *ui, const button *b) {
     }
 }
 
-static void section(hm_ui *ui, float x, float y, float w, const char *t) {
-    label(ui, R(x, y, w, 18), t, F(11.0f, WT_BOLD), C(0.65f, 0.84f, 1.0f, 0.92f), ALIGN_LEFT, false);
+/* Browser `<h2>` uppercase brass serif section heading with extending hairline rule (`game.html` L95-96) */
+static void section_rule(hm_ui *ui, float x, float y, float w, const char *t) {
+    font_spec fs = FS(10.5f, WT_BOLD);
+    draw_text(ui, x, y + 3.0f, t, fs, col_brass());
+    float tw = text_width(ui, t, fs);
+    float rx = x + tw + 10.0f;
+    if (rx < x + w) fill_rect(ui, R(rx, y + 8.0f, (x + w) - rx, 1.0f), col_rule());
+}
+
+static void field_seg(hm_ui *ui, float x, float *y, float w, const char *lbl, int n,
+                      const char *const *opts, const int *tags, int active_idx, float font_pt) {
+    *y -= 17.0f;
+    draw_text(ui, x, *y + 2.0f, lbl, F(11.5f, WT_SEMIBOLD), col_ink_dim());
+    *y -= 35.0f;
+    seg_bar(ui, R(x, *y, w, 33.0f), n, opts, tags, active_idx, font_pt);
+    *y -= 8.0f;
 }
 
 static void panel_frame(hm_ui *ui, rectf p, rgba bg, rgba border, float bw) {
@@ -604,187 +776,363 @@ static void panel_frame(hm_ui *ui, rectf p, rgba bg, rgba border, float bw) {
     stroke_rrect(ui, inset(p, bw * 0.5f), 14.0f - bw * 0.5f, bw, border);
 }
 
-/* `rebuildMenuPanel` */
+static rectf menu_frame(const hm_ui *ui) {
+    float w = fminf(388.0f, fmaxf(280.0f, ui->W - 32.0f));
+    float h = fmaxf(320.0f, ui->H - 24.0f);
+    return R(ui->W - w - 14.0f, 12.0f, w, h);
+}
+
+/* Browser-faithful right-docked Dark Sheet & Brass menu (`game.html` L1054-1146):
+ * Header -> Now card (Resume / Restart run / Map of the runs) -> 4 tabs (Play / Pack / Skier & view / Settings) -> scrollable body. */
 static void draw_menu(hm_ui *ui) {
     hm_game *g = ui->game;
-    const float w = 620, h = 510;
-    rectf p = R(floorf((ui->W - w) * 0.5f), floorf((ui->H - h) * 0.5f), w, h);
-    panel_frame(ui, p, C(0.06f, 0.10f, 0.17f, 0.95f), C(0.62f, 0.82f, 1.0f, 0.35f), 1.4f);
-    float ox = p.x, oy = p.y;
-#define AT(x, y, ww, hh) R(ox + (x), oy + (y), (ww), (hh))
+    rectf p = menu_frame(ui);
+    panel_frame(ui, p, col_menu_bg(), col_rule(), 1.0f);
+    float ox = p.x, oy = p.y, w = p.w, h = p.h;
+    float pad = 16.0f, cw = w - pad * 2.0f;
 
-    label(ui, AT(24, h - 44, 340, 26), "GRAND HORSE MOUNTAIN", F(17.5f, WT_BOLD), C(1.0f, 0.90f, 0.55f, 1.0f), ALIGN_LEFT, false);
-    /* Top-right two-tab selector: [Play & Pistes] | [Graphics & AA] */
-    styled_button(ui, AT(330, h - 46, 128, 28), "Play & Pistes", ACT_MENU, 100, ui->menu_tab == 0 ? BTN_ACTIVE : BTN_DEFAULT);
-    styled_button(ui, AT(464, h - 46, 132, 28), "Graphics & AA", ACT_MENU, 101, ui->menu_tab == 1 ? BTN_ACTIVE : BTN_DEFAULT);
+    /* 1. Header (`#menu .head`) */
+    float head_y = oy + h - 46.0f;
+    draw_text(ui, ox + 18.0f, head_y + 13.0f, "GRAND HORSE MOUNTAIN", FS(13.0f, WT_BOLD), col_ink());
+    /* Close `X` button */
+    rectf closeR = R(ox + w - 42.0f, head_y + 6.0f, 32.0f, 32.0f);
+    bool chov = point_in(closeR, ui->mouse_x, ui->mouse_y);
+    if (chov) fill_rrect(ui, closeR, 16.0f, col_band());
+    label(ui, closeR, "\xC3\x97", F(18.0f, WT_MEDIUM), chov ? col_ink() : col_ink_dim(), ALIGN_CENTER, false);
+    register_button(ui, closeR, ACT_MENU, 1);
+    fill_rect(ui, R(ox + 1.0f, head_y, w - 2.0f, 1.0f), col_rule());
 
+    /* 2. Now action card (`#menu .now`: current run + Resume + Restart run / Map of the runs) */
+    float now_h = 114.0f;
+    float now_y = head_y - 12.0f - now_h;
+    rectf nowR = R(ox + 14.0f, now_y, w - 28.0f, now_h);
+    fill_rrect(ui, nowR, 13.0f, col_card_bg());
+    const hm_run *cur_run = (g->active_run >= 0 && g->active_run < g->slice.run_count) ? &g->slice.runs[g->active_run] : NULL;
+    const char *run_name = cur_run ? hm_run_label(cur_run) : "The Spire";
+    const char *doing = g->dungeon.mode != HM_CAVE_NONE ? "In cave"
+                      : g->demo_mode ? "Watching"
+                      : g->skier.on_foot ? "On foot" : "Riding";
+    draw_text(ui, nowR.x + 12.0f, nowR.y + nowR.h - 24.0f, run_name, FS(12.5f, WT_BOLD), col_brass());
+    float dw = text_width(ui, doing, F(11.5f, WT_MEDIUM));
+    draw_text(ui, nowR.x + nowR.w - 12.0f - dw, nowR.y + nowR.h - 23.0f, doing, F(11.5f, WT_MEDIUM), col_ink_dim());
+    styled_button_ex(ui, R(nowR.x + 10.0f, nowR.y + 46.0f, nowR.w - 20.0f, 36.0f), "Resume", ACT_MENU, 1, BTN_PRIMARY, 10.0f, F(13.0f, WT_BOLD));
+    float half_w = (nowR.w - 28.0f) * 0.5f;
+    styled_button_ex(ui, R(nowR.x + 10.0f, nowR.y + 8.0f, half_w, 32.0f), "Restart run", ACT_MENU, 14, BTN_DEFAULT, 9.0f, F(12.0f, WT_SEMIBOLD));
+    styled_button_ex(ui, R(nowR.x + 18.0f + half_w, nowR.y + 8.0f, half_w, 32.0f), "Map of the runs", ACT_MENU, 17, BTN_DEFAULT, 9.0f, F(12.0f, WT_SEMIBOLD));
+
+    /* 3. Four browser tabs (`Play` | `Pack` | `Skier & view` | `Settings`) */
+    float tabs_y = now_y - 10.0f - 38.0f;
+    char pack_lbl[32];
+    if (g->combat.pack_count > 0) snprintf(pack_lbl, sizeof(pack_lbl), "Pack (%d)", g->combat.pack_count);
+    else snprintf(pack_lbl, sizeof(pack_lbl), "Pack");
+    const char *tab_labels[4] = { "Play", pack_lbl, "Skier & view", "Settings" };
+    static const int tab_tags[4] = { 100, 101, 102, 103 };
+    seg_bar(ui, R(ox + 14.0f, tabs_y, w - 28.0f, 38.0f), 4, tab_labels, tab_tags, ui->menu_tab, 11.5f);
+
+    /* 4. Scrollable tab viewport */
+    float scroll_top = tabs_y - 8.0f;
+    float scroll_bot = oy + 12.0f;
+    float view_h = fmaxf(scroll_top - scroll_bot, 40.0f);
+    int ti = (ui->menu_tab >= 0 && ui->menu_tab < 4) ? ui->menu_tab : 0;
+    float scroll_off = ui->menu_scroll[ti];
+
+    ui->clip_on = true;
+    ui->clip_y0 = scroll_bot;
+    ui->clip_y1 = scroll_top;
+
+    float x = ox + pad;
+    float y = scroll_top + scroll_off;
+    float y_start = y;
     char t[256];
-    if (ui->menu_tab == 0) {
-        section(ui, ox + 24, oy + h - 72, 286, "ALPINE PISTES");
-        section(ui, ox + 330, oy + h - 72, 266, "MODE, TRICKS & WORLD");
 
-        /* Left column: every piste (the active one highlighted) */
+    if (ti == 0) {
+        /* ==================== TAB 0: PLAY ==================== */
+        y -= 4.0f;
+        const char *mode_opts[2] = { "Ride", "Watch" };
+        static const int mode_tags[2] = { 250, 251 };
+        y -= 40.0f;
+        seg_bar(ui, R(x, y, cw, 38.0f), 2, mode_opts, mode_tags, g->demo_mode ? 1 : 0, 13.0f);
+        y -= 10.0f;
+
+        y -= 20.0f;
+        section_rule(ui, x, y, cw, "RIDING");
+        y -= 6.0f;
+
+        {
+            const char *opts[2] = { "Off", "On" };
+            static const int tags[2] = { 252, 253 };
+            field_seg(ui, x, &y, cw, "Orcs & weapons", 2, opts, tags, g->combat.enabled ? 1 : 0, 12.0f);
+        }
+        {
+            const char *opts[2] = { "Auto", "Free" };
+            static const int tags[2] = { 254, 255 };
+            field_seg(ui, x, &y, cw, "Aiming", 2, opts, tags, g->combat.free_aim ? 1 : 0, 12.0f);
+        }
+        {
+            const char *opts[2] = { "Done for you", "By hand" };
+            static const int tags[2] = { 256, 257 };
+            field_seg(ui, x, &y, cw, "Tricks", 2, opts, tags, g->tricks_by_hand ? 1 : 0, 12.0f);
+        }
+        {
+            const char *opts[3] = { "Mild", "Wild", "Crazy" };
+            static const int tags[3] = { 258, 259, 260 };
+            int wi = (g->trick_wildness < 0.55f) ? 0 : (g->trick_wildness < 0.90f ? 1 : 2);
+            field_seg(ui, x, &y, cw, "Trick style", 3, opts, tags, wi, 12.0f);
+        }
+        {
+            const char *opts[4] = { "Clear", "Snow", "Whiteout", "Night" };
+            static const int tags[4] = { 261, 262, 263, 264 };
+            field_seg(ui, x, &y, cw, "Weather", 4, opts, tags, (int)g->weather, 11.5f);
+        }
+        {
+            const char *opts[2] = { "Random", "Daily" };
+            static const int tags[2] = { 265, 266 };
+            field_seg(ui, x, &y, cw, "Dungeons", 2, opts, tags, g->daily_dungeon ? 1 : 0, 12.0f);
+        }
+        {
+            const char *opts[2] = { "Allowed", "Not allowed" };
+            static const int tags[2] = { 267, 268 };
+            field_seg(ui, x, &y, cw, "Off piste", 2, opts, tags, g->off_piste_on ? 0 : 1, 12.0f);
+        }
+        {
+            const char *opts[3] = { "Off", "Host", "Join" };
+            static const int tags[3] = { 269, 270, 271 };
+            int pi = (g->peers.role == HM_PEER_HOST) ? 1 : (g->peers.role == HM_PEER_GUEST ? 2 : 0);
+            field_seg(ui, x, &y, cw, "Riding together", 3, opts, tags, pi, 12.0f);
+        }
+
+        y -= 20.0f;
+        section_rule(ui, x, y, cw, "RUNS");
+        y -= 8.0f;
         for (int i = 0; i < g->slice.run_count && i < 8; i++) {
             const hm_run *r = &g->slice.runs[i];
             float gt = 0.0f;
             hm_score_medal_times(r, &gt, NULL, NULL);
             int m = g->score.best_runs[i].best_medal;
-            const char *mTag = m == 3 ? " [G]" : (m == 2 ? " [S]" : (m == 1 ? " [B]" : ""));
-            snprintf(t, sizeof(t), "%s%d. %s (Gold %.0fs)%s", (i == g->active_run) ? "\xE2\x96\xB8 " : "", i + 1, hm_run_label(r), gt, mTag);
-            styled_button(ui, AT(24, h - 114 - (float)i * 42, 286, 35), t, ACT_RUN, i, (i == g->active_run) ? BTN_ACTIVE : BTN_DEFAULT);
+            const char *mTag = m == 3 ? " \xC2\xB7 Gold" : (m == 2 ? " \xC2\xB7 Silver" : (m == 1 ? " \xC2\xB7 Bronze" : ""));
+            y -= 48.0f;
+            rectf cr = R(x, y, cw, 44.0f);
+            bool on = (i == g->active_run);
+            bool hov = point_in(cr, ui->mouse_x, ui->mouse_y) && ui->mouse_y >= ui->clip_y0 && ui->mouse_y <= ui->clip_y1;
+            fill_rrect(ui, cr, 10.0f, on ? col_brass_wash() : (hov ? col_band() : C(0.910f, 0.886f, 0.839f, 0.04f)));
+            stroke_rrect(ui, inset(cr, 0.5f), 9.5f, 1.0f, on ? col_brass() : (hov ? col_edge() : col_rule()));
+            draw_text(ui, cr.x + 12.0f, cr.y + 23.0f, hm_run_label(r), F(13.0f, WT_SEMIBOLD), on ? col_brass() : col_ink());
+            snprintf(t, sizeof(t), "Gold %.0fs%s", gt, mTag);
+            draw_text(ui, cr.x + 12.0f, cr.y + 7.0f, t, F(11.0f, WT_REGULAR), col_ink_dim());
+            register_button(ui, cr, ACT_RUN, i);
+            y -= 6.0f;
         }
 
-        /* Quick controls hint card beneath the left column */
-        card(ui, AT(24, 72, 286, 66),
-             g->tricks_by_hand
-                 ? " By-Hand Controls:\n Mouse or WASD = Carve/Tuck \xC2\xB7 LClick/Shift = Brake\n RClick/X = 180 Switch \xC2\xB7 Z/Space = Skate \xC2\xB7 C = Cam\n Dungeon: WASD Screen-Move \xC2\xB7 C = Dodge \xC2\xB7 Click = Act"
-                 : " Browser-Aligned Controls (Auto-Tricks ON):\n Mouse or WASD = Carve/Tuck \xC2\xB7 LClick/Shift = Brake\n RClick/X = 180 Switch \xC2\xB7 Z/Space = Skate \xC2\xB7 C = Cam\n Dungeon: WASD Screen-Move \xC2\xB7 C = Dodge \xC2\xB7 Click = Act",
-             F(10.5f, WT_MEDIUM), C(0.82f, 0.90f, 0.98f, 0.95f), C(0.08f, 0.13f, 0.22f, 0.85f), 7.0f, ALIGN_LEFT);
+        y -= 18.0f;
+        section_rule(ui, x, y, cw, "PLACES");
+        y -= 8.0f;
+        float tw3 = (cw - 12.0f) / 3.0f;
+        y -= 34.0f;
+        styled_button_ex(ui, R(x,                  y, tw3, 32.0f), "Threewaters", ACT_MENU, 11, BTN_DEFAULT, 8.0f, F(11.5f, WT_SEMIBOLD));
+        styled_button_ex(ui, R(x + tw3 + 6.0f,     y, tw3, 32.0f), "Enter Deeps", ACT_MENU, 12, BTN_DEFAULT, 8.0f, F(11.5f, WT_SEMIBOLD));
+        styled_button_ex(ui, R(x + (tw3 + 6.0f)*2, y, tw3, 32.0f), "Village Raid", ACT_MENU, 13, BTN_DEFAULT, 8.0f, F(11.5f, WT_SEMIBOLD));
+        y -= 12.0f;
+        y -= 36.0f;
+        styled_button_ex(ui, R(x, y, cw, 34.0f), "Quit game", ACT_MENU, 99, BTN_DANGER, 9.0f, F(12.0f, WT_SEMIBOLD));
+        y -= 8.0f;
 
-        /* Right column: mode, tricks, off-piste, combat aim, multiplayer + graphics shortcut */
-        char labels[12][128];
-        snprintf(labels[0], 128, "Watch Demo Pilot: %s", g->demo_mode ? "ON" : "OFF");
-        snprintf(labels[1], 128, "Mount: %s", hm_game_rider_name(g->rider_kind));
-        snprintf(labels[2], 128, "Weather: %s", hm_game_weather_name(g->weather));
-        snprintf(labels[3], 128, "Tricks: %s", g->tricks_by_hand ? "By Hand (1.5x)" : "Done For You");
-        snprintf(labels[4], 128, "Trick Style: %s", hm_game_wildness_name(g->trick_wildness));
-        snprintf(labels[5], 128, "Off-Piste: %s", g->off_piste_on ? "Allowed" : "Kept In-Piste");
-        snprintf(labels[6], 128, "Slow-Mo Jumps: %s", g->slow_mo_jumps ? "ON" : "OFF");
-        snprintf(labels[7], 128, "Orc Hunt RPG: %s", g->combat.enabled ? "ON" : "OFF");
-        snprintf(labels[8], 128, "Aiming: %s  [F]", g->combat.free_aim ? "Free Hand" : "Auto-Lock");
-        snprintf(labels[9], 128, "Peers: %s", g->peers.status);
-        snprintf(labels[10], 128, "Daily Seeded Cave: %s", g->daily_dungeon ? "ON" : "OFF");
-        snprintf(labels[11], 128, "Graphics: %s \xC2\xB7 %s  \xE2\x86\x92", hm_game_aa_name(g->aa_mode), hm_game_tonemap_name(g->tonemap_mode));
-        static const int tags[12] = { 2, 3, 4, 7, 25, 26, 8, 5, 18, 19, 6, 101 };
-        bool isOn[12] = {
-            g->demo_mode, false, g->weather != HM_WX_CLEAR, g->tricks_by_hand, false,
-            g->off_piste_on, g->slow_mo_jumps, g->combat.enabled, g->combat.free_aim,
-            g->peers.role != HM_PEER_OFF, g->daily_dungeon, true
-        };
-        for (int i = 0; i < 12; i++) {
-            btn_style st = (i == 11) ? BTN_PRIMARY : (isOn[i] ? BTN_ACTIVE : BTN_DEFAULT);
-            styled_button(ui, AT(330, h - 104 - (float)i * 30, 266, 26), labels[i], ACT_MENU, tags[i], st);
+    } else if (ti == 1) {
+        /* ==================== TAB 1: PACK ==================== */
+        y -= 44.0f;
+        label(ui, R(x, y, cw, 40.0f),
+              "Found in chests at the ends of dungeons and on felled bosses. Click an item to wear it.",
+              F(11.5f, WT_REGULAR), col_ink_dim(), ALIGN_LEFT, true);
+        y -= 42.0f;
+        snprintf(t, sizeof(t), "Gold %d \xC2\xB7 Shards %d/3 \xC2\xB7 Speed x%.2f \xC2\xB7 Dmg x%.2f\nJump x%.2f \xC2\xB7 Ward %.0f%% \xC2\xB7 Freed %d",
+                 g->score.gold, g->score.shards, g->combat.speed_mult, g->combat.damage_mult,
+                 g->combat.jump_mult, g->combat.ward_shield * 100.0f, g->village.captives_freed);
+        card(ui, R(x, y, cw, 38.0f), t, FM(10.5f, WT_MEDIUM), col_ink(), col_card_bg(), 9.0f, ALIGN_LEFT);
+        y -= 12.0f;
+
+        static const char *slot_names[5] = { "SKIS", "BOOTS", "ARMS", "CLOAK", "WARD" };
+        if (g->combat.pack_count == 0) {
+            y -= 54.0f;
+            label(ui, R(x, y, cw, 48.0f),
+                  "Your pack is empty. Slay Orcs or Draugr, explore caves, or visit Ylva in Threewaters to collect gear.",
+                  F(12.0f, WT_REGULAR), col_ink_dim(), ALIGN_LEFT, true);
+        } else {
+            for (int i = 0; i < g->combat.pack_count && i < 24; i++) {
+                const hm_item *it = &g->combat.pack[i];
+                bool eq = (it->slot >= 0 && it->slot < 5 && g->combat.equipped[it->slot] == i);
+                y -= 54.0f;
+                rectf ir = R(x, y, cw, 50.0f);
+                bool hov = point_in(ir, ui->mouse_x, ui->mouse_y) && ui->mouse_y >= ui->clip_y0 && ui->mouse_y <= ui->clip_y1;
+                fill_rrect(ui, ir, 10.0f, eq ? col_brass_wash() : (hov ? col_band() : C(0.910f, 0.886f, 0.839f, 0.04f)));
+                stroke_rrect(ui, inset(ir, 0.5f), 9.5f, 1.0f, eq ? col_brass() : (hov ? col_edge() : col_rule()));
+                const char *sn = slot_names[((it->slot % 5) + 5) % 5];
+                snprintf(t, sizeof(t), "%s%s", sn, eq ? "  \xC2\xB7  WORN" : "");
+                draw_text(ui, ir.x + 12.0f, ir.y + 34.0f, t, F(9.5f, WT_BOLD), eq ? col_brass() : col_ink_dim());
+                draw_text(ui, ir.x + 12.0f, ir.y + 18.0f, it->name, F(12.5f, WT_SEMIBOLD), col_ink());
+                snprintf(t, sizeof(t), "+%.0f%% speed \xC2\xB7 +%.0f%% damage", it->speed_bonus * 100.0f, it->dmg_bonus * 100.0f);
+                draw_text(ui, ir.x + 12.0f, ir.y + 4.0f, t, F(10.5f, WT_REGULAR), col_ink_dim());
+                register_button(ui, ir, ACT_EQUIP, i);
+                y -= 6.0f;
+            }
         }
+
+    } else if (ti == 2) {
+        /* ==================== TAB 2: SKIER & VIEW ==================== */
+        y -= 20.0f;
+        section_rule(ui, x, y, cw, "SKIER");
+        y -= 10.0f;
+        {
+            const char *opts[3] = { "Horse & Rider", "Skier", "Horse" };
+            static const int tags[3] = { 280, 281, 282 };
+            int si = (g->rider_kind == HM_RIDER_MOUNTED) ? 0 : (g->rider_kind == HM_RIDER_SKIER ? 1 : 2);
+            y -= 36.0f;
+            seg_bar(ui, R(x, y, cw, 34.0f), 3, opts, tags, si, 12.0f);
+            y -= 14.0f;
+        }
+
+        y -= 20.0f;
+        section_rule(ui, x, y, cw, "CAMERA");
+        y -= 10.0f;
+        {
+            const char *opts[5] = { "Behind", "Beside", "Above", "Cinema", "Free" };
+            static const int tags[5] = { 285, 286, 287, 288, 289 };
+            y -= 36.0f;
+            seg_bar(ui, R(x, y, cw, 34.0f), 5, opts, tags, (int)g->cam_mode, 11.0f);
+            y -= 14.0f;
+        }
+        /* Camera distance (`Distance`: 0.5x .. 3.0x stepper + presets matching browser slider) */
+        y -= 17.0f;
+        snprintf(t, sizeof(t), "Distance   %.2fx", g->cam_dist_mult);
+        draw_text(ui, x, y + 2.0f, t, F(11.5f, WT_SEMIBOLD), col_ink_dim());
+        y -= 35.0f;
+        {
+            const char *opts[6] = { "-", "0.7x", "1.0x", "1.5x", "2.2x", "+" };
+            static const int tags[6] = { 290, 292, 293, 294, 295, 291 };
+            int di = (fabsf(g->cam_dist_mult - 0.70f) < 0.12f) ? 1
+                   : (fabsf(g->cam_dist_mult - 1.00f) < 0.15f) ? 2
+                   : (fabsf(g->cam_dist_mult - 1.50f) < 0.22f) ? 3
+                   : (fabsf(g->cam_dist_mult - 2.20f) < 0.30f) ? 4 : -1;
+            seg_bar(ui, R(x, y, cw, 33.0f), 6, opts, tags, di, 11.0f);
+            y -= 12.0f;
+        }
+        {
+            const char *opts[2] = { "Off", "On" };
+            static const int tags[2] = { 296, 297 };
+            field_seg(ui, x, &y, cw, "Jumps in slow motion", 2, opts, tags, g->slow_mo_jumps ? 1 : 0, 12.0f);
+        }
+
     } else {
-        /* Tab 1: graphics (4x MSAA / 2x MSAA / FXAA / TAA / off, tone mapping, LOD, controls) */
-        section(ui, ox + 24, oy + h - 72, 286, "ANTI-ALIASING (LIVE DIRECT3D PIPELINE)");
-        static const char *aaLabels[5] = {
-            "4x MSAA  (Hardware Multisampling)",
-            "2x MSAA  (Fast Hardware MSAA)",
-            "FXAA 3.11  (Post-Process Edge AA)",
-            "TAA  (Halton Jitter + Temporal)",
-            "Off  (1x Native \xC2\xB7 No AA)"
-        };
-        for (int i = 0; i < 5; i++) {
-            snprintf(t, sizeof(t), "%s%s", ((int)g->aa_mode == i) ? "\xE2\x96\xB8 " : "", aaLabels[i]);
-            styled_button(ui, AT(24, h - 108 - (float)i * 32, 286, 28), t, ACT_MENU, 200 + i, ((int)g->aa_mode == i) ? BTN_ACTIVE : BTN_DEFAULT);
+        /* ==================== TAB 3: SETTINGS ==================== */
+        y -= 20.0f;
+        section_rule(ui, x, y, cw, "ON THE SCREEN");
+        y -= 6.0f;
+        {
+            const char *opts[2] = { "Shown", "Hidden" };
+            static const int tags[2] = { 300, 301 };
+            field_seg(ui, x, &y, cw, "Minimap", 2, opts, tags, g->minimap_on ? 0 : 1, 12.0f);
         }
-        section(ui, ox + 24, oy + h - 280, 286, "TONE MAPPING & LIGHTING");
-        static const char *tmLabels[3] = { "ACES Filmic", "AgX", "Neutral" };
-        for (int i = 0; i < 3; i++) {
-            styled_button(ui, AT(24 + (float)i * 97, h - 314, 92, 28), tmLabels[i], ACT_MENU, 210 + i,
-                          ((int)g->tonemap_mode == i) ? BTN_ACTIVE : BTN_DEFAULT);
+        {
+            const char *opts[2] = { "Hidden", "Shown" };
+            static const int tags[2] = { 302, 303 };
+            field_seg(ui, x, &y, cw, "Mouse steering guide", 2, opts, tags, g->steer_guide_on ? 1 : 0, 12.0f);
         }
-        snprintf(t, sizeof(t), "Sun Shadows: %s", g->shadows_on ? "ON" : "OFF");
-        styled_button(ui, AT(24, h - 352, 140, 28), t, ACT_MENU, 220, g->shadows_on ? BTN_ACTIVE : BTN_DEFAULT);
-        snprintf(t, sizeof(t), "HDR Bloom: %s", g->bloom_on ? "ON" : "OFF");
-        styled_button(ui, AT(170, h - 352, 140, 28), t, ACT_MENU, 9, g->bloom_on ? BTN_ACTIVE : BTN_DEFAULT);
-        snprintf(t, sizeof(t), "Ultra+ Snow/Rock Materials: %s", g->ultra_materials ? "ON" : "OFF");
-        styled_button(ui, AT(24, h - 388, 286, 28), t, ACT_MENU, 10, g->ultra_materials ? BTN_ACTIVE : BTN_DEFAULT);
-        snprintf(t, sizeof(t), "HUD: %s  [F1]", g->hud_on ? "ON" : "OFF");
-        styled_button(ui, AT(24, h - 424, 140, 28), t, ACT_MENU, 242, g->hud_on ? BTN_ACTIVE : BTN_DEFAULT);
-        snprintf(t, sizeof(t), "Aim Guide: %s", g->steer_guide_on ? "ON" : "OFF");
-        styled_button(ui, AT(170, h - 424, 140, 28), t, ACT_MENU, 243, g->steer_guide_on ? BTN_ACTIVE : BTN_DEFAULT);
+        {
+            const char *opts[2] = { "Hidden", "Shown" };
+            static const int tags[2] = { 304, 305 };
+            field_seg(ui, x, &y, cw, "Info at the top left  [F1]", 2, opts, tags, g->hud_on ? 1 : 0, 12.0f);
+        }
+        {
+            const char *opts[2] = { "On", "Off" };
+            static const int tags[2] = { 306, 307 };
+            field_seg(ui, x, &y, cw, "Mouse steering  [,]", 2, opts, tags, g->mouse_steer ? 0 : 1, 12.0f);
+        }
+        {
+            const char *opts[2] = { "Off", "On" };
+            static const int tags[2] = { 308, 309 };
+            field_seg(ui, x, &y, cw, "Debug telemetry  [`]", 2, opts, tags, g->show_debug_hud ? 1 : 0, 12.0f);
+        }
 
-        /* Right column: terrain CDLOD presets + camera & controls */
-        snprintf(t, sizeof(t), "TERRAIN DETAIL (CDLOD %.2fx)", g->lod_scale);
-        section(ui, ox + 330, oy + h - 72, 266, t);
-        static const char *lodNames[7] = { "1. Low", "2. Normal", "3. High", "4. Ultra", "5. Extreme", "6. Insane", "7. Sub-Metre+" };
-        static const float lodVals[7]  = { 0.45f, 1.00f, 1.75f, 2.80f, 4.20f, 6.00f, 8.50f };
-        for (int i = 0; i < 7; i++) {
-            bool cur = fabsf(g->lod_scale - lodVals[i]) < 0.12f;
-            float colX = (i < 6) ? (330.0f + (float)(i % 2) * 136.0f) : 330.0f;
-            float rowY = h - 106.0f - (float)(i / 2) * 32.0f;
-            float bw = (i < 6) ? 130.0f : 266.0f;
-            styled_button(ui, AT(colX, rowY, bw, 27), lodNames[i], ACT_MENU, 230 + i, cur ? BTN_ACTIVE : BTN_DEFAULT);
+        y -= 20.0f;
+        section_rule(ui, x, y, cw, "PICTURE");
+        y -= 6.0f;
+        {
+            const char *opts[5] = { "4x MSAA", "2x MSAA", "FXAA", "TAA", "Off" };
+            static const int tags[5] = { 200, 201, 202, 203, 204 };
+            field_seg(ui, x, &y, cw, "Anti-aliasing", 5, opts, tags, (int)g->aa_mode, 10.5f);
         }
-        section(ui, ox + 330, oy + h - 242, 266, "CAMERA & DESKTOP CONTROLS");
-        snprintf(t, sizeof(t), "Mouse / Touchpad Steering: %s  [,]", g->mouse_steer ? "ON" : "OFF");
-        styled_button(ui, AT(330, h - 278, 266, 28), t, ACT_MENU, 240, g->mouse_steer ? BTN_ACTIVE : BTN_DEFAULT);
-        snprintf(t, sizeof(t), "Ski Camera: %s  [C]  (Scroll = Zoom)", hm_game_cam_name(g->cam_mode));
-        styled_button(ui, AT(330, h - 314, 266, 28), t, ACT_MENU, 241, BTN_DEFAULT);
-        card(ui, AT(330, 74, 266, 108),
-             " SKIING (1:1 Browser Controls):\n"
-             "  Cursor / A,D = Carve \xC2\xB7 W/Up = Tuck \xC2\xB7 S = Tall\n"
-             "  LClick/Shift = Brake (Attack if armed)\n"
-             "  RClick/X = 180 Switch \xC2\xB7 Z/Space = Skate\n"
-             " DUNGEON & CAMP (56\xC2\xB0 Isometric):\n"
-             "  WASD = Screen Move \xC2\xB7 Shift = Walk \xC2\xB7 C = Dodge\n"
-             "  LClick = Attack toward cursor \xC2\xB7 RClick = Walk",
-             F(10.5f, WT_MEDIUM), C(0.84f, 0.92f, 0.99f, 0.95f), C(0.08f, 0.13f, 0.22f, 0.85f), 7.0f, ALIGN_LEFT);
+        {
+            const char *opts[3] = { "ACES", "AgX", "Neutral" };
+            static const int tags[3] = { 210, 211, 212 };
+            field_seg(ui, x, &y, cw, "Tone mapping", 3, opts, tags, (int)g->tonemap_mode, 12.0f);
+        }
+        {
+            static const float lodVals[7] = { 0.45f, 1.00f, 1.75f, 2.80f, 4.20f, 6.00f, 8.50f };
+            int li = -1;
+            for (int k = 0; k < 7; k++) if (fabsf(g->lod_scale - lodVals[k]) < 0.12f) { li = k; break; }
+            y -= 17.0f;
+            snprintf(t, sizeof(t), "Terrain LOD  (%.2fx)", g->lod_scale);
+            draw_text(ui, x, y + 2.0f, t, F(11.5f, WT_SEMIBOLD), col_ink_dim());
+            const char *row1[4] = { "Low", "Normal", "High", "Ultra" };
+            static const int tags1[4] = { 230, 231, 232, 233 };
+            y -= 34.0f;
+            seg_bar(ui, R(x, y, cw, 32.0f), 4, row1, tags1, (li >= 0 && li < 4) ? li : -1, 11.0f);
+            const char *row2[3] = { "Extreme", "Insane", "Sub-m+" };
+            static const int tags2[3] = { 234, 235, 236 };
+            y -= 36.0f;
+            seg_bar(ui, R(x, y, cw, 32.0f), 3, row2, tags2, (li >= 4) ? (li - 4) : -1, 11.0f);
+            y -= 8.0f;
+        }
+        {
+            const char *opts[2] = { "Off", "On" };
+            static const int tags[2] = { 310, 311 };
+            field_seg(ui, x, &y, cw, "Sun shadows", 2, opts, tags, g->shadows_on ? 1 : 0, 12.0f);
+        }
+        {
+            const char *opts[2] = { "Off", "On" };
+            static const int tags[2] = { 312, 313 };
+            field_seg(ui, x, &y, cw, "HDR bloom", 2, opts, tags, g->bloom_on ? 1 : 0, 12.0f);
+        }
+        {
+            const char *opts[2] = { "Off", "On" };
+            static const int tags[2] = { 314, 315 };
+            field_seg(ui, x, &y, cw, "Ultra+ snow & rock", 2, opts, tags, g->ultra_materials ? 1 : 0, 12.0f);
+        }
+
+        y -= 64.0f;
+        label(ui, R(x, y, cw, 58.0f),
+              "Esc menu \xC2\xB7 M map \xC2\xB7 I pack \xC2\xB7 C camera \xC2\xB7 F1 info\n"
+              "Mouse or WASD carve/tuck \xC2\xB7 LClick/Shift brake\n"
+              "RClick/X 180 \xC2\xB7 Z/Space skate \xC2\xB7 O orcs \xC2\xB7 Scroll zoom",
+              F(10.5f, WT_REGULAR), col_ink_dim(), ALIGN_LEFT, true);
     }
 
-    /* Subtle divider above the bottom actions */
-    fill_rect(ui, AT(24, 62, w - 48, 1), C(0.65f, 0.82f, 1.0f, 0.22f));
-    /* Bottom destination & quit bar */
-    styled_button(ui, AT(24, 18, 128, 34), "Threewaters", ACT_MENU, 11, BTN_DEFAULT);
-    styled_button(ui, AT(160, 18, 128, 34), "Enter Deeps", ACT_MENU, 12, BTN_DEFAULT);
-    styled_button(ui, AT(296, 18, 128, 34), "Village Raid!", ACT_MENU, 13, BTN_DEFAULT);
-    styled_button(ui, AT(432, 18, 92, 34), "Resume", ACT_MENU, 1, BTN_PRIMARY);
-    styled_button(ui, AT(532, 18, 64, 34), "Quit", ACT_MENU, 99, BTN_DANGER);
-#undef AT
-}
+    ui->clip_on = false;
 
-/* `rebuildPackItems` */
-static void draw_pack(hm_ui *ui) {
-    hm_game *g = ui->game;
-    const float w = 520, h = 460;
-    rectf p = R(floorf((ui->W - w) * 0.5f), floorf((ui->H - h) * 0.5f), w, h);
-    panel_frame(ui, p, C(0.05f, 0.09f, 0.15f, 0.94f), C(0.45f, 0.85f, 1.0f, 0.35f), 1.2f);
-    float ox = p.x, oy = p.y;
-#define AT(x, y, ww, hh) R(ox + (x), oy + (y), (ww), (hh))
-    char t[512];
-    snprintf(t, sizeof(t), "ADVENTURER'S PACK & GEAR  (Gold %d \xC2\xB7 Shards %d/3)", g->score.gold, g->score.shards);
-    label(ui, AT(20, h - 42, w - 40, 26), t, F(17.0f, WT_BOLD), C(0.65f, 0.94f, 1.0f, 1.0f), ALIGN_LEFT, false);
-    snprintf(t, sizeof(t), "Speed x%.2f \xC2\xB7 Damage x%.2f \xC2\xB7 Jump x%.2f \xC2\xB7 Ward %.0f%% \xC2\xB7 Captives Freed: %d\nLast d20 Roll: %s",
-             g->combat.speed_mult, g->combat.damage_mult, g->combat.jump_mult,
-             g->combat.ward_shield * 100.0f, g->village.captives_freed,
-             g->combat.last_roll[0] ? g->combat.last_roll : "Roll a d20 in combat or dungeon!");
-    label(ui, AT(20, h - 78, w - 40, 34), t, FM(11.5f, WT_MEDIUM), W(0.92f, 1.0f), ALIGN_LEFT, false);
+    float content_h = y_start - y + 12.0f;
+    ui->menu_scroll_max = fmaxf(0.0f, content_h - view_h);
+    ui->menu_scroll[ti] = hm_clampf(ui->menu_scroll[ti], 0.0f, ui->menu_scroll_max);
 
-    static const char *slot_names[5] = { "Skis", "Boots", "Arms", "Cloak", "Ward" };
-    if (g->combat.pack_count == 0) {
-        label(ui, AT(20, h - 140, w - 40, 44),
-              "Your pack is empty! Slay Orcs/Draugr, open Dungeon Chests, or visit Ylva in Threewaters to collect gear & Forgotten Slope maps.",
-              F(13.0f, WT_REGULAR), W(0.78f, 1.0f), ALIGN_LEFT, true);
-    } else {
-        int shown = g->combat.pack_count > 10 ? 10 : g->combat.pack_count;
-        for (int i = 0; i < shown; i++) {
-            const hm_item *it = &g->combat.pack[i];
-            bool eq = (it->slot >= 0 && it->slot < 5 && g->combat.equipped[it->slot] == i);
-            snprintf(t, sizeof(t), "%s[%s] %s  (+%.0f%% Spd / +%.0f%% Dmg)",
-                     eq ? "\xE2\x98\x85 " : "", slot_names[((it->slot % 5) + 5) % 5], it->name,
-                     it->speed_bonus * 100.0f, it->dmg_bonus * 100.0f);
-            styled_button(ui, AT(20, h - 118 - (float)i * 31, w - 40, 27), t, ACT_EQUIP, i, eq ? BTN_ACTIVE : BTN_DEFAULT);
-        }
+    /* Subtle right-edge scrollbar indicator when content overflows */
+    if (ui->menu_scroll_max > 1.0f) {
+        float bar_h = fmaxf(28.0f, view_h * (view_h / content_h));
+        float frac_s = ui->menu_scroll[ti] / ui->menu_scroll_max;
+        float bar_y = scroll_top - bar_h - frac_s * (view_h - bar_h);
+        fill_rrect(ui, R(ox + w - 6.0f, bar_y, 3.0f, bar_h), 1.5f, C(0.910f, 0.886f, 0.839f, 0.28f));
     }
-    styled_button(ui, AT(w - 110, 16, 90, 30), "Close [I]", ACT_MENU, 1, BTN_PRIMARY);
-#undef AT
 }
 
-/* The run's finish sheet, with direct return-to-summit spectacle launchers */
+/* The run's finish sheet, styled in Dark Sheet & Brass with return-to-summit launchers */
 static void draw_finish(hm_ui *ui) {
     const float w = 480, h = 300;
     rectf p = R(floorf((ui->W - w) * 0.5f), floorf((ui->H - h) * 0.5f), w, h);
-    panel_frame(ui, p, C(0.05f, 0.09f, 0.16f, 0.94f), C(1.0f, 0.86f, 0.38f, 0.55f), 1.5f);
+    panel_frame(ui, p, col_menu_bg(), col_brass(), 1.2f);
     float ox = p.x, oy = p.y;
 #define AT(x, y, ww, hh) R(ox + (x), oy + (y), (ww), (hh))
-    label(ui, AT(22, 106, 436, 174), ui->finish_body, F(13.5f, WT_SEMIBOLD), W(0.96f, 1.0f), ALIGN_CENTER, false);
+    label(ui, AT(22, 106, 436, 174), ui->finish_body, F(13.5f, WT_SEMIBOLD), col_ink(), ALIGN_CENTER, false);
     styled_button(ui, AT(20, 58, 104, 30), "Ice Jump", ACT_MENU, 20, BTN_DEFAULT);
     styled_button(ui, AT(131, 58, 104, 30), "Rocket Sled", ACT_MENU, 23, BTN_DEFAULT);
     styled_button(ui, AT(242, 58, 104, 30), "Invert World", ACT_MENU, 22, BTN_DEFAULT);
     styled_button(ui, AT(353, 58, 107, 30), "Wild Ride!", ACT_MENU, 24, BTN_DEFAULT);
-    styled_button(ui, AT(20, 18, 138, 32), "Run Again", ACT_MENU, 14, BTN_DEFAULT);
+    styled_button(ui, AT(20, 18, 138, 32), "Run Again", ACT_MENU, 14, BTN_PRIMARY);
     styled_button(ui, AT(171, 18, 138, 32), "Next Piste", ACT_MENU, 15, BTN_DEFAULT);
     styled_button(ui, AT(322, 18, 138, 32), "Threewaters", ACT_MENU, 11, BTN_DEFAULT);
 #undef AT
@@ -925,14 +1273,14 @@ static void draw_callouts(hm_ui *ui) {
 
 /* ---------------- Corner minimap (`HMMinimapView`) and the ink resort map (`HMResortMapView`) ---------------- */
 
-static rectf minimap_frame(const hm_ui *ui) { return R(ui->W - 216, ui->H - 216, 200, 200); }
+static rectf minimap_frame(const hm_ui *ui) { return R(ui->W - 216, ui->H - 262, 200, 200); }
 
 static void draw_minimap(hm_ui *ui) {
     hm_game *g = ui->game;
     if (g->slice.run_count <= 0) return;
     rectf b = minimap_frame(ui);
-    fill_rrect(ui, b, 10.0f, C(0.04f, 0.07f, 0.13f, 0.76f));
-    stroke_rrect(ui, inset(b, 1.0f), 9.0f, 1.0f, W(0.85f, 0.25f));
+    fill_rrect(ui, b, 10.0f, col_sheet());
+    stroke_rrect(ui, inset(b, 0.5f), 9.5f, 1.0f, col_rule());
 
     float x0 = g->slice.near_grid.x0, z0 = g->slice.near_grid.z0;
     float w  = (float)g->slice.near_grid.nx * g->slice.near_grid.cell;
@@ -947,7 +1295,7 @@ static void draw_minimap(hm_ui *ui) {
     for (int ri = 0; ri < g->slice.run_count; ri++) {
         const hm_run *r = &g->slice.runs[ri];
         float lw = (ri == g->active_run) ? 2.4f : 1.1f;
-        rgba c = (ri == g->active_run) ? C(0.35f, 0.85f, 1.0f, 0.95f) : W(0.75f, 0.42f);
+        rgba c = (ri == g->active_run) ? col_brass() : C(0.910f, 0.886f, 0.839f, 0.36f);
         for (int k = 4; k < r->count; k += 4) {
             line(ui, TO_X(r->points[k - 4].x), TO_Y(r->points[k - 4].y), TO_X(r->points[k].x), TO_Y(r->points[k].y), lw, c);
         }
@@ -1227,7 +1575,7 @@ void hm_ui_draw(hm_ui *ui, ID3D11RenderTargetView *rtv, float w, float h, float 
 
     /* Bottom to top, as the macOS host adds its views */
     /* Browser-style desktop steering guide (`#aim` in `game/slope.ts` L7281-7407) when enabled in Settings */
-    if (g->hud_on && g->steer_guide_on && g->mouse_steer && !g->demo_mode && !g->paused && !ui->menu_visible
+    if (g->steer_guide_on && g->mouse_steer && !g->demo_mode && !g->paused && !ui->menu_visible
         && !ui->pack_visible && !ui->map_visible && g->dungeon.mode == HM_CAVE_NONE && !g->skier.on_foot && !g->skier.fallen
         && g->cam_mode != HM_CAM_FREE && g->cam_mode != HM_CAM_ISO) {
         float reach   = hm_clampf(0.30f * fminf(ui->W, ui->H), 120.0f, 340.0f);
@@ -1254,39 +1602,54 @@ void hm_ui_draw(hm_ui *ui, ID3D11RenderTargetView *rtv, float w, float h, float 
     }
     draw_callouts(ui);
 
-    /* Compact alpine HUD & quick-access toolbar (toggleable via Settings -> HUD or [F1]) */
+    /* Top-left info sheet (`#where` in `game.html` L53-65, toggled by Settings -> Info at the top left or [F1]) */
     if (g->hud_on) {
-        float maxHudW = fmaxf(520.0f, ui->W - 468.0f);
-        float hudW = ui->hud_debug ? fminf(1120.0f, ui->W - 248.0f) : fminf(860.0f, maxHudW);
-        rectf hudFrame = ui->hud_debug ? R(16, ui->H - 122, hudW, 106) : R(16, ui->H - 62, hudW, 46);
-        card(ui, hudFrame, ui->hud, FM(12.0f, WT_MEDIUM), W(0.96f, 1.0f), C(0.04f, 0.07f, 0.12f, 0.68f), 8.0f, ALIGN_LEFT);
-        float bx = ui->hud_debug ? 16.0f : (16.0f + hudW + 10.0f);
-        float by = ui->hud_debug ? (ui->H - 156.0f) : (ui->H - 54.0f);
-        styled_button(ui, R(bx,       by, 68, 28), "Menu", ACT_TOGGLE_MENU, 0, BTN_DEFAULT);
-        styled_button(ui, R(bx + 74,  by, 68, 28), "Pack", ACT_TOGGLE_PACK, 0, BTN_DEFAULT);
-        styled_button(ui, R(bx + 148, by, 68, 28), "Map",  ACT_TOGGLE_MAP,  0, BTN_DEFAULT);
-    } else {
-        /* Keep a single compact corner Menu button when HUD is hidden so mouse users can always reopen Settings */
-        styled_button(ui, R(16, ui->H - 44, 64, 26), "Menu", ACT_TOGGLE_MENU, 0, BTN_DEFAULT);
+        float right_margin = ui->menu_visible ? (menu_frame(ui).w + 28.0f) : 132.0f;
+        float hudW = ui->hud_debug ? fminf(980.0f, fmaxf(440.0f, ui->W - right_margin - 24.0f))
+                                   : fminf(780.0f, fmaxf(420.0f, ui->W - right_margin - 24.0f));
+        rectf hudFrame = ui->hud_debug ? R(16, ui->H - 120, hudW, 106) : R(16, ui->H - 60, hudW, 46);
+        fill_rrect(ui, hudFrame, 8.0f, col_sheet());
+        stroke_rrect(ui, inset(hudFrame, 0.5f), 7.5f, 1.0f, col_rule());
+        label(ui, inset(hudFrame, 4.0f), ui->hud, FM(11.5f, WT_MEDIUM), col_ink(), ALIGN_LEFT, false);
+    }
+    /* Browser top-right pill `#menuButton` (`≡ Menu`, hidden while the right-docked menu drawer is open) */
+    if (!ui->menu_visible) {
+        rectf mb = R(ui->W - 114.0f, ui->H - 52.0f, 98.0f, 38.0f);
+        bool mhov = point_in(mb, ui->mouse_x, ui->mouse_y);
+        fill_rrect(ui, mb, 19.0f, col_sheet());
+        stroke_rrect(ui, inset(mb, 0.5f), 18.5f, 1.0f, mhov ? col_brass() : col_rule());
+        /* Three-bar hamburger icon matching `#menuButton .bars` */
+        float bx = mb.x + 15.0f, by = mb.y + 19.0f;
+        rgba barc = mhov ? col_brass() : col_ink();
+        fill_rrect(ui, R(bx, by + 4.0f, 14.0f, 1.8f), 0.9f, barc);
+        fill_rrect(ui, R(bx, by - 0.9f, 14.0f, 1.8f), 0.9f, barc);
+        fill_rrect(ui, R(bx, by - 5.8f, 14.0f, 1.8f), 0.9f, barc);
+        draw_text(ui, mb.x + 38.0f, mb.y + 11.0f, "Menu", F(13.0f, WT_SEMIBOLD), barc);
+        register_button(ui, mb, ACT_TOGGLE_MENU, 0);
     }
 
-    /* Centred event / trick / medal banner */
+    /* Centred event / trick / medal banner (centred in visible canvas left of menu when menu is open) */
     if (g->score.banner_timer > 0.0f) {
         char t[512];
         snprintf(t, sizeof(t), "%s\n%s", g->score.banner_title, g->score.banner_sub);
-        card(ui, R(floorf((ui->W - 580) * 0.5f), ui->H - 196, 580, 56), t, F(15.0f, WT_BOLD),
-             C(1.0f, 0.92f, 0.58f, 1.0f), C(0.06f, 0.11f, 0.20f, 0.80f), 10.0f, ALIGN_CENTER);
+        float availW = ui->menu_visible ? fmaxf(menu_frame(ui).x - 16.0f, 320.0f) : ui->W;
+        float bw = fminf(520.0f, availW - 32.0f);
+        rectf bf = R(floorf((availW - bw) * 0.5f), ui->H - 196, bw, 56);
+        fill_rrect(ui, bf, 10.0f, col_sheet());
+        stroke_rrect(ui, inset(bf, 0.5f), 9.5f, 1.0f, col_rule());
+        label(ui, inset(bf, 4.0f), t, F(14.5f, WT_BOLD), col_brass(), ALIGN_CENTER, false);
     }
     /* Bottom context interaction prompt */
     if (g->context_prompt[0]) {
-        card(ui, R(floorf((ui->W - 700) * 0.5f), 22, 700, 34), g->context_prompt, F(13.5f, WT_SEMIBOLD),
-             C(0.65f, 0.95f, 1.0f, 1.0f), C(0.05f, 0.09f, 0.16f, 0.84f), 8.0f, ALIGN_CENTER);
+        rectf pf = R(floorf((ui->W - 640) * 0.5f), 22, 640, 34);
+        fill_rrect(ui, pf, 8.0f, col_sheet());
+        stroke_rrect(ui, inset(pf, 0.5f), 7.5f, 1.0f, col_rule());
+        label(ui, inset(pf, 4.0f), g->context_prompt, F(13.0f, WT_SEMIBOLD), col_ink(), ALIGN_CENTER, false);
     }
-    /* Top-right live corner minimap (click to open the ink resort map) */
-    if (g->hud_on && g->minimap_on && g->dungeon.mode == HM_CAVE_NONE) draw_minimap(ui);
+    /* Top-right live corner minimap (below Menu pill, hidden while right-docked menu is open) */
+    if (g->minimap_on && !ui->menu_visible && g->dungeon.mode == HM_CAVE_NONE) draw_minimap(ui);
 
     if (ui->menu_visible) draw_menu(ui);
-    if (ui->pack_visible) draw_pack(ui);
     if (ui->map_visible) draw_map(ui);
     if (ui->finish_visible) draw_finish(ui);
 
@@ -1304,9 +1667,16 @@ static const button *hit_button(const hm_ui *ui, float x, float y) {
 
 static bool panel_hit(const hm_ui *ui, float x, float y) {
     if (ui->finish_visible && point_in(R(floorf((ui->W - 480) * 0.5f), floorf((ui->H - 300) * 0.5f), 480, 300), x, y)) return true;
-    if (ui->pack_visible && point_in(R(floorf((ui->W - 520) * 0.5f), floorf((ui->H - 460) * 0.5f), 520, 460), x, y)) return true;
-    if (ui->menu_visible && point_in(R(floorf((ui->W - 620) * 0.5f), floorf((ui->H - 510) * 0.5f), 620, 510), x, y)) return true;
+    if (ui->menu_visible && point_in(menu_frame(ui), x, y)) return true;
     return false;
+}
+
+bool hm_ui_mouse_wheel(hm_ui *ui, float delta_y) {
+    if (!ui || !ui->menu_visible) return false;
+    if (!point_in(menu_frame(ui), ui->mouse_x, ui->mouse_y)) return false;
+    int ti = (ui->menu_tab >= 0 && ui->menu_tab < 4) ? ui->menu_tab : 0;
+    ui->menu_scroll[ti] = hm_clampf(ui->menu_scroll[ti] - delta_y * 42.0f, 0.0f, ui->menu_scroll_max);
+    return true;
 }
 
 bool hm_ui_mouse_down(hm_ui *ui, float px, float py) {
@@ -1328,7 +1698,7 @@ bool hm_ui_mouse_down(hm_ui *ui, float px, float py) {
     }
     if (panel_hit(ui, x, y)) return true;
     hm_game *g = ui->game;
-    if (g->hud_on && g->minimap_on && g->dungeon.mode == HM_CAVE_NONE && point_in(minimap_frame(ui), x, y)) {
+    if (g->minimap_on && !ui->menu_visible && g->dungeon.mode == HM_CAVE_NONE && point_in(minimap_frame(ui), x, y)) {
         hm_ui_toggle_map(ui);
         return true;
     }

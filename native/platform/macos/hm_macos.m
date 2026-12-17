@@ -3407,14 +3407,11 @@ static void build_boulder_mesh(mesh_buf *mb) {
             }
         }
         self.hudLabel.stringValue = hud;
+        BOOL menuOpen = (self.uiController && self.uiController.menuPanel && !self.uiController.menuPanel.hidden);
         self.hudLabel.hidden = !g->hud_on;
-        if (self.btnPack) self.btnPack.hidden = !g->hud_on;
-        if (self.btnMap)  self.btnMap.hidden  = !g->hud_on;
-        if (self.btnMenu && self.hudLabel.superview) {
-            CGFloat sh = self.hudLabel.superview.bounds.size.height;
-            NSRect target = g->hud_on ? NSMakeRect(886, sh - 54, 72, 28) : NSMakeRect(16, sh - 44, 64, 26);
-            if (fabs(self.btnMenu.frame.origin.x - target.origin.x) > 1.0) self.btnMenu.frame = target;
-        }
+        if (self.btnMenu) self.btnMenu.hidden = menuOpen;
+        if (self.btnPack) self.btnPack.hidden = YES;
+        if (self.btnMap)  self.btnMap.hidden  = YES;
 
         if (self.bannerLabel) {
             if (g->score.banner_timer > 0.0f) {
@@ -3433,7 +3430,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
             }
         }
         if (self.minimapView) {
-            self.minimapView.hidden = !g->hud_on || !g->minimap_on || (g->dungeon.mode != HM_CAVE_NONE);
+            self.minimapView.hidden = menuOpen || !g->minimap_on || (g->dungeon.mode != HM_CAVE_NONE);
             if (!self.minimapView.hidden) [self.minimapView setNeedsDisplay:YES];
         }
     }
@@ -3867,17 +3864,33 @@ static BOOL projectWorldToView(const hm_mat4 *vp, hm_vec3 w, CGSize sz, NSPoint 
 }
 @end
 
-/* ---------------- Native Interactive Panels Controller (Menu, Pack & Gear, Map, Finish Sheet) ---------------- */
+/* ---------------- Native Interactive Panels Controller (Browser Dark Sheet & Brass 4-Tab Menu) ---------------- */
+
+@interface HMFlippedView : NSView
+@end
+@implementation HMFlippedView
+- (BOOL)isFlipped { return YES; }
+@end
 
 @implementation HMUIController
 
-/* High-contrast custom-drawn dark-theme buttons immune to macOS Light Mode black-on-navy washout! */
+/* Browser "Dark Sheet & Brass" palette (`game.html` :root), immune to macOS Light Mode washout */
 typedef enum {
     HM_BTN_DEFAULT = 0,
     HM_BTN_ACTIVE  = 1,
     HM_BTN_PRIMARY = 2,
     HM_BTN_DANGER  = 3
 } hm_btn_style;
+
+static NSColor *hmBrass(void)     { return [NSColor colorWithCalibratedRed:0.878 green:0.690 blue:0.439 alpha:1.0]; }
+static NSColor *hmOnBrass(void)   { return [NSColor colorWithCalibratedRed:0.102 green:0.078 blue:0.031 alpha:1.0]; }
+static NSColor *hmInk(void)       { return [NSColor colorWithCalibratedRed:0.910 green:0.886 blue:0.839 alpha:1.0]; }
+static NSColor *hmInkDim(void)    { return [NSColor colorWithCalibratedRed:0.910 green:0.886 blue:0.839 alpha:0.62]; }
+static NSColor *hmRule(void)      { return [NSColor colorWithCalibratedRed:0.910 green:0.886 blue:0.839 alpha:0.20]; }
+static NSColor *hmEdge(void)      { return [NSColor colorWithCalibratedRed:0.910 green:0.886 blue:0.839 alpha:0.40]; }
+static NSColor *hmTrackBg(void)   { return [NSColor colorWithCalibratedRed:0.910 green:0.886 blue:0.839 alpha:0.065]; }
+static NSColor *hmBrassWash(void) { return [NSColor colorWithCalibratedRed:0.878 green:0.690 blue:0.439 alpha:0.15]; }
+static NSColor *hmWarn(void)      { return [NSColor colorWithCalibratedRed:0.878 green:0.439 blue:0.314 alpha:1.0]; }
 
 static NSButton *makeStyledButtonEx(NSRect frame, NSString *title, id target, SEL action, NSInteger tag, hm_btn_style style) {
     NSButton *b = [[NSButton alloc] initWithFrame:frame];
@@ -3887,28 +3900,20 @@ static NSButton *makeStyledButtonEx(NSRect frame, NSString *title, id target, SE
     b.target = target;
     b.action = action;
     b.tag = tag;
-    b.layer.cornerRadius = 7.0;
-    b.layer.borderWidth = 1.15;
+    b.layer.cornerRadius = 9.0;
+    b.layer.borderWidth = 1.0;
 
-    NSColor *bgColor = nil;
-    NSColor *borderColor = nil;
-    NSColor *textColor = nil;
-    if (style == HM_BTN_ACTIVE) {
-        bgColor     = [NSColor colorWithCalibratedRed:0.17 green:0.32 blue:0.52 alpha:0.96];
-        borderColor = [NSColor colorWithCalibratedRed:0.98 green:0.86 blue:0.46 alpha:0.82];
-        textColor   = [NSColor colorWithCalibratedRed:1.00 green:0.95 blue:0.74 alpha:1.0];
-    } else if (style == HM_BTN_PRIMARY) {
-        bgColor     = [NSColor colorWithCalibratedRed:0.15 green:0.42 blue:0.36 alpha:0.96];
-        borderColor = [NSColor colorWithCalibratedRed:0.50 green:0.95 blue:0.82 alpha:0.65];
-        textColor   = [NSColor colorWithCalibratedWhite:0.99 alpha:1.0];
+    NSColor *bgColor = nil, *borderColor = nil, *textColor = nil;
+    if (style == HM_BTN_ACTIVE || style == HM_BTN_PRIMARY) {
+        bgColor = hmBrass(); borderColor = hmBrass(); textColor = hmOnBrass();
     } else if (style == HM_BTN_DANGER) {
-        bgColor     = [NSColor colorWithCalibratedRed:0.48 green:0.16 blue:0.19 alpha:0.96];
-        borderColor = [NSColor colorWithCalibratedRed:1.00 green:0.52 blue:0.52 alpha:0.58];
-        textColor   = [NSColor colorWithCalibratedWhite:0.99 alpha:1.0];
+        bgColor = [NSColor colorWithCalibratedRed:0.878 green:0.439 blue:0.314 alpha:0.14];
+        borderColor = [NSColor colorWithCalibratedRed:0.878 green:0.439 blue:0.314 alpha:0.55];
+        textColor = hmWarn();
     } else {
-        bgColor     = [NSColor colorWithCalibratedRed:0.14 green:0.22 blue:0.34 alpha:0.95];
-        borderColor = [NSColor colorWithCalibratedRed:0.58 green:0.78 blue:1.00 alpha:0.38];
-        textColor   = [NSColor colorWithCalibratedWhite:0.97 alpha:1.0];
+        bgColor = [NSColor colorWithCalibratedRed:0.043 green:0.039 blue:0.035 alpha:0.60];
+        borderColor = hmEdge();
+        textColor = hmInk();
     }
     b.layer.backgroundColor = bgColor.CGColor;
     b.layer.borderColor     = borderColor.CGColor;
@@ -3917,7 +3922,7 @@ static NSButton *makeStyledButtonEx(NSRect frame, NSString *title, id target, SE
     ps.alignment = NSTextAlignmentCenter;
     ps.lineBreakMode = NSLineBreakByTruncatingTail;
     NSDictionary *attrs = @{
-        NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold],
+        NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:(style == HM_BTN_PRIMARY ? NSFontWeightBold : NSFontWeightSemibold)],
         NSForegroundColorAttributeName: textColor,
         NSParagraphStyleAttributeName: ps
     };
@@ -3927,6 +3932,71 @@ static NSButton *makeStyledButtonEx(NSRect frame, NSString *title, id target, SE
 
 static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL action, NSInteger tag) {
     return makeStyledButtonEx(frame, title, target, action, tag, HM_BTN_DEFAULT);
+}
+
+/* Browser `.seg` pill bar: warm dark track with brass active pill */
+static NSView *makeSegBar(NSRect frame, NSArray<NSString *> *labels, const int *tags, int activeIdx, id target, SEL action, CGFloat fontPt) {
+    NSView *track = [[NSView alloc] initWithFrame:frame];
+    track.wantsLayer = YES;
+    track.layer.cornerRadius = 10.0;
+    track.layer.backgroundColor = hmTrackBg().CGColor;
+    track.layer.borderColor = hmRule().CGColor;
+    track.layer.borderWidth = 1.0;
+    NSUInteger n = labels.count;
+    CGFloat pad = 3.0, gap = 2.0;
+    CGFloat sw = (frame.size.width - pad * 2.0 - gap * (CGFloat)(n - 1)) / (CGFloat)n;
+    CGFloat sh = frame.size.height - pad * 2.0;
+    for (NSUInteger i = 0; i < n; i++) {
+        BOOL on = ((int)i == activeIdx);
+        NSButton *b = [[NSButton alloc] initWithFrame:NSMakeRect(pad + (CGFloat)i * (sw + gap), pad, sw, sh)];
+        b.bordered = NO; b.buttonType = NSButtonTypeMomentaryPushIn;
+        b.wantsLayer = YES; b.target = target; b.action = action; b.tag = tags[i];
+        b.layer.cornerRadius = 7.0;
+        b.layer.backgroundColor = on ? hmBrass().CGColor : [NSColor clearColor].CGColor;
+        NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+        ps.alignment = NSTextAlignmentCenter;
+        ps.lineBreakMode = NSLineBreakByTruncatingTail;
+        b.attributedTitle = [[NSAttributedString alloc] initWithString:labels[i] attributes:@{
+            NSFontAttributeName: [NSFont systemFontOfSize:fontPt weight:NSFontWeightSemibold],
+            NSForegroundColorAttributeName: on ? hmOnBrass() : hmInkDim(),
+            NSParagraphStyleAttributeName: ps
+        }];
+        [track addSubview:b];
+    }
+    return track;
+}
+
+static void addSectionRule(NSView *parent, CGFloat x, CGFloat *y, CGFloat w, NSString *title) {
+    *y += 10.0;
+    NSTextField *lbl = [[NSTextField alloc] initWithFrame:NSMakeRect(x, *y, w, 16.0)];
+    lbl.editable = NO; lbl.bezeled = NO; lbl.drawsBackground = NO;
+    lbl.textColor = hmBrass();
+    NSFont *sf = [NSFont fontWithName:@"Georgia-Bold" size:10.5] ?: [NSFont systemFontOfSize:10.5 weight:NSFontWeightBold];
+    lbl.font = sf;
+    lbl.stringValue = title;
+    [parent addSubview:lbl];
+    CGFloat tw = [title sizeWithAttributes:@{ NSFontAttributeName: sf }].width;
+    CGFloat rx = x + tw + 10.0;
+    if (rx < x + w) {
+        NSView *rule = [[NSView alloc] initWithFrame:NSMakeRect(rx, *y + 8.0, (x + w) - rx, 1.0)];
+        rule.wantsLayer = YES;
+        rule.layer.backgroundColor = hmRule().CGColor;
+        [parent addSubview:rule];
+    }
+    *y += 22.0;
+}
+
+static void addFieldSeg(NSView *parent, CGFloat x, CGFloat *y, CGFloat w, NSString *labelStr,
+                        NSArray<NSString *> *opts, const int *tags, int activeIdx, id target, SEL action, CGFloat fontPt) {
+    NSTextField *lbl = [[NSTextField alloc] initWithFrame:NSMakeRect(x, *y, w, 16.0)];
+    lbl.editable = NO; lbl.bezeled = NO; lbl.drawsBackground = NO;
+    lbl.textColor = hmInkDim();
+    lbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+    lbl.stringValue = labelStr;
+    [parent addSubview:lbl];
+    *y += 18.0;
+    [parent addSubview:makeSegBar(NSMakeRect(x, *y, w, 33.0), opts, tags, activeIdx, target, action, fontPt)];
+    *y += 42.0;
 }
 
 - (void)hideAllOverlays {
@@ -3949,13 +4019,16 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
 }
 
 - (void)togglePack {
-    BOOL show = self.packPanel.hidden;
-    [self hideAllOverlays];
-    if (show) {
-        [self rebuildPackItems];
-        self.packPanel.hidden = NO;
-        self.game->paused = true;
+    /* Browser-aligned: Pack is Tab 1 inside the menu */
+    if (!self.menuPanel.hidden && self.menuTab == 1) {
+        [self hideAllOverlays];
+        return;
     }
+    [self hideAllOverlays];
+    self.menuTab = 1;
+    [self rebuildMenuPanel];
+    self.menuPanel.hidden = NO;
+    self.game->paused = true;
 }
 
 - (void)toggleMap {
@@ -3988,7 +4061,7 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
 }
 - (void)onEquipPackItem:(NSButton *)sender {
     if (hm_combat_equip_item(&self.game->combat, (int)sender.tag)) {
-        [self rebuildPackItems];
+        [self rebuildMenuPanel];
     }
 }
 - (void)onMenuAction:(NSButton *)sender {
@@ -4020,13 +4093,15 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
             else hm_peers_stop(&g->peers);
             [self rebuildMenuPanel];
             break;
-        case 20: hm_game_trigger_return(g, 1); [self hideAllOverlays]; break; /* Ice Ski-Jump Tower */
-        case 21: hm_game_trigger_return(g, 2); [self hideAllOverlays]; break; /* Whirlwind + Parachute */
-        case 22: hm_game_trigger_return(g, 3); [self hideAllOverlays]; break; /* World-Inversion Fold */
-        case 23: hm_game_trigger_return(g, 4); [self hideAllOverlays]; break; /* Uphill Rocket Sled */
-        case 24: hm_game_trigger_return(g, 0); [self hideAllOverlays]; break; /* Cycle All 7 Summit Returns */
-        case 100: self.menuTab = 0; [self rebuildMenuPanel]; break; /* Tab: Play & Pistes */
-        case 101: self.menuTab = 1; [self rebuildMenuPanel]; break; /* Tab: Graphics & Controls */
+        case 20: hm_game_trigger_return(g, 1); [self hideAllOverlays]; break;
+        case 21: hm_game_trigger_return(g, 2); [self hideAllOverlays]; break;
+        case 22: hm_game_trigger_return(g, 3); [self hideAllOverlays]; break;
+        case 23: hm_game_trigger_return(g, 4); [self hideAllOverlays]; break;
+        case 24: hm_game_trigger_return(g, 0); [self hideAllOverlays]; break;
+        case 100: self.menuTab = 0; [self rebuildMenuPanel]; break;
+        case 101: self.menuTab = 1; [self rebuildMenuPanel]; break;
+        case 102: self.menuTab = 2; [self rebuildMenuPanel]; break;
+        case 103: self.menuTab = 3; [self rebuildMenuPanel]; break;
         case 200: hm_game_set_aa_mode(g, HM_AA_MSAA4); [self rebuildMenuPanel]; break;
         case 201: hm_game_set_aa_mode(g, HM_AA_MSAA2); [self rebuildMenuPanel]; break;
         case 202: hm_game_set_aa_mode(g, HM_AA_FXAA);  [self rebuildMenuPanel]; break;
@@ -4044,6 +4119,62 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
         case 241: g->cam_mode = (hm_cam_mode)((g->cam_mode + 1) % HM_CAM_COUNT); g->cam_placed = false; [self rebuildMenuPanel]; break;
         case 242: g->hud_on = !g->hud_on; [self rebuildMenuPanel]; break;
         case 243: g->steer_guide_on = !g->steer_guide_on; [self rebuildMenuPanel]; break;
+        /* Browser segmented-control direct setters */
+        case 250: if (g->demo_mode) hm_game_toggle_demo(g); [self hideAllOverlays]; break;
+        case 251: if (!g->demo_mode) hm_game_toggle_demo(g); [self rebuildMenuPanel]; break;
+        case 252: if (g->combat.enabled) hm_game_toggle_orcs(g); [self rebuildMenuPanel]; break;
+        case 253: if (!g->combat.enabled) hm_game_toggle_orcs(g); [self rebuildMenuPanel]; break;
+        case 254: g->combat.free_aim = false; [self rebuildMenuPanel]; break;
+        case 255: g->combat.free_aim = true;  [self rebuildMenuPanel]; break;
+        case 256: g->tricks_by_hand = false;  [self rebuildMenuPanel]; break;
+        case 257: g->tricks_by_hand = true;   [self rebuildMenuPanel]; break;
+        case 258: g->trick_wildness = 0.35f;  [self rebuildMenuPanel]; break;
+        case 259: g->trick_wildness = 0.78f;  [self rebuildMenuPanel]; break;
+        case 260: g->trick_wildness = 1.00f;  [self rebuildMenuPanel]; break;
+        case 261: case 262: case 263: case 264:
+            g->weather = (hm_weather_kind)(sender.tag - 261);
+            g->weather_on = (g->weather != HM_WX_CLEAR);
+            [self rebuildMenuPanel];
+            break;
+        case 265: g->daily_dungeon = false; [self rebuildMenuPanel]; break;
+        case 266: g->daily_dungeon = true;  [self rebuildMenuPanel]; break;
+        case 267: g->off_piste_on = true;   [self rebuildMenuPanel]; break;
+        case 268: g->off_piste_on = false;  [self rebuildMenuPanel]; break;
+        case 269: hm_peers_stop(&g->peers); [self rebuildMenuPanel]; break;
+        case 270: hm_peers_host(&g->peers, HM_PEER_PORT, "HostRider"); [self rebuildMenuPanel]; break;
+        case 271: hm_peers_join(&g->peers, "127.0.0.1", HM_PEER_PORT, "GuestRider"); [self rebuildMenuPanel]; break;
+        case 280: g->rider_kind = HM_RIDER_MOUNTED; [self rebuildMenuPanel]; break;
+        case 281: g->rider_kind = HM_RIDER_SKIER;   [self rebuildMenuPanel]; break;
+        case 282: g->rider_kind = HM_RIDER_HORSE;   [self rebuildMenuPanel]; break;
+        case 285: case 286: case 287: case 288: case 289:
+            g->cam_mode = (hm_cam_mode)(sender.tag - 285);
+            g->cam_placed = false;
+            [self rebuildMenuPanel];
+            break;
+        case 290: g->cam_dist_mult = hm_clampf(g->cam_dist_mult - 0.20f, 0.5f, 3.0f); [self rebuildMenuPanel]; break;
+        case 291: g->cam_dist_mult = hm_clampf(g->cam_dist_mult + 0.20f, 0.5f, 3.0f); [self rebuildMenuPanel]; break;
+        case 292: g->cam_dist_mult = 0.70f; [self rebuildMenuPanel]; break;
+        case 293: g->cam_dist_mult = 1.00f; [self rebuildMenuPanel]; break;
+        case 294: g->cam_dist_mult = 1.50f; [self rebuildMenuPanel]; break;
+        case 295: g->cam_dist_mult = 2.20f; [self rebuildMenuPanel]; break;
+        case 296: g->slow_mo_jumps = false; [self rebuildMenuPanel]; break;
+        case 297: g->slow_mo_jumps = true;  [self rebuildMenuPanel]; break;
+        case 300: g->minimap_on = true;     [self rebuildMenuPanel]; break;
+        case 301: g->minimap_on = false;    [self rebuildMenuPanel]; break;
+        case 302: g->steer_guide_on = false; [self rebuildMenuPanel]; break;
+        case 303: g->steer_guide_on = true;  [self rebuildMenuPanel]; break;
+        case 304: g->hud_on = false;        [self rebuildMenuPanel]; break;
+        case 305: g->hud_on = true;         [self rebuildMenuPanel]; break;
+        case 306: g->mouse_steer = true;    [self rebuildMenuPanel]; break;
+        case 307: g->mouse_steer = false;   [self rebuildMenuPanel]; break;
+        case 308: g->show_debug_hud = false; [self rebuildMenuPanel]; break;
+        case 309: g->show_debug_hud = true;  [self rebuildMenuPanel]; break;
+        case 310: g->shadows_on = false;    [self rebuildMenuPanel]; break;
+        case 311: g->shadows_on = true;     [self rebuildMenuPanel]; break;
+        case 312: g->bloom_on = false;      [self rebuildMenuPanel]; break;
+        case 313: g->bloom_on = true;       [self rebuildMenuPanel]; break;
+        case 314: g->ultra_materials = false; [self rebuildMenuPanel]; break;
+        case 315: g->ultra_materials = true;  [self rebuildMenuPanel]; break;
         case 99: [NSApp terminate:nil]; break;
         default: break;
     }
@@ -4053,244 +4184,240 @@ static NSButton *makeStyledButton(NSRect frame, NSString *title, id target, SEL 
     for (NSView *sub in [self.menuPanel.subviews copy]) [sub removeFromSuperview];
     hm_game *g = self.game;
     CGFloat w = self.menuPanel.bounds.size.width, h = self.menuPanel.bounds.size.height;
+    CGFloat pad = 16.0, cw = w - pad * 2.0;
 
-    NSTextField *hdr = [[NSTextField alloc] initWithFrame:NSMakeRect(24, h - 44, 340, 26)];
+    /* 1. Header (`#menu .head`) */
+    CGFloat headY = h - 46.0;
+    NSTextField *hdr = [[NSTextField alloc] initWithFrame:NSMakeRect(18, headY + 12, w - 66, 22)];
     hdr.editable = NO; hdr.bezeled = NO; hdr.drawsBackground = NO;
-    hdr.textColor = [NSColor colorWithCalibratedRed:1.0 green:0.90 blue:0.55 alpha:1.0];
-    hdr.font = [NSFont systemFontOfSize:17.5 weight:NSFontWeightBold];
+    hdr.textColor = hmInk();
+    hdr.font = [NSFont fontWithName:@"Georgia-Bold" size:13.0] ?: [NSFont systemFontOfSize:13.0 weight:NSFontWeightBold];
     hdr.stringValue = @"GRAND HORSE MOUNTAIN";
     [self.menuPanel addSubview:hdr];
 
-    /* Top-right 2-Tab Selector: [Play & Pistes] | [Graphics & Controls] */
-    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(330, h - 46, 128, 28), @"Play & Pistes",
-        self, @selector(onMenuAction:), 100, self.menuTab == 0 ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
-    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(464, h - 46, 132, 28), @"Graphics & AA",
-        self, @selector(onMenuAction:), 101, self.menuTab == 1 ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+    NSButton *closeBtn = [[NSButton alloc] initWithFrame:NSMakeRect(w - 42, headY + 6, 32, 32)];
+    closeBtn.bordered = NO; closeBtn.target = self; closeBtn.action = @selector(onMenuAction:); closeBtn.tag = 1;
+    closeBtn.attributedTitle = [[NSAttributedString alloc] initWithString:@"×" attributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:18.0 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: hmInkDim()
+    }];
+    [self.menuPanel addSubview:closeBtn];
+
+    NSView *hRule = [[NSView alloc] initWithFrame:NSMakeRect(1, headY, w - 2, 1)];
+    hRule.wantsLayer = YES; hRule.layer.backgroundColor = hmRule().CGColor;
+    [self.menuPanel addSubview:hRule];
+
+    /* 2. Now action card (`#menu .now`: current run + Resume + Restart run / Map of the runs) */
+    CGFloat nowH = 114.0, nowY = headY - 12.0 - nowH;
+    NSView *nowCard = [[NSView alloc] initWithFrame:NSMakeRect(14, nowY, w - 28, nowH)];
+    nowCard.wantsLayer = YES; nowCard.layer.cornerRadius = 13.0;
+    nowCard.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.910 green:0.886 blue:0.839 alpha:0.055].CGColor;
+    [self.menuPanel addSubview:nowCard];
+
+    const hm_run *curRun = (g->active_run >= 0 && g->active_run < g->slice.run_count) ? &g->slice.runs[g->active_run] : NULL;
+    NSString *runName = curRun ? [NSString stringWithUTF8String:hm_run_label(curRun)] : @"The Spire";
+    NSString *doing = g->dungeon.mode != HM_CAVE_NONE ? @"In cave"
+                    : g->demo_mode ? @"Watching"
+                    : g->skier.on_foot ? @"On foot" : @"Riding";
+    NSTextField *runLbl = [[NSTextField alloc] initWithFrame:NSMakeRect(12, nowH - 26, nowCard.bounds.size.width - 96, 18)];
+    runLbl.editable = NO; runLbl.bezeled = NO; runLbl.drawsBackground = NO;
+    runLbl.textColor = hmBrass();
+    runLbl.font = [NSFont fontWithName:@"Georgia-Bold" size:12.5] ?: [NSFont systemFontOfSize:12.5 weight:NSFontWeightBold];
+    runLbl.stringValue = runName;
+    [nowCard addSubview:runLbl];
+
+    NSTextField *doLbl = [[NSTextField alloc] initWithFrame:NSMakeRect(nowCard.bounds.size.width - 84, nowH - 25, 72, 16)];
+    doLbl.editable = NO; doLbl.bezeled = NO; doLbl.drawsBackground = NO;
+    doLbl.alignment = NSTextAlignmentRight; doLbl.textColor = hmInkDim();
+    doLbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    doLbl.stringValue = doing;
+    [nowCard addSubview:doLbl];
+
+    [nowCard addSubview:makeStyledButtonEx(NSMakeRect(10, 46, nowCard.bounds.size.width - 20, 36), @"Resume", self, @selector(onMenuAction:), 1, HM_BTN_PRIMARY)];
+    CGFloat halfW = (nowCard.bounds.size.width - 28) * 0.5;
+    [nowCard addSubview:makeStyledButtonEx(NSMakeRect(10, 8, halfW, 32), @"Restart run", self, @selector(onMenuAction:), 14, HM_BTN_DEFAULT)];
+    [nowCard addSubview:makeStyledButtonEx(NSMakeRect(18 + halfW, 8, halfW, 32), @"Map of the runs", self, @selector(onMenuAction:), 17, HM_BTN_DEFAULT)];
+
+    /* 3. Four browser tabs (`Play` | `Pack` | `Skier & view` | `Settings`) */
+    CGFloat tabsY = nowY - 10.0 - 38.0;
+    NSString *packLbl = g->combat.pack_count > 0 ? [NSString stringWithFormat:@"Pack (%d)", g->combat.pack_count] : @"Pack";
+    static const int tabTags[4] = { 100, 101, 102, 103 };
+    [self.menuPanel addSubview:makeSegBar(NSMakeRect(14, tabsY, w - 28, 38), @[ @"Play", packLbl, @"Skier & view", @"Settings" ],
+                                          tabTags, self.menuTab, self, @selector(onMenuAction:), 11.5)];
+
+    /* 4. Native NSScrollView body */
+    CGFloat scrollH = fmax(40.0, tabsY - 20.0);
+    NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 12, w, scrollH)];
+    sv.drawsBackground = NO;
+    sv.hasVerticalScroller = YES;
+    sv.autohidesScrollers = YES;
+    sv.borderType = NSNoBorder;
+    HMFlippedView *doc = [[HMFlippedView alloc] initWithFrame:NSMakeRect(0, 0, w, 1200)];
+    CGFloat x = pad, y = 8.0;
 
     if (self.menuTab == 0) {
-        NSTextField *secL = [[NSTextField alloc] initWithFrame:NSMakeRect(24, h - 72, 286, 18)];
-        secL.editable = NO; secL.bezeled = NO; secL.drawsBackground = NO;
-        secL.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
-        secL.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
-        secL.stringValue = @"ALPINE PISTES";
-        [self.menuPanel addSubview:secL];
+        static const int mTags[2] = { 250, 251 };
+        [doc addSubview:makeSegBar(NSMakeRect(x, y, cw, 38), @[ @"Ride", @"Watch" ], mTags, g->demo_mode ? 1 : 0, self, @selector(onMenuAction:), 13.0)];
+        y += 46.0;
+        addSectionRule(doc, x, &y, cw, @"RIDING");
+        { static const int tg[2] = { 252, 253 }; addFieldSeg(doc, x, &y, cw, @"Orcs & weapons", @[ @"Off", @"On" ], tg, g->combat.enabled ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[2] = { 254, 255 }; addFieldSeg(doc, x, &y, cw, @"Aiming", @[ @"Auto", @"Free" ], tg, g->combat.free_aim ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[2] = { 256, 257 }; addFieldSeg(doc, x, &y, cw, @"Tricks", @[ @"Done for you", @"By hand" ], tg, g->tricks_by_hand ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
+        {
+            static const int tg[3] = { 258, 259, 260 };
+            int wi = (g->trick_wildness < 0.55f) ? 0 : (g->trick_wildness < 0.90f ? 1 : 2);
+            addFieldSeg(doc, x, &y, cw, @"Trick style", @[ @"Mild", @"Wild", @"Crazy" ], tg, wi, self, @selector(onMenuAction:), 12.0);
+        }
+        { static const int tg[4] = { 261, 262, 263, 264 }; addFieldSeg(doc, x, &y, cw, @"Weather", @[ @"Clear", @"Snow", @"Whiteout", @"Night" ], tg, (int)g->weather, self, @selector(onMenuAction:), 11.5); }
+        { static const int tg[2] = { 265, 266 }; addFieldSeg(doc, x, &y, cw, @"Dungeons", @[ @"Random", @"Daily" ], tg, g->daily_dungeon ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[2] = { 267, 268 }; addFieldSeg(doc, x, &y, cw, @"Off piste", @[ @"Allowed", @"Not allowed" ], tg, g->off_piste_on ? 0 : 1, self, @selector(onMenuAction:), 12.0); }
+        {
+            static const int tg[3] = { 269, 270, 271 };
+            int pi = (g->peers.role == HM_PEER_HOST) ? 1 : (g->peers.role == HM_PEER_GUEST ? 2 : 0);
+            addFieldSeg(doc, x, &y, cw, @"Riding together", @[ @"Off", @"Host", @"Join" ], tg, pi, self, @selector(onMenuAction:), 12.0);
+        }
 
-        NSTextField *secR = [[NSTextField alloc] initWithFrame:NSMakeRect(330, h - 72, 266, 18)];
-        secR.editable = NO; secR.bezeled = NO; secR.drawsBackground = NO;
-        secR.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
-        secR.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
-        secR.stringValue = @"MODE, TRICKS & WORLD";
-        [self.menuPanel addSubview:secR];
-
-        /* Left column: All 6 Pistes (active piste highlighted in gold/blue!) */
+        addSectionRule(doc, x, &y, cw, @"RUNS");
         for (int i = 0; i < g->slice.run_count && i < 8; i++) {
             const hm_run *r = &g->slice.runs[i];
             float gt = 0.0f; hm_score_medal_times(r, &gt, NULL, NULL);
             int m = g->score.best_runs[i].best_medal;
-            const char *mTag = m == 3 ? " [G]" : (m == 2 ? " [S]" : (m == 1 ? " [B]" : ""));
-            NSString *t = [NSString stringWithFormat:@"%s%d. %s (Gold %.0fs)%s",
-                           (i == g->active_run) ? "▸ " : "", i + 1, hm_run_label(r), gt, mTag];
-            hm_btn_style st = (i == g->active_run) ? HM_BTN_ACTIVE : HM_BTN_DEFAULT;
-            [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 114 - i * 42, 286, 35), t, self, @selector(onSelectRun:), i, st)];
+            const char *mTag = m == 3 ? " · Gold" : (m == 2 ? " · Silver" : (m == 1 ? " · Bronze" : ""));
+            BOOL on = (i == g->active_run);
+            NSButton *cardB = [[NSButton alloc] initWithFrame:NSMakeRect(x, y, cw, 44)];
+            cardB.bordered = NO; cardB.buttonType = NSButtonTypeMomentaryPushIn;
+            cardB.wantsLayer = YES; cardB.target = self; cardB.action = @selector(onSelectRun:); cardB.tag = i;
+            cardB.layer.cornerRadius = 10.0; cardB.layer.borderWidth = 1.0;
+            cardB.layer.backgroundColor = on ? hmBrassWash().CGColor : [NSColor colorWithCalibratedRed:0.910 green:0.886 blue:0.839 alpha:0.04].CGColor;
+            cardB.layer.borderColor = on ? hmBrass().CGColor : hmRule().CGColor;
+            NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:[NSString stringWithFormat:@"%s\n", hm_run_label(r)]
+                attributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold], NSForegroundColorAttributeName: on ? hmBrass() : hmInk() }];
+            [as appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"Gold %.0fs%s", gt, mTag]
+                attributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular], NSForegroundColorAttributeName: hmInkDim() }]];
+            cardB.attributedTitle = as;
+            [doc addSubview:cardB];
+            y += 50.0;
         }
 
-        /* Quick controls hint card beneath left column */
-        NSTextField *hint = [[NSTextField alloc] initWithFrame:NSMakeRect(24, 72, 286, 66)];
-        hint.editable = NO; hint.bezeled = NO; hint.drawsBackground = YES;
-        hint.backgroundColor = [NSColor colorWithCalibratedRed:0.08 green:0.13 blue:0.22 alpha:0.85];
-        hint.textColor = [NSColor colorWithCalibratedRed:0.82 green:0.90 blue:0.98 alpha:0.95];
-        hint.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
-        hint.wantsLayer = YES; hint.layer.cornerRadius = 7.0;
-        hint.stringValue = g->tricks_by_hand
-            ? @" By-Hand Controls:\n Mouse or WASD = Carve/Tuck · LClick/Shift = Brake\n RClick/X = 180 Switch · Z/Space = Skate · C = Cam\n Dungeon: WASD Screen-Move · C = Dodge · Click = Act"
-            : @" Browser-Aligned Controls (Auto-Tricks ON):\n Mouse or WASD = Carve/Tuck · LClick/Shift = Brake\n RClick/X = 180 Switch · Z/Space = Skate · C = Cam\n Dungeon: WASD Screen-Move · C = Dodge · Click = Act";
-        [self.menuPanel addSubview:hint];
+        addSectionRule(doc, x, &y, cw, @"PLACES");
+        CGFloat tw3 = (cw - 12.0) / 3.0;
+        [doc addSubview:makeStyledButtonEx(NSMakeRect(x, y, tw3, 32), @"Threewaters", self, @selector(onMenuAction:), 11, HM_BTN_DEFAULT)];
+        [doc addSubview:makeStyledButtonEx(NSMakeRect(x + tw3 + 6, y, tw3, 32), @"Enter Deeps", self, @selector(onMenuAction:), 12, HM_BTN_DEFAULT)];
+        [doc addSubview:makeStyledButtonEx(NSMakeRect(x + (tw3 + 6) * 2, y, tw3, 32), @"Village Raid", self, @selector(onMenuAction:), 13, HM_BTN_DEFAULT)];
+        y += 44.0;
+        [doc addSubview:makeStyledButtonEx(NSMakeRect(x, y, cw, 34), @"Quit game", self, @selector(onMenuAction:), 99, HM_BTN_DANGER)];
+        y += 46.0;
 
-        /* Right column: Mode, Tricks, Off-Piste, Combat Aim, Multiplayer + Graphics shortcut */
-        NSArray<NSString *> *labels = @[
-            [NSString stringWithFormat:@"Watch Demo Pilot: %s", g->demo_mode ? "ON" : "OFF"],
-            [NSString stringWithFormat:@"Mount: %s", hm_game_rider_name(g->rider_kind)],
-            [NSString stringWithFormat:@"Weather: %s", hm_game_weather_name(g->weather)],
-            [NSString stringWithFormat:@"Tricks: %s", g->tricks_by_hand ? "By Hand (1.5x)" : "Done For You"],
-            [NSString stringWithFormat:@"Trick Style: %s", hm_game_wildness_name(g->trick_wildness)],
-            [NSString stringWithFormat:@"Off-Piste: %s", g->off_piste_on ? "Allowed" : "Kept In-Piste"],
-            [NSString stringWithFormat:@"Slow-Mo Jumps: %s", g->slow_mo_jumps ? "ON" : "OFF"],
-            [NSString stringWithFormat:@"Orc Hunt RPG: %s", g->combat.enabled ? "ON" : "OFF"],
-            [NSString stringWithFormat:@"Aiming: %s  [F]", g->combat.free_aim ? "Free Hand" : "Auto-Lock"],
-            [NSString stringWithFormat:@"Peers: %s", g->peers.status],
-            [NSString stringWithFormat:@"Daily Seeded Cave: %s", g->daily_dungeon ? "ON" : "OFF"],
-            [NSString stringWithFormat:@"Graphics: %s · %s  →", hm_game_aa_name(g->aa_mode), hm_game_tonemap_name(g->tonemap_mode)]
-        ];
-        NSInteger tags[12] = { 2, 3, 4, 7, 25, 26, 8, 5, 18, 19, 6, 101 };
-        BOOL isOn[12] = {
-            g->demo_mode, NO, g->weather != HM_WX_CLEAR, g->tricks_by_hand, NO,
-            g->off_piste_on, g->slow_mo_jumps, g->combat.enabled, g->combat.free_aim,
-            g->peers.role != HM_PEER_OFF, g->daily_dungeon, YES
-        };
-        for (int i = 0; i < 12; i++) {
-            hm_btn_style st = (i == 11) ? HM_BTN_PRIMARY : (isOn[i] ? HM_BTN_ACTIVE : HM_BTN_DEFAULT);
-            [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(330, h - 104 - i * 30, 266, 26), labels[(NSUInteger)i], self, @selector(onMenuAction:), tags[i], st)];
+    } else if (self.menuTab == 1) {
+        NSTextField *note = [[NSTextField alloc] initWithFrame:NSMakeRect(x, y, cw, 34)];
+        note.editable = NO; note.bezeled = NO; note.drawsBackground = NO; note.textColor = hmInkDim();
+        note.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+        note.stringValue = @"Found in chests at the ends of dungeons and on felled bosses. Click an item to wear it.";
+        [doc addSubview:note];
+        y += 40.0;
+
+        NSTextField *stats = [[NSTextField alloc] initWithFrame:NSMakeRect(x, y, cw, 38)];
+        stats.editable = NO; stats.bezeled = NO; stats.drawsBackground = YES;
+        stats.backgroundColor = [NSColor colorWithCalibratedRed:0.910 green:0.886 blue:0.839 alpha:0.055];
+        stats.textColor = hmInk(); stats.font = [NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightMedium];
+        stats.wantsLayer = YES; stats.layer.cornerRadius = 9.0;
+        stats.stringValue = [NSString stringWithFormat:@" Gold %d · Shards %d/3 · Speed x%.2f · Dmg x%.2f\n Jump x%.2f · Ward %.0f%% · Freed %d",
+                             g->score.gold, g->score.shards, g->combat.speed_mult, g->combat.damage_mult,
+                             g->combat.jump_mult, g->combat.ward_shield * 100.0f, g->village.captives_freed];
+        [doc addSubview:stats];
+        y += 48.0;
+
+        static const char *slot_names[5] = { "SKIS", "BOOTS", "ARMS", "CLOAK", "WARD" };
+        if (g->combat.pack_count == 0) {
+            NSTextField *empty = [[NSTextField alloc] initWithFrame:NSMakeRect(x, y, cw, 48)];
+            empty.editable = NO; empty.bezeled = NO; empty.drawsBackground = NO; empty.textColor = hmInkDim();
+            empty.stringValue = @"Your pack is empty. Slay Orcs or Draugr, explore caves, or visit Ylva in Threewaters to collect gear.";
+            [doc addSubview:empty];
+            y += 56.0;
+        } else {
+            for (int i = 0; i < g->combat.pack_count && i < 24; i++) {
+                const hm_item *it = &g->combat.pack[i];
+                BOOL eq = (it->slot >= 0 && it->slot < 5 && g->combat.equipped[it->slot] == i);
+                NSString *lbl = [NSString stringWithFormat:@"%s%s\n%s (+%.0f%% spd · +%.0f%% dmg)",
+                                 slot_names[((it->slot % 5) + 5) % 5], eq ? " · WORN" : "",
+                                 it->name, it->speed_bonus * 100.0f, it->dmg_bonus * 100.0f];
+                [doc addSubview:makeStyledButtonEx(NSMakeRect(x, y, cw, 48), lbl, self, @selector(onEquipPackItem:), i, eq ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
+                y += 54.0;
+            }
         }
+
+    } else if (self.menuTab == 2) {
+        addSectionRule(doc, x, &y, cw, @"SKIER");
+        {
+            static const int tg[3] = { 280, 281, 282 };
+            int si = (g->rider_kind == HM_RIDER_MOUNTED) ? 0 : (g->rider_kind == HM_RIDER_SKIER ? 1 : 2);
+            [doc addSubview:makeSegBar(NSMakeRect(x, y, cw, 34), @[ @"Horse & Rider", @"Skier", @"Horse" ], tg, si, self, @selector(onMenuAction:), 12.0)];
+            y += 46.0;
+        }
+        addSectionRule(doc, x, &y, cw, @"CAMERA");
+        {
+            static const int tg[5] = { 285, 286, 287, 288, 289 };
+            [doc addSubview:makeSegBar(NSMakeRect(x, y, cw, 34), @[ @"Behind", @"Beside", @"Above", @"Cinema", @"Free" ], tg, (int)g->cam_mode, self, @selector(onMenuAction:), 11.0)];
+            y += 46.0;
+        }
+        {
+            static const int tg[6] = { 290, 292, 293, 294, 295, 291 };
+            int di = (fabsf(g->cam_dist_mult - 0.70f) < 0.12f) ? 1
+                   : (fabsf(g->cam_dist_mult - 1.00f) < 0.15f) ? 2
+                   : (fabsf(g->cam_dist_mult - 1.50f) < 0.22f) ? 3
+                   : (fabsf(g->cam_dist_mult - 2.20f) < 0.30f) ? 4 : -1;
+            addFieldSeg(doc, x, &y, cw, [NSString stringWithFormat:@"Distance   %.2fx", g->cam_dist_mult],
+                        @[ @"-", @"0.7x", @"1.0x", @"1.5x", @"2.2x", @"+" ], tg, di, self, @selector(onMenuAction:), 11.0);
+        }
+        { static const int tg[2] = { 296, 297 }; addFieldSeg(doc, x, &y, cw, @"Jumps in slow motion", @[ @"Off", @"On" ], tg, g->slow_mo_jumps ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
+
     } else {
-        /* TAB 1: GRAPHICS SETTINGS (4x MSAA / 2x MSAA / FXAA / TAA / Off, Tone Mapping, LOD, Controls) */
-        NSTextField *secAA = [[NSTextField alloc] initWithFrame:NSMakeRect(24, h - 72, 286, 18)];
-        secAA.editable = NO; secAA.bezeled = NO; secAA.drawsBackground = NO;
-        secAA.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
-        secAA.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
-        secAA.stringValue = @"ANTI-ALIASING (LIVE METAL PIPELINE)";
-        [self.menuPanel addSubview:secAA];
+        addSectionRule(doc, x, &y, cw, @"ON THE SCREEN");
+        { static const int tg[2] = { 300, 301 }; addFieldSeg(doc, x, &y, cw, @"Minimap", @[ @"Shown", @"Hidden" ], tg, g->minimap_on ? 0 : 1, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[2] = { 302, 303 }; addFieldSeg(doc, x, &y, cw, @"Mouse steering guide", @[ @"Hidden", @"Shown" ], tg, g->steer_guide_on ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[2] = { 304, 305 }; addFieldSeg(doc, x, &y, cw, @"Info at the top left  [F1]", @[ @"Hidden", @"Shown" ], tg, g->hud_on ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[2] = { 306, 307 }; addFieldSeg(doc, x, &y, cw, @"Mouse steering  [,]", @[ @"On", @"Off" ], tg, g->mouse_steer ? 0 : 1, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[2] = { 308, 309 }; addFieldSeg(doc, x, &y, cw, @"Debug telemetry  [`]", @[ @"Off", @"On" ], tg, g->show_debug_hud ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
 
-        NSArray<NSString *> *aaLabels = @[
-            @"4x MSAA  (Hardware Multisampling)",
-            @"2x MSAA  (Fast Hardware MSAA)",
-            @"FXAA 3.11  (Post-Process Edge AA)",
-            @"TAA  (Halton Jitter + Temporal)",
-            @"Off  (1x Native · No AA)"
-        ];
-        for (int i = 0; i < 5; i++) {
-            hm_btn_style st = ((int)g->aa_mode == i) ? HM_BTN_ACTIVE : HM_BTN_DEFAULT;
-            NSString *lbl = [NSString stringWithFormat:@"%s%@", ((int)g->aa_mode == i) ? "▸ " : "", aaLabels[(NSUInteger)i]];
-            [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 108 - i * 32, 286, 28), lbl,
-                self, @selector(onMenuAction:), 200 + i, st)];
+        addSectionRule(doc, x, &y, cw, @"PICTURE");
+        { static const int tg[5] = { 200, 201, 202, 203, 204 }; addFieldSeg(doc, x, &y, cw, @"Anti-aliasing", @[ @"4x MSAA", @"2x MSAA", @"FXAA", @"TAA", @"Off" ], tg, (int)g->aa_mode, self, @selector(onMenuAction:), 10.5); }
+        { static const int tg[3] = { 210, 211, 212 }; addFieldSeg(doc, x, &y, cw, @"Tone mapping", @[ @"ACES", @"AgX", @"Neutral" ], tg, (int)g->tonemap_mode, self, @selector(onMenuAction:), 12.0); }
+        {
+            static const float lodVals[7] = { 0.45f, 1.00f, 1.75f, 2.80f, 4.20f, 6.00f, 8.50f };
+            int li = -1;
+            for (int k = 0; k < 7; k++) if (fabsf(g->lod_scale - lodVals[k]) < 0.12f) { li = k; break; }
+            static const int tg1[4] = { 230, 231, 232, 233 };
+            static const int tg2[3] = { 234, 235, 236 };
+            NSTextField *ll = [[NSTextField alloc] initWithFrame:NSMakeRect(x, y, cw, 16)];
+            ll.editable = NO; ll.bezeled = NO; ll.drawsBackground = NO; ll.textColor = hmInkDim();
+            ll.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+            ll.stringValue = [NSString stringWithFormat:@"Terrain LOD  (%.2fx)", g->lod_scale];
+            [doc addSubview:ll];
+            y += 18.0;
+            [doc addSubview:makeSegBar(NSMakeRect(x, y, cw, 32), @[ @"Low", @"Normal", @"High", @"Ultra" ], tg1, (li >= 0 && li < 4) ? li : -1, self, @selector(onMenuAction:), 11.0)];
+            y += 36.0;
+            [doc addSubview:makeSegBar(NSMakeRect(x, y, cw, 32), @[ @"Extreme", @"Insane", @"Sub-m+" ], tg2, (li >= 4) ? (li - 4) : -1, self, @selector(onMenuAction:), 11.0)];
+            y += 42.0;
         }
+        { static const int tg[2] = { 310, 311 }; addFieldSeg(doc, x, &y, cw, @"Sun shadows", @[ @"Off", @"On" ], tg, g->shadows_on ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[2] = { 312, 313 }; addFieldSeg(doc, x, &y, cw, @"HDR bloom", @[ @"Off", @"On" ], tg, g->bloom_on ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[2] = { 314, 315 }; addFieldSeg(doc, x, &y, cw, @"Ultra+ snow & rock", @[ @"Off", @"On" ], tg, g->ultra_materials ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
 
-        NSTextField *secTone = [[NSTextField alloc] initWithFrame:NSMakeRect(24, h - 280, 286, 18)];
-        secTone.editable = NO; secTone.bezeled = NO; secTone.drawsBackground = NO;
-        secTone.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
-        secTone.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
-        secTone.stringValue = @"TONE MAPPING & LIGHTING";
-        [self.menuPanel addSubview:secTone];
-
-        NSArray<NSString *> *tmLabels = @[ @"ACES Filmic", @"AgX", @"Neutral" ];
-        for (int i = 0; i < 3; i++) {
-            hm_btn_style st = ((int)g->tonemap_mode == i) ? HM_BTN_ACTIVE : HM_BTN_DEFAULT;
-            [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24 + i * 97, h - 314, 92, 28), tmLabels[(NSUInteger)i],
-                self, @selector(onMenuAction:), 210 + i, st)];
-        }
-
-        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 352, 140, 28),
-            [NSString stringWithFormat:@"Sun Shadows: %s", g->shadows_on ? "ON" : "OFF"],
-            self, @selector(onMenuAction:), 220, g->shadows_on ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
-        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(170, h - 352, 140, 28),
-            [NSString stringWithFormat:@"HDR Bloom: %s", g->bloom_on ? "ON" : "OFF"],
-            self, @selector(onMenuAction:), 9, g->bloom_on ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
-        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 388, 286, 28),
-            [NSString stringWithFormat:@"Ultra+ Snow/Rock Materials: %s", g->ultra_materials ? "ON" : "OFF"],
-            self, @selector(onMenuAction:), 10, g->ultra_materials ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
-        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, h - 424, 140, 28),
-            [NSString stringWithFormat:@"HUD: %s  [F1]", g->hud_on ? "ON" : "OFF"],
-            self, @selector(onMenuAction:), 242, g->hud_on ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
-        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(170, h - 424, 140, 28),
-            [NSString stringWithFormat:@"Aim Guide: %s", g->steer_guide_on ? "ON" : "OFF"],
-            self, @selector(onMenuAction:), 243, g->steer_guide_on ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
-
-        /* Right Column: Terrain CDLOD Presets + Camera & Controls */
-        NSTextField *secLod = [[NSTextField alloc] initWithFrame:NSMakeRect(330, h - 72, 266, 18)];
-        secLod.editable = NO; secLod.bezeled = NO; secLod.drawsBackground = NO;
-        secLod.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
-        secLod.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
-        secLod.stringValue = [NSString stringWithFormat:@"TERRAIN DETAIL (CDLOD %.2fx)", g->lod_scale];
-        [self.menuPanel addSubview:secLod];
-
-        static const char *lodNames[7] = { "1. Low", "2. Normal", "3. High", "4. Ultra", "5. Extreme", "6. Insane", "7. Sub-Metre+" };
-        static const float lodVals[7]  = { 0.45f, 1.00f, 1.75f, 2.80f, 4.20f, 6.00f, 8.50f };
-        for (int i = 0; i < 7; i++) {
-            BOOL cur = fabsf(g->lod_scale - lodVals[i]) < 0.12f;
-            CGFloat colX = (i < 6) ? (330 + (i % 2) * 136) : 330;
-            CGFloat rowY = h - 106 - (i / 2) * 32;
-            CGFloat bw   = (i < 6) ? 130 : 266;
-            [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(colX, rowY, bw, 27),
-                [NSString stringWithUTF8String:lodNames[i]],
-                self, @selector(onMenuAction:), 230 + i, cur ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
-        }
-
-        NSTextField *secCtl = [[NSTextField alloc] initWithFrame:NSMakeRect(330, h - 242, 266, 18)];
-        secCtl.editable = NO; secCtl.bezeled = NO; secCtl.drawsBackground = NO;
-        secCtl.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.84 blue:1.0 alpha:0.92];
-        secCtl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightBold];
-        secCtl.stringValue = @"CAMERA & DESKTOP CONTROLS";
-        [self.menuPanel addSubview:secCtl];
-
-        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(330, h - 278, 266, 28),
-            [NSString stringWithFormat:@"Mouse / Trackpad Steering: %s  [,]", g->mouse_steer ? "ON" : "OFF"],
-            self, @selector(onMenuAction:), 240, g->mouse_steer ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
-        [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(330, h - 314, 266, 28),
-            [NSString stringWithFormat:@"Ski Camera: %s  [C]  (Scroll = Zoom)", hm_game_cam_name(g->cam_mode)],
-            self, @selector(onMenuAction:), 241, HM_BTN_DEFAULT)];
-
-        NSTextField *ctlCard = [[NSTextField alloc] initWithFrame:NSMakeRect(330, 74, 266, 108)];
-        ctlCard.editable = NO; ctlCard.bezeled = NO; ctlCard.drawsBackground = YES;
-        ctlCard.backgroundColor = [NSColor colorWithCalibratedRed:0.08 green:0.13 blue:0.22 alpha:0.85];
-        ctlCard.textColor = [NSColor colorWithCalibratedRed:0.84 green:0.92 blue:0.99 alpha:0.95];
-        ctlCard.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
-        ctlCard.wantsLayer = YES; ctlCard.layer.cornerRadius = 7.0;
-        ctlCard.stringValue =
-            @" SKIING (1:1 Browser Controls):\n"
-             "  Cursor / A,D = Carve · W/Up = Tuck · S = Tall\n"
-             "  LClick/Shift = Brake (Attack if armed)\n"
-             "  RClick/X = 180 Switch · Z/Space = Skate\n"
-             " DUNGEON & CAMP (56° Isometric):\n"
-             "  WASD = Screen Move · Shift = Walk · C = Dodge\n"
-             "  LClick = Attack toward cursor · RClick = Walk";
-        [self.menuPanel addSubview:ctlCard];
+        NSTextField *keys = [[NSTextField alloc] initWithFrame:NSMakeRect(x, y, cw, 54)];
+        keys.editable = NO; keys.bezeled = NO; keys.drawsBackground = NO; keys.textColor = hmInkDim();
+        keys.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
+        keys.stringValue = @"Esc menu · M map · I pack · C camera · F1 info\nMouse or WASD carve/tuck · LClick/Shift brake\nRClick/X 180 · Z/Space skate · O orcs · Scroll zoom";
+        [doc addSubview:keys];
+        y += 62.0;
     }
 
-    /* Subtle divider bar above bottom actions */
-    NSView *div = [[NSView alloc] initWithFrame:NSMakeRect(24, 62, w - 48, 1)];
-    div.wantsLayer = YES;
-    div.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.65 green:0.82 blue:1.0 alpha:0.22].CGColor;
-    [self.menuPanel addSubview:div];
-
-    /* Bottom Destination & Quit bar */
-    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(24, 18, 128, 34), @"Threewaters", self, @selector(onMenuAction:), 11, HM_BTN_DEFAULT)];
-    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(160, 18, 128, 34), @"Enter Deeps", self, @selector(onMenuAction:), 12, HM_BTN_DEFAULT)];
-    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(296, 18, 128, 34), @"Village Raid!", self, @selector(onMenuAction:), 13, HM_BTN_DEFAULT)];
-    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(432, 18, 92, 34), @"Resume", self, @selector(onMenuAction:), 1, HM_BTN_PRIMARY)];
-    [self.menuPanel addSubview:makeStyledButtonEx(NSMakeRect(532, 18, 64, 34), @"Quit", self, @selector(onMenuAction:), 99, HM_BTN_DANGER)];
+    doc.frame = NSMakeRect(0, 0, w, fmax(scrollH, y + 10.0));
+    sv.documentView = doc;
+    [self.menuPanel addSubview:sv];
 }
 
 - (void)rebuildPackItems {
-    for (NSView *sub in [self.packPanel.subviews copy]) [sub removeFromSuperview];
-    hm_game *g = self.game;
-    CGFloat w = self.packPanel.bounds.size.width, h = self.packPanel.bounds.size.height;
-
-    NSTextField *hdr = [[NSTextField alloc] initWithFrame:NSMakeRect(20, h - 42, w - 40, 26)];
-    hdr.editable = NO; hdr.bezeled = NO; hdr.drawsBackground = NO;
-    hdr.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.94 blue:1.0 alpha:1.0];
-    hdr.font = [NSFont systemFontOfSize:17.0 weight:NSFontWeightBold];
-    hdr.stringValue = [NSString stringWithFormat:@"ADVENTURER'S PACK & GEAR  (Gold %d · Shards %d/3)", g->score.gold, g->score.shards];
-    [self.packPanel addSubview:hdr];
-
-    NSTextField *stats = [[NSTextField alloc] initWithFrame:NSMakeRect(20, h - 78, w - 40, 34)];
-    stats.editable = NO; stats.bezeled = NO; stats.drawsBackground = NO;
-    stats.textColor = [NSColor colorWithCalibratedWhite:0.92 alpha:1.0];
-    stats.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightMedium];
-    stats.stringValue = [NSString stringWithFormat:
-        @"Speed x%.2f · Damage x%.2f · Jump x%.2f · Ward %.0f%% · Captives Freed: %d\nLast d20 Roll: %s",
-        g->combat.speed_mult, g->combat.damage_mult, g->combat.jump_mult,
-        g->combat.ward_shield * 100.0f, g->village.captives_freed,
-        g->combat.last_roll[0] ? g->combat.last_roll : "Roll a d20 in combat or dungeon!"];
-    [self.packPanel addSubview:stats];
-
-    static const char *slot_names[5] = { "Skis", "Boots", "Arms", "Cloak", "Ward" };
-    if (g->combat.pack_count == 0) {
-        NSTextField *empty = [[NSTextField alloc] initWithFrame:NSMakeRect(20, h - 140, w - 40, 44)];
-        empty.editable = NO; empty.bezeled = NO; empty.drawsBackground = NO;
-        empty.textColor = [NSColor colorWithCalibratedWhite:0.78 alpha:1.0];
-        empty.stringValue = @"Your pack is empty! Slay Orcs/Draugr, open Dungeon Chests, or visit Ylva in Threewaters to collect gear & Forgotten Slope maps.";
-        [self.packPanel addSubview:empty];
-    } else {
-        int shown = g->combat.pack_count > 10 ? 10 : g->combat.pack_count;
-        for (int i = 0; i < shown; i++) {
-            const hm_item *it = &g->combat.pack[i];
-            bool eq = (it->slot >= 0 && it->slot < 5 && g->combat.equipped[it->slot] == i);
-            NSString *lbl = [NSString stringWithFormat:@"%s[%s] %s  (+%.0f%% Spd / +%.0f%% Dmg)",
-                             eq ? "★ " : "", slot_names[it->slot % 5], it->name,
-                             it->speed_bonus * 100.0f, it->dmg_bonus * 100.0f];
-            [self.packPanel addSubview:makeStyledButtonEx(NSMakeRect(20, h - 118 - i * 31, w - 40, 27), lbl, self, @selector(onEquipPackItem:), i, eq ? HM_BTN_ACTIVE : HM_BTN_DEFAULT)];
-        }
-    }
-    [self.packPanel addSubview:makeStyledButtonEx(NSMakeRect(w - 110, 16, 90, 30), @"Close [I]", self, @selector(onMenuAction:), 1, HM_BTN_PRIMARY)];
+    [self rebuildMenuPanel];
 }
 
 @end
@@ -5161,85 +5288,77 @@ int main(int argc, const char *argv[]) {
         [mtkView addSubview:calloutView];
         ren.calloutOverlay = calloutView;
 
-        /* Compact 2-Line Alpine HUD */
-        NSTextField *hud = [[NSTextField alloc] initWithFrame:NSMakeRect(16, rect.size.height - 62, 860, 46)];
+        /* Top-Left Info Sheet (`#where` in Dark Sheet & Brass, toggled by Settings -> Info at the top left or [F1]) */
+        NSTextField *hud = [[NSTextField alloc] initWithFrame:NSMakeRect(16, rect.size.height - 60, 780, 46)];
         hud.editable = NO; hud.selectable = NO; hud.bezeled = NO; hud.drawsBackground = YES;
-        hud.backgroundColor = [NSColor colorWithCalibratedRed:0.04 green:0.07 blue:0.12 alpha:0.68];
-        hud.textColor = [NSColor colorWithCalibratedWhite:0.96 alpha:1.0];
-        hud.font = [NSFont monospacedSystemFontOfSize:12.0 weight:NSFontWeightMedium];
+        hud.backgroundColor = [NSColor colorWithCalibratedRed:0.043 green:0.039 blue:0.035 alpha:0.80];
+        hud.textColor = hmInk();
+        hud.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightMedium];
         hud.autoresizingMask = NSViewMinYMargin | NSViewMaxXMargin;
         hud.wantsLayer = YES; hud.layer.cornerRadius = 8.0;
+        hud.layer.borderColor = hmRule().CGColor; hud.layer.borderWidth = 1.0;
         [mtkView addSubview:hud];
         ren.hudLabel = hud;
 
-        /* Quick-Access Toolbar Pills beside HUD */
-        NSButton *btnMenu = makeStyledButton(NSMakeRect(886, rect.size.height - 54, 72, 28), @"Menu", ui, @selector(toggleMenu), 0);
-        NSButton *btnPack = makeStyledButton(NSMakeRect(964, rect.size.height - 54, 72, 28), @"Pack", ui, @selector(togglePack), 0);
-        NSButton *btnMap  = makeStyledButton(NSMakeRect(1042, rect.size.height - 54, 72, 28), @"Map", ui, @selector(toggleMap), 0);
-        btnMenu.autoresizingMask = NSViewMinYMargin | NSViewMaxXMargin;
-        btnPack.autoresizingMask = NSViewMinYMargin | NSViewMaxXMargin;
-        btnMap.autoresizingMask  = NSViewMinYMargin | NSViewMaxXMargin;
+        /* Browser Top-Right `#menuButton` Pill (`≡ Menu`, hidden while right-docked menu is open) */
+        NSButton *btnMenu = makeStyledButton(NSMakeRect(rect.size.width - 114, rect.size.height - 52, 98, 38), @"≡  Menu", ui, @selector(toggleMenu), 0);
+        btnMenu.layer.cornerRadius = 19.0;
+        btnMenu.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.043 green:0.039 blue:0.035 alpha:0.80].CGColor;
+        btnMenu.layer.borderColor = hmRule().CGColor;
+        btnMenu.autoresizingMask = NSViewMinYMargin | NSViewMinXMargin;
         [mtkView addSubview:btnMenu];
-        [mtkView addSubview:btnPack];
-        [mtkView addSubview:btnMap];
         ren.btnMenu = btnMenu;
-        ren.btnPack = btnPack;
-        ren.btnMap  = btnMap;
 
         /* Centered Event / Trick / Medal Banner */
-        NSTextField *banner = [[NSTextField alloc] initWithFrame:NSMakeRect((rect.size.width - 580) * 0.5, rect.size.height - 196, 580, 56)];
+        NSTextField *banner = [[NSTextField alloc] initWithFrame:NSMakeRect((rect.size.width - 520) * 0.5, rect.size.height - 196, 520, 56)];
         banner.editable = NO; banner.selectable = NO; banner.bezeled = NO; banner.drawsBackground = YES;
         banner.alignment = NSTextAlignmentCenter;
-        banner.backgroundColor = [NSColor colorWithCalibratedRed:0.06 green:0.11 blue:0.20 alpha:0.80];
-        banner.textColor = [NSColor colorWithCalibratedRed:1.0 green:0.92 blue:0.58 alpha:1.0];
-        banner.font = [NSFont systemFontOfSize:15.0 weight:NSFontWeightBold];
+        banner.backgroundColor = [NSColor colorWithCalibratedRed:0.043 green:0.039 blue:0.035 alpha:0.80];
+        banner.textColor = hmBrass();
+        banner.font = [NSFont systemFontOfSize:14.5 weight:NSFontWeightBold];
         banner.autoresizingMask = NSViewMinYMargin | NSViewMinXMargin | NSViewMaxXMargin;
         banner.wantsLayer = YES; banner.layer.cornerRadius = 10.0;
+        banner.layer.borderColor = hmRule().CGColor; banner.layer.borderWidth = 1.0;
         banner.hidden = YES;
         [mtkView addSubview:banner];
         ren.bannerLabel = banner;
 
         /* Bottom Context Interaction Prompt */
-        NSTextField *prompt = [[NSTextField alloc] initWithFrame:NSMakeRect((rect.size.width - 700) * 0.5, 22, 700, 34)];
+        NSTextField *prompt = [[NSTextField alloc] initWithFrame:NSMakeRect((rect.size.width - 640) * 0.5, 22, 640, 34)];
         prompt.editable = NO; prompt.selectable = NO; prompt.bezeled = NO; prompt.drawsBackground = YES;
         prompt.alignment = NSTextAlignmentCenter;
-        prompt.backgroundColor = [NSColor colorWithCalibratedRed:0.05 green:0.09 blue:0.16 alpha:0.84];
-        prompt.textColor = [NSColor colorWithCalibratedRed:0.65 green:0.95 blue:1.0 alpha:1.0];
-        prompt.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
+        prompt.backgroundColor = [NSColor colorWithCalibratedRed:0.043 green:0.039 blue:0.035 alpha:0.80];
+        prompt.textColor = hmInk();
+        prompt.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold];
         prompt.autoresizingMask = NSViewMaxYMargin | NSViewMinXMargin | NSViewMaxXMargin;
         prompt.wantsLayer = YES; prompt.layer.cornerRadius = 8.0;
+        prompt.layer.borderColor = hmRule().CGColor; prompt.layer.borderWidth = 1.0;
         prompt.hidden = YES;
         [mtkView addSubview:prompt];
         ren.promptLabel = prompt;
 
-        /* Top-Right Live Corner Minimap (click to open Full Ink Resort Map!) */
-        HMMinimapView *mini = [[HMMinimapView alloc] initWithFrame:NSMakeRect(rect.size.width - 216, rect.size.height - 216, 200, 200)];
+        /* Top-Right Live Corner Minimap (below `#menuButton`, hidden while menu is open) */
+        HMMinimapView *mini = [[HMMinimapView alloc] initWithFrame:NSMakeRect(rect.size.width - 216, rect.size.height - 262, 200, 200)];
         mini.game = &game;
         mini.uiController = ui;
         mini.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
         [mtkView addSubview:mini];
         ren.minimapView = mini;
 
-        /* 1. Resort Menu & Settings Overlay (`[Esc]`) */
-        NSView *menuPanel = [[NSView alloc] initWithFrame:NSMakeRect((rect.size.width - 620) * 0.5, (rect.size.height - 510) * 0.5, 620, 510)];
+        /* 1. Browser-Style Right-Docked Dark Sheet & Brass Menu (`[Esc]`) */
+        NSView *menuPanel = [[NSView alloc] initWithFrame:NSMakeRect(rect.size.width - 402, 12, 388, rect.size.height - 24)];
         menuPanel.wantsLayer = YES;
-        menuPanel.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.06 green:0.10 blue:0.17 alpha:0.95].CGColor;
+        menuPanel.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.063 green:0.055 blue:0.047 alpha:0.92].CGColor;
         menuPanel.layer.cornerRadius = 14.0;
-        menuPanel.layer.borderColor = [NSColor colorWithCalibratedRed:0.62 green:0.82 blue:1.0 alpha:0.35].CGColor;
-        menuPanel.layer.borderWidth = 1.4;
-        menuPanel.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
+        menuPanel.layer.borderColor = hmRule().CGColor;
+        menuPanel.layer.borderWidth = 1.0;
+        menuPanel.autoresizingMask = NSViewMinXMargin | NSViewHeightSizable;
         menuPanel.hidden = YES;
         [mtkView addSubview:menuPanel];
         ui.menuPanel = menuPanel;
 
-        /* 2. Pack & Equippable Gear Inventory Panel (`[I]`) */
-        NSView *packPanel = [[NSView alloc] initWithFrame:NSMakeRect((rect.size.width - 520) * 0.5, (rect.size.height - 460) * 0.5, 520, 460)];
-        packPanel.wantsLayer = YES;
-        packPanel.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.05 green:0.09 blue:0.15 alpha:0.94].CGColor;
-        packPanel.layer.cornerRadius = 14.0;
-        packPanel.layer.borderColor = [NSColor colorWithCalibratedRed:0.45 green:0.85 blue:1.0 alpha:0.35].CGColor;
-        packPanel.layer.borderWidth = 1.2;
-        packPanel.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
+        /* 2. Legacy pack panel handle (Pack now lives inside Menu Tab 1) */
+        NSView *packPanel = [[NSView alloc] initWithFrame:NSZeroRect];
         packPanel.hidden = YES;
         [mtkView addSubview:packPanel];
         ui.packPanel = packPanel;
@@ -5253,13 +5372,13 @@ int main(int argc, const char *argv[]) {
         [mtkView addSubview:mapOverlay];
         ui.mapOverlay = mapOverlay;
 
-        /* 4. Run Finish Summary Sheet (with Direct Return-to-Summit Spectacle Launchers!) */
+        /* 4. Run Finish Summary Sheet (Dark Sheet & Brass) */
         NSView *finishPanel = [[NSView alloc] initWithFrame:NSMakeRect((rect.size.width - 480) * 0.5, (rect.size.height - 300) * 0.5, 480, 300)];
         finishPanel.wantsLayer = YES;
-        finishPanel.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.05 green:0.09 blue:0.16 alpha:0.94].CGColor;
+        finishPanel.layer.backgroundColor = [NSColor colorWithCalibratedRed:0.063 green:0.055 blue:0.047 alpha:0.94].CGColor;
         finishPanel.layer.cornerRadius = 14.0;
-        finishPanel.layer.borderColor = [NSColor colorWithCalibratedRed:1.0 green:0.86 blue:0.38 alpha:0.55].CGColor;
-        finishPanel.layer.borderWidth = 1.5;
+        finishPanel.layer.borderColor = hmBrass().CGColor;
+        finishPanel.layer.borderWidth = 1.2;
         finishPanel.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
         finishPanel.hidden = YES;
         NSTextField *fBody = [[NSTextField alloc] initWithFrame:NSMakeRect(22, 106, 436, 174)];

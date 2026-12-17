@@ -730,10 +730,16 @@ static int run_snap_capture(const char *out_dir, const hm_paths *p, bool with_ov
         printf("  Saved %s (%s)\n", path_, saved_ ? "OK" : "FAIL"); \
     } while (0)
 
-    /* 1. The spire start (clear-day sun + ACES + horse & rider) */
+    /* 1. The spire start (clear-day sun + AgX + horse & rider) */
     hm_game_reset_run(&game, 0);
     for (int f = 0; f < 4; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
     SNAP("native_start.png");
+    if (ui) {
+        hm_ui_open_menu_tab(ui, 0); SNAP("native_menu_play.png");
+        hm_ui_open_menu_tab(ui, 2); SNAP("native_menu_view.png");
+        hm_ui_open_menu_tab(ui, 3); SNAP("native_menu_settings.png");
+        hm_ui_toggle_menu(ui);
+    }
 
     /* 1b. Close-up of kicker #0 (corduroy snow, blue lip dye & flanking orange flags) */
     if (game.world.kicker_count > 0) {
@@ -1141,8 +1147,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             in->mouse_right_down = false;
             return 0;
         case WM_MOUSEWHEEL: {
-            /* Match browser `setDistance(clamp(d, 0.5, 3.0))` (`slope.ts` L7392, L11273) */
             float dy = (float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA;
+            if (hm_ui_mouse_wheel(app->ui, dy)) return 0;
+            /* Match browser `setDistance(clamp(d, 0.5, 3.0))` (`slope.ts` L7392, L11273) */
             g->cam_dist_mult = hm_clampf(g->cam_dist_mult * expf(-dy * 0.08f), 0.5f, 3.0f);
             return 0;
         }

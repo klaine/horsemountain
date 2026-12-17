@@ -33,10 +33,12 @@ void hm_ui_draw(hm_ui *ui, ID3D11RenderTargetView *rtv, float w, float h, float 
 bool hm_ui_mouse_down(hm_ui *ui, float x, float y);
 void hm_ui_mouse_up(hm_ui *ui, float x, float y);
 void hm_ui_mouse_move(hm_ui *ui, float x, float y);
+bool hm_ui_mouse_wheel(hm_ui *ui, float delta_y);
 
 void hm_ui_toggle_menu(hm_ui *ui);
 void hm_ui_toggle_pack(hm_ui *ui);
 void hm_ui_toggle_map(hm_ui *ui);
+void hm_ui_open_menu_tab(hm_ui *ui, int tab);
 bool hm_ui_quit_requested(const hm_ui *ui);
 
 #endif /* HM_WIN_UI_H */
