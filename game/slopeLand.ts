@@ -795,6 +795,24 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   const subGrid = (i0: number, j0: number, every: number): Grid => {
     const nx = Math.floor(Math.min(TILE, snow.nx - 1 - i0) / every) + 1, nz = Math.floor(Math.min(TILE, snow.nz - 1 - j0) / every) + 1, data = new Float32Array(nx * nz);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) data[j * nx + i] = gridGet(snow, i0 + i * every, j0 + j * every);
+    // Geomorph the outer 4 m ring of each 1 m fine tile onto the 4 m coarse bilinear heights so fine/coarse LOD swaps never visibly pop.
+    if (every === 1 && nx > 8 && nz > 8) {
+      const coarseAt = (i: number, j: number): number => {
+        const ci = Math.min(nx - 5, Math.floor(i / 4) * 4), cj = Math.min(nz - 5, Math.floor(j / 4) * 4);
+        const fi = (i - ci) / 4, fj = (j - cj) / 4;
+        const a = data[cj * nx + ci], b = data[cj * nx + ci + 4], c = data[(cj + 4) * nx + ci], d = data[(cj + 4) * nx + ci + 4];
+        if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d)) return data[j * nx + i];
+        return (a * (1 - fi) + b * fi) * (1 - fj) + (c * (1 - fi) + d * fi) * fj;
+      };
+      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+        const edge = Math.min(i, nx - 1 - i, j, nz - 1 - j);
+        if (edge >= 4) continue;
+        const y = data[j * nx + i];
+        if (!Number.isFinite(y)) continue;
+        const t = 1 - edge / 4;
+        data[j * nx + i] = y + (coarseAt(i, j) - y) * t;
+      }
+    }
     return { x0: snow.x0 + i0 * snow.cell, z0: snow.z0 + j0 * snow.cell, cell: snow.cell * every, nx, nz, data };
   };
   /** Whether any snow lies in a tile: looked for along its rows, without the tile being cut out. */

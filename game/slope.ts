@@ -96,7 +96,7 @@ import { Deeps, planDeeps } from './slopeDeeps';
 import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
 import { doneGenerating, generateTextureSet } from '../src/render/textures';
-import { FAR_WOODS, farUniforms, glinting, makeFarMaterial, makeKickerSnowMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowUniforms } from '../src/render/siteMaterial';
+import { FAR_WOODS, farUniforms, glinting, makeFarMaterial, makeKickerSnowMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowLit, snowUniforms } from '../src/render/siteMaterial';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // (Begun: the page's own watch for a program that never begins, `game.html`, has nothing to say.)
@@ -1803,7 +1803,7 @@ async function start() {
     m.roughnessNode = mix(0.46, 0.82, smoothstep(0.28, 0.82, ax));
     m.opacityNode = float(opacity).mul(smoothstep(1.0, 0.72, ax));
     const bermMask = smoothstep(0.52, 0.76, ax).mul(smoothstep(0.98, 0.78, ax));
-    glinting(m, snowGlints(bermMask.mul(0.48)));
+    snowLit(m, { snowSss: float(0.9), glint: snowGlints(bermMask.mul(0.48)), gleam: float(0.48) });
     return m;
   };
   const trackPaint = makeTrackMaterial(0.9);
@@ -2110,9 +2110,11 @@ async function start() {
       if (b.age >= b.life) { if (b.shown) { b.shown = false; puffsChanged = true; puffs.setMatrixAt(i, hidden); puffFade.setX(i, 0); } return; }
       b.shown = true; puffsUp++;
       b.age += dt; b.v.multiplyScalar(drag); b.v.y -= 0.35 * G * dt; b.p.addScaledVector(b.v, dt);
-      const k = Math.min(1, b.age / b.life);
-      puffs.setMatrixAt(i, m4.compose(b.p, camera.quaternion, size.setScalar(b.size + b.grow * Math.sqrt(k))));
-      puffFade.setX(i, smooth(b.age / 0.08) * (1 - k) ** 1.4);
+      const k = Math.min(1, b.age / b.life), sz = b.size + b.grow * Math.sqrt(k);
+      puffs.setMatrixAt(i, m4.compose(b.p, camera.quaternion, size.setScalar(sz)));
+      // Soft ground-clearance fade prevents powder billboards from intersecting the snow slope with sharp quad lines.
+      const clear = smooth((b.p.y - ground(b.p.x, b.p.z) + sz * 0.25) / Math.max(0.15, sz * 0.75));
+      puffFade.setX(i, smooth(b.age / 0.08) * (1 - k) ** 1.4 * clear);
     });
     grainBits.forEach((b, i) => {
       if (b.age >= b.life) { if (b.shown) { b.shown = false; grainsChanged = true; grains.setMatrixAt(i, hidden); grainLight.setX(i, 0); } return; }

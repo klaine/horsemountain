@@ -615,7 +615,7 @@ export function makeSiteMaterial(base: TextureSet, moss: TextureSet, o: { normal
 }
 
 /** The same material as `makeSiteMaterial` makes, for a surface with depth (see `deep` there). */
-function makeDeepMaterial(base: TextureSet, moss: TextureSet, o: { normalScale?: number; roughness?: number; mossScale?: number; matt?: boolean; deep: number; hollow?: number }): MeshStandardNodeMaterial {
+function makeDeepMaterial(base: TextureSet, moss: TextureSet, o: { normalScale?: number; roughness?: number; mossScale?: number; matt?: boolean; deep: number; hollow?: number; snowed?: boolean }): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: o.roughness ?? 1, metalness: 0, color: new Color(1, 1, 1) });
   const f = fieldOf(), bk = bakeOf();
   // Which way the texture's two directions run across the surface, as the eye sees it: worked out from how the surface and the
@@ -650,12 +650,28 @@ function makeDeepMaterial(base: TextureSet, moss: TextureSet, o: { normalScale?:
   let colour: N = stone.rgb.mul(vertexColor().rgb).mul(mix(1, 0.5, wet)).mul(hollow);
   colour = mix(colour, mossTex.rgb, mossy);
   colour = mix(colour, vec3(0.012), f.z.mul(0.9));
+  let rough: N = mix(float(o.roughness ?? 1).mul(orm.g).mul(mix(1, 0.42, wet.mul(one(mossy)))), 0.97, max(mossy, f.z));
+  let deepSnow: N = float(0);
+  if (o.snowed) {
+    // Upper surfaces of leaning trunks and horizontal pine/spruce boughs collect wind-packed winter snow ridges.
+    const barkSnow: N = snowOn(positionWorld, normalWorldGeometry.y).mul(smoothstep(0.45, 0.78, normalWorldGeometry.y)).toVar();
+    colour = mix(colour, vec3(...SNOW), barkSnow);
+    rough = mix(rough, float(0.64), barkSnow);
+    deepSnow = barkSnow;
+  }
   m.colorNode = vec4(colour, 1);
-  m.roughnessNode = mix(float(o.roughness ?? 1).mul(orm.g).mul(mix(1, 0.42, wet.mul(one(mossy)))), 0.97, max(mossy, f.z));
+  m.roughnessNode = rough;
   m.aoNode = orm.r;
   const tn: N = (texture(base.normalMap, at) as N).xyz.mul(2).sub(1);
   m.normalNode = normalMap(vec3(tn.xy.mul(o.normalScale ?? 1), tn.z).mul(0.5).add(0.5));
-  lit(m, { irradiance: irradianceOf(normalWorldGeometry, bk).mul(mix(1 - 0.4 * (o.hollow ?? 1), 1, smoothstep(0.05, 0.5, stone.a))), sun: one(underHill(bk)), sky: mix(0.3, smoothstep(0, 0.5, bk.x), uBake), gleam: o.matt ? float(0.12) : undefined });
+  lit(m, {
+    irradiance: irradianceOf(normalWorldGeometry, bk).add(bounceOf(normalWorldGeometry)).mul(mix(1 - 0.4 * (o.hollow ?? 1), 1, smoothstep(0.05, 0.5, stone.a))),
+    sun: one(underHill(bk)),
+    sky: mix(0.3, smoothstep(0, 0.5, bk.x), uBake),
+    gleam: o.matt ? mix(float(0.12), float(0.45), deepSnow) : undefined,
+    glint: o.snowed ? snowGlints(deepSnow.mul(0.32)) : undefined,
+    snowSss: o.snowed ? deepSnow : undefined,
+  });
   return m;
 }
 
@@ -1321,15 +1337,22 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
   const snowCover: N = select(snowy.greaterThan(0.001).and(snowy.lessThan(0.999)), smoothstep(0.18, 0.82, snowy.add(one(crag.cavity).sub(0.35).mul(0.45))), snowy).toVar();
   const lipAo: N = one(snowCover.mul(one(snowCover)).mul(0.34)).toVar();
   // Asymmetric wind-sculpted sastrugi (long windward ramps, steep undercut leeward crests) + <11 m snow-grain micro-normals.
+  // Near the skis (<16 m in fine mode), apply a lightweight 3-step view-ray parallax shift so wind drifts have tangible relief.
+  const snowEye: N = normalize((cameraPosition as N).sub(positionWorld));
+  const sasShift: N = o.fine ? snowEye.xz.div(max(snowEye.y, float(0.38))).mul(one(smoothstep(5, 16, far)).mul(0.14)) : vec2(0, 0);
   const windQ0: N = vec2(at0.x.mul(0.8).add(at0.y.mul(0.35)), at0.y.mul(2.6).sub(at0.x.mul(0.5))).toVar();
   const sasOut: N = Fn(() => {
     const res: N = vec3(0.5, 0, 0).toVar();
     If(far.lessThan(95).and(groomed.lessThan(0.98)).and(snowCover.greaterThan(0.01)), () => {
       const sasScale = (k: number, w: number): N => {
-        const q: N = windQ0.mul(k).toVar();
-        const nA: N = farNoiseBoth(q).toVar();
+        const qBase: N = windQ0.mul(k).toVar();
+        const n0: N = farNoiseBoth(qBase).toVar();
+        const parQ: N = o.fine
+          ? qBase.sub(vec2(sasShift.x.mul(0.8).add(sasShift.y.mul(0.35)), sasShift.y.mul(2.6).sub(sasShift.x.mul(0.5))).mul(k).mul(n0.x.sub(0.5)))
+          : qBase;
+        const nA: N = o.fine ? farNoiseBoth(parQ).toVar() : n0;
         const d: N = vec2(0.38, 0.22);
-        const nB: N = farNoiseBoth(q.sub(d.mul(nA.x.sub(0.5)))).toVar();
+        const nB: N = farNoiseBoth(parQ.sub(d.mul(nA.x.sub(0.5)))).toVar();
         const gq: N = nB.yz.sub(nA.yz.mul(clamp(dot(nB.yz, d), -0.65, 0.65))).toVar();
         // Chain rule from windQ0 = (0.8*x + 0.35*z, -0.5*x + 2.6*z) to world XZ gradient.
         const gxz: N = vec2(gq.x.mul(0.8).sub(gq.y.mul(0.5)), gq.x.mul(0.35).add(gq.y.mul(2.6))).mul(k * w);
@@ -1397,20 +1420,38 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
 
 /**
  * Kicker ramp snow matching `makeSnowMaterial`'s groomed piste shading (`BakedLighting`, `SNOW`, corduroy normal tilt, SSS, and glints)
- * so kickers blend seamlessly into the surrounding slope without a separate material/lighting tint.
+ * so kickers blend seamlessly into the surrounding slope without a separate material/lighting tint. Corduroy fades out on steep side walls.
  */
 export function makeKickerSnowMaterial(): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 0.58, metalness: 0, color: new Color(1, 1, 1) });
   const P: N = positionWorld;
+  const wn: N = normalize(normalWorldGeometry);
+  const deckMask: N = smoothstep(0.72, 0.92, wn.y);
   const kCoord: N = uv().mul(9), kRidgePos: N = kCoord.x.div(0.06);
-  const kRidgeSeen: N = one(smoothstep(0.08, 0.22, length(vec2(dFdx(kRidgePos), dFdy(kRidgePos)))));
+  const kRidgeSeen: N = one(smoothstep(0.08, 0.22, length(vec2(dFdx(kRidgePos), dFdy(kRidgePos))))).mul(deckMask);
   const kRidge: N = sin(fract(kRidgePos).mul(Math.PI * 2)).mul(kRidgeSeen);
   const kMacro: N = farNoise(P.xz.div(41).add(0.37)).mul(0.1).add(0.94);
+  const wear: N = farNoise(P.xz.mul(0.35).add(2.1)).mul(deckMask);
   m.colorNode = vec4(vec3(...SNOW).mul(kMacro).mul(kRidge.mul(0.015).add(1)), 1);
+  m.roughnessNode = mix(float(0.68), mix(float(0.58), float(0.45), wear), deckMask);
   m.normalNode = normalMap(vec3(cos(fract(kRidgePos).mul(Math.PI * 2)).mul(0.1).mul(kRidgeSeen), float(0), float(1)).mul(0.5).add(0.5));
-  const wn: N = normalize(normalWorldGeometry);
   lit(m, { irradiance: uFallback.mul(float(0.55).add(wn.y.mul(0.45))).add(bounceOf(wn)), sky: float(0.3), gleam: float(0.55), glint: snowGlints(float(0.28)), snowSss: float(1) });
   return m;
+}
+
+/**
+ * Shared alpine snow lighting helper (`BakedLighting` with sky irradiance, snow bounce, blue subsurface wrap, and prismatic glints)
+ * so boulders, ski tracks, and trodden village streets match the mountain's snow brightness in both direct sun and cool shade.
+ */
+export function snowLit(m: MeshStandardNodeMaterial, o: { snowSss?: N; glint?: N; gleam?: N; normal?: N } = {}): void {
+  const wn: N = o.normal ?? normalize(normalWorldGeometry);
+  lit(m, {
+    irradiance: uFallback.mul(float(0.55).add(wn.y.mul(0.45))).add(bounceOf(wn)),
+    sky: float(0.3),
+    gleam: o.gleam ?? float(0.5),
+    glint: o.glint,
+    snowSss: o.snowSss ?? float(1),
+  });
 }
 
 /**

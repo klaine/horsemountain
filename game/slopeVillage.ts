@@ -24,7 +24,7 @@
  */
 import { BufferAttribute, BufferGeometry, CanvasTexture, Color, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh, Material, Matrix4, Mesh, PlaneGeometry, Quaternion, SRGBColorSpace, Vector3, Vector4 } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
-import { abs, attribute, cameraPosition, clamp, cos, dot, float, floor, fract, length, max, min, mix, normalize, positionWorld, pow, select, sin, smoothstep, texture, transformNormalToView, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { abs, attribute, cameraPosition, clamp, cos, dot, float, floor, fract, length, max, min, mix, normalMap, normalize, positionWorld, pow, select, sin, smoothstep, texture, transformNormalToView, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 import { dealChapel, footprintOf, planTimber, TIMBER, timberFloor, timberStair } from '../src/core/building';
 import { clearOfWays, type GivenWay, type GrowLand, type GrowOptions, growWays, lineWays, type Pt } from '../src/core/grown';
 import { Rng } from '../src/core/rng';
@@ -39,7 +39,7 @@ import {
 import { makeBuiltMaterials, makeWindowFor } from '../src/render/builtMaterials';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import type { Colour } from '../src/render/planting';
-import { glinting, makeRoofSnowMaterial, makeSiteMaterial, snowGlints, snowUniforms } from '../src/render/siteMaterial';
+import { glinting, makeRoofSnowMaterial, makeSiteMaterial, siteUniforms, snowGlints, snowLit, snowUniforms } from '../src/render/siteMaterial';
 import { generateTextureSet, type TextureSet } from '../src/render/textures';
 import type { Branch } from './slopeLand';
 
@@ -1206,16 +1206,23 @@ function trodden(ways: { points: Pt[]; wide: number }[], sq: VillageSquare | nul
   g.setAttribute('aCobble', new BufferAttribute(new Float32Array(cob), 1));
   g.setIndex(idx);
   g.computeVertexNormals();
-  // (Packed snow, a little grey, darker and browner in its ruts and where it is worn through; on the square, the cobbles' stone showing
-  // where the snow is thin over them, white between them.)
-  const m = new MeshStandardNodeMaterial({ roughness: 0.92, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  // Packed snow with normal-mapped ruts & cobble relief, roughness variation, SSS, and subtle snow glints matching the village snow.
+  const m = new MeshStandardNodeMaterial({ roughness: 0.86, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const grain = texture(t.plaster.map, (uv() as N).mul(0.7)) as N, wear = texture(t.moss.map, (uv() as N).mul(0.23)) as N, stone = texture(t.stone.map, uv()) as N;
+  const cobbleAttr = attribute('aCobble', 'float') as N;
   const ruts = smoothstep(0.45, 0.75, (wear.r as N).add((grain.g as N).mul(0.3))) as N;
-  // (Darker than the snow by enough to be seen as a way from above: packed grey, its ruts brown where wheels and runners wore it through.)
-  const packed = mix(vec3(0.7, 0.7, 0.72), vec3(0.46, 0.41, 0.37), ruts.mul(0.85)) as N;
-  const cobbled = mix(vec3(0.86, 0.88, 0.92), (stone.rgb as N).mul(0.85), smoothstep(0.42, 0.58, stone.a as N).mul(0.8)) as N;
-  m.colorNode = mix(packed, cobbled, attribute('aCobble', 'float') as N);
-  m.opacityNode = (attribute('aFade', 'float') as N).mul(0.88);
+  const cobbleMask = smoothstep(0.42, 0.58, stone.a as N).mul(0.8);
+  const packed = mix(vec3(0.74, 0.76, 0.8), vec3(0.46, 0.41, 0.37), ruts.mul(0.85)) as N;
+  const cobbled = mix(vec3(0.89, 0.92, 0.97), (stone.rgb as N).mul(0.85), cobbleMask) as N;
+  const snowShare = mix(float(1).sub(ruts.mul(0.7)), float(1).sub(cobbleMask), cobbleAttr);
+  m.colorNode = mix(packed, cobbled, cobbleAttr);
+  const nSnow = (texture(t.plaster.normalMap, (uv() as N).mul(0.7)) as N).xyz.mul(2).sub(1);
+  const nStone = (texture(t.stone.normalMap, uv()) as N).xyz.mul(2).sub(1);
+  const nBlend = mix(vec3(nSnow.xy.mul(0.75), nSnow.z), vec3(nStone.xy.mul(1.15), nStone.z), cobbleAttr);
+  m.normalNode = normalMap(normalize(nBlend).mul(0.5).add(0.5));
+  m.roughnessNode = mix(float(0.92), float(0.68), snowShare);
+  m.opacityNode = (attribute('aFade', 'float') as N).mul(0.9);
+  snowLit(m, { snowSss: snowShare.mul(0.85), glint: snowGlints(snowShare.mul(0.24)), gleam: mix(float(0.18), float(0.46), snowShare) });
   const mesh = new Mesh(g, m);
   mesh.receiveShadow = true;
   mesh.name = 'village ground';
@@ -1346,7 +1353,8 @@ function frozenLake(lake: Lakeside, ground: (x: number, z: number) => number, ox
   const snowMask = clamp(smoothstep(0.62, 0.96, shore.add(shoreDrift.sub(0.5).mul(0.26))).mul(float(1).sub(rinkMask.mul(0.85))).add(rinkRimSnow), 0, 1);
 
   const fresnel = pow(max(float(0), float(1).sub(max(V.y, 0))), 4);
-  const skyTint = vec3(0.56, 0.72, 0.94);
+  // Drive grazing Fresnel sky tint from live sky irradiance (`uFallback`) so lake reflections shift naturally to overcast grey and dark night.
+  const skyTint = (siteUniforms.uFallback as N).mul(0.85);
   const iceSurface = mix(iceInterior.sub(vec3(0.02, 0.03, 0.03).mul(rinkMask)).add(vec3(0.26, 0.31, 0.36).mul(skateMarks.mul(0.42))), skyTint, fresnel.mul(0.58));
 
   // Subtle surface ripple + swept rink skate-cut normal perturbation transformed cleanly to view space.

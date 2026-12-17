@@ -34,7 +34,7 @@ export const vegetationUniforms: { uTime: { value: number }; uWind: { value: num
  * height is all glancing angles; it turns pale and blue.
  */
 class LeafLighting extends (PhysicalLightingModel as N) {
-  constructor(private readonly through: number, private readonly gleam = 0.2) {
+  constructor(private readonly through: number, private readonly gleam = 0.2, private readonly snowPillow?: N) {
     super();
   }
 
@@ -42,15 +42,63 @@ class LeafLighting extends (PhysicalLightingModel as N) {
     super.direct(data, builder);
     const against = dot(positionViewDirection.negate(), data.lightDirection).clamp().pow(3);
     const behind = dot(normalView, data.lightDirection).negate().clamp();
-    data.reflectedLight.directDiffuse.addAssign(data.lightColor.mul(diffuseColor.rgb).mul(vec3(1.2, 1.25, 0.55)).mul(against.mul(0.9).add(behind.mul(0.22))).mul(this.through / Math.PI));
+    const pillow: N = this.snowPillow ?? float(0);
+    // Bare needles transmit warm yellow-green light; snow pillows suppress green transmission and take crisp cool-blue snow SSS instead.
+    data.reflectedLight.directDiffuse.addAssign(
+      data.lightColor.mul(diffuseColor.rgb).mul(vec3(1.2, 1.25, 0.55)).mul(against.mul(0.9).add(behind.mul(0.22))).mul(float(1).sub(pillow)).mul(this.through / Math.PI),
+    );
+    if (this.snowPillow) {
+      const ndotl = dot(normalView, data.lightDirection);
+      const ndotv = dot(normalView, positionViewDirection).clamp();
+      const wrap = ndotl.add(0.24).div(1.24).sub(ndotl.max(0)).max(0);
+      const lift = vec3(0.89, 0.92, 0.97).sub(diffuseColor.rgb).max(0).mul(ndotl.max(0)).mul(0.65 / Math.PI);
+      const coolWrap = vec3(0.68, 0.84, 1.0).mul(wrap).mul(0.24 / Math.PI);
+      const sheen = vec3(0.95, 0.98, 1.0).mul(float(1).sub(ndotv).pow(3.2)).mul(ndotl.max(0)).mul(0.2 / Math.PI);
+      data.reflectedLight.directDiffuse.addAssign(data.lightColor.mul(lift.add(coolWrap).add(sheen)).mul(pillow));
+    }
   }
 
   indirect(builder: N): void {
     super.indirect(builder);
     const reflected = builder.context.reflectedLight;
+    if (this.snowPillow) {
+      // Keep snow-draped conifer boughs bright cool-white in shadow rather than flat grey-green.
+      const boost = vec3(0.89, 0.92, 0.97).div(diffuseColor.rgb.max(0.22)).clamp(1, 2.1);
+      reflected.indirectDiffuse.mulAssign(mix(vec3(1), boost, this.snowPillow.mul(0.62)));
+      reflected.directSpecular.mulAssign(mix(float(this.gleam), float(0.48), this.snowPillow));
+    } else {
+      reflected.directSpecular.mulAssign(this.gleam);
+    }
     reflected.indirectSpecular.assign(vec3(0));
-    reflected.directSpecular.mulAssign(this.gleam);
   }
+}
+
+/** Synthesize a tangent-space relief normal map from a painted foliage canvas's alpha/luminance heightfield. */
+function reliefFromCanvas(src: HTMLCanvasElement, strength = 2.6): CanvasTexture {
+  const w = src.width, h = src.height;
+  const sctx = src.getContext('2d')!, px = sctx.getImageData(0, 0, w, h).data;
+  const [rc, rctx] = canvasOf(w);
+  const out = rctx.createImageData(w, h), d = out.data;
+  const lum = (x: number, y: number) => {
+    const cx = Math.max(0, Math.min(w - 1, x)), cy = Math.max(0, Math.min(h - 1, y));
+    const k = (cy * w + cx) * 4;
+    return (px[k] / 255) * (px[k + 3] / 255);
+  };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const gx = (lum(x + 1, y) - lum(x - 1, y)) * strength;
+    const gy = (lum(x, y + 1) - lum(x, y - 1)) * strength;
+    const len = Math.hypot(gx, gy, 1);
+    const k = (y * w + x) * 4;
+    d[k] = Math.round(((-gx / len) * 0.5 + 0.5) * 255);
+    d[k + 1] = Math.round(((gy / len) * 0.5 + 0.5) * 255);
+    d[k + 2] = Math.round(((1 / len) * 0.5 + 0.5) * 255);
+    d[k + 3] = 255;
+  }
+  rctx.putImageData(out, 0, 0);
+  const t = new CanvasTexture(rc);
+  t.colorSpace = NoColorSpace;
+  t.anisotropy = 4;
+  return t;
 }
 
 function canvasOf(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -63,8 +111,8 @@ const grey = (v: number, a = 1) => `rgba(${Math.round(v * 255)},${Math.round(v *
 
 /** Paints the texture for one kind of card. Light and dark only: colour comes from the card. */
 export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
-  // Leaves are looked at closely and are worth four times the paint.
-  const size = kind === 'leaf' ? 1024 : kind === 'pine' ? 512 : 256;
+  // Leaves are looked at closely and are worth four times the paint; conifer boughs (`needle`, `pine`) at 512 px with relief normals.
+  const size = kind === 'leaf' ? 1024 : kind === 'pine' || kind === 'needle' ? 512 : 256;
   const [canvas, ctx] = canvasOf(size);
   const rng = new Rng(`cards/${kind}/${seed}`);
   ctx.clearRect(0, 0, size, size);
@@ -317,18 +365,19 @@ export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
   } else if (kind === 'needle') {
     // A conifer bough seen from above: a stem up the card with side shoots, all bristling with
     // needles, broad at the foot of the card (the trunk end is at the top).
+    const sc = size / 256;
     const shoot = (x0: number, y0: number, x1: number, y1: number, width: number) => {
       ctx.strokeStyle = grey(0.28);
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2 * sc;
       ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-      const n = Math.round(Math.hypot(x1 - x0, y1 - y0) / 3.2);
+      const n = Math.round(Math.hypot(x1 - x0, y1 - y0) / (3.2 * sc));
       const nx = -(y1 - y0), ny = x1 - x0, nl = Math.hypot(nx, ny) || 1;
       for (let k = 0; k < n; k++) {
         const f = k / n, x = x0 + (x1 - x0) * f, y = y0 + (y1 - y0) * f;
         for (const side of [-1, 1]) {
           ctx.strokeStyle = grey(rng.range(0.45, 1.0));
-          ctx.lineWidth = rng.range(1.6, 2.6);
-          const l = width * rng.range(0.7, 1.1);
+          ctx.lineWidth = rng.range(1.6, 2.6) * sc;
+          const l = width * sc * rng.range(0.7, 1.1);
           ctx.beginPath();
           ctx.moveTo(x, y);
           ctx.lineTo(x + (nx / nl) * side * l + (x1 - x0) * 0.06, y + (ny / nl) * side * l + (y1 - y0) * 0.06);
@@ -336,9 +385,9 @@ export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
         }
       }
     };
-    shoot(size / 2, 6, size / 2, size - 8, 15);
+    shoot(size / 2, 6 * sc, size / 2, size - 8 * sc, 15);
     for (let k = 0; k < 9; k++) {
-      const f = 0.12 + 0.8 * (k / 9), y = 6 + (size - 14) * f, reach = (0.16 + 0.3 * f) * size;
+      const f = 0.12 + 0.8 * (k / 9), y = 6 * sc + (size - 14 * sc) * f, reach = (0.16 + 0.3 * f) * size;
       for (const side of [-1, 1]) shoot(size / 2, y, size / 2 + side * reach * rng.range(0.8, 1.05), y + reach * rng.range(0.45, 0.75), 12);
     }
     // And one shoot by itself, lying along its picture: a twig with needles standing off it all the way along, leaning forward, the
@@ -366,6 +415,7 @@ export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
     texture.colorSpace = SRGBColorSpace;
     texture.anisotropy = 4;
     texture.userData.single = single;
+    texture.userData.relief = reliefFromCanvas(canvas, 2.8);
     return texture;
   } else if (kind === 'pine') {
     // A pine's brush of needles, seen from the side: long needles fanning out from the end of a twig at the foot of the card, most of
@@ -385,20 +435,34 @@ export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
         ctx.beginPath(); ctx.moveTo(...at(f0)); ctx.lineTo(...at(f1)); ctx.stroke();
       }
     }
+    const texture = new CanvasTexture(canvas);
+    texture.colorSpace = SRGBColorSpace;
+    texture.anisotropy = 4;
+    texture.userData.relief = reliefFromCanvas(canvas, 2.4);
+    return texture;
   } else if (kind === 'fir') {
-    // A whole fir: a spire of drooping tiers, widest near the foot, each lighter at its edge.
-    // Painted solid, because it is only ever seen small, and what is thin would vanish.
-    ctx.fillStyle = grey(0.3);
+    // A whole winter fir: dark shadowed undersides beneath each drooping tier and crisp bright snow pillows capping each upper edge.
+    ctx.fillStyle = grey(0.26);
     ctx.fillRect(size * 0.485, size * 0.82, size * 0.03, size * 0.18);
     for (let k = 0; k < 13; k++) {
       const f = k / 12, y = size * (0.04 + 0.84 * f), half = size * (0.03 + 0.4 * Math.pow(f, 0.85)) * rng.range(0.85, 1.1), drop = size * 0.085;
       for (const side of [-1, 1]) {
-        ctx.fillStyle = grey(rng.range(0.5, 0.72) + 0.25 * (1 - f));
+        const tipY = y + drop * rng.range(0.7, 1.2);
+        // Shadowed evergreen bough underside.
+        ctx.fillStyle = grey(rng.range(0.36, 0.52) + 0.14 * (1 - f));
         ctx.beginPath();
         ctx.moveTo(size / 2, y - drop * 0.6);
-        ctx.quadraticCurveTo(size / 2 + side * half * 0.6, y - drop * 0.1, size / 2 + side * half, y + drop * rng.range(0.7, 1.2));
+        ctx.quadraticCurveTo(size / 2 + side * half * 0.6, y - drop * 0.1, size / 2 + side * half, tipY);
         ctx.lineTo(size / 2 + side * half * 0.5, y + drop * 0.55);
         ctx.lineTo(size / 2, y + drop * 0.9);
+        ctx.fill();
+        // Snow pillow cap draped across the upper edge of the tier.
+        ctx.fillStyle = grey(rng.range(0.88, 1.0));
+        ctx.beginPath();
+        ctx.moveTo(size / 2, y - drop * 0.62);
+        ctx.quadraticCurveTo(size / 2 + side * half * 0.58, y - drop * 0.14, size / 2 + side * half * 0.92, tipY - drop * 0.14);
+        ctx.quadraticCurveTo(size / 2 + side * half * 0.48, y + drop * 0.22, size / 2, y + drop * 0.12);
+        ctx.closePath();
         ctx.fill();
       }
     }
@@ -837,21 +901,33 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
     })();
     // Shade every card as part of one rounded body about its centre, not as a flat sheet. (A normal
     // given like this is not turned round on back faces, which a two-sided material would do to its own.)
-    const round: N = transformNormalToView(normalize(positionWorld.sub(attribute('aCentre', 'vec3'))));
-    // Leaves are lit both ways at once: as parts of the crown's rounded body, which gives the crown its light side and its dark, and each
-    // as it lies on its twig, which gives one leaf a gleam and its neighbour none. And a leaf's skin is waxy: it throws the sun back.
-    const relief = set.kind === 'leaf' ? (texture.userData.relief as Texture | undefined) : undefined;
-    // (A leaf made by itself is lit as it truly lies: by its own surface, whichever side of it is seen.)
-    // (A sprig's face, and a bough's below, from how its own flat leaf lies in the picture rather than from a normal carried with each
-    // point: the same for a flat face, and one name fewer on the card, `withNormal`.)
+    const roundW: N = normalize(positionWorld.sub(attribute('aCentre', 'vec3')));
+    const round: N = transformNormalToView(roundW);
+    // Leaves and conifer sprays carry a painted relief normal map; leaves use tangent-space `normalMap` (they carry vertex normals),
+    // while conifer cards perturb `round` directly to stay within WebGPU's 8-vertex-buffer limit.
+    const leafRelief = set.kind === 'leaf' ? (texture.userData.relief as Texture | undefined) : undefined;
+    const coniferRelief = !sprig && (set.kind === 'needle' || set.kind === 'pine') ? (texture.userData.relief as Texture | undefined) : undefined;
+    const coniferPerturb: N = coniferRelief ? (tex(coniferRelief, uv()) as N).xyz.mul(2).sub(1) : null;
     material.normalNode = sprig ? normalize(round.mul(0.55).add(normalFlat.mul(faceDirection).mul(0.68)))
-      : relief ? normalize(round.mul(0.6).add((normalMap(tex(relief, uv())) as N).mul(0.62))) : round;
-    if (relief) { material.roughness = 0.58; material.color.setScalar(1.16); }
+      : leafRelief ? normalize(round.mul(0.6).add((normalMap(tex(leafRelief, uv())) as N).mul(0.62)))
+      : coniferPerturb ? normalize(round.add(vec3(coniferPerturb.x, coniferPerturb.y, float(0)).mul(0.36))) : round;
+    if (leafRelief) { material.roughness = 0.58; material.color.setScalar(1.16); }
     // A painted spray seen edge on is a streak across the crown. As a card turns its edge to the eye it thins away instead.
-    if (relief && !sprig) material.opacityNode = smoothstep(0.05, 0.32, abs(dot(positionViewDirection, normalViewGeometry)));
+    if (leafRelief && !sprig) material.opacityNode = smoothstep(0.05, 0.32, abs(dot(positionViewDirection, normalViewGeometry)));
     // (A painted bough the same, more gently: there are few of them to a tree, and a spruce must not go thin from one side.)
     if (set.kind === 'needle' && !sprig) material.opacityNode = smoothstep(0.02, 0.16, abs(dot(positionViewDirection, normalFlat)));
-    (material as N).setupLightingModel = () => new LeafLighting(whole ? 0.25 : 1, relief ? 0.55 : 0.2);
+    // Per-texel winter snow pillows on snow-laden conifer cards (`needle`, `pine`, `fir`): bright snow SSS & crisp upper-bough caps
+    // instead of flat grey-green tinting with yellow-green leaf translucency.
+    const isConifer = set.kind === 'needle' || set.kind === 'pine' || set.kind === 'fir';
+    let snowPillow: N | undefined;
+    if (isConifer) {
+      const snowCard: N = smoothstep(0.12, 0.36, diffuseColor.r);
+      const lump: N = sin(positionWorld.x.mul(5.3).add(positionWorld.z.mul(3.7))).mul(sin(positionWorld.z.mul(6.1).sub(positionWorld.y.mul(4.3)))).mul(0.5).add(0.5);
+      const upMask: N = set.kind === 'fir' ? smoothstep(0.62, 0.9, (tex(texture, uv()) as N).r) : smoothstep(-0.18, 0.52, roundW.y).mul(0.75).add(0.25);
+      snowPillow = smoothstep(0.26, 0.64, snowCard.mul(0.85).add(upMask.mul(0.36)).add(lump.mul(0.24)).sub(0.2)).mul(smoothstep(0.05, 0.2, snowCard));
+      material.roughnessNode = mix(float(0.84), float(0.6), snowPillow);
+    }
+    (material as N).setupLightingModel = () => new LeafLighting(whole ? 0.25 : 1, leafRelief ? 0.55 : 0.2, snowPillow);
     if (cacheKey) { material.userData.shared = true; options!.materials!.set(cacheKey, material); }
     return material;
   };

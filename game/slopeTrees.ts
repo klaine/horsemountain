@@ -239,8 +239,8 @@ function kitOf(texSize: number) {
   const moss = generateTextureSet('moss', texSize / 2, 9), barkPine = generateTextureSet('barkPine', texSize, 61), barkFir = generateTextureSet('barkFir', texSize, 67);
   doneGenerating();
   const makers: Record<string, () => Material> = {
-    barkPine: () => makeSiteMaterial(barkPine, moss, { normalScale: 2, mossScale: 2.5, matt: true, deep: 0.04, hollow: 0.35 }),
-    barkFir: () => makeSiteMaterial(barkFir, moss, { normalScale: 2, mossScale: 2.5, matt: true, deep: 0.03, hollow: 0.6 }),
+    barkPine: () => makeSiteMaterial(barkPine, moss, { normalScale: 2, mossScale: 2.5, matt: true, deep: 0.04, hollow: 0.35, snowed: true }),
+    barkFir: () => makeSiteMaterial(barkFir, moss, { normalScale: 2, mossScale: 2.5, matt: true, deep: 0.03, hollow: 0.6, snowed: true }),
   };
   const barks: Record<string, Material> = {};
   for (const [name, make] of Object.entries(makers)) for (const level of ['whole', 'simple'] as const) {
@@ -346,6 +346,35 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
     blobs.renderOrder = 1;
     blobs.name = 'tree contact shadows';
     group.add(blobs);
+    // Snow-laden alpine understory shrubs (dwarf juniper / krummholz cushions) scattered sparingly along forest edges to bridge the
+    // bare transition between snowfields, boulders, and 12 m conifers. Built as one instanced `needle` tuft set with snow pillows.
+    const shrubMatrices: number[] = [], shrubColours: number[] = [], shrubCentres: number[] = [];
+    const sm = new Matrix4(), sq = new Quaternion(), ssc = new Vector3(), sp = new Vector3(), sup = new Vector3(0, 1, 0);
+    for (let i = 0; i < all.length; i += 3) {
+      const t = all[i];
+      const ang = t.own * Math.PI * 2 * 5.7, dist = 1.9 + ((t.own * 13.3) % 2.4);
+      const sx = t.x + Math.cos(ang) * dist, sz = t.z + Math.sin(ang) * dist;
+      if (g.keepOff(sx, sz) || g.steepAt(sx, sz) > 0.72) continue;
+      const sy = g.heightAt(sx, sz);
+      const wide = 0.75 + ((t.own * 7.1) % 0.65), high = wide * (0.55 + ((t.own * 3.7) % 0.25));
+      sq.setFromAxisAngle(sup, ang);
+      sm.compose(sp.set(sx, sy - 0.05, sz), sq, ssc.set(wide, high, wide));
+      for (let c = 0; c < 16; c++) shrubMatrices.push(sm.elements[c]);
+      // Snow-dusted dark spruce cushion color so `vegetation.ts` snow-pillow shader caps the upper needles in bright snow.
+      const snowMix = 0.42 + ((t.own * 9.1) % 0.28);
+      shrubColours.push(0.06 + 0.74 * snowMix, 0.13 + 0.71 * snowMix, 0.07 + 0.83 * snowMix);
+      shrubCentres.push(sx, sy + high * 0.35, sz);
+    }
+    if (shrubMatrices.length) {
+      const shrubSet: CardSet = { kind: 'needle', shape: 'tuft', shadow: false, matrices: shrubMatrices, colours: shrubColours, centres: shrubCentres };
+      let nt = k.painted.get('needle');
+      if (!nt) k.painted.set('needle', (nt = paintCards('needle')));
+      for (const m of makeCards(shrubSet, nt, undefined, { materials: k.cards, sprigs: false })) {
+        m.castShadow = false;
+        m.name = 'alpine shrubs';
+        group.add(m);
+      }
+    }
   }
   // (Where each tree stands and what it is, for a script that drives the page: `__slope.trees()`.)
   group.userData.trees = all;

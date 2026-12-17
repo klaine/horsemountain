@@ -3,7 +3,7 @@ import { MeshStandardNodeMaterial } from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { Rng } from '../src/core/rng';
 import { buildBoulderWasm, procSeed } from '../src/procgen/wasm';
-import { glinting, snowGlints } from '../src/render/siteMaterial';
+import { snowGlints, snowLit } from '../src/render/siteMaterial';
 
 /**
  * Instanced 3D snow-capped alpine boulders and rocky outcrops placed along steep snow/rock borders and off-piste flanks.
@@ -13,7 +13,7 @@ import { glinting, snowGlints } from '../src/render/siteMaterial';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
-const { float, mix, mx_noise_float, normalWorld, positionWorld, smoothstep, vec3, vec4 } = TSL as N;
+const { clamp, float, mix, mx_noise_float, normalWorld, normalize, positionLocal, positionWorld, smoothstep, transformNormalToView, vec3, vec4 } = TSL as N;
 
 /** One angular frost-shattered boulder variant built via shared C11 -> WASM `hm_proc_build_boulder`. */
 function makeBoulderGeometry(seed: string): BufferGeometry {
@@ -21,23 +21,33 @@ function makeBoulderGeometry(seed: string): BufferGeometry {
 }
 
 let sharedMat: MeshStandardNodeMaterial | null = null;
-/** Shared TSL material for snow-capped alpine granite boulders: weathered slate rock sides + crisp glinting snow cap on top. */
+/** Shared TSL material for snow-capped alpine granite boulders: fractured micro-normals, matching slope SNOW albedo, SSS, and collar. */
 export function boulderMaterial(): MeshStandardNodeMaterial {
   if (sharedMat) return sharedMat;
   const m = new MeshStandardNodeMaterial({ roughness: 0.92, metalness: 0 });
-  const P: N = positionWorld, nw: N = normalWorld;
+  const P: N = positionWorld, nw: N = normalize(normalWorld);
   const broad: N = mx_noise_float(P.mul(0.55).add(2.3)).mul(0.5).add(0.5).toVar();
   const fine: N = mx_noise_float(P.mul(3.4).add(7.1)).mul(0.5).add(0.5).toVar();
+  // Finite-difference 3D granite fracture + micro-grain normal perturbation so 320-tri facets read as chiseled alpine stone up close.
+  const eps = 0.045;
+  const rockH = (q: N): N => mx_noise_float(q.mul(2.1).add(4.7)).mul(0.65).add(mx_noise_float(q.mul(7.5).add(11.3)).mul(0.35));
+  const h0: N = rockH(P).toVar();
+  const grad: N = vec3(rockH(P.add(vec3(eps, 0, 0))).sub(h0), rockH(P.add(vec3(0, eps, 0))).sub(h0), rockH(P.add(vec3(0, 0, eps))).sub(h0)).div(eps);
+  const rockN: N = normalize(nw.sub(grad.mul(0.18))).toVar();
   const lichen: N = smoothstep(0.56, 0.78, mx_noise_float(P.mul(1.8).add(14.7)).mul(0.5).add(0.5)).mul(smoothstep(0.05, 0.55, nw.y));
   const rockBase: N = mix(vec3(0.24, 0.245, 0.26), vec3(0.42, 0.4, 0.38), broad).mul(mix(0.82, 1.12, fine));
   const rock: N = mix(rockBase, vec3(0.46, 0.42, 0.3), lichen.mul(0.32));
-  // Snow cap settles on upward-facing facets (`nw.y > 0.45`), with a dark contact lip along the snow/stone rim.
-  const cap: N = smoothstep(0.46, 0.7, nw.y.add(broad.sub(0.5).mul(0.24)).add(fine.sub(0.5).mul(0.14))).toVar();
-  const lipAo: N = float(1).sub(cap.mul(float(1).sub(cap)).mul(0.32));
-  const snow: N = vec3(0.78, 0.81, 0.86).mul(mix(0.95, 1.04, broad));
+  // Snow cap settles on upward-facing facets (`nw.y > 0.45`) plus a wind-drifted snow collar where the boulder meets the ground.
+  const topCap: N = smoothstep(0.46, 0.7, nw.y.add(broad.sub(0.5).mul(0.24)).add(fine.sub(0.5).mul(0.14)));
+  const collar: N = smoothstep(0.34, 0.02, positionLocal.y).mul(smoothstep(-0.25, 0.35, nw.y)).mul(0.85);
+  const cap: N = clamp(topCap.max(collar), 0, 1).toVar();
+  const lipAo: N = float(1).sub(cap.mul(float(1).sub(cap)).mul(0.34));
+  const snow: N = vec3(0.89, 0.92, 0.97).mul(mix(0.95, 1.04, broad));
+  const finalN: N = normalize(mix(rockN, nw, cap.mul(0.75))).toVar();
   m.colorNode = vec4(mix(rock, snow, cap).mul(lipAo), 1);
+  m.normalNode = transformNormalToView(finalN);
   m.roughnessNode = mix(float(0.94), float(0.62), cap);
-  glinting(m, snowGlints(cap.mul(0.42)));
+  snowLit(m, { snowSss: cap, glint: snowGlints(cap.mul(0.42)), gleam: mix(float(0.14), float(0.52), cap), normal: finalN });
   return (sharedMat = m);
 }
 
