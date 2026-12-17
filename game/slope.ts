@@ -274,7 +274,7 @@ const loading = (() => {
   const FILES = 0.4, whole = STAGES.reduce((a, [, w]) => a + w, 0);
   const files = new Map<string, { got: number; of: number }>();
   const times: [string, number][] = [];
-  let opening = true, stage = -1, shown = 0, said = '', began = performance.now();
+  let opening = true, stage = -1, shown = 0, said = '', began = performance.now(), detailText = '';
   /**
    * How far into the stage it is (opening), or how far along the work is (later, `part`), 0 to 1; whether later work is counted so; the
    * span of the bar a file being fetched later fills (`fetching`); and the bar crept on while what is waited on cannot be counted (`creep`).
@@ -300,7 +300,7 @@ const loading = (() => {
       if (counted) fill.style.transform = `scaleX(${sub.toFixed(4)})`;
       else if (coming) fill.style.transform = `scaleX(${(got / of).toFixed(4)})`;
     }
-    const text = got < of ? `Fetched ${mb(got)} of ${mb(of)} MB` : '';
+    const text = got < of ? `Fetched ${mb(got)} of ${mb(of)} MB` : opening ? detailText : '';
     if (text !== said) { said = text; bytes.textContent = text; }
   };
   /** A moment for the page to be drawn, before work that holds it up. */
@@ -335,6 +335,16 @@ const loading = (() => {
   return {
     busy,
     part,
+    /**
+     * Opening, so much of the stage now begun done, nothing to one, and what of it is being done said under it (where the files' count
+     * sits when none are coming). Never back. After opening, nothing.
+     */
+    detail(done: number, text?: string) {
+      if (!opening) return;
+      sub = Math.max(sub, clamp(done, 0, 1));
+      if (text !== undefined) detailText = text;
+      show();
+    },
     /** Whether the screen is over the picture now, after opening (not a run made quietly, nor the screen that says it failed). */
     covering: () => !opening && !hushed && !box.hidden && !box.classList.contains('failed'),
     /** A file fetched later filling the bar from `a` to `b` of the work as it comes. */
@@ -359,7 +369,7 @@ const loading = (() => {
       if (i < 0) return paint();
       if (!opening) return counted ? part(sub, text ?? STAGES[i][2]) : busy(text ?? STAGES[i][2]);
       if (stage >= 0) times.push([STAGES[stage][0], Math.round(now - began)]);
-      began = now; if (i > stage) sub = 0; stage = Math.max(stage, i);
+      began = now; if (i > stage) { sub = 0; detailText = ''; } stage = Math.max(stage, i);
       box.classList.remove('waiting');
       say.textContent = text ?? STAGES[i][2];
       show();
@@ -374,7 +384,7 @@ const loading = (() => {
       if (!opening) return;
       times.push([STAGES[stage]?.[0] ?? '', Math.round(performance.now() - began)]);
       // (What comes later is counted alone.)
-      opening = false; shown = 1; files.clear();
+      opening = false; shown = 1; detailText = ''; files.clear();
       fill.style.transform = 'scaleX(1)';
       box.setAttribute('aria-valuenow', '100');
       box.classList.add('gone');
@@ -11167,9 +11177,14 @@ async function start() {
   if (!query.has('nointro')) { await loading.stage('map'); mapView.draw(); }
   // (The first frames make the shaders, which can take some seconds: the screen goes once two have been drawn. What may come later is
   // made ready with them: the land turned inside out built, an orc made if they are on, and the gun.)
+  // (Each step of it said under it as it is done, and the bar moved on through it: `loading.detail`; the most of it, the shaders, counted
+  // as they are made, in the first frame.)
   await loading.stage('shaders');
+  loading.detail(0.01, 'Turning the land inside out');
+  await loading.paint();
   buildFold();
-  if (orcsOn || demoKind === 'show') await horde.prepare().catch(() => {});
+  if (orcsOn || demoKind === 'show') { loading.detail(0.03, 'Raising the foes'); await horde.prepare().catch(() => {}); }
+  loading.detail(0.08, 'Gathering all there is to draw');
   warmSoon(gun, ...arms.values());
 
   // The opening (asked: "Game opening shows a brief grand title: HORSE / Mountain; the demo runs on the background and after the title a
@@ -11317,9 +11332,9 @@ async function start() {
    * A pass's shaders made ready ahead (its `compileAsync`), with word each time some of them are (`heard.n`): the renderer says how
    * far it has got to whoever asks it, and the pass, which asks it for us, does not pass the word on.
    */
-  const readied = (p: typeof scenePass, heard: { n: number }): Promise<void> => {
+  const readied = (p: typeof scenePass, heard: { n: number }, onProgress?: (e: ProgressEvent) => void): Promise<void> => {
     const r = renderer as unknown as { compileAsync: (scene: unknown, camera: unknown, target?: unknown, onProgress?: unknown) => Promise<void> }, own = r.compileAsync;
-    r.compileAsync = (scene, camera, target = null) => own.call(renderer, scene, camera, target, () => { heard.n++; });
+    r.compileAsync = (scene, camera, target = null) => own.call(renderer, scene, camera, target, (e?: ProgressEvent) => { heard.n++; if (e) onProgress?.(e); });
     try { return p.compileAsync(renderer); } finally { r.compileAsync = own; }
   };
   /**
@@ -11659,7 +11674,9 @@ async function start() {
         // (The pass sets the renderer drawing into its own target while it waits, and puts it back once done: put back here too if it
         // is given up on, so that the frame draws to the picture.)
         const target = renderer.getRenderTarget(), mrt = renderer.getMRT(), context = renderer.contextNode;
-        const heard = { n: 0 }, made = readied(blurNow() > 0 ? scenePass : sharpPass, heard).catch((e) => console.warn(e));
+        if (opening) loading.detail(0.1, 'Making the shaders');
+        const counted = opening ? (e: ProgressEvent) => loading.detail(0.1 + (0.8 * e.loaded) / Math.max(1, e.total), `Made ${e.loaded} of ${e.total} shaders`) : undefined;
+        const heard = { n: 0 }, made = readied(blurNow() > 0 ? scenePass : sharpPass, heard, counted).catch((e) => console.warn(e));
         const done = made.then(() => { if (warming === done) warming = null; });
         warming = done;
         const inTime = await Promise.race([made.then(() => true), idleFor(opening ? WARM_WAIT_OPENING : WARM_WAIT, heard)]);
@@ -11667,6 +11684,12 @@ async function start() {
         // time. Waited on until it came, which on an iPad it might never, nothing let go of was let go of, and the land turned inside out,
         // which is the whole land made again, piled up behind it each time.)
         if (!inTime) { console.warn('Grand Horse Mountain went on without waiting longer for its shaders'); renderer.setRenderTarget(target); renderer.setMRT(mrt); renderer.contextNode = context; warming = null; }
+        if (opening) loading.detail(0.92, 'Drawing the first picture');
+      } else {
+        // (With WebGL 2 the shaders are all made as the first frame is drawn, the page held still the while: nothing can be counted, so
+        // that is said, and shown before it begins.)
+        loading.detail(0.1, 'Making the shaders, all at once: the page stands still a moment');
+        await loading.paint();
       }
       if (!opening) { unwarm(); unwarm = null; }
     }
