@@ -3212,6 +3212,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
         [tenc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
         [tenc setFragmentTexture:self.hdrResolveTex atIndex:0];
         [tenc setFragmentTexture:self.taaHistoryTex atIndex:1];
+        [tenc setFragmentTexture:self.depthResolveTex atIndex:2];
         [tenc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [tenc endEncoding];
 

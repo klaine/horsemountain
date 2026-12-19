@@ -11201,7 +11201,8 @@ async function start() {
     gtao.samples.value = 9;
     gtao.radius.value = 0.65;
     gtao.scale.value = 0.85;
-    const occ: N = gtao.getTextureNode().r.clamp(0.38, 1);
+    // Light half-res blur smooths 9-sample GTAO stippling on broad sunlit snow slopes.
+    const occ: N = gaussianBlur(gtao.getTextureNode(), vec2(1, 1), 1).r.clamp(0.38, 1);
     const nearW: N = smoothstep(95, 32, viewZ);
     const aoTint: N = mix(vec3(1), mix(vec3(0.68, 0.78, 0.94), vec3(1), occ), nearW.mul(0.82));
     return vec4(src.rgb.mul(aoTint), src.a);

@@ -1043,14 +1043,14 @@ hm_renderer *hm_render_create(ID3D11Device *dev, ID3D11DeviceContext *ctx,
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
         ID3D11Device_CreateSamplerState(dev, &sd, &r->samplers[1]);
         sd.Filter = D3D11_FILTER_ANISOTROPIC;
-        sd.MaxAnisotropy = 4;
+        sd.MaxAnisotropy = 8;
         ID3D11Device_CreateSamplerState(dev, &sd, &r->samplers[2]);
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.MaxAnisotropy = 0;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         ID3D11Device_CreateSamplerState(dev, &sd, &r->samplers[3]);
         sd.Filter = D3D11_FILTER_ANISOTROPIC;
-        sd.MaxAnisotropy = 4;
+        sd.MaxAnisotropy = 8;
         ID3D11Device_CreateSamplerState(dev, &sd, &r->samplers[4]);
         sd.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
         sd.MaxAnisotropy = 0;
@@ -2166,7 +2166,7 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
 
     /* ================= PASS 2c: Resolve depth for distance DoF & camera motion blur ================= */
     ID3D11ShaderResourceView *resolvedDepth = r->depth_srv;
-    if (g->blur_level > 0.001f && r->msaa_samples > 1 && r->depth_resolve.rtv && r->depth_srv) {
+    if ((g->blur_level > 0.001f || g->aa_mode == HM_AA_TAA) && r->msaa_samples > 1 && r->depth_resolve.rtv && r->depth_srv) {
         ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &r->depth_resolve.rtv, NULL);
         set_viewport(r, vw, vh);
         use_pipe(r, &r->depth_resolve_ms);
@@ -2182,14 +2182,17 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
         ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &r->taa_output.rtv, NULL);
         set_viewport(r, vw, vh);
         use_pipe(r, &r->taa_resolve);
-        ID3D11ShaderResourceView *in[2] = { r->hdr_resolve.srv, r->taa_history.srv };
-        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 2, in);
+        ID3D11ShaderResourceView *in[3] = { r->hdr_resolve.srv, r->taa_history.srv, resolvedDepth };
+        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 3, in);
         draw(r, 3, 1);
         ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
         unbind_all_srvs(r);
-        ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)r->taa_history.tex, (ID3D11Resource *)r->taa_output.tex);
+        /* Ping-pong TAA history/output to eliminate a full-resolution HDR CopyResource every frame. */
+        gtex tmp_taa = r->taa_history;
+        r->taa_history = r->taa_output;
+        r->taa_output = tmp_taa;
         r->taa_history_valid = true;
-        resolvedScene = r->taa_output.srv;
+        resolvedScene = r->taa_history.srv;
     } else {
         r->taa_history_valid = false;
     }

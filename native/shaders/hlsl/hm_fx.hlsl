@@ -493,8 +493,23 @@ float4 taa_resolve_fragment(PostOut IN) : SV_Target {
     float3 cMin = m1 - sigma * 1.15f;
     float3 cMax = m1 + sigma * 1.15f;
 
-    float3 hist = clamp(histTex.Sample(sLin, IN.uv).rgb, cMin, cMax);
-    float3 outC = lerp(c, hist, pu.params1.z);
+    float2 histUV = IN.uv;
+    float histW = pu.params1.z;
+    if (histW > 0.001f) {
+        float rawD = depthTex.SampleLevel(sLin, IN.uv, 0.0f);
+        float4 ndc = float4(IN.uv.x * 2.0f - 1.0f, 1.0f - IN.uv.y * 2.0f, rawD, 1.0f);
+        float4 wp = mul(ndc, pu.invViewProj);
+        wp /= max(abs(wp.w), 1e-5f) * (wp.w < 0.0f ? -1.0f : 1.0f);
+        float4 prevClip = mul(float4(wp.xyz, 1.0f), pu.prevViewProj);
+        if (prevClip.w > 0.01f) {
+            histUV = float2(prevClip.x / prevClip.w * 0.5f + 0.5f, 0.5f - prevClip.y / prevClip.w * 0.5f);
+            if (histUV.x < 0.0f || histUV.x > 1.0f || histUV.y < 0.0f || histUV.y > 1.0f) histW = 0.0f;
+        } else {
+            histW = 0.0f;
+        }
+    }
+    float3 hist = clamp(histTex.Sample(sLin, clamp(histUV, (float2)0.001f, (float2)0.999f)).rgb, cMin, cMax);
+    float3 outC = lerp(c, hist, histW);
     return float4(outC, 1.0f);
 }
 

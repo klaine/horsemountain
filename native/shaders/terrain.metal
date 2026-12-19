@@ -2740,8 +2740,13 @@ fragment float4 actor_fragment(PropOut in [[stage_in]],
     return float4(maybeToneMap(lit, u), 1.0f);
 }
 
-fragment float4 ghost_fragment(PropOut in [[stage_in]]) {
-    return float4(0.32f, 0.88f, 1.0f, 0.42f);
+fragment float4 ghost_fragment(PropOut in [[stage_in]],
+                              constant FrameUniforms &u [[buffer(0)]]) {
+    float3 V = normalize(u.camPosTime.xyz - in.worldPos);
+    float fresnel = pow(1.0f - saturate(abs(dot(normalize(in.worldNormal), V))), 2.2f);
+    float3 col = float3(0.32f, 0.88f, 1.0f) * (0.72f + 0.95f * fresnel);
+    col = applyAlpineFog(col, in.worldPos, u);
+    return float4(maybeToneMap(col, u), 0.34f + 0.28f * fresnel);
 }
 
 /* ---------------- Articulated GPU-Skinned Foes (6 Archetypes + Enemy Weapons + Ragdoll Deaths) & Threewaters NPCs ---------------- */
@@ -3370,7 +3375,8 @@ static inline float lumaOf(float3 c) {
 fragment float4 taa_resolve_fragment(PostOut in [[stage_in]],
                                      constant PostUniforms &pu [[buffer(0)]],
                                      texture2d<float, access::sample> currTex [[texture(0)]],
-                                     texture2d<float, access::sample> histTex [[texture(1)]]) {
+                                     texture2d<float, access::sample> histTex [[texture(1)]],
+                                     depth2d<float, access::sample>   depthTex [[texture(2)]]) {
     constexpr sampler sLin(filter::linear, address::clamp_to_edge);
     float2 px = pu.texelDir.xy;
     float3 c  = currTex.sample(sLin, in.uv).rgb;
@@ -3389,8 +3395,23 @@ fragment float4 taa_resolve_fragment(PostOut in [[stage_in]],
     float3 cMin = m1 - sigma * 1.15f;
     float3 cMax = m1 + sigma * 1.15f;
 
-    float3 hist = clamp(histTex.sample(sLin, in.uv).rgb, cMin, cMax);
-    float3 outC = mix(c, hist, pu.params1.z);
+    float2 histUV = in.uv;
+    float histW = pu.params1.z;
+    if (histW > 0.001f) {
+        float rawD = depthTex.sample(sLin, in.uv, level(0));
+        float4 ndc = float4(in.uv.x * 2.0f - 1.0f, 1.0f - in.uv.y * 2.0f, rawD, 1.0f);
+        float4 wp = pu.invViewProj * ndc;
+        wp /= max(abs(wp.w), 1e-5f) * (wp.w < 0.0f ? -1.0f : 1.0f);
+        float4 prevClip = pu.prevViewProj * float4(wp.xyz, 1.0f);
+        if (prevClip.w > 0.01f) {
+            histUV = float2(prevClip.x / prevClip.w * 0.5f + 0.5f, 0.5f - prevClip.y / prevClip.w * 0.5f);
+            if (histUV.x < 0.0f || histUV.x > 1.0f || histUV.y < 0.0f || histUV.y > 1.0f) histW = 0.0f;
+        } else {
+            histW = 0.0f;
+        }
+    }
+    float3 hist = clamp(histTex.sample(sLin, clamp(histUV, float2(0.001f), float2(0.999f))).rgb, cMin, cMax);
+    float3 outC = mix(c, hist, histW);
     return float4(outC, 1.0f);
 }
 

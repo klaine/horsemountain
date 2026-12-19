@@ -602,7 +602,11 @@ float4 actor_fragment(PropOut input) : SV_Target {
 }
 
 float4 ghost_fragment(PropOut input) : SV_Target {
-    return float4(0.32f, 0.88f, 1.0f, 0.42f);
+    float3 V = normalize(u.camPosTime.xyz - input.worldPos);
+    float fresnel = pow(1.0f - saturate(abs(dot(normalize(input.worldNormal), V))), 2.2f);
+    float3 col = float3(0.32f, 0.88f, 1.0f) * (0.72f + 0.95f * fresnel);
+    col = applyAlpineFog(col, input.worldPos, u);
+    return float4(maybeToneMap(col, u), 0.34f + 0.28f * fresnel);
 }
 
 /* ---------------- Articulated GPU-Skinned Foes (6 Archetypes + Enemy Weapons + Ragdoll Deaths) & Threewaters NPCs ---------------- */
