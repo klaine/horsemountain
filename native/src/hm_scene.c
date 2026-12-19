@@ -81,8 +81,11 @@ static void mb_box_xform(mesh_buf *mb,
 
 static void fb_push(foliage_buf *fb, foliage_vert v) {
     if (fb->count >= fb->cap) {
-        fb->cap = fb->cap ? fb->cap * 2 : 1024;
-        fb->data = (foliage_vert *)realloc(fb->data, (size_t)fb->cap * sizeof(foliage_vert));
+        int ncap = fb->cap ? fb->cap * 2 : 1024;
+        foliage_vert *next = (foliage_vert *)realloc(fb->data, (size_t)ncap * sizeof(foliage_vert));
+        if (!next) return;
+        fb->data = next;
+        fb->cap = ncap;
     }
     fb->data[fb->count++] = v;
 }

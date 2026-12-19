@@ -128,6 +128,7 @@ struct hm_ui {
     uint8_t *dib_bits;
     uint8_t *atlas;
     bool atlas_dirty;
+    bool atlas_full;
     int shelf_x, shelf_y, shelf_h;
     font fonts[MAX_FONTS];
     int font_count;
@@ -261,8 +262,9 @@ static const glyph *get_glyph(hm_ui *ui, font *f, uint32_t cp) {
     if (cp < 128) {
         if (f->have_ascii[cp]) return &f->ascii[cp];
         if (!rasterize(ui, f, cp, &f->ascii[cp])) {
-            reset_atlas(ui);
-            if (!rasterize(ui, f, cp, &f->ascii[cp])) return NULL;
+            /* Defer clearing the atlas until the start of the next frame so earlier quads keep valid UVs. */
+            ui->atlas_full = true;
+            return NULL;
         }
         f->have_ascii[cp] = true;
         return &f->ascii[cp];
@@ -277,9 +279,8 @@ static const glyph *get_glyph(hm_ui *ui, font *f, uint32_t cp) {
     }
     glyph *g = &f->extra[f->extra_n];
     if (!rasterize(ui, f, cp, g)) {
-        reset_atlas(ui);
-        g = &f->extra[0];
-        if (!rasterize(ui, f, cp, g)) return NULL;
+        ui->atlas_full = true;
+        return NULL;
     }
     f->extra_n++;
     return g;
@@ -1224,13 +1225,14 @@ static void draw_callouts(hm_ui *ui) {
         draw_text(ui, px - tw * 0.5f, py, nm, fs, C(pr->r, pr->g, pr->b, 0.98f));
     }
 
-    /* 3b. Active Threewaters mountain bounty pill (top right, under the minimap) & nearby trail fork signs (`slopeSign.ts`) */
-    if (g->village.bounty.active && g->dungeon.mode == HM_CAVE_NONE) {
+    /* 3b. Active Threewaters mountain bounty pill (top right, clear of minimap and hidden when menu is open) & nearby trail fork signs (`slopeSign.ts`) */
+    if (!ui->menu_visible && g->village.bounty.active && g->dungeon.mode == HM_CAVE_NONE) {
         int cur = (g->village.bounty.kind == 1) ? g->score.tricks_landed : g->score.foes_slain;
         int done = cur - g->village.bounty.start_val;
         if (done < 0) done = 0;
         snprintf(t, sizeof(t), "BOUNTY: %s (%d/%d)  +%dg", g->village.bounty.title, done, g->village.bounty.goal, g->village.bounty.reward_gold);
-        rectf br = R(vw - 280, vh - 252, 264, 26);
+        float by = g->minimap_on ? (vh - 296) : (vh - 86);
+        rectf br = R(vw - 280, by, 264, 26);
         fill_rrect(ui, br, 7.0f, C(0.06f, 0.10f, 0.16f, 0.78f));
         draw_text(ui, br.x + 10, br.y + 6, t, F(11.0f, WT_BOLD),
                   done >= g->village.bounty.goal ? C(0.35f, 0.96f, 0.55f, 1.0f) : C(1.0f, 0.86f, 0.36f, 1.0f));
@@ -1577,6 +1579,7 @@ void hm_ui_draw(hm_ui *ui, ID3D11RenderTargetView *rtv, float w, float h, float 
     ui->H = h / ui->scale;
     ui->vcount = 0;
     ui->button_count = 0;
+    if (ui->atlas_full) { reset_atlas(ui); ui->atlas_full = false; }
 
     /* The run's finish sheet comes up once when the finish line is crossed */
     if (g->score.run_finished && !ui->finish_sheet_shown) {
@@ -1656,9 +1659,17 @@ void hm_ui_draw(hm_ui *ui, ID3D11RenderTargetView *rtv, float w, float h, float 
         stroke_rrect(ui, inset(bf, 0.5f), 9.5f, 1.0f, col_rule());
         label(ui, inset(bf, 4.0f), t, F(14.5f, WT_BOLD), col_brass(), ALIGN_CENTER, false);
     }
-    /* Bottom context interaction prompt */
+    /* Bottom context interaction prompt (clear of bottom-left combat bar on narrow viewports) */
     if (g->context_prompt[0]) {
-        rectf pf = R(floorf((ui->W - 640) * 0.5f), 22, 640, 34);
+        float left_min = (g->combat.enabled && g->dungeon.mode == HM_CAVE_NONE) ? 376.0f : 16.0f;
+        float right_max = ui->menu_visible ? (menu_frame(ui).x - 16.0f) : (ui->W - 16.0f);
+        float avail = fmaxf(220.0f, right_max - left_min);
+        float pw = fminf(640.0f, avail);
+        float px = floorf(left_min + (avail - pw) * 0.5f);
+        if (g->combat.enabled && g->dungeon.mode == HM_CAVE_NONE && ui->W >= 1360.0f && !ui->menu_visible) {
+            px = floorf((ui->W - pw) * 0.5f);
+        }
+        rectf pf = R(px, 22, pw, 34);
         fill_rrect(ui, pf, 8.0f, col_sheet());
         stroke_rrect(ui, inset(pf, 0.5f), 7.5f, 1.0f, col_rule());
         label(ui, inset(pf, 4.0f), g->context_prompt, F(13.0f, WT_SEMIBOLD), col_ink(), ALIGN_CENTER, false);

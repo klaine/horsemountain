@@ -40,7 +40,7 @@ import { makeBuiltMaterials, makeWindowFor } from '../src/render/builtMaterials'
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import type { Colour } from '../src/render/planting';
 import { glinting, lampUniforms, makeGlacialIceMaterial, makeRoofSnowMaterial, makeSiteMaterial, setLamps, siteUniforms, snowGlints, snowLit, snowUniforms } from '../src/render/siteMaterial';
-import { generateTextureSet, type TextureSet } from '../src/render/textures';
+import { doneGenerating, generateTextureSet, type TextureSet } from '../src/render/textures';
 import type { Branch } from './slopeLand';
 
 /**
@@ -835,6 +835,9 @@ function kitOf(size: number) {
     paintedWood: makeSiteMaterial(textures.wood, textures.moss, { snowed: false, normalScale: 0.72, bevel: 0.012, chips: true, weather: true, paint: [0.95, 0.94, 0.92] }),
   });
   for (const m of [...Object.values(materials), ...Object.values(indoors)]) m.userData.shared = true;
+  // Release the hidden WebGL painter context and CPU readback arrays once uploaded; only terrain turf reads `.pixels`.
+  for (const t of Object.values(textures)) t.pixels.length = 0;
+  doneGenerating();
   kit = { textures, materials, indoors };
   return kit;
 }

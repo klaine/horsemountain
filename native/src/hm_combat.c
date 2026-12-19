@@ -214,6 +214,7 @@ void hm_combat_populate_run(hm_combat *c, const hm_slice *slice, int run_idx, bo
     memset(c->bolts, 0, sizeof(c->bolts));
     memset(c->pools, 0, sizeof(c->pools));
     c->locked_idx = -1;
+    c->charged_swing = false;
     c->player_hp = c->player_max_hp;
 
     if (run_idx < 0 || run_idx >= slice->run_count) return;
@@ -663,45 +664,44 @@ void hm_combat_step(hm_combat *c,
     }
 
     /* Step active alternating two-handed Sword Slash (`Rider.slash` + `Sweep` ribbon + Charged Cleave!) */
-    static bool s_charged_swing = false;
     if (c->swing_active) {
         float prev_ph = c->swing_phase;
         c->swing_phase += dt / 0.56f;
         /* Deal cleave hit right through the fast cutting window (0.38..0.68) */
         if (prev_ph < 0.52f && c->swing_phase >= 0.52f) {
-            float reach = s_charged_swing ? 14.5f : 10.5f;
-            float sdmg  = s_charged_swing ? 124.0f : 68.0f;
+            float reach = c->charged_swing ? 14.5f : 10.5f;
+            float sdmg  = c->charged_swing ? 124.0f : 68.0f;
             for (int i = 0; i < HM_MAX_FOES; i++) {
                 if (!c->foes[i].alive || c->foes[i].dying || c->foes[i].launched) continue;
                 float dx = c->foes[i].x - player_pos.x, dz = c->foes[i].z - player_pos.z;
                 float d = sqrtf(dx * dx + dz * dz);
                 if (d < reach) {
                     c->swing_hit = true;
-                    damage_foe(c, slice, sc, spec, i, sdmg, c->aim_dir, d, s_charged_swing, out_hit_snd);
+                    damage_foe(c, slice, sc, spec, i, sdmg, c->aim_dir, d, c->charged_swing, out_hit_snd);
                 }
             }
         }
         /* Emit sweeping steel-grey (or crimson blood-red / gold charged!) blade slash ribbon (`Sweep`) */
         if (c->swing_phase >= 0.30f && c->swing_phase <= 0.78f) {
-            float sr = c->swing_hit ? 0.78f : (s_charged_swing ? 1.00f : 0.62f);
-            float sg = c->swing_hit ? 0.05f : (s_charged_swing ? 0.80f : 0.68f);
-            float sb = c->swing_hit ? 0.04f : (s_charged_swing ? 0.22f : 0.78f);
-            float em = (c->swing_hit || s_charged_swing) ? 2.8f : 1.5f;
-            float reach_vis = s_charged_swing ? 2.65f : 2.05f;
+            float sr = c->swing_hit ? 0.78f : (c->charged_swing ? 1.00f : 0.62f);
+            float sg = c->swing_hit ? 0.05f : (c->charged_swing ? 0.80f : 0.68f);
+            float sb = c->swing_hit ? 0.04f : (c->charged_swing ? 0.22f : 0.78f);
+            float em = (c->swing_hit || c->charged_swing) ? 2.8f : 1.5f;
+            float reach_vis = c->charged_swing ? 2.65f : 2.05f;
             for (int s = 0; s < 5; s++) {
                 float u = hm_clampf((c->swing_phase - 0.30f - (float)s * 0.045f) / 0.42f, 0.0f, 1.0f);
                 float ang = player_heading + c->swing_side * (-1.35f + u * 2.55f);
                 float elev = 1.85f - u * 1.15f;
                 hm_vec3 hilt = hm_v3(player_pos.x + sinf(ang) * 0.65f, player_pos.y + elev, player_pos.z + cosf(ang) * 0.65f);
                 hm_vec3 tip  = hm_v3(player_pos.x + sinf(ang) * reach_vis, player_pos.y + elev - 0.15f, player_pos.z + cosf(ang) * reach_vis);
-                emit_fx_beam(c, hilt, tip, (s_charged_swing ? 0.095f : 0.065f) * (1.0f - (float)s * 0.16f), sr, sg, sb, em * (1.0f - (float)s * 0.15f));
+                emit_fx_beam(c, hilt, tip, (c->charged_swing ? 0.095f : 0.065f) * (1.0f - (float)s * 0.16f), sr, sg, sb, em * (1.0f - (float)s * 0.15f));
             }
         }
         if (c->swing_phase >= 1.0f) {
             c->swing_active = false;
             c->swing_phase = 0.0f;
             c->swing_hit = false;
-            s_charged_swing = false;
+            c->charged_swing = false;
         }
     }
 
@@ -754,7 +754,7 @@ void hm_combat_step(hm_combat *c,
             c->swing_side = -c->swing_side; /* alternate right & left flanks (`slopeArms.ts` L558)! */
             c->swing_hit = false;
             c->swing_flash = 1.0f;
-            s_charged_swing = sword_is_charged;
+            c->charged_swing = sword_is_charged;
             if (out_shot_snd) *out_shot_snd = true;
         } else if (c->weapon == HM_WEAP_PISTOL) {
             c->fire_cd = 0.16f;

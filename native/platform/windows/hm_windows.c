@@ -1338,7 +1338,11 @@ static int run_window(const hm_paths *p, const char *test_dir) {
             ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
             ID3D11DeviceContext_ClearState(ctx);
             ID3D11DeviceContext_Flush(ctx);
-            IDXGISwapChain1_ResizeBuffers(swap, 0, (UINT)app->client_w, (UINT)app->client_h, DXGI_FORMAT_UNKNOWN, 0);
+            HRESULT hr = IDXGISwapChain1_ResizeBuffers(swap, 0, (UINT)app->client_w, (UINT)app->client_h, DXGI_FORMAT_UNKNOWN, 0);
+            if (FAILED(hr)) {
+                fprintf(stderr, "ResizeBuffers failed: 0x%08lx\n", (unsigned long)hr);
+                break;
+            }
             ID3D11Texture2D *bb = NULL;
             if (SUCCEEDED(IDXGISwapChain1_GetBuffer(swap, 0, &IID_ID3D11Texture2D, (void **)&bb))) {
                 ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)bb, NULL, &back_rtv);

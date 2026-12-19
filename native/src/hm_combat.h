@@ -220,6 +220,7 @@ typedef struct {
        3D finned rockets, gold crit sparks & 3D glowing target-lock reticle! */
     hm_dyn_prop fx_props[HM_MAX_COMBAT_FX];
     int fx_prop_count;
+    bool charged_swing;
 
     uint32_t rng;
 } hm_combat;

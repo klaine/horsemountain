@@ -186,7 +186,8 @@ static bool parse_grid(jscan *j, hm_grid *g) {
         }
     }
 
-    if (g->nx <= 0 || g->nz <= 0 || !spans_b64 || !heights_b64) return false;
+    if (g->nx <= 0 || g->nz <= 0 || g->cell <= 0.0f || !spans_b64 || !heights_b64) return false;
+    if ((size_t)g->nz > SIZE_MAX / (size_t)g->nx / sizeof(float)) return false;
 
     size_t spans_bytes = 0, rows_bytes = 0, heights_bytes = 0;
     int32_t *spans = (int32_t *)b64_decode(spans_b64, spans_len, &spans_bytes);
@@ -205,9 +206,10 @@ static bool parse_grid(jscan *j, hm_grid *g) {
 
     size_t q_count = heights_bytes / sizeof(uint16_t);
     size_t s_count = spans_bytes / sizeof(int32_t);
+    size_t rows_count = rows_bytes / sizeof(uint16_t);
     size_t n = 0, at = 0;
     for (int row = 0; row < g->nz; row++) {
-        int stretches = rows ? (int)rows[row] : 1;
+        int stretches = rows ? (row < (int)rows_count ? (int)rows[row] : 0) : 1;
         for (int r = 0; r < stretches; r++, at += 2) {
             if (at + 1 >= s_count) break;
             int start = spans[at];
@@ -350,14 +352,14 @@ static bool parse_branches(jscan *j, hm_run **out_runs, int *out_count) {
             if (!jmatch(j, '}')) {
                 while (j->pos < j->len) {
                     const char *k; size_t kl;
-                    if (!jread_string_span(j, &k, &kl) || !jmatch(j, ':')) { free(arr); return false; }
+                    if (!jread_string_span(j, &k, &kl) || !jmatch(j, ':')) goto br_fail;
                     double num = 0.0;
-                    if (jkey_eq(k, kl, "id"))        { if (!jread_string_copy(j, id_tmp, sizeof(id_tmp))) { free(arr); return false; } }
-                    else if (jkey_eq(k, kl, "from")) { if (!jread_number(j, &num)) { free(arr); return false; } from_tmp = (float)num; }
-                    else if (jkey_eq(k, kl, "run"))  { if (!parse_run_obj(j, &br)) { free(arr); return false; } }
-                    else { if (!jskip_value(j)) { free(arr); return false; } }
+                    if (jkey_eq(k, kl, "id"))        { if (!jread_string_copy(j, id_tmp, sizeof(id_tmp))) goto br_fail; }
+                    else if (jkey_eq(k, kl, "from")) { if (!jread_number(j, &num)) goto br_fail; from_tmp = (float)num; }
+                    else if (jkey_eq(k, kl, "run"))  { if (!parse_run_obj(j, &br)) goto br_fail; }
+                    else { if (!jskip_value(j)) goto br_fail; }
                     if (jmatch(j, ',')) continue;
-                    if (!jmatch(j, '}')) { free(arr); return false; }
+                    if (!jmatch(j, '}')) goto br_fail;
                     break;
                 }
             }
@@ -367,13 +369,22 @@ static bool parse_branches(jscan *j, hm_run **out_runs, int *out_count) {
             if (cnt >= cap) {
                 cap *= 2;
                 hm_run *next = (hm_run *)realloc(arr, (size_t)cap * sizeof(hm_run));
-                if (!next) { free(arr); return false; }
+                if (!next) goto br_fail;
                 arr = next;
             }
             arr[cnt++] = br;
             if (jmatch(j, ',')) continue;
-            if (!jmatch(j, ']')) { free(arr); return false; }
+            if (!jmatch(j, ']')) {
+                for (int i = 0; i < cnt; i++) { free(arr[i].points); free(arr[i].heights); free(arr[i].piste); }
+                free(arr);
+                return false;
+            }
             break;
+br_fail:
+            free(br.points); free(br.heights); free(br.piste);
+            for (int i = 0; i < cnt; i++) { free(arr[i].points); free(arr[i].heights); free(arr[i].piste); }
+            free(arr);
+            return false;
         }
     }
     *out_runs = arr;
@@ -423,9 +434,7 @@ bool hm_slice_load(const char *path, hm_slice *out, char *err_buf, int err_cap) 
         while (j.pos < j.len) {
             const char *k; size_t kl;
             if (!jread_string_span(&j, &k, &kl) || !jmatch(&j, ':')) {
-                free(text);
-                if (err_buf) snprintf(err_buf, (size_t)err_cap, "JSON syntax error near byte %zu", j.pos);
-                return false;
+                goto fail;
             }
             double num = 0.0;
             if (jkey_eq(k, kl, "world"))           jread_string_copy(&j, out->world, sizeof(out->world));
@@ -466,6 +475,7 @@ bool hm_slice_load(const char *path, hm_slice *out, char *err_buf, int err_cap) 
     snprintf(main_run.id, sizeof(main_run.id), "%s", out->world[0] ? out->world : "run");
     out->run_count = 1 + branch_count;
     out->runs = (hm_run *)calloc((size_t)out->run_count, sizeof(hm_run));
+    if (!out->runs) { out->run_count = 0; goto fail; }
     out->runs[0] = main_run;
     for (int i = 0; i < branch_count; i++) out->runs[1 + i] = branches[i];
     free(branches);
@@ -502,6 +512,7 @@ void hm_slice_free(hm_slice *s) {
 /* ---------------- Grid & Terrain Sampling ---------------- */
 
 float hm_grid_sample(const hm_grid *g, float x, float z) {
+    if (!g || !g->data || g->nx < 2 || g->nz < 2 || g->cell <= 0.0f) return NAN;
     float fx = (x - g->x0) / g->cell;
     float fz = (z - g->z0) / g->cell;
     if (fx < 0.0f || fz < 0.0f || fx > (float)(g->nx - 1) || fz > (float)(g->nz - 1)) return NAN;
@@ -543,6 +554,7 @@ hm_vec3 hm_slice_normal(const hm_slice *s, float x, float z) {
 
 void hm_slice_build_piste_mask(hm_slice *s) {
     const hm_grid *ng = &s->near_grid;
+    if (ng->nx <= 0 || ng->nz <= 0 || ng->cell <= 0.0f) return;
     s->piste_cell = ng->cell * 0.5f;
     s->piste_x0   = ng->x0;
     s->piste_z0   = ng->z0;

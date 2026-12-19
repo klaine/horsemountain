@@ -1820,8 +1820,10 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
                 set_inst(r, 20, &r->npc_inst, 1);
                 draw_vb(r, &r->folk_vb[1], SKIN, 1);
             }
-            set_inst(r, 20, &r->npc_inst, 2);
-            draw_vb(r, &r->folk_vb[2], SKIN, 1);
+            if (g->dungeon.boss_alive) {
+                set_inst(r, 20, &r->npc_inst, 2);
+                draw_vb(r, &r->folk_vb[2], SKIN, 1);
+            }
         }
 
         /* Red telegraph wind-up rings under dungeon guards & barrow-king (`windRings`) */

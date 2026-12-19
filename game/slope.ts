@@ -762,7 +762,9 @@ async function start() {
   let csm: CSMShadowNode | null = null, csmFov = 0, csmAspect = 0, csmFar = 0;
   /** Snap the directional shadow focus onto the shadow camera's texel grid in light space to eliminate shadow-edge shimmer while moving. */
   const placeSunShadow = (focus: Vector3) => {
-    const cam = sun.shadow.camera, span = cam.right - cam.left, texel = span / Math.max(1, sun.shadow.mapSize.x);
+    const cam = csm?.lights?.[0]?.shadow?.camera ?? sun.shadow.camera;
+    const mapW = csm?.lights?.[0]?.shadow?.mapSize.x ?? sun.shadow.mapSize.x;
+    const span = cam.right - cam.left, texel = span / Math.max(1, mapW);
     const refUp = Math.abs(sunFrom.y) > 0.98 ? new Vector3(0, 0, 1) : UP;
     shadowRight.crossVectors(refUp, sunFrom).normalize();
     shadowUp.crossVectors(sunFrom, shadowRight).normalize();
@@ -10030,7 +10032,7 @@ async function start() {
       });
       case 'trader': {
         if (!stock.length) stock = [0, 1, 2].map((i) => rollLoot(stockRng.fork(`${Date.now()} ${i}`), i === 2 ? 'boss' : 'chest', p.read, `bought from Ylva's stall in ${townName()}`, orcsOn, mapsNow()));
-        const sell = p.items.filter((it) => !it.book && !it.map && !Object.values(p.worn).includes(it.id)).slice(-4);
+        const sell = p.items.filter((it) => !it.book && !it.map && !Object.values(p.worn).includes(it.id));
         return [
           ...stock.map((it) => ({ title: `${it.name} · ${RARITY_PRICE[it.rarity]} gold`, line: `${kindOf(it)}: ${linesOf(it).slice(0, 2).join('; ')}`, can: gold >= RARITY_PRICE[it.rarity], take: () => { p.pay(-RARITY_PRICE[it.rarity]); stock = stock.filter((x) => x !== it); const on = p.add(it); if (it.map?.run === landKind) mapLaysOut = landKind; townSays.textContent = `"${on ? "It suits you. Wear it well." : "It's in your pack."}"`; } })),
           ...sell.map((it) => { const price = Math.round(RARITY_PRICE[it.rarity] / 3); return { title: `Sell the ${it.name} · ${price} gold`, line: kindOf(it), take: () => { p.remove(it.id); p.pay(price); townSays.textContent = '"I know a man who will want that."'; } }; }),
@@ -11194,7 +11196,6 @@ async function start() {
     gtao.samples.value = 9;
     gtao.radius.value = 0.65;
     gtao.scale.value = 0.85;
-    gtao.distanceExponent.value = 1.5;
     const occ: N = gtao.getTextureNode().r.clamp(0.38, 1);
     const nearW: N = smoothstep(95, 32, viewZ);
     const aoTint: N = mix(vec3(1), mix(vec3(0.68, 0.78, 0.94), vec3(1), occ), nearW.mul(0.82));
@@ -11342,8 +11343,16 @@ async function start() {
   const sharpNow = () => (res === 'auto' && autoDrop >= 1 ? bare : sharp);
   const applyDrop = () => {
     // Disposing `sun.shadow.map` mid-run under WebGPU leaves cached shadow bind groups pointing at a destroyed `ShadowDepthTexture`.
-    const size = res === 'auto' && autoDrop >= 2 ? 1024 : 2048;
-    if (!webgpu && sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); sun.shadow.map?.dispose(); (sun.shadow as unknown as { map: unknown }).map = null; }
+    if (!webgpu) {
+      const targetLights = csm?.lights?.length ? csm.lights : [sun];
+      const size = res === 'auto' && autoDrop >= 2 ? 1024 : csm?.lights?.length ? 1536 : 2048;
+      for (const l of targetLights) {
+        if (!l.shadow || l.shadow.mapSize.x === size) continue;
+        l.shadow.mapSize.set(size, size);
+        l.shadow.map?.dispose();
+        (l.shadow as unknown as { map: unknown }).map = null;
+      }
+    }
     paintNearer(res === 'auto' && autoDrop >= 3);
   };
   const dropTo = (d: number) => {

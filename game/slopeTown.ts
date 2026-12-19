@@ -9,7 +9,7 @@
  *
  * Everything here is in the land's frame (the world's, less the run's top), as the village's own houses are (`VillageLook`).
  */
-import { AdditiveBlending, type BufferAttribute, BufferGeometry, BoxGeometry, CircleGeometry, CylinderGeometry, DoubleSide, Group, InstancedMesh, type Light, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, TorusGeometry, Vector3, CanvasTexture, SRGBColorSpace } from 'three';
+import { AdditiveBlending, type BufferAttribute, BufferGeometry, BoxGeometry, CircleGeometry, CylinderGeometry, DoubleSide, Group, InstancedMesh, type Light, type Material, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, TorusGeometry, Vector3, CanvasTexture, SRGBColorSpace } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { attribute, float, lights as tslLights, positionWorld, select, sin, texture, time, uv, vec3 } from 'three/tsl';
 import { Rng } from '../src/core/rng';
@@ -619,6 +619,18 @@ export class Town {
     this.drawProps(props, this.trophyGroup);
   }
   dispose(): void {
+    const geos = new Set<BufferGeometry>(), mats = new Set<Material>();
+    for (const root of [this.group, this.roomsGroup]) {
+      root.traverse((o) => {
+        const m = o as Mesh;
+        if (!m.isMesh) return;
+        geos.add(m.geometry);
+        for (const mat of Array.isArray(m.material) ? m.material : [m.material]) if (mat && !mat.userData?.shared) mats.add(mat);
+        (m as unknown as { dispose?: () => void }).dispose?.();
+      });
+    }
+    for (const g of geos) g.dispose();
+    for (const m of mats) m.dispose();
     for (const t of this.textures) t.dispose();
     this.textures.length = 0;
     this.freedMat.dispose();

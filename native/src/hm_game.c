@@ -1250,7 +1250,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             g->time_scale = want_ts;
         }
     }
-    float sim_dt = dt * g->time_scale;
+    float sim_dt = g->paused ? 0.0f : (dt * g->time_scale);
     if (!g->paused) g->time_sec += sim_dt;
 
     memset(&g->sfx, 0, sizeof(g->sfx));
@@ -1276,13 +1276,16 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                        raycast_plane_y(&g->inv_view_proj, g->cam_pos, in->mouse_ndc_x, in->mouse_ndc_y, g->dungeon.py + 0.05f, &aim_x, &aim_z);
         bool atk = in->fire || in->jump || (!is_ice && in->mouse_left_down);
         bool walk_to = (!is_ice && in->mouse_right_down);
-        if (atk) g->anim.swing_timer = 1.0f;
-        bool burst = hm_dungeon_step(&g->dungeon, &g->score, &g->combat,
-                                     in->left, in->right, in->forward, in->stand_tall,
-                                     in->brake, in->dodge, in->interact, atk,
-                                     has_aim, aim_x, aim_z, walk_to,
-                                     dt, &g->sfx.boom, &g->sfx.loot, &captive_freed, &deeps_switch);
-        if (captive_freed) hm_village_add_freed_captive(&g->village, &g->world, &g->slice);
+        if (atk && !g->paused) g->anim.swing_timer = 1.0f;
+        bool burst = false;
+        if (!g->paused) {
+            burst = hm_dungeon_step(&g->dungeon, &g->score, &g->combat,
+                                         in->left, in->right, in->forward, in->stand_tall,
+                                         in->brake, in->dodge, in->interact, atk,
+                                         has_aim, aim_x, aim_z, walk_to,
+                                         sim_dt, &g->sfx.boom, &g->sfx.loot, &captive_freed, &deeps_switch);
+            if (captive_freed) hm_village_add_freed_captive(&g->village, &g->world, &g->slice);
+        }
         if (g->dungeon.prompt[0]) snprintf(g->context_prompt, sizeof(g->context_prompt), "%s", g->dungeon.prompt);
 
         {
@@ -2527,7 +2530,10 @@ post_physics:;
                     g->sfx.loot = true;
                     if (king) g->king_due = true;
                     if (toggle_skis) sk->on_foot = !sk->on_foot;
-                    if (crypt) hm_dungeon_enter(&g->dungeon, g->active_run, &g->score, g->daily_dungeon, true, false);
+                    if (crypt) {
+                        hm_dungeon_enter(&g->dungeon, g->active_run, &g->score, g->daily_dungeon, true, false);
+                        snap_dungeon_camera(g);
+                    }
                     else if (lift) hm_game_reset_run(g, g->active_run + 1);
                 }
             }
@@ -2952,10 +2958,10 @@ post_physics:;
                 }
             }
         }
+        if (!g->cam_placed) g->prev_vp_valid = false;
         g->cam_placed = true;
     }
 
-    if (!g->cam_placed) g->prev_vp_valid = false;
     float cur_fovy = g->fovy_deg * (float)(M_PI / 180.0);
     hm_mat4 proj_unjit = hm_mat4_perspective_metal(cur_fovy, aspect, 0.5f, 9500.0f);
     hm_mat4 proj = proj_unjit;
@@ -2996,7 +3002,7 @@ post_physics:;
     g->shadow_vp = hm_mat4_mul(hm_mat4_ortho_metal(-95.0f, 95.0f, -95.0f, 95.0f, 10.0f, 420.0f),
                                hm_mat4_look_at(sun_eye, focus, hm_v3(0.0f, 1.0f, 0.0f)));
 
-    hm_cdlod_select(&g->cdlod, g->cam_pos, &fr, fovy_rad, viewport_h, g->lod_scale);
+    hm_cdlod_select(&g->cdlod, g->cam_pos, &fr, cur_fovy, viewport_h, g->lod_scale);
     hm_world_cull_trees(&g->world, g->cam_pos, focus, &fr, g->lod_scale);
     /* Peer-to-Peer Riding Together (`hm_peers.c` / `slopePeers.ts`) */
     int pmode = g->score.run_finished ? 2 : (sk->on_foot ? 1 : 0);

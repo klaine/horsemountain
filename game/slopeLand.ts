@@ -1150,11 +1150,17 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       woodsGrown?.dispose();
       shade.dispose();
       const shared = new Set<Material>([POLE_PAINT, boulderMaterial(), ...(game ? [game.snow, game.far, ...(game.snowEdge ? [game.snowEdge] : [])] : [])]);
+      const disposedMats = new Set<Material>();
       group.traverse((o) => {
         const m = o as Mesh;
         if (!m.isMesh) return;
         m.geometry.dispose();
-        for (const material of Array.isArray(m.material) ? m.material : [m.material]) if (!shared.has(material) && !material.userData?.shared) material.dispose();
+        for (const material of Array.isArray(m.material) ? m.material : [m.material]) {
+          if (!shared.has(material) && !material.userData?.shared && !disposedMats.has(material)) {
+            disposedMats.add(material);
+            material.dispose();
+          }
+        }
         (m as unknown as { dispose?: () => void }).dispose?.();
       });
       pisteMap?.dispose();
