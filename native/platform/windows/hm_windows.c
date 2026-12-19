@@ -1421,9 +1421,14 @@ static int run_window(const hm_paths *p, const char *test_dir) {
             }
             if (test_frame == 31) hm_ui_toggle_menu(ui);
             if (test_frame == 46) {
+                /* Click the 4th tab (Settings) in the right-docked 388 pt Dark Sheet & Brass menu. */
                 float s = app->dpi_scale, W = (float)app->client_w / s, H = (float)app->client_h / s;
-                float x = floorf((W - 620.0f) * 0.5f) + 464.0f + 66.0f;
-                float y = floorf((H - 510.0f) * 0.5f) + 510.0f - 46.0f + 14.0f;
+                float mw = fminf(388.0f, fmaxf(280.0f, W - 32.0f));
+                float mh = fmaxf(320.0f, H - 24.0f);
+                float ox = W - mw - 14.0f, oy = 12.0f;
+                float tabs_y = (oy + mh - 46.0f) - 12.0f - 114.0f - 10.0f - 38.0f;
+                float x = ox + 14.0f + (mw - 28.0f) * (3.5f / 4.0f);
+                float y = tabs_y + 19.0f;
                 hm_ui_mouse_down(ui, x * s, (H - y) * s);
                 hm_ui_mouse_up(ui, x * s, (H - y) * s);
             }

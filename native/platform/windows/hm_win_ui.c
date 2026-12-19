@@ -1087,7 +1087,7 @@ static void draw_menu(hm_ui *ui) {
             int li = -1;
             for (int k = 0; k < 7; k++) if (fabsf(g->lod_scale - lodVals[k]) < 0.12f) { li = k; break; }
             y -= 17.0f;
-            snprintf(t, sizeof(t), "Terrain LOD  (%.2fx)", g->lod_scale);
+            snprintf(t, sizeof(t), "Distant detail  (%.2fx)", g->lod_scale);
             draw_text(ui, x, y + 2.0f, t, F(11.5f, WT_SEMIBOLD), col_ink_dim());
             const char *row1[4] = { "Low", "Normal", "High", "Ultra" };
             static const int tags1[4] = { 230, 231, 232, 233 };

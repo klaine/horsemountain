@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Grand Horse Mountain</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <meta name="theme-color" content="#0b0a09" />
@@ -112,16 +112,16 @@
     #menu .label { font: 600 12px/1.2 var(--sans); color: var(--ink-dim); }
     /* (Riding together: a name and the codes passed between riders, written and read as text.) */
     #menu input[type=text] { width: 100%; min-width: 0; box-sizing: border-box; min-height: 40px; margin: 8px 0 0; padding: 0 10px; border-radius: 8px; border: 1px solid var(--rule);
-      background: rgba(232, 226, 214, .06); color: var(--ink); font: 14px/1 var(--sans); }
+      background: rgba(232, 226, 214, .06); color: var(--ink); font: 16px/1 var(--sans); }
     #menu input[type=text]:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px; }
-    #menu input[type=text][readonly] { color: var(--ink-dim); font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+    #menu input[type=text][readonly] { color: var(--ink-dim); font-family: ui-monospace, Menlo, monospace; font-size: 16px; }
     #peerCard { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 7; width: min(430px, calc(100vw - 32px)); box-sizing: border-box; padding: 18px 18px 16px;
       background: rgba(17, 15, 13, .96); border: 1px solid var(--brass); border-radius: 12px; color: var(--ink); box-shadow: 0 18px 60px rgba(0, 0, 0, .55); }
     #peerCard[hidden] { display: none; }
     #peerCard h2 { margin: 0 0 6px; font: 700 18px/1.2 "Cinzel", var(--serif); letter-spacing: .06em; }
     #peerCard p { margin: 0 0 10px; font-size: 14px; line-height: 1.45; color: var(--ink-dim); }
     #peerCard input { width: 100%; box-sizing: border-box; min-height: 40px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--rule); background: rgba(232, 226, 214, .06);
-      color: var(--ink-dim); font: 12px/1 ui-monospace, Menlo, monospace; }
+      color: var(--ink-dim); font: 16px/1 ui-monospace, Menlo, monospace; }
     #peerCard .row { display: flex; gap: 8px; margin-top: 10px; }
     #peerCard .row button { flex: 1; min-height: 44px; font-weight: 650; }
     #peerCard .row button.quiet { flex: 0 0 auto; padding: 0 14px; background: transparent; color: var(--ink-dim); }
@@ -490,7 +490,7 @@
     /* The town's keepers, walked up to (`slopeTown.ts`): what each says, and what each offers, as the way back is chosen. */
     #townPanel { position: fixed; left: 0; right: 0; bottom: calc(22px + env(safe-area-inset-bottom, 0px)); margin: 0 auto; z-index: 5; display: grid; gap: 10px;
       padding: 14px 16px 14px; background: var(--sheet); border: 1px solid var(--brass); border-radius: 8px; box-shadow: 0 10px 40px rgba(0, 0, 0, .45);
-      width: min(580px, calc(100vw - 32px)); box-sizing: border-box; animation: rise .45s ease both; max-height: calc(100vh - 120px); overflow-y: auto; }
+      width: min(580px, calc(100vw - 32px)); box-sizing: border-box; animation: rise .45s ease both; max-height: calc(100dvh - 120px); overflow-y: auto; }
     #townPanel[hidden] { display: none; }
     #townPanel .what { font: 900 17px/1.15 "Cinzel", var(--serif); letter-spacing: .1em; color: var(--ink); text-align: center; }
     #townPanel .says { margin: 0; font: italic 15px/1.45 "Cormorant Garamond", Georgia, var(--serif); color: var(--ink); text-align: center; }
@@ -781,7 +781,7 @@
     body.hud #where { top: var(--under); }
     body.hud.info #told { top: calc(var(--under) + 78px); }
     /* (The run as a rail: its top, its kickers as brass ticks, the cave, its foot; how far down it the skier is. The minimap, tapped.) */
-    body.hud #rail:not([hidden]) { display: block; position: fixed; top: var(--under); right: var(--gutter-r); z-index: 2; width: 30px; height: min(300px, 36vh); padding: 0;
+    body.hud #rail:not([hidden]) { display: block; position: fixed; top: var(--under); right: var(--gutter-r); z-index: 2; width: 30px; height: min(300px, 36dvh); padding: 0;
       border: 0; border-radius: 15px; background: rgba(11, 10, 9, .5); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
     #rail .track, #rail .done { position: absolute; left: 13.5px; top: 14px; width: 3px; border-radius: 2px; }
     #rail .track { bottom: 14px; background: rgba(232, 226, 214, .32); }
@@ -841,7 +841,7 @@
       body.hud #bosses { left: 50%; right: auto; width: min(460px, calc(100vw - 200px)); translate: -50% 0; }
       body.hud #loot { left: 50%; right: auto; width: min(360px, calc(100vw - 200px)); translate: -50% 0; top: calc(var(--under) + 48px); }
       body.hud #loot.on { animation-name: lootIn; }
-      body.hud #rail:not([hidden]) { height: min(200px, calc(100vh - var(--under) - 150px)); width: 26px; }
+      body.hud #rail:not([hidden]) { height: min(200px, calc(100dvh - var(--under) - 150px)); width: 26px; }
       #rail .track, #rail .done { left: 11.5px; }
       #rail .ticks i { left: 8px; } #rail .ticks i.top, #rail .ticks i.cave { left: 7px; } #rail .ticks i.foot { left: 6px; }
       #rail .me { left: 6px; }
@@ -969,7 +969,7 @@
   <button id="menuButton" type="button" aria-expanded="false" aria-controls="menu" title="Menu (H)"><span class="bars" aria-hidden="true"></span>Menu</button>
   <canvas id="mini" hidden aria-hidden="true"></canvas>
   <button id="rail" type="button" hidden aria-label="How far down the run: tap for the minimap"><i class="track"></i><i class="done"></i><span class="ticks"></span><i class="me"></i></button>
-  <div id="peerCard" role="dialog" aria-labelledby="peerCardTitle" hidden>
+  <div id="peerCard" role="dialog" aria-modal="true" aria-labelledby="peerCardTitle" hidden>
     <h2 id="peerCardTitle">Invited to ride</h2>
     <p id="peerCardSays" aria-live="polite"></p>
     <input id="peerReply" type="text" readonly aria-label="The code to send back">
@@ -995,7 +995,7 @@
     <button id="attack" type="button" aria-label="Attack the foe locked on" title="Attack the foe locked on; held, fire on, or raise the sword to cut harder (Space, or the mouse button)">Attack</button>
     <button id="nextFoe" type="button" aria-label="Lock on the foe to the right" title="Lock on the foe to the right (E, or Tab)">▶</button>
   </div>
-  <div id="townPanel" hidden role="dialog" aria-labelledby="townWho">
+  <div id="townPanel" hidden role="dialog" aria-modal="true" aria-labelledby="townWho">
     <div class="what" id="townWho"></div>
     <p class="says"></p>
     <div class="ways"></div>
@@ -1009,13 +1009,13 @@
   <div id="bosses" aria-live="polite"></div>
   <div id="felled" aria-hidden="true"><b>Felled</b><small></small></div>
   <div id="loot" aria-live="polite"><div class="kind"></div><div class="name"></div><ul class="lines"></ul><div class="where"></div></div>
-  <div id="runEnd" hidden role="dialog" aria-labelledby="runEndWhat">
+  <div id="runEnd" hidden role="dialog" aria-modal="true" aria-labelledby="runEndWhat">
     <div class="head"><span class="run" id="runEndRun"></span><span class="what" id="runEndWhat">The foot of the run</span><span class="why" id="runEndWhy"></span></div>
     <div class="stats"><div><b id="runEndPoints">0</b><span id="runEndBest">points</span></div><div><b id="runEndDrop">0 m</b><span>vertical</span></div><div><b id="runEndTime">0 s</b><span id="runEndTimeSaid">riding</span></div></div>
     <p class="line" id="runEndLine"></p>
     <div class="acts"><button id="runEndMap" type="button">Map of the runs</button><button id="runEndNext" type="button" class="go">Next run</button></div>
   </div>
-  <div id="backTo" hidden role="dialog" aria-labelledby="backToWhat">
+  <div id="backTo" hidden role="dialog" aria-modal="true" aria-labelledby="backToWhat">
     <div class="what" id="backToWhat">Back to the top</div>
     <div class="ways" role="group" aria-label="How to get back to the top"></div>
     <label class="remember"><input type="checkbox" id="rememberWay"> Remember my choice</label>
@@ -1051,7 +1051,7 @@
     </div>
     <button id="chooseClose" class="close" type="button" aria-label="Close the map" title="Close the map (Escape)">✕</button>
   </div>
-  <div id="menu" hidden role="dialog" aria-label="Menu" tabindex="-1">
+  <div id="menu" hidden role="dialog" aria-modal="true" aria-label="Menu" tabindex="-1">
     <div class="head"><span class="what">Grand Horse Mountain</span><button id="menuClose" class="close" type="button" title="Close the menu (H)" aria-label="Close the menu">✕</button></div>
     <div class="now">
       <div class="here"><span class="run" id="menuRun">The Spire</span><span class="doing" id="menuDoing">Riding</span></div>
@@ -1131,7 +1131,7 @@
         <h2>Picture</h2>
         <div class="field" id="snows"><span class="label">Snow</span><div class="seg" role="group" aria-label="Snow"></div></div>
         <div class="field"><span class="label">Resolution</span><div class="seg" id="resolutions" role="group" aria-label="Resolution"></div></div>
-        <div class="field" id="terrainLodField"><span class="label">Terrain LOD</span><div class="seg" id="terrainLods" role="group" aria-label="Terrain LOD"></div></div>
+        <div class="field" id="terrainLodField"><span class="label">Distant detail</span><div class="seg" id="terrainLods" role="group" aria-label="Distant terrain detail"></div></div>
         <p class="note" id="safeNote" hidden><span></span> <button type="button">Try full detail</button></p>
         <p class="note" id="problemNote" hidden></p>
         <label class="row slider"><span class="label">Blur</span><input id="blur" type="range" min="0" max="2" step="0.05" value="0.5" aria-label="How much the far background and what moves are blurred"><output id="blurOut">1.0×</output></label>
