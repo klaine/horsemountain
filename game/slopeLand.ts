@@ -1076,9 +1076,11 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   await pause?.(0.92);
   // Where the trees drawn stand, for what goes into them (`Land.treeNear`): the game's own, or the snowy firs; kept in squares of
   // eight metres. How far out each one's trunk and lower boughs reach, from how tall it is.
-  const TREE_CELL = 8, treeCells = new Map<string, { x: number; z: number; r: number; tall: number }[]>();
+  // Pack cell coordinates into a single integer key (supports +-32767 cells = +-262 km) to avoid 9 string allocations per `treeNear` call.
+  const TREE_CELL = 8, treeCells = new Map<number, { x: number; z: number; r: number; tall: number }[]>();
+  const treeKey = (i: number, j: number) => Math.imul(i + 32768, 65536) + (j + 32768);
   const keepTree = (x: number, z: number, r: number, tall: number) => {
-    const key = `${Math.floor(x / TREE_CELL)},${Math.floor(z / TREE_CELL)}`;
+    const key = treeKey(Math.floor(x / TREE_CELL), Math.floor(z / TREE_CELL));
     let cell = treeCells.get(key);
     if (!cell) treeCells.set(key, (cell = []));
     cell.push({ x, z, r, tall });
@@ -1088,7 +1090,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   const treeNear = (x: number, z: number, r: number) => {
     const i0 = Math.floor(x / TREE_CELL), j0 = Math.floor(z / TREE_CELL);
     let best: { x: number; z: number; r: number; tall: number } | null = null, most = Infinity;
-    for (let j = j0 - 1; j <= j0 + 1; j++) for (let i = i0 - 1; i <= i0 + 1; i++) for (const t of treeCells.get(`${i},${j}`) ?? []) {
+    for (let j = j0 - 1; j <= j0 + 1; j++) for (let i = i0 - 1; i <= i0 + 1; i++) for (const t of treeCells.get(treeKey(i, j)) ?? []) {
       const d = Math.hypot(x - t.x, z - t.z) - t.r - r;
       if (d < 0 && d < most) { most = d; best = t; }
     }

@@ -21,7 +21,7 @@
 
 #define SAFE_RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
 
-#define UI_MAX_VERTS   (6 * 32000)
+#define UI_MAX_VERTS   (6 * 16000)
 #define UI_MAX_BUTTONS 160
 #define ATLAS_W 2048
 #define ATLAS_H 1024

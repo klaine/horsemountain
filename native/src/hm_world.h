@@ -86,6 +86,7 @@ typedef struct {
     float length;     /* ramp length up to lip */
     float back;       /* sloped back behind lip */
     float height;     /* lip height over terrain */
+    float cached_safe_off; /* lazy-cached fastest safe lip speed (<= 13 m/s blow) */
 } hm_kicker;
 
 typedef enum {

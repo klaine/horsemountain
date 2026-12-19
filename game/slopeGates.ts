@@ -101,9 +101,11 @@ export class Gates {
     this.paint();
   }
 
+  private readonly scratchColor = new Color();
+  private readonly zeroMatrix = new Matrix4().makeScale(0, 0, 0);
   /** Each gate drawn as it stands: in its own colour (red and blue in turn), gold once ridden through, grey once missed; not at all, taken away. */
   private paint(): void {
-    const c = new Color(), none = new Matrix4().makeScale(0, 0, 0);
+    const c = this.scratchColor, none = this.zeroMatrix;
     this.gates.forEach((g, i) => {
       c.setHex(g.state === 'ahead' || g.state === 'away' ? (i % 2 ? BLUE : RED) : INK[g.state]);
       for (const k of [0, 1]) {

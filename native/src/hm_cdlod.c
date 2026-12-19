@@ -212,21 +212,9 @@ static void select_rec(hm_cdlod *q, int idx, hm_vec3 cam, const hm_frustum *fr) 
         return;
     }
 
+    /* Recurse directly so each child's frustum and range checks run exactly once. */
     for (int c = 0; c < 4; c++) {
-        int ci = n->children[c];
-        if (ci < 0) continue;
-        const hm_cdlod_node *cn = &q->nodes[ci];
-        if (!hm_frustum_aabb_visible(fr, cn->x0, cn->min_y, cn->z0,
-                                     cn->x0 + cn->size, cn->max_y, cn->z0 + cn->size)) {
-            continue;
-        }
-        float cd2 = aabb_distance_sq(cam, cn->x0, cn->min_y, cn->z0,
-                                     cn->x0 + cn->size, cn->max_y, cn->z0 + cn->size);
-        if (cn->level == 0 || !has_children(cn) || cd2 >= q->ranges[cn->level - 1] * q->ranges[cn->level - 1]) {
-            emit_patch(q, cn);
-        } else {
-            select_rec(q, ci, cam, fr);
-        }
+        if (n->children[c] >= 0) select_rec(q, n->children[c], cam, fr);
     }
 }
 

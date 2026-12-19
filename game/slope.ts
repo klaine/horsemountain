@@ -3120,11 +3120,16 @@ async function start() {
     flow = Math.min(FLOW.most, flow + by); flowLeft = FLOW.hold; flowBest = Math.max(flowBest, flow);
     showFlow(true);
   };
-  const dropFlow = () => { flow = 1; flowLeft = 0; showFlow(false); };
+  let lastFlowLeft = '';
+  const dropFlow = () => { flow = 1; flowLeft = 0; lastFlowLeft = ''; showFlow(false); };
   const stepFlow = (dt: number) => {
     if (flow <= 1 || dt <= 0 || air || foot || cat || mode !== 'ride') return;
     flowLeft -= dt;
-    if (flowLeft <= 0) dropFlow(); else flowEl.style.setProperty('--left', (flowLeft / FLOW.hold).toFixed(3));
+    if (flowLeft <= 0) dropFlow();
+    else {
+      const next = (flowLeft / FLOW.hold).toFixed(3);
+      if (next !== lastFlowLeft) { lastFlowLeft = next; flowEl.style.setProperty('--left', next); }
+    }
   };
   /** What the flow says of points just paid by it, for the line under what was done: nothing, at one. */
   const flowSaid = () => (flowing() && flow > 1.001 ? ` · flow ×${flow.toFixed(1)}` : '');
@@ -11397,7 +11402,9 @@ async function start() {
     // slowness: it takes three in a row.)
     if (res !== 'auto' || interval > 1000 || document.hidden) return;
     auto.best = Math.min(auto.best * 1.0005, interval);
-    const target = Math.max(auto.best, 1000 / 62);
+    // Respect 30 FPS-capped low-power displays instead of endlessly chasing 62 Hz down to 0.5x + autoDrop 3.
+    const floorMs = auto.best > 25 ? 1000 / 32 : 1000 / 62;
+    const target = Math.max(auto.best, floorMs);
     auto.hold -= interval;
     if (interval > target * 1.3) { auto.slow += interval; auto.slowFrames++; auto.fast = 0; } else { auto.slow = Math.max(0, auto.slow - interval * 0.5); auto.slowFrames = 0; auto.fast = interval < target * 1.12 ? auto.fast + interval : 0; }
     if (auto.slow > 500 && auto.slowFrames >= 3 && auto.hold <= 0 && (autoScale > 0.5 || autoDrop < 3)) {
@@ -11555,7 +11562,7 @@ async function start() {
   const heldView = new Float64Array(16);
   let heldSize = '', heldDrawn = 0, heldFrames = 0;
   const heldStill = (now: number): boolean => {
-    if (!(mode === 'ride' && (!playing || menuOpen)) || drawnFrames >= 0 || warming) { heldFrames = 0; return false; }
+    if (!((mode === 'ride' || mode === 'watch') && (!playing || menuOpen)) || drawnFrames >= 0 || warming) { heldFrames = 0; return false; }
     const e = camera.matrixWorld.elements, size = `${canvas.width}x${canvas.height}`;
     let same = size === heldSize;
     // (Within a millionth: the camera eases on toward where it is, by nothing that shows, every frame.)

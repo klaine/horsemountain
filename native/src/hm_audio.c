@@ -67,10 +67,16 @@ void hm_audio_render(hm_audio *a, float *out_stereo, int frames) {
     float wind_alpha = fminf(0.8f, (2.0f * 3.14159265f * wind_fc) / sr);
     float wind_gain = (0.015f + norm_spd * norm_spd * 0.20f);
 
-    float thump_decay = expf(-11.0f / sr);
-    float chime_decay = expf(-6.5f / sr);
-    float boom_decay  = expf(-3.8f / sr);
-    float loot_decay  = expf(-4.5f / sr);
+    float thump_decay  = expf(-11.0f / sr);
+    float chime_decay  = expf(-6.5f / sr);
+    float boom_decay   = expf(-3.8f / sr);
+    float loot_decay   = expf(-4.5f / sr);
+    float drip_decay   = expf(-38.0f / sr);
+    float rumble_decay = expf(-1.2f / sr);
+    float shot_decays[7] = {
+        expf(-11.5f / sr), expf(-36.0f / sr), expf(-13.0f / sr),
+        expf(-14.0f / sr), expf(-54.0f / sr), expf(-9.5f / sr), expf(-8.0f / sr),
+    };
     float inv_sr = 1.0f / sr;
 
     /* `CaveEcho` delay tap (~0.23 s stone echo, 0.42 feedback, 2200 Hz lowpass) */
@@ -162,7 +168,9 @@ void hm_audio_render(hm_audio *a, float *out_stereo, int frames) {
                 decay = 8.0f;
             }
             sfx += ws;
-            a->shot_env *= expf(-decay * inv_sr);
+            int wi = (a->shot_weapon >= 0 && a->shot_weapon < 7) ? a->shot_weapon : 0;
+            a->shot_env *= shot_decays[wi];
+            (void)decay;
         }
 
         if (a->boom_env > 0.002f) {
@@ -194,7 +202,7 @@ void hm_audio_render(hm_audio *a, float *out_stereo, int frames) {
                 a->drip_freq += 1800.0f * inv_sr; /* upward water-droplet chirp */
                 a->drip_phase += 6.2831853f * a->drip_freq * inv_sr;
                 dry_cave += sinf(a->drip_phase) * a->drip_env * 0.35f;
-                a->drip_env *= expf(-38.0f * inv_sr);
+                a->drip_env *= drip_decay;
             }
             a->next_rumble -= inv_sr;
             if (a->next_rumble <= 0.0f) {
@@ -205,7 +213,7 @@ void hm_audio_render(hm_audio *a, float *out_stereo, int frames) {
             if (a->rumble_env > 0.001f) {
                 a->rumble_phase += 6.2831853f * 42.0f * inv_sr;
                 dry_cave += (sinf(a->rumble_phase) * 0.5f + a->wind_lp * 0.9f) * a->rumble_env * 0.35f;
-                a->rumble_env *= expf(-1.2f * inv_sr);
+                a->rumble_env *= rumble_decay;
             }
             /* Swelling subterranean Barrow-King boss-room drone (46 Hz + 69 Hz fifth) */
             if (a->boss_near > 0.01f) {
@@ -220,6 +228,11 @@ void hm_audio_render(hm_audio *a, float *out_stereo, int frames) {
             a->echo_buf[a->echo_idx] = dry_cave + sfx * 0.45f + a->echo_lp * 0.42f;
             a->echo_idx = (a->echo_idx + 1) % HM_ECHO_BUF_LEN;
             cave_out = (dry_cave + a->echo_lp * 0.55f) * a->cave_blend;
+        } else if (a->echo_lp != 0.0f) {
+            /* Clear residual stone reverb when fully outdoors so old echoes don't replay on re-entry. */
+            memset(a->echo_buf, 0, sizeof(a->echo_buf));
+            a->echo_lp = 0.0f;
+            a->echo_idx = 0;
         }
 
         float l = s_ski + s_edge * 0.9f + s_wind + sfx + cave_out;

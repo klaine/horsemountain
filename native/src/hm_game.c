@@ -783,20 +783,23 @@ static float kicker_flight_blow(const hm_game *g, const hm_kicker *k, float lip_
     return 0.0f;
 }
 
-static float kicker_safe_off(const hm_game *g, const hm_kicker *k) {
+static float kicker_safe_off(const hm_game *g, hm_kicker *k) {
+    if (k->cached_safe_off > 0.0f) return k->cached_safe_off;
     /* Fastest lip speed whose landing blow stays <= SPEED_CHECK.blow (13.0 m/s) */
+    float best = 36.0f;
     for (float v = 14.0f; v <= 36.0f; v += 1.0f) {
-        if (kicker_flight_blow(g, k, v, NULL) > 13.0f) return fmaxf(13.5f, v - 1.0f);
+        if (kicker_flight_blow(g, k, v, NULL) > 13.0f) { best = fmaxf(13.5f, v - 1.0f); break; }
     }
-    return 36.0f;
+    k->cached_safe_off = best;
+    return best;
 }
 
 /* Exact `soak(v)` (`slope.ts` L6040-6050): absorbs excessive lip speed so steep kickers don't unfairly crash! */
-static void soak_velocity(const hm_game *g, hm_vec3 *v) {
+static void soak_velocity(hm_game *g, hm_vec3 *v) {
     if (g->demo_mode) return;
     const hm_skier *sk = &g->skier;
     for (int i = 0; i < g->world.kicker_count; i++) {
-        const hm_kicker *k = &g->world.kickers[i];
+        hm_kicker *k = &g->world.kickers[i];
         float rx = sk->x - k->x, rz = sk->z - k->z;
         float along = rx * k->dir_x + rz * k->dir_z;
         float to_lip = k->length * 0.5f - along;
@@ -821,7 +824,7 @@ static bool too_fast_for_kicker(hm_game *g) {
     }
     float gx = sinf(sk->heading), gz = cosf(sk->heading);
     for (int i = 0; i < g->world.kicker_count; i++) {
-        const hm_kicker *k = &g->world.kickers[i];
+        hm_kicker *k = &g->world.kickers[i];
         float rx = sk->x - k->x, rz = sk->z - k->z;
         float along = rx * k->dir_x + rz * k->dir_z;
         float to_foot = -along - k->length * 0.5f;
@@ -864,7 +867,7 @@ static int kicker_ahead(const hm_game *g, float *out_to_lip) {
 /* Exact `pickTrick()` (`slope.ts` L5976-6000) weighted by wildness & available airtime! */
 static void pick_planned_trick(hm_game *g, int k_idx, float t_lip) {
     hm_skier *sk = &g->skier;
-    const hm_kicker *k = &g->world.kickers[k_idx];
+    hm_kicker *k = &g->world.kickers[k_idx];
     float est_air = 0.0f;
     float safe = kicker_safe_off(g, k);
     float launch_v = fminf(fmaxf(sk->speed, 10.0f), 0.97f * safe);
