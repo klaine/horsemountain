@@ -21,6 +21,11 @@ const keep = async (request, response) => {
   if (url.origin === location.origin && url.pathname.endsWith('/play.js') && url.search) {
     for (const k of await cache.keys()) { const u = new URL(k.url); if (u.pathname === url.pathname && u.search !== url.search) await cache.delete(k); }
   }
+  // Keep cached slope slices bounded (at most 6 JSON slices) so mobile storage doesn't grow unboundedly.
+  if (url.origin === location.origin && url.pathname.includes('/slopes/') && url.pathname.endsWith('.json')) {
+    const slices = (await cache.keys()).filter((k) => { const u = new URL(k.url); return u.pathname.includes('/slopes/') && u.pathname.endsWith('.json'); });
+    while (slices.length > 6) await cache.delete(slices.shift());
+  }
 };
 
 self.addEventListener('fetch', (e) => {

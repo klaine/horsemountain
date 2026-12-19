@@ -30,7 +30,7 @@ try {
     build: {
       outDir: tmp, emptyOutDir: true, target: 'es2022', modulePreload: false, assetsInlineLimit: 1e9, cssCodeSplit: false,
       // (One input and its imports in one chunk.)
-      rollupOptions: { input: { game: join(root, 'game.html') }, output: { inlineDynamicImports: true } },
+      rollupOptions: { input: { game: join(root, 'game.html') }, output: { codeSplitting: false } },
     },
   });
   let html = readFileSync(join(tmp, 'game.html'), 'utf8');
