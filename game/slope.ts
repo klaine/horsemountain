@@ -10040,6 +10040,7 @@ async function start() {
         const sell = p.items.filter((it) => !it.book && !it.map && !Object.values(p.worn).includes(it.id));
         return [
           ...stock.map((it) => ({ title: `${it.name} · ${RARITY_PRICE[it.rarity]} gold`, line: `${kindOf(it)}: ${linesOf(it).slice(0, 2).join('; ')}`, can: gold >= RARITY_PRICE[it.rarity], take: () => { p.pay(-RARITY_PRICE[it.rarity]); stock = stock.filter((x) => x !== it); const on = p.add(it); if (it.map?.run === landKind) mapLaysOut = landKind; townSays.textContent = `"${on ? "It suits you. Wear it well." : "It's in your pack."}"`; } })),
+          { title: 'Send for fresh wares · 25 gold', line: 'replace the stall\'s three items with a fresh roll from the mountain pass', can: gold >= 25, take: () => { p.pay(-25); stock = []; townSays.textContent = '"Let me open the back crate and see what came through."'; gunSound.hear('ring'); } },
           ...sell.map((it) => { const price = Math.round(RARITY_PRICE[it.rarity] / 3); return { title: `Sell the ${it.name} · ${price} gold`, line: kindOf(it), take: () => { p.remove(it.id); p.pay(price); townSays.textContent = '"I know a man who will want that."'; } }; }),
         ];
       }

@@ -354,7 +354,7 @@ export class PeerFigures {
    */
   show(riders: Map<number, Rider>, land: string, o: Vector3, facing: Quaternion, eye: Vector3, now: number): number {
     let shown = 0;
-    for (const id of [...this.made.keys()]) if (!riders.has(id)) this.drop(id);
+    for (const id of this.made.keys()) if (!riders.has(id)) this.drop(id);
     for (const r of riders.values()) {
       const a = r.at;
       if (!a || a.k !== land || now - r.got > PEERS.gone * 1000) { const f = this.made.get(r.id); if (f) f.g.visible = false; continue; }

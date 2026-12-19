@@ -555,7 +555,7 @@ export class Town {
           const to = this.gathering && !w.far ? this.gather.clone().add(new Vector3(w.rng.range(-3.2, 3.2), 0, w.rng.range(-3.2, 3.2))) : w.rng.pick(w.far ? this.farSpots : this.spots).clone().add(new Vector3(w.rng.range(-0.8, 0.8), 0, w.rng.range(-0.8, 0.8)));
           w.path = this.wayBetween(w.pos, to, w.far ? this.shorePath : this.streetPath); w.k = 0;
         }
-        w.folk.group.position.set(w.pos.x, this.ground(w.pos.x, w.pos.z), w.pos.z);
+        // Position is already snapped to ground on arrival; avoid per-frame terrain queries while idling.
       } else if (w.k < w.path.length) {
         const to = w.path[w.k], dx = to.x - w.pos.x, dz = to.z - w.pos.z, l = Math.hypot(dx, dz), step = w.pace * dt;
         if (l <= step) { w.pos.set(to.x, 0, to.z); w.k++; if (w.k >= w.path.length) w.wait = this.gathering ? w.rng.range(20, 40) : w.rng.range(4, 14); }
@@ -732,7 +732,7 @@ export class Interior {
       put('firewood', 1.5, d / 2 - 0.5, 0, 1);
       put('rug', 0, d / 2 - 2.6, 0, 1, 0, false);
       for (let k = 0; k < 3; k++) put('table', w / 2 - 2.0, -d / 2 + 2.6 + k * 1.6, Math.PI / 2, [1, 1.15, 0.6]);
-      for (let k = 0; k < 4; k++) put(k % 2 ? 'barrel' : 'barrel', w / 2 - 0.5, -d / 2 + 2.2 + k * 1.1, rng.range(0, 6.3));
+      for (let k = 0; k < 4; k++) put('barrel', w / 2 - 0.5, -d / 2 + 2.2 + k * 1.1, rng.range(0, 6.3));
       put('jarShelf', w / 2 - 0.25, d / 2 - 1.2, -Math.PI / 2, 1, 0, false);
       put('lantern', w / 2 - 2.0, -d / 2 + 4.2, 0, 1, 0.82, false);
       this.keeperAt = new Vector3(at.x + w / 2 - 1.2, y, at.z - d / 2 + 4.2);
