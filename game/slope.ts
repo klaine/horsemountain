@@ -11845,7 +11845,7 @@ async function start() {
       showWatchTracks(t);
       stepSpray(playing && !scrubbing ? dt * rate : 0, playing && !scrubbing ? at : null, demo.frames[Math.min(demo.frames.length - 1, Math.round(t / STEP))]?.air ?? false);
       // (Heard as it is watched: the demo's skier, at the pace it is played.)
-      snowSound.step(playing && !scrubbing && !menuOpen ? dt : 0, { speed: at.speed, air: demo.frames[Math.min(demo.frames.length - 1, Math.round(t / STEP))]?.air ?? false, fallen: false, skid: at.skid, brake: at.brake, powder: at.deep ?? 0, stones: 0 });
+      snowSound.step(playing && !scrubbing && !menuOpen ? dt : 0, { speed: at.speed, air: demo.frames[Math.min(demo.frames.length - 1, Math.round(t / STEP))]?.air ?? false, fallen: false, skid: at.skid, brake: at.brake, powder: at.deep ?? 0, stones: 0, gale: WEATHER[weather].gale });
       snowSound.tread(0, null);
       const parts = demo.parts, part = parts.find((p) => t >= p.from && t < p.to) ?? parts[parts.length - 1];
       if (part && part.label !== shownPart) { shownPart = part.label; $('part').textContent = part.label; bands.forEach((b, i) => b.classList.toggle('now', parts[i] === part)); }
@@ -11888,7 +11888,7 @@ async function start() {
       stepSpray(playing && !menuOpen ? dt : 0, playing && onSnow ? at : null, !!air);
       // (Heard: the skis, the wind, a jump's end and a fall; on foot, the steps. Nothing of a skier carried off, or one stood on foot.)
       const heardDt = playing && !menuOpen ? dt : 0;
-      snowSound.step(heardDt, foot || cat || carting ? null : { speed: crash ? Math.min(ride.speed, 8) : ride.speed, air: !!air, fallen: !!crash, skid: at.skid, brake: at.brake, powder: powderNow(), stones: ride.stones });
+      snowSound.step(heardDt, foot || cat || carting ? null : { speed: crash ? Math.min(ride.speed, 8) : ride.speed, air: !!air, fallen: !!crash, skid: at.skid, brake: at.brake, powder: powderNow(), stones: ride.stones, gale: WEATHER[weather].gale });
       snowSound.tread(heardDt, foot ? { speed: foot.speed, under: foot.slide ? 'ice' : foot.town && !foot.indoor && !townInside ? 'snow' : 'floor' } : null);
       if (foot?.town && (foot.indoor === 'inn' || townInside)) snowSound.hearth(heardDt, 0.7);
       const doing = doingNow();

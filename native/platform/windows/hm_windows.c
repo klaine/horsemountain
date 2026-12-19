@@ -1387,6 +1387,7 @@ static int run_window(const hm_paths *p, const char *test_dir) {
         if (audio.running) {
             EnterCriticalSection(&audio.lock);
             hm_audio_update(&audio.synth, game.skier.speed, game.skier.skid, game.skier.airborne, game.skier.land_impulse);
+            hm_audio_set_weather(&audio.synth, game.whiteout_amt);
             bool inCave = (game.dungeon.mode != HM_CAVE_NONE);
             float bossNear = 0.0f;
             if (inCave && game.dungeon.boss_alive) {

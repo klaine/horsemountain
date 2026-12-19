@@ -9,8 +9,8 @@
  */
 import { Rng } from '../src/core/rng';
 
-/** What is heard of a skier at a moment: how fast, in the air or fallen, how far the skis are across their way and how hard braked (0 to 1), how deep the snow and how much stone under them (0 to 1). */
-export interface SnowHeard { speed: number; air: boolean; fallen: boolean; skid: number; brake: number; powder: number; stones: number }
+/** What is heard of a skier at a moment: how fast, in the air or fallen, how far the skis are across their way and how hard braked (0 to 1), how deep the snow and how much stone under them (0 to 1), and optional ambient weather gale (0 to 1). */
+export interface SnowHeard { speed: number; air: boolean; fallen: boolean; skid: number; brake: number; powder: number; stones: number; gale?: number }
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
@@ -119,6 +119,7 @@ export class SnowSound {
     f.type = kind; f.frequency.setValueAtTime(from, at); f.frequency.exponentialRampToValueAtTime(to, at + gone);
     g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(Math.max(0.0002, loud), at + rise); g.gain.exponentialRampToValueAtTime(0.0001, at + gone);
     src.connect(f).connect(g).connect(this.out!);
+    src.onended = () => { src.disconnect(); f.disconnect(); g.disconnect(); };
     src.start(at, this.rng.range(0, 1.5)); src.stop(at + gone + 0.05);
   }
   /** A low knock: a tone falling from `from` to `to` hertz. */
@@ -127,6 +128,7 @@ export class SnowSound {
     o.type = 'sine'; o.frequency.setValueAtTime(from, at); o.frequency.exponentialRampToValueAtTime(to, at + gone);
     g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(Math.max(0.0002, loud), at + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, at + gone);
     o.connect(g).connect(this.out!);
+    o.onended = () => { o.disconnect(); g.disconnect(); };
     o.start(at); o.stop(at + gone + 0.05);
   }
 
@@ -149,9 +151,10 @@ export class SnowSound {
     this.skisBand.frequency.setTargetAtTime((1500 + 2600 * k) * (1 - p) + (700 + 600 * k) * p, t, 0.08);
     this.edge.gain.setTargetAtTime(onSnow ? 0.26 * bite * Math.sqrt(k) * (1 - 0.6 * p) : 0, t, 0.04);
     this.grate.gain.setTargetAtTime(onSnow ? 0.5 * clamp01(s.stones) * Math.sqrt(k) : 0, t, 0.04);
-    // (A fallen skier hears the wind of how fast it slides, no more.)
-    this.wind.gain.setTargetAtTime((0.015 + 0.3 * k * k) * (s.air ? 1.2 : 1), t, 0.15);
-    this.windLow.frequency.setTargetAtTime(260 + 950 * k, t, 0.2);
+    // (A fallen skier hears the wind of how fast it slides, plus any active storm gale.)
+    const gale = clamp01(s.gale ?? 0);
+    this.wind.gain.setTargetAtTime((0.015 + 0.3 * k * k + 0.16 * gale) * (s.air ? 1.2 : 1), t, 0.15);
+    this.windLow.frequency.setTargetAtTime(260 + 950 * k + 260 * gale, t, 0.2);
     // (Off the lip: the skis let go of the snow.)
     if (s.air && !w.air && !s.fallen) this.burst('bandpass', 600, 1500, 0.1 * Math.sqrt(k), 0.03, 0.2);
     // (Down again: the snow struck, and thrown up; harder the longer it was flown.)

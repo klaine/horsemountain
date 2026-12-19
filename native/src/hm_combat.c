@@ -671,14 +671,17 @@ void hm_combat_step(hm_combat *c,
         if (prev_ph < 0.52f && c->swing_phase >= 0.52f) {
             float reach = c->charged_swing ? 14.5f : 10.5f;
             float sdmg  = c->charged_swing ? 124.0f : 68.0f;
+            float fwd_x = sinf(player_heading), fwd_z = cosf(player_heading);
             for (int i = 0; i < HM_MAX_FOES; i++) {
                 if (!c->foes[i].alive || c->foes[i].dying || c->foes[i].launched) continue;
                 float dx = c->foes[i].x - player_pos.x, dz = c->foes[i].z - player_pos.z;
                 float d = sqrtf(dx * dx + dz * dz);
-                if (d < reach) {
-                    c->swing_hit = true;
-                    damage_foe(c, slice, sc, spec, i, sdmg, c->aim_dir, d, c->charged_swing, out_hit_snd);
-                }
+                if (d >= reach) continue;
+                /* Forgiving ~209 deg forward/side cleave arc (plus close contact < 2.5 m) instead of a full 360 deg circle. */
+                float dot_fwd = (d > 1e-3f) ? (dx * fwd_x + dz * fwd_z) / d : 1.0f;
+                if (d > 2.5f && dot_fwd < -0.25f) continue;
+                c->swing_hit = true;
+                damage_foe(c, slice, sc, spec, i, sdmg, c->aim_dir, d, c->charged_swing, out_hit_snd);
             }
         }
         /* Emit sweeping steel-grey (or crimson blood-red / gold charged!) blade slash ribbon (`Sweep`) */

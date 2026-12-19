@@ -197,7 +197,8 @@ void hm_anim_stop_ragdoll(hm_anim_state *a) {
 
 void hm_anim_step_ragdoll(hm_anim_state *a, const hm_slice *slice, float dt) {
     hm_ragdoll *rg = &a->ragdoll;
-    if (!rg->active) return;
+    if (!rg->active || dt <= 0.0f) return;
+    if (dt > 0.05f) dt = 0.05f;
     rg->time += dt;
 
     /* Progressive fall braking (`FALL_BRAKE` in `slope.ts` L5467) so falls don't slide endlessly */

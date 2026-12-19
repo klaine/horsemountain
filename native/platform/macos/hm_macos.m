@@ -3375,6 +3375,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
                         self.game->skier.skid,
                         self.game->skier.airborne,
                         self.game->skier.land_impulse);
+        hm_audio_set_weather(&self.audio->synth, self.game->whiteout_amt);
         bool inCave = (self.game->dungeon.mode != HM_CAVE_NONE);
         float bossNear = 0.0f;
         if (inCave && self.game->dungeon.boss_alive) {

@@ -44,6 +44,10 @@ void hm_audio_trigger(hm_audio *a, int weapon_kind, bool gate_chime, bool trick_
     if (loot)        { a->loot_env = 0.65f; a->loot_phase = 0.0f; a->loot_t = 0.0f; }
 }
 
+void hm_audio_set_weather(hm_audio *a, float gale) {
+    a->gale = gale < 0.0f ? 0.0f : (gale > 1.0f ? 1.0f : gale);
+}
+
 void hm_audio_render(hm_audio *a, float *out_stereo, int frames) {
     if (a->muted) {
         memset(out_stereo, 0, (size_t)frames * 2 * sizeof(float));
@@ -63,9 +67,9 @@ void hm_audio_render(hm_audio *a, float *out_stereo, int frames) {
     float edge_f = 2.0f * sinf(3.14159265f * (edge_fc / sr));
     float edge_gain = on_ground * a->skid * fminf(1.0f, norm_spd * 1.5f) * 0.16f;
 
-    float wind_fc = 140.0f + norm_spd * norm_spd * 620.0f;
+    float wind_fc = 140.0f + norm_spd * norm_spd * 620.0f + a->gale * 260.0f;
     float wind_alpha = fminf(0.8f, (2.0f * 3.14159265f * wind_fc) / sr);
-    float wind_gain = (0.015f + norm_spd * norm_spd * 0.20f);
+    float wind_gain = (0.015f + norm_spd * norm_spd * 0.20f + a->gale * 0.14f);
 
     float thump_decay  = expf(-11.0f / sr);
     float chime_decay  = expf(-6.5f / sr);

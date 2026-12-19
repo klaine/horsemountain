@@ -47,11 +47,13 @@ typedef struct {
     float speed;
     float skid;
     float air;
+    float gale;
     bool muted;
 } hm_audio;
 
 void hm_audio_init(hm_audio *a, float sample_rate);
 void hm_audio_update(hm_audio *a, float speed, float skid, bool airborne, float land_impulse);
+void hm_audio_set_weather(hm_audio *a, float gale);
 void hm_audio_set_cave(hm_audio *a, bool in_cave, float boss_near);
 void hm_audio_trigger(hm_audio *a, int weapon_kind, bool gate_chime, bool trick_chime, bool shot, bool boom, bool hit, bool loot);
 void hm_audio_render(hm_audio *a, float *out_interleaved_stereo, int frames);

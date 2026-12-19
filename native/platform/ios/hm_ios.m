@@ -312,6 +312,7 @@ static void hm_ios_audio_stop(hm_ios_audio *au) {
 
     if (_audio.running) {
         hm_audio_update(&_audio.synth, _game.skier.speed, _game.skier.skid, _game.skier.airborne, _game.skier.land_impulse);
+        hm_audio_set_weather(&_audio.synth, _game.whiteout_amt);
         hm_audio_set_cave(&_audio.synth, _game.dungeon.mode != HM_CAVE_NONE, 0.0f);
         hm_audio_trigger(&_audio.synth, (int)_game.combat.weapon,
                          _game.sfx.gate_chime, _game.sfx.trick_chime, _game.sfx.shot, _game.sfx.boom, _game.sfx.hit, _game.sfx.loot);
