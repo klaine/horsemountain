@@ -292,6 +292,7 @@ static bool parse_run_obj(jscan *j, hm_run *r) {
     memset(r, 0, sizeof(*r));
     r->squash_above = 300.0f;
     r->squash_keep = 0.5f;
+    r->squash_shade = 0.0f;
     if (!jmatch(j, '{')) return false;
 
     int pts_n = 0, h_n = 0, p_n = 0;
@@ -316,6 +317,7 @@ static bool parse_run_obj(jscan *j, hm_run *r) {
                         if (!jread_string_span(j, &sk, &skl) || !jmatch(j, ':')) return false;
                         if (jkey_eq(sk, skl, "above"))     { if (!jread_number(j, &num)) return false; r->squash_above = (float)num; }
                         else if (jkey_eq(sk, skl, "keep")) { if (!jread_number(j, &num)) return false; r->squash_keep = (float)num; }
+                        else if (jkey_eq(sk, skl, "shade")) { if (!jread_number(j, &num)) return false; r->squash_shade = (float)num; }
                         else { if (!jskip_value(j)) return false; }
                         if (jmatch(j, ',')) continue;
                         if (!jmatch(j, '}')) return false;

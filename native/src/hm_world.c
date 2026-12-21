@@ -489,7 +489,7 @@ static inline float world_slope_of(const hm_slice *slice, float h) {
     float above = slice->runs[0].squash_above;
     float keep  = slice->runs[0].squash_keep;
     if (keep <= 0.0f || keep >= 0.999f || h <= above) return 1.0f;
-    return 1.0f / keep;
+    return slice->runs[0].squash_shade > 0.0f ? slice->runs[0].squash_shade : 1.0f / keep;
 }
 
 /* How high the woods reach on a land's mountain, in metres of its world, where they reach higher than the world's cover has them
@@ -700,7 +700,7 @@ static void populate_boulders(hm_world *w, const hm_slice *slice) {
             if (near_village_or_lake(w, wx, wz, 2.0f)) continue;
 
             hm_vec3 n = hm_slice_normal(slice, wx, wz);
-            float k = (y > sq_above && sq_keep > 0.05f) ? (1.0f / sq_keep) : 1.0f;
+            float k = (y > sq_above && sq_keep > 0.05f) ? world_slope_of(slice, y) : 1.0f;
             float gx_s = (-n.x / fmaxf(n.y, 0.05f)) * k;
             float gz_s = (-n.z / fmaxf(n.y, 0.05f)) * k;
             float real_up = 1.0f / sqrtf(gx_s * gx_s + 1.0f + gz_s * gz_s);

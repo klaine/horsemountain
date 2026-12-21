@@ -2266,6 +2266,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
     float sqAbove   = g->slice.run_count > 0 ? g->slice.runs[0].squash_above : 300.0f;
     float sqKeep    = g->slice.run_count > 0 ? g->slice.runs[0].squash_keep  : 0.5f;
     float invSqKeep = sqKeep > 0.05f ? (1.0f / sqKeep) : 1.0f;
+    if (g->slice.run_count > 0 && g->slice.runs[0].squash_shade > 0.0f) invSqKeep = g->slice.runs[0].squash_shade; /* (its mountains given their height back) */
     u.mat_params    = (hm_vec4){ sqAbove, invSqKeep, g->ultra_materials ? 1.0f : 0.0f, g->proj_scale_y };
     bool inDungeon  = (g->dungeon.mode != HM_CAVE_NONE);
     float torchStr  = inDungeon ? 0.72f : (g->night_amt * 1.15f);

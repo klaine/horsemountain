@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "check": "node tools/check.mjs",
     "skirun": "tsx tools/skiRun.ts",
-    "village": "tsx tools/village.ts"
+    "village": "tsx tools/village.ts",
+    "sculpt": "tsx tools/sculpt.ts"
   },
   "repository": { "type": "git", "url": "git+https://github.com/klaine/horsemountain.git" },
   "homepage": "https://horsemountain.klaine.net",

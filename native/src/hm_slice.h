@@ -30,6 +30,7 @@ typedef struct {
     float length;
     float squash_above;
     float squash_keep;
+    float squash_shade; /* how much steeper than it stands the land above is shaded (1 / keep, or what `tools/sculpt.ts` left it) */
     int count;
     hm_vec2 *points;  /* [count] world (x, z) */
     float *heights;   /* [count] snow height along centerline */

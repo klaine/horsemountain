@@ -354,7 +354,9 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
         /* Dipping folded strata (`bedY`) */
         float along = P.x * 0.8f + P.z * 0.6f;
         float waver = farNoise(float2(along / 70.0f, P.y / 90.0f) + 2.1f) * 16.0f
-                    + farNoise(float2(along / 8.3f,  P.y / 12.7f) + 6.6f) * 2.6f;
+                    + farNoise(float2(along / 8.3f,  P.y / 12.7f) + 6.6f) * 2.6f
+                    /* (And not evenly thick, or their ledges ruled a high face like a page.) */
+                    + sin(P.y * 0.23f) * 2.1f + sin(P.y * 0.071f + 1.9f) * 5.0f;
         float bedY = P.y + along * DIP + waver;
         float3 bedUp = float3(0.8f * DIP, 1.0f, 0.6f * DIP);
         float bedK = floor(bedY / 11.0f);

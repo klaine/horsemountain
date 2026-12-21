@@ -464,10 +464,13 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   const steepAt = (x: number, z: number, e: number) => Math.atan(Math.hypot(height(x + e, z) - height(x - e, z), height(x, z + e) - height(x, z - e)) / (2 * e)) * (180 / Math.PI);
   /** A height of the slice as the world has it (undoing `squash` in `skiRun.ts`). */
   const sq = slice.run.squash, worldHeight = (h: number) => (!sq || h <= sq.above ? h : sq.above + (h - sq.above) / sq.keep);
-  /** How much steeper the world's own land is than the slice's at height `y` (where it was brought lower, by as much). */
-  const worldSlope = (y: number) => (!sq || y <= sq.above ? 1 : 1 / sq.keep);
+  /**
+   * How much steeper the world's own land is than the slice's at height `y` (where it was brought lower, by as much; or, its mountains
+   * having been given their height back, `tools/sculpt.ts`, as much as that left it to be shaded by).
+   */
+  const steeper = sq ? sq.shade ?? 1 / sq.keep : 1, worldSlope = (y: number) => (!sq || y <= sq.above ? 1 : steeper);
   /** How steep the world's own land is where the slice's is `steep` degrees at height `y`. */
-  const worldSteep = (steep: number, y: number) => (!sq || y <= sq.above ? steep : (Math.atan(Math.tan((steep * Math.PI) / 180) / sq.keep) * 180) / Math.PI);
+  const worldSteep = (steep: number, y: number) => (!sq || y <= sq.above ? steep : (Math.atan(Math.tan((steep * Math.PI) / 180) * steeper) * 180) / Math.PI);
   /** How high its woods reach, where higher than the world's cover has them (`WOODS_UP`). */
   const woodsUp: number | undefined = WOODS_UP[slice.world];
 

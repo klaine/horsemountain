@@ -65,9 +65,10 @@ export interface SkiSlice {
   /**
    * The line (a point every `step` metres from its top, in the world's coordinates), the snow's height along it, and what it is like;
    * at each point of it, how far to its right (less than nothing) and its left the skiable path reaches (`piste`); and how the land
-   * above some height was brought lower for the slice (`squash`: heights over `above` kept at `keep` of what they were over it).
+   * above some height was brought lower for the slice (`squash`: heights over `above` kept at `keep` of what they were over it;
+   * and, once its mountains have been given their height back, `tools/sculpt.ts`, `shade`: how much steeper than it stands it is still to be shaded).
    */
-  run: { step: number; points: [number, number][]; heights: number[]; drop: number; length: number; mean: number; steepest: number; piste: [number, number][]; squash: { above: number; keep: number } };
+  run: { step: number; points: [number, number][]; heights: number[]; drop: number; length: number; mean: number; steepest: number; piste: [number, number][]; squash: { above: number; keep: number; shade?: number } };
   /** How far either side of the line the snow at a metre reaches. */
   half: number;
   snow: Grid; near: Grid; far: Grid;
@@ -132,10 +133,17 @@ const readGrid = (k: KeptGrid, sparse = false): Grid => {
   return { x0: k.x0, z0: k.z0, cell: k.cell, nx: k.nx, nz: k.nz, data };
 };
 
+/** The step a grid's heights are kept in: `least`, or as many times it as sixteen bits need to reach from its lowest to its highest. */
+const stepFor = (g: Grid, least: number) => {
+  let lo = Infinity, hi = -Infinity;
+  for (const v of g.data) if (v < lo) lo = v; else if (v > hi) hi = v;
+  return least * Math.max(1, Math.ceil((hi - lo) / (least * 65000)));
+};
+
 /** A slice written out as text (JSON). */
 export function writeSlice(s: SkiSlice): string {
   const { snow, near, far, cover, ...rest } = s;
-  return JSON.stringify({ ...rest, snow: keepGrid(snow, 0.01), near: keepGrid(near, 0.01), far: keepGrid(far, 0.1), cover: toBase64(cover) });
+  return JSON.stringify({ ...rest, snow: keepGrid(snow, 0.01), near: keepGrid(near, stepFor(near, 0.01)), far: keepGrid(far, 0.1), cover: toBase64(cover) });
 }
 
 /** A slice read back from its text. Pass `{ sparse: true }` to keep large `snow` lattices in 64×64 sparse tiles. */
