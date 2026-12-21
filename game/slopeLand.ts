@@ -134,12 +134,12 @@ export interface Branch { id: string; from: number; run: SkiSlice['run'] }
  * as high above three hundred metres, the Warden's Spur was ridden four fifths of the way in shadow, Ashbridge half of it).
  */
 export interface RidgeShade {
-  /** The country's and the land about the run's, coarse to fine: each its picture, and the box it covers (west, north, across, down). */
-  maps: { texture: DataTexture; box: [number, number, number, number] }[];
-  dispose(): void;
+  /**
+   * The country's and the land about the run's, coarse to fine: each how much of the sun its points have (0 to 255, by rows, `nx` of
+   * them by `nz`), and the box it covers (west, north, across, down). Drawn from a picture of `slope.ts`'s own, which they are laid in.
+   */
+  maps: { lit: Uint8Array; nx: number; nz: number; box: [number, number, number, number] }[];
 }
-/** The shadows of lands let go of, for whoever draws them to free (`dispose`) once pictures have been drawn without them. */
-export const spentShades: RidgeShade[] = [];
 export function ridgeShade(far: Grid, near: Grid, sun: [number, number, number]): RidgeShade {
   const flat = Math.hypot(sun[0], sun[2]), dx = sun[0] / flat, dz = sun[2] / flat, rise = sun[1] / flat;
   /** One grid swept: its heights, and what is cast over it from beyond it toward the sun (by where, in the scene). */
@@ -183,13 +183,10 @@ export function ridgeShade(far: Grid, near: Grid, sun: [number, number, number])
   const farTop: Grid = { ...far, data: country.top };
   const about = sweep(near, heights(near, (x, z) => { const h = gridAt(far, x, z); return Number.isNaN(h) ? 0 : h; }), (x, z) => { const s = gridAt(farTop, x, z); return Number.isNaN(s) ? -Infinity : s; });
   const map = (g: Grid, lit: Uint8Array) => {
-    const t = new DataTexture(lit, g.nx, g.nz, RedFormat, UnsignedByteType);
-    t.magFilter = t.minFilter = LinearFilter; t.generateMipmaps = false; t.unpackAlignment = 1; t.needsUpdate = true;
     // (Each point of the lattice the middle of a texel of the picture.)
-    return { texture: t, box: [g.x0 - g.cell / 2, g.z0 - g.cell / 2, g.nx * g.cell, g.nz * g.cell] as [number, number, number, number] };
+    return { lit, nx: g.nx, nz: g.nz, box: [g.x0 - g.cell / 2, g.z0 - g.cell / 2, g.nx * g.cell, g.nz * g.cell] as [number, number, number, number] };
   };
-  const maps = [map(far, country.lit), map(near, about.lit)];
-  return { maps, dispose: () => { for (const m of maps) m.texture.dispose(); } };
+  return { maps: [map(far, country.lit), map(near, about.lit)] };
 }
 
 /** How far the land about the runs may stand from the triangles it is drawn with, in metres (`fitTile`; `?fit=`). */
@@ -1256,10 +1253,6 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // paint, nor the pictures of snow, but its own copy of one. The poles' shape is shared too, but let go of with the rest, as
       // the woods' cards are: it is made again on the graphics card when next drawn.)
       woodsGrown?.dispose();
-      // (Its mountains' shadows, which every material the sun lights reads, only once nothing drawn can be reading them: `spentShades`.)
-      spentShades.push(shade);
-      if (eveningShade) spentShades.push(eveningShade);
-      eveningShade = null;
       const shared = new Set<Material>([POLE_PAINT, boulderMaterial(), ...(game ? [game.snow, game.far, ...(game.snowEdge ? [game.snowEdge] : [])] : [])]);
       const disposedMats = new Set<Material>();
       group.traverse((o) => {

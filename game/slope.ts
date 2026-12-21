@@ -44,7 +44,7 @@ import {
   PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, RGBAFormat, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, type Texture, UnsignedByteType, Vector2, Vector3, Vector4,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, PMREMGenerator, RenderPipeline, WebGPURenderer } from 'three/webgpu';
-import { abs, attribute, cameraPosition, cameraViewMatrix, clamp as clampNode, cos, cross, dFdx, dFdy, diffuseColor, dot, exp, float, floor, fract, Fn, If, int, length, Loop, materialColor, max, min, mix, mrt, mx_noise_float, normalize, normalMap, normalView, normalViewGeometry, normalWorld, output, pass, PCFShadowFilter, positionGeometry, positionLocal, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, select, sign, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexColor, vertexStage } from 'three/tsl';
+import { abs, attribute, cameraPosition, cameraViewMatrix, clamp as clampNode, cos, cross, dFdx, dFdy, diffuseColor, dot, exp, float, floor, fract, Fn, If, int, length, Loop, materialColor, max, min, mix, mrt, mx_noise_float, normalize, normalMap, normalView, normalViewGeometry, normalWorld, output, pass, PCFShadowFilter, positionGeometry, positionLocal, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderGroup, renderOutput, rtt, screenSize, select, sign, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexColor, vertexStage } from 'three/tsl';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
@@ -67,7 +67,7 @@ import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
 import { initProcgen } from '../src/procgen/wasm';
 import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageCheer, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
-import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand, spentShades, TERRAIN_LOD, type TerrainLod } from './slopeLand';
+import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, type RidgeShade, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
@@ -844,20 +844,35 @@ async function start() {
   // none beyond them). So a skier, a tree or a house in the shadow of a ridge is in it as the snow is. (All of it at once, by the sun's
   // own colour: `uSunLight` is its colour and strength, which the sun's colour node takes the place of.) None on a land without them
   // (the groomed slope), nor on the land turned inside out, whose heights are not those they were worked out for (`stepRidge`).
-  const blankShade = new DataTexture(new Uint8Array([255]), 1, 1, RedFormat, UnsignedByteType);
-  blankShade.needsUpdate = true;
+  // (Two pictures of their own, kept for as long as the page is, which each land's are laid in as it is shown. Each land had had its
+  // own, freed with it: but the renderer looks again at a thing of a plain material only when something of the thing's own has changed,
+  // so that one last drawn on the land before, hidden since and shown again, still read that land's, gone; the graphics card refused
+  // the picture, and the page fell back to drawing more simply.)
+  const ridgeSheet = (size: number) => {
+    const t = new DataTexture(new Uint8Array(size * size).fill(255), size, size, RedFormat, UnsignedByteType);
+    t.magFilter = t.minFilter = LinearFilter; t.generateMipmaps = false; t.needsUpdate = true;
+    return t;
+  };
   // (Each point reads only the picture it lies in, the finer where it is within it, and both only along the finer's edge, where they are
   // blended; none where there are none. Not worked out at the corners of what is drawn and blended between them, which would be cheaper
   // still: the game's snow passes sixteen numbers from its corners to its points already, as many as WebGPU promises any device takes,
   // and one more could not be drawn where a device takes no more.)
   type RidgeN = any; // eslint-disable-line @typescript-eslint/no-explicit-any
-  const ridgeMaps = [0, 1].map(() => {
-    const box = uniform(new Vector4(0, 0, 1, 1)), at: RidgeN = positionWorld.xz.sub(box.xy).div(box.zw);
+  const ridgeMaps = [1024, 2048].map((size) => {
+    // (`span`: how much of its sheet the land's takes. All told to every material once a frame, whether the thing drawn has changed or not.)
+    const box = uniform(new Vector4(0, 0, 1, 1)).setGroup(renderGroup), span = uniform(new Vector2(1, 1)).setGroup(renderGroup), sheet = ridgeSheet(size), at: RidgeN = positionWorld.xz.sub(box.xy).div(box.zw);
     const inside: RidgeN = smoothstep(0, 0.02, min(min(at.x, at.y), min(float(1).sub(at.x), float(1).sub(at.y))));
     // (At its one level, as it has no others: so that it may be read where only some points of the picture read it.)
-    return { box, inside, map: texture(blankShade, at, float(0)) };
+    const lay = (m: RidgeShade['maps'][number]) => {
+      // (One larger than its sheet laid in by every second point of it, or third.)
+      const every = Math.max(1, Math.ceil(m.nx / size), Math.ceil(m.nz / size)), nx = Math.floor(m.nx / every), nz = Math.floor(m.nz / every), px = sheet.image.data as Uint8Array;
+      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) px[j * size + i] = m.lit[j * every * m.nx + i * every];
+      span.value.set(nx / size, nz / size);
+      sheet.needsUpdate = true;
+    };
+    return { box, inside, lay, map: texture(sheet, at.mul(span), float(0)) };
   });
-  const uRidge = uniform(0), uSunLight = uniform(new Color());
+  const uRidge = uniform(0).setGroup(renderGroup), uSunLight = uniform(new Color());
   const ridgeLit: RidgeN = Fn(() => {
     const [country, about] = ridgeMaps, lit: RidgeN = float(1).toVar(), fine: RidgeN = about.inside.toVar();
     If(uRidge.greaterThan(0), () => {
@@ -5250,29 +5265,16 @@ async function start() {
    * The mountains' shadows laid where the land now lies (each frame: it is moved, ridden off to from another), and faded in over a second
    * as a land with them is shown, out where they do not hold.
    */
-  let picturesDrawn = 0, ridgeOf: Land['shade'] | null = null, ridgeAsked = true, hazeAsked = true;
-  // (The shadows of a land let go of: what reads them given the blank at once, and they themselves freed after two pictures drawn since.
-  // Freed with their land, while the loading screen was up and nothing stepped (`stepRidge` among it), the shaders being made ready
-  // behind it could still be reading them; the graphics card refused the picture after, and the page fell back to drawing more simply.)
-  let shadesFreeAt = Infinity;
-  const freeShades = () => {
-    if (!spentShades.length) return;
-    if (ridgeOf && spentShades.includes(ridgeOf)) { ridgeOf = null; uRidge.value = 0; for (const r of ridgeMaps) r.map.value = blankShade; shadesFreeAt = Infinity; }
-    if (shadesFreeAt === Infinity) shadesFreeAt = picturesDrawn + 2;
-    if (picturesDrawn < shadesFreeAt || warming) return;
-    for (const s of spentShades.splice(0)) s.dispose();
-    shadesFreeAt = Infinity;
-  };
+  let ridgeOf: Land['shade'] | null = null, ridgeAsked = true, hazeAsked = true;
   const stepRidge = (dt: number) => {
     // (By evening the sun is lower and further round, and its shadows are others: both changed at once, the light's colour easing over.)
     const low = WEATHER[weather].low ? land.evening : undefined, from = low?.sun ?? land.sun;
     sunFrom.set(...from).normalize();
     if (IBL_STRENGTH > 0) scene.environmentRotation.y = baseEnvAzimuth - Math.atan2(sunFrom.z, sunFrom.x);
     const shade = low?.shade() ?? land.shade ?? null, o = land.group.position;
-    if (shade !== ridgeOf && shade) { ridgeOf = shade; shade.maps.forEach((m, k) => { ridgeMaps[k].map.value = m.texture; }); }
-    // (Let go of at once where the land shown has none: faded out over the second, its maps were read after they were gone with their
-    // land, and the graphics card refused the frame.)
-    else if (!shade && ridgeOf) { ridgeOf = null; uRidge.value = 0; for (const r of ridgeMaps) r.map.value = blankShade; }
+    if (shade !== ridgeOf && shade) { ridgeOf = shade; shade.maps.forEach((m, k) => ridgeMaps[k].lay(m)); }
+    // (None at once where the land shown has none, not faded out: they are the last land's, and lie nowhere on this one.)
+    else if (!shade && ridgeOf) { ridgeOf = null; uRidge.value = 0; }
     if (ridgeOf) ridgeOf.maps.forEach((m, k) => ridgeMaps[k].box.value.set(m.box[0] + o.x, m.box[1] + o.z, m.box[2], m.box[3]));
     const want = shade && shade === ridgeOf && !inside && ridgeAsked ? 1 : 0;
     uRidge.value += (want - uRidge.value) * ease(dt, 3);
@@ -11851,7 +11853,6 @@ async function start() {
     stepPad();
     // (What was taken out of the scene since the last frame let go of, now that no frame is making shaders ready: `toLetGo`.)
     if (!warming) for (const f of toLetGo.splice(0)) f();
-    freeShades();
     // (`?dt=` steps every frame by so many seconds whatever time has passed: for pictures, made by a browser too slow to keep pace.)
     // (Riding, slowed through a jump if so chosen: `stepSlowmo`. What keeps pace with the clock on the wall, the picture's blur, not.)
     const now = performance.now();
@@ -12040,7 +12041,6 @@ async function start() {
       uFocus.value = Number.isFinite(focusAt) ? Math.max(3, focusAt) : 10;
       pipeline.render();
     } else sharpNow().render();
-    picturesDrawn++;
     unwarm?.();
     if (warmWaiters.length && !warmWanted && !warming) { const w = warmWaiters; warmWaiters = []; for (const f of w) f(); }
     // (Only a picture just drawn is looked at: one left from before may read back as nothing.)
