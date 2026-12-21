@@ -473,9 +473,11 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
    * where the snow lies, alike whichever way is ridden. (`hints`, where the last point asked lay along each, to look about.)
    */
   const nearestWay = (x: number, z: number, hints?: number[]) => {
-    let best = ways[0], f = best.frame(x, z, hints?.[0]), out = best.outside(f);
+    // (`near`, not `frame`: past the end of the stretch looked along, a far way had seemed to be under the point.)
+    const on = (w: number) => (hints ? ways[w].near(x, z, hints[w]) : ways[w].frame(x, z));
+    let best = ways[0], f = on(0), out = best.outside(f);
     for (let w = 1; w < ways.length; w++) {
-      const g = ways[w].frame(x, z, hints?.[w]), o = ways[w].outside(g);
+      const g = on(w), o = ways[w].outside(g);
       if (o < out) { best = ways[w]; f = g; out = o; }
     }
     return { w: best, f, out };
@@ -973,15 +975,25 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       const groom = groomedHere ? new Float32Array(g.nx * g.nz * 3) : null;
       // (Looked for along each way about where the middle of its own square of sixty-four metres lies, found along all of it: from the
       // last point's place, as it had been, a tile begun far from the last had only one way's place put right, and was groomed, faced
-      // and shaded as snow somewhere else on the mountain, dark against its neighbour along a straight line.)
+      // and shaded as snow somewhere else on the mountain, dark against its neighbour along a straight line. And along all of a way
+      // again where the nearest found is at the end of the stretch looked along, `near`: a point far off, past that end and in line with
+      // it, had seemed to lie on the way itself, and loose snow was groomed in patches with toothed edges. Only the ways that can reach
+      // into the square are asked, and the nearest.)
       if (groom) {
-        const per = Math.max(1, Math.round(64 / g.cell));
+        const per = Math.max(1, Math.round(64 / g.cell)), reach = per * g.cell * Math.SQRT1_2 + slice.half + 6;
         for (let j0 = 0; j0 < g.nz; j0 += per) for (let i0 = 0; i0 < g.nx; i0 += per) {
-          let seeds: number[] | null = null;
+          let here: { w: (typeof ways)[number]; s: number; d: number }[] | null = null;
           for (let j = j0; j < Math.min(g.nz, j0 + per); j++) for (let i = i0; i < Math.min(g.nx, i0 + per); i++) {
             if (Number.isNaN(H(i, j))) continue;
-            seeds ??= ways.map((w) => w.frame(g.x0 + (i0 + per / 2) * g.cell, g.z0 + (j0 + per / 2) * g.cell).s);
-            const { f, out } = nearestWay(g.x0 + i * g.cell, g.z0 + j * g.cell, seeds), o = (j * g.nx + i) * 3;
+            const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell;
+            if (!here) {
+              const mx = g.x0 + (i0 + per / 2) * g.cell, mz = g.z0 + (j0 + per / 2) * g.cell;
+              const all = ways.map((w) => { const f = w.frame(mx, mz), p = w.at(f.s, 0); return { w, s: f.s, d: Math.hypot(mx - p.x, mz - p.z) }; }).sort((p, q) => p.d - q.d);
+              here = all.filter((q, k) => k === 0 || q.d < reach);
+            }
+            let f = here[0].w.near(x, z, here[0].s), out = here[0].w.outside(f);
+            for (let k = 1; k < here.length; k++) { const e = here[k].w.near(x, z, here[k].s), o = here[k].w.outside(e); if (o < out) { f = e; out = o; } }
+            const o = (j * g.nx + i) * 3;
             groom[o] = 1 - smooth01((out + 1) / 6); groom[o + 1] = -f.left; groom[o + 2] = f.s;
           }
         }
