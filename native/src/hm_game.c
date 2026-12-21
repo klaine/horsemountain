@@ -2146,7 +2146,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                             int total_pts = base_pts * mult;
                             g->score.score += total_pts;
                             g->score.flow = hm_clampf(g->score.flow + 0.65f, 1.0f, 8.0f);
-                            g->score.flow_timer = 6.5f;
+                            g->score.flow_timer = 10.0f;
                             g->score.trick_meter = hm_clampf(g->score.trick_meter + 0.14f, 0.0f, 1.0f);
                             g->score.tricks_landed++;
                             g->score.gold += 2 + base_pts / 160;

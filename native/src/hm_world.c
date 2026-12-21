@@ -889,12 +889,12 @@ static void populate_pistes_and_kickers(hm_world *w, const hm_slice *slice) {
             }
         }
 
-        /* 3. Per-Run Slalom Gates in stretches between kickers (`slopeGates.ts`: 6.5 m wide, red/blue) */
+        /* 3. Per-Run Slalom Gates in stretches between kickers (`slopeGates.ts`: 6.5 m wide, red/blue), 140 m apart or more (`GATES.every` in `slope.ts`) */
         float last_gate_s = 50.0f;
         bool gate_red = true;
         for (int k = 16; k < r->count - 20; k++) {
             float s = (float)k * r->step;
-            if (s - last_gate_s < 115.0f) continue;
+            if (s - last_gate_s < 140.0f) continue;
             if (kicker_near_s(w, ri, s, 32.0f)) continue;
             if (w->gate_count >= HM_MAX_GATES || w->pole_count + 2 >= HM_MAX_POLES) break;
 

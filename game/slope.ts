@@ -3127,7 +3127,7 @@ async function start() {
    * on foot, where nothing is paid by it. Said in a chip under the strip at the top, with what is left of its time, only while it is
    * more than one.
    */
-  const FLOW = { most: 4, hold: 7, trick: 0.5, gate: 0.1, foe: 0.1, sweep: 0.5 };
+  const FLOW = { most: 4, hold: 10, trick: 0.5, gate: 0.1, foe: 0.1, sweep: 0.5 };
   const flowEl = $('flow'), flowSays = flowEl.querySelector('b')!;
   let flow = 1, flowLeft = 0, flowBest = 1;
   /** Whether what is done now is paid by the flow, and feeds it: riding, on skis (not a demo flown, nor a flight tried out). */
@@ -3164,8 +3164,8 @@ async function start() {
 
   /**
    * The gates of the way ridden (`slopeGates.ts`), set in the stretches its kickers leave free: from where a flight off one has come
-   * down and been ridden out, to where the next is lined up on; before the first, and from the last to the run's end. Two or three to
-   * a stretch, thirty metres apart, each to the other side of the line from the one before, about the line from one kicker to the next,
+   * down and been ridden out, to where the next is lined up on; before the first, and from the last to the run's end. None nearer
+   * the last than a hundred and forty metres (asked: "the flag gates occur way too often on the pistes"; they had stood every thirty), each to the other side of the line from the one before, about the line from one kicker to the next,
    * and the last before a kicker nearer to it, so that the course brings a skier onto each kicker rather than past it. The same every
    * time on each run (set from the run's name), as a course is. Stood in the scene as the kickers are, and let go of with them
    * (`dropKickers`): on the land as it is ridden, not turned inside out nor ridden back up. `?gates=0` sets none.
@@ -3174,7 +3174,7 @@ async function start() {
   const gateSets = new Map<number, Gates>();
   /** How many gates have been ridden through without a miss; where the skier was a moment ago, for what it crossed since. */
   let gateRun = 0, gateFrom: { w: number; s: number } | null = null, gatesSwept = false;
-  const GATES = { every: 30, after: 58, before: 36, top: 26, foot: 48, swing: 5, near: 3.2, inside: 2, turn: 0.34 };
+  const GATES = { every: 140, after: 58, before: 36, top: 26, foot: 48, swing: 5, near: 3.2, inside: 2, turn: 0.34 };
   /**
    * Whether a gate stood at (`s`, `left`) of the way `w` would take a skier steering for it off that way and onto another piste
    * (`wayAt` in `slopeLand.ts`: onto another once its path is six metres nearer, unless the two have come together as one line), at
@@ -3203,7 +3203,10 @@ async function start() {
     const on = wayOf(w), ks = allKickers(w), out: GateSpot[] = [], rng = new Rng(`gates ${(w === 0 ? land.run : land.ways?.[w]?.id) ?? ''}`);
     // (On a way that parts from the run's own, only below where it does: above it, the run's own gates are the ones ridden.)
     let from = w > 0 ? (land.ways?.[w]?.from ?? 0) + GATES.after : GATES.top, side = rng.chance(0.5) ? 1 : -1, last = ks.find((k) => k.s + GATES.after > from)?.left ?? 0;
-    const lay = (a: number, b: number, l0: number, l1: number, toKicker: boolean) => {
+    let lastAt = -Infinity;
+    const lay = (begins: number, b: number, l0: number, l1: number, toKicker: boolean) => {
+      // (As far from the last of the stretch before as from one another.)
+      const a = Math.max(begins, lastAt + GATES.every);
       const n = Math.floor((b - a) / GATES.every) + 1, row: (GateSpot & { lo: number; hi: number })[] = [];
       if (b < a) return;
       for (let j = 0; j < n; j++) {
@@ -3226,7 +3229,7 @@ async function start() {
         const next = row[j + 1], g = row[j], most = GATES.turn * (next.s - g.s);
         g.left = clamp(clamp(g.left, next.left - most, next.left + most), g.lo, g.hi);
       }
-      for (const g of row) if (!gateStrays(w, g.s, g.left)) out.push({ s: g.s, left: g.left });
+      for (const g of row) if (!gateStrays(w, g.s, g.left)) { out.push({ s: g.s, left: g.left }); lastAt = g.s; }
     };
     for (const k of ks) {
       if (k.s - GATES.before >= from) lay(from, k.s - GATES.before, last, k.left, true);
@@ -3271,7 +3274,7 @@ async function start() {
   /** At the foot of the run: every gate of the way ridden through, a sweep, paid and said. */
   const sweepGates = () => {
     const n = gateCount();
-    if (gatesSwept || !flowing() || n.passed < 6 || n.missed > 0) return;
+    if (gatesSwept || !flowing() || n.passed < 4 || n.missed > 0) return;
     gatesSwept = true;
     const pts = Math.round((GATE.sweep * (1 + kit().points)) / 10) * 10, at = overPictureAt(rider.position.clone().addScaledVector(UP, 2.2));
     if (at) popUp(at, `+${pts.toLocaleString('en')}`, 'trick', `clean sweep · all ${n.passed} gates`);

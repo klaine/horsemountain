@@ -98,7 +98,7 @@ void hm_score_add_points(hm_score_sys *sc, int base_pts, float flow_boost, const
     int pts = base_pts * mult;
     sc->score += pts;
     sc->flow = hm_clampf(sc->flow + flow_boost, 1.0f, 8.0f);
-    sc->flow_timer = 6.5f;
+    sc->flow_timer = 10.0f; /* (`FLOW.hold` in `slope.ts`: from one gate to the next, and a little over) */
     sc->trick_meter = hm_clampf(sc->trick_meter + flow_boost * 0.14f, 0.0f, 1.0f);
     if (label && label[0]) {
         char sub[128];
