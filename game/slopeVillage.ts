@@ -483,7 +483,9 @@ export function layVillage(slice: SkiSlice, id: string, others: SkiSlice[] = [])
   const ways = growWays(given, land, grow, gq.fork('ways'));
   const lanes = ways.slice(given.length).filter((w) => w.kind !== 'trail').map((w) => w.points);
   // The square's houses, facing in across it: the inn on one long side, the shop beside it; the smithy across from them, a house
-  // beside it; each where it fits, nudged along its side if not, its floor at the square's own height where its ground is near it. Then
+  // beside it; each where it fits, nudged along its side if not, its floor at the square's own height, which the ground
+  // is levelled to as far as its door (`levelVillage`: the shop, left at its own where that was two metres higher, had its door over their
+  // heads), the hillside behind it cut back. Then
   // across the head of the square, beyond it, the church, its front to the square and its tower by the street, so that its spire stands
   // up the street from the finish; and a house across the street from it.
   let square: VillageSquare | null = null, churched = false;
@@ -499,7 +501,7 @@ export function layVillage(slice: SkiSlice, id: string, others: SkiSlice[] = [])
         const b = { ...house, x: round(x), z: round(z), faces: Math.cos(th) < 0 ? 'w' : 'e', turn: Math.round(th * 1000) / 1000 } as Building;
         const ring = oblong(b.x, b.z, b.w, b.d, th, 0.4), y = sits(b, ring);
         if (y === null) continue;
-        houses.push({ ...b, y: Math.abs(y - sy) < 1.5 ? sy : y, ...(role ? { role } : {}) });
+        houses.push({ ...b, y: sy, ...(role ? { role } : {}) });
         kept.push(ring);
         return true;
       }

@@ -5078,6 +5078,7 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
         }
         float land = hm_slice_height(&game.slice, game.skier.x, game.skier.z);
         printf("  Out of house %d by its door: sharpest step %.2f m, %.3f m off the snow outside\n", h->role, highest, game.skier.y - land);
+        if (highest > 0.3f) { fprintf(stderr, "FAIL: a leap out of the door of house %d\n", h->role); hm_game_free(&game); return 1; }
         if (fabsf(game.skier.y - land) > 0.05f) { fprintf(stderr, "FAIL: out of doors, not on the snow\n"); hm_game_free(&game); return 1; }
     }
 
