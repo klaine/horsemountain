@@ -2422,7 +2422,13 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     sk->sink = fmaxf(0.0f, sk->sink - sdt * 1.5f);
                     float ramp_crouch = (sk->out_bump > 0.05f) ? (0.5f * hm_clampf(sinf(nose) / 0.34f, 0.0f, 1.0f) * (1.0f - sk->pop)) : 0.0f;
                     float want_abs = fmaxf(fmaxf(ramp_crouch, sk->sink), sk->g180_sink);
-                    sk->absorb += (want_abs - sk->absorb) * ease_rate(sdt, 16.0f);
+                    /* On a spring: down hard, up past where it stood and settled (`stepRide` in `game/slope.ts`) */
+                    float spring_dt = fminf(sdt, 0.05f);
+                    sk->sinking += ((want_abs - sk->absorb) * 300.0f - sk->sinking * 20.0f) * spring_dt;
+                    sk->absorb = hm_clampf(sk->absorb + sk->sinking * spring_dt, -0.25f, 1.15f);
+                    float wound = (sk->out_bump > 0.05f && nose > 0.02f && fabsf(sk->ask_x) > 0.3f)
+                                ? -copysignf(smooth01((fabsf(sk->ask_x) - 0.3f) / 0.4f), sk->ask_x) * (1.0f - sk->pop) * (sk->riding_switch ? -1.0f : 1.0f) : 0.0f;
+                    sk->wind += (wound - sk->wind) * ease_rate(sdt, 12.0f);
 
                     /* Smoothly settle any residual landing spin/flip over 0.25s (`ride.settle` in `slope.ts` L5614-5629)! */
                     float settling = smooth01(sk->settle_left / 0.25f);
@@ -2658,6 +2664,7 @@ post_physics:;
         ap.flick_l   = sk->riding_switch ? bump_r : bump_l;
         ap.flick_r   = sk->riding_switch ? bump_l : bump_r;
         ap.pop       = sk->pop;
+        ap.wind      = sk->wind;
         ap.flex      = sk->flex;
         ap.back      = sk->back_blend;
         ap.press     = sk->g180_press;

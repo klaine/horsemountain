@@ -269,7 +269,8 @@ float4 tree_bark_fragment(BarkOut IN) : SV_Target {
     float3 N = normalize(Ng + (T * invMax * bNrm.x + B * invMax * bNrm.y) * 1.65f);
 
     /* Baked bark albedo tinted by species bark color + wind-packed winter snow ridges on upper limbs & leaning trunks */
-    float3 albedo = bTex.rgb * IN.color;
+    /* (Baked in the screen's colours, as the cards are: taken as light as it stood, every trunk was orange.) */
+    float3 albedo = srgbToLinear(bTex.rgb) * IN.color;
     float limbSnow = smoothstep(0.45f, 0.78f, Ng.y) * smoothstep(0.32f, 0.72f, farNoise(P.xz * 0.85f + 2.1f));
     albedo = lerp(albedo, float3(0.89f, 0.92f, 0.97f), limbSnow);
 
@@ -369,7 +370,9 @@ float4 tree_foliage_fragment(FoliageOut IN,
                 + farNoise(float2(P.x * 0.90f + 6.2f, P.z * 0.90f + P.y * 0.50f)) * 0.33f;
     float lump  = 0.5f + 0.5f * sin(P.x * 5.3f + P.z * 3.7f) * sin(P.z * 6.1f - P.y * 4.3f);
     float crownUp = max(N.y, 0.0f);
-    float snowW = smoothstep(0.0f, 1.0f, (crownUp * 0.52f + IN.faceUp * 0.38f + (drift - 0.46f) * 0.48f + (lump - 0.5f) * 0.24f - 0.48f) / 0.32f);
+    /* (A pine's brushes hold it only in clumps on top, dark between: laid as thick as on a spruce's flat boughs, they were puffs of wool.) */
+    float pineBrush = (IN.uv.x > 0.5f && IN.uv.y < 0.5f) ? 0.26f + 0.22f * IN.uv.y * 2.0f : 0.0f;
+    float snowW = smoothstep(0.0f, 1.0f, (crownUp * 0.52f + IN.faceUp * 0.38f + (drift - 0.46f) * 0.48f + (lump - 0.5f) * 0.24f - 0.48f - pineBrush) / 0.32f);
 
     float3 cardLin = srgbToLinear(card.rgb);
     float3 evergreen = IN.color * cardLin;

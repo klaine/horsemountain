@@ -444,6 +444,11 @@ export interface RideControls {
    */
   pop?: number;
   /**
+   * How far it is wound up on a kicker's ramp for the spin it is asked for (-1 to 1, to the left positive): the shoulders and the arms
+   * turned back against it, to be let go off the lip (0 to 1 of a body's reach).
+   */
+  wind?: number;
+  /**
    * Its life, as it goes (asked: "there should be some "life" movement going on even straight lining without turns"): `life`, a time
    * in seconds that its small movements run by (breathing, looking about, shifting its weight, its hands); `flex`, how far its knees
    * give to the snow's shape under it (1 sunk into a hollow taken fast, -1 let long over a crest); `back`, how far it looks back over
@@ -605,6 +610,14 @@ export function riderPose(h0: number, c: RideControls): AlpinePose {
     a.hips -= 0.04 * pw; a.hipsZ -= 0.05 * pw; a.lean -= rad(4) * pw;
     both(a, (_k, arm, f) => { f.pitch -= rad(16) * pw; arm.swing += rad(10) * pw; arm.hang -= 10 * pw; });
   }
+  // Wound up for a spin: the shoulders and the head turned back against it, the hips a little, the arm on the side it goes to
+  // carried across and the other drawn back; all let go through the pop.
+  const wind = c.wind ?? 0;
+  if (wind) {
+    a.chestYaw -= 0.5 * wind; a.pelvisYaw -= 0.12 * wind; a.headYaw += 0.25 * wind; a.hips -= 0.03 * Math.abs(wind); a.lean += rad(5) * Math.abs(wind);
+    a.arms.l.swing += rad(26) * wind; a.arms.r.swing -= rad(26) * wind;
+    both(a, (_k, arm) => { arm.hang -= 14 * Math.abs(wind); });
+  }
   // The pop: up out of the crouch, the legs driven long, the arms swung through (up and back for a backflip).
   const pop = c.pop ?? 0;
   if (pop) popUp(a, h0, pop, tall);
@@ -667,15 +680,15 @@ export function airPose(h0: number, c: AirControls): AlpinePose {
   const run = straightPose(h0), pop = c.pop ?? 0, lead = c.lead ?? 0, spot = c.spot ?? 0, layout = c.layout ?? 0, spread = c.spread ?? 0;
   const mute = c.mute ?? 0, tail = c.tail ?? 0, reach = c.reach ?? 0, cross = c.cross ?? 0;
   // The kicker's tuck (as `Ski_Kicker`'s in the air): the knees drawn up, the trunk over them, the arms forward and out.
-  const tucked = clonePose(run), knees = 0.28 + 0.16 * c.tuck;
+  const tucked = clonePose(run), knees = 0.28 + 0.16 * c.tuck + 0.08 * c.wrap * (1 - spread);
   tucked.hips -= knees * 0.25;
-  tucked.lean += rad(4) + rad(10) * c.tuck;
+  tucked.lean += rad(4) + rad(10) * c.tuck + rad(10) * c.wrap;
   tucked.head -= rad(6);
   both(tucked, (_k, arm, f) => {
     f.up += knees; f.z += knees * 0.15; f.pitch -= rad(8);
     arm.hang -= 22; arm.swing += rad(16);
     // (In close for a spin: the elbows bent, the fists in by the chest.)
-    arm.bend += rad(34) * c.wrap; arm.hang += 12 * c.wrap;
+    arm.bend += rad(46) * c.wrap; arm.hang += 20 * c.wrap;
   });
   // The backflip's throw: the arms swung up and back, the chest up out of its lean, the head back.
   if (c.throw) {

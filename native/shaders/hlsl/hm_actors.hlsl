@@ -439,13 +439,15 @@ float4 actor_fragment(PropOut input) : SV_Target {
 
     /* Classify character materials cleanly from local height + albedo without world-space masonry bleed. */
     bool isSki       = (localY < 0.14f && abs(localZ) > 0.32f);
-    bool isCornea    = (localY > 1.25f && luma < 0.085f);
+    bool isTail      = (!isSki && localZ < -0.72f && localY > 0.3f && luma < 0.12f && sat < 0.05f);
+    bool isCornea    = (localY > 1.25f && luma < 0.085f && sat < 0.05f && !isTail);
     bool isHoof      = (!isSki && localY < 0.28f && luma < 0.22f);
     bool isGoldTack  = (baseCol.r > 0.52f && baseCol.g > 0.34f && baseCol.b < 0.20f && (baseCol.r - baseCol.b) > 0.30f);
     bool isSteel     = (!isSki && sat < 0.06f && luma > 0.42f && luma < 0.72f);
-    bool isBayCoat   = (!isSki && !isHoof && !isGoldTack && baseCol.r > baseCol.g * 1.15f && baseCol.g > baseCol.b * 1.05f && luma > 0.06f && luma < 0.50f);
+    /* (The coat is a brown: a red cloak, with less green in it by far, was given its shine, and stood like enamel.) */
+    bool isBayCoat   = (!isSki && !isHoof && !isGoldTack && baseCol.r > baseCol.g * 1.15f && baseCol.g > baseCol.r * 0.14f && baseCol.g > baseCol.b * 1.05f && luma > 0.06f && luma < 0.50f);
     bool isFurPale   = (!isSki && !isSteel && sat < 0.10f && luma > 0.56f && localY > 0.20f);
-    bool isLeather   = (!isSki && !isBayCoat && !isHoof && baseCol.r >= baseCol.b && luma >= 0.08f && luma < 0.28f);
+    bool isLeather   = (!isSki && baseCol.g > baseCol.r * 0.14f && !isBayCoat && !isHoof && baseCol.r >= baseCol.b && luma >= 0.08f && luma < 0.28f);
 
     float specExp = 28.0f;
     float specAmt = 0.18f;
@@ -458,6 +460,12 @@ float4 actor_fragment(PropOut input) : SV_Target {
         specExp = isEdge ? 140.0f : 108.0f;
         specAmt = isEdge ? 0.78f : 0.56f;
         velvetAmt = 0.02f;
+    } else if (isTail) {
+        /* Hair gives back next to no sheen: seen edge on it caught the sky, and hung as a grey board */
+        float strand = farNoise(float2(P.x * 31.0f + localZ * 60.0f, localY * 7.0f));
+        baseCol *= lerp(0.45f, 1.15f, strand);
+        specAmt = 0.05f;
+        velvetAmt = 0.0f;
     } else if (isCornea || isHoof) {
         /* Glossy wet cornea eyes & striated keratin hooves */
         float stria = farNoise(float2(localZ * 42.0f, localY * 18.0f));
@@ -502,6 +510,15 @@ float4 actor_fragment(PropOut input) : SV_Target {
         /* Alpine wool jacket / trousers / knitwear: fine woven crosshatch + soft cloth sheen */
         float weave = 0.5f + 0.25f * sin(localY * 140.0f) + 0.25f * sin(localZ * 140.0f);
         baseCol *= lerp(0.95f, 1.04f, weave);
+        /* Folds, as wool hangs in them (`outfitShader.ts`): creases a hand apart, sharp and darker in their hollows, and the cloth's
+         * own way up bent by them */
+        float2 foldAt = float2(localZ * 11.0f + localY * 3.0f, localY * 4.2f + localZ * 5.0f);
+        float fold0 = 1.0f - abs(farNoise(foldAt) * 2.0f - 1.0f);
+        float foldX = 1.0f - abs(farNoise(foldAt + float2(0.12f, 0.0f)) * 2.0f - 1.0f);
+        float foldY = 1.0f - abs(farNoise(foldAt + float2(0.0f, 0.12f)) * 2.0f - 1.0f);
+        float foldSeen = 1.0f - smoothstep(18.0f, 45.0f, dist);
+        baseCol *= 1.0f - smoothstep(0.72f, 0.98f, fold0) * 0.20f * foldSeen;
+        N = normalize(N + (float3(0.0f, 1.0f, 0.0f) * (foldY - fold0) + normalize(cross(N, float3(0.0f, 1.0f, 0.0f)) + float3(1e-4f, 0.0f, 0.0f)) * (foldX - fold0)) * 0.9f * foldSeen);
         specExp = 22.0f;
         specAmt = 0.14f;
         velvetAmt = 0.18f;

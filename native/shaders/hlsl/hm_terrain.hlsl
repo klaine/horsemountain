@@ -320,7 +320,7 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
     float snowyRaw = 0.75f + (up - 0.8f) * 2.4f
                    + (drift - 0.5f) * lerp(1.5f, DRIFT_ON_FACE, steepFace)
                    - formed * FORM_SNOW
-                   + IN.hollow * 0.32f * (1.0f - groomed)
+                   + (IN.hollow > 0.0f ? 0.5f : 0.32f) * IN.hollow * (1.0f - groomed)
                    + (fringe - 0.5f) * 0.35f
                    + groomed * 1.4f;
     float snowy = smoothstep(0.0f, 0.12f, snowyRaw);

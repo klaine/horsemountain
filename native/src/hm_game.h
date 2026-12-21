@@ -122,6 +122,8 @@ typedef struct {
     float dodge_dx, dodge_dz;
     float tuck_amt;
     float tall_amt;       /* 0..1 standing tall (drag 0.012, backflip takeoff!) */
+    float sinking;      /* how fast `absorb` goes: a spring's */
+    float wind;         /* wound up on a ramp for the spin asked for (-1..1, to the left positive) */
     float absorb;
     float sink;
     float skid;

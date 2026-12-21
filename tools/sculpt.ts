@@ -106,19 +106,78 @@ for (let j = 1; j < nz - 1; j++) for (let i = 1; i < nx - 1; i++) {
 // What the frost brings down from them, at rest below.
 wearByFrost(f, 10, 1.55, 0.5, free.map((v) => 1 - v));
 
+// Its crests. Water and creep leave every top and every ridge between two valleys round, and against the sky a round line gives the
+// whole mountain away: a real one is an edge, notched where the beds are weak, with towers left between, and blown over to its lee,
+// where it breaks off under a cornice. So: how much each point stands over the ground about it, near by and wider (`crest`), and
+// where it does, drawn up to an edge, cut into, and carried downwind.
+const CREST = { near: 4, wide: 13, full: 9, most: 34, notch: 26, lee: 10 }, WIND = [0.918, 0.396];
+/** The mean of `a` over a square `r` cells either way, twice over (near enough round). */
+const mean = (a: Float32Array, r: number) => {
+  let from = a;
+  for (let pass = 0; pass < 2; pass++) for (const [step, lines, along, next] of [[1, nz, nx, nx], [nx, nx, nz, 1]]) {
+    const out = new Float32Array(n);
+    for (let q = 0; q < lines; q++) {
+      const at = (i: number) => from[q * next + Math.min(along - 1, Math.max(0, i)) * step];
+      let sum = 0; for (let i = -r; i <= r; i++) sum += at(i);
+      for (let i = 0; i < along; i++) { out[q * next + i * step] = sum / (2 * r + 1); sum += at(i + r + 1) - at(i - r); }
+    }
+    from = out;
+  }
+  return from;
+};
+/**
+ * The flanks either side of a point carried on up until they meet, as a roof's do: how high they do there. Each flank is read from
+ * `d` to twice `d` cells out, and the lower of the two is the side the point is on; of the four ways across it, the one that makes
+ * the most of an edge, which is the way across the ridge.
+ */
+const roof = (a: Float32Array, i: number, j: number, d: number) => {
+  let best = -Infinity;
+  for (const [u, v] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+    const at = (s: number) => a[Math.min(nz - 1, Math.max(0, j + v * s)) * nx + Math.min(nx - 1, Math.max(0, i + u * s))];
+    best = Math.max(best, Math.min(2 * at(d) - at(2 * d), 2 * at(-d) - at(-2 * d)));
+  }
+  return best;
+};
+const small = mean(f.data, CREST.near), large = mean(f.data, CREST.wide), crest = new Float32Array(n), shaped = f.data.slice();
+for (let k = 0; k < n; k++) crest[k] = free[k] * smooth01((shaped[k] - small[k]) / CREST.full) * smooth01((shaped[k] - large[k]) / (CREST.full * 2.6));
+for (let j = 1; j < nz - 1; j++) for (let i = 1; i < nx - 1; i++) {
+  const k = j * nx + i, c = crest[k];
+  // (And what the wind takes off the crests lies in the gullies, some metres deep, their floors the broader for it.)
+  f.data[k] += Math.min(7, Math.max(0, small[k] - shaped[k]) * 0.35) * free[k];
+  if (c <= 0) continue;
+  // (Taken from upwind of it, by more the nearer the crest: its windward side drawn out long, its lee cut short and steep.)
+  const a = Math.max(0, i - (WIND[0] * CREST.lee * c) / CELL), b = Math.max(0, j - (WIND[1] * CREST.lee * c) / CELL), ia = Math.floor(a), ib = Math.floor(b), u = a - ia, v = b - ib, q = ib * nx + ia;
+  const blown = (shaped[q] * (1 - u) + shaped[q + 1] * u) * (1 - v) + (shaped[q + nx] * (1 - u) + shaped[q + nx + 1] * u) * v;
+  // (Notches and towers: cut deep and narrow, and not everywhere as deep, some of a ridge running whole.)
+  const cut = ridgedFbm(X(i) / 130, Z(j) / 130, 4, 1207), some = 0.35 + 0.65 * smooth01(fbmd(X(i) / 380, Z(j) / 380, 2, 53) * 1.6 + 0.5);
+  const edge = Math.max(roof(shaped, i, j, 2), roof(shaped, i, j, 4)) - shaped[k];
+  f.data[k] = blown + Math.min(CREST.most, Math.max(0, edge)) * c + (cut - 0.62) * CREST.notch * some * c;
+}
+
 // Back onto the land's own grids: the country's as it is, the land about the runs with the change laid on it, and finer relief than
 // eight metres can hold on its steep faces: ribs down the fall of them, and the flutes snow makes between.
 const change: Grid = { x0: far.x0, z0: far.z0, cell: CELL, nx, nz, data: new Float32Array(n) };
 for (let k = 0; k < n; k++) change.data[k] = f.data[k] - before[k];
-const whole: Grid = { ...change, data: f.data }, freeAt: Grid = { ...change, data: free };
+/** The change at a point, by a curve through the lattice's points: straight from one to the next, every steep face was laid in tiles. */
+const changeAt = (x: number, z: number) => {
+  const a = (x - far.x0) / CELL, b = (z - far.z0) / CELL, i = Math.floor(a), j = Math.floor(b), u = a - i, v = b - j;
+  if (i < 1 || j < 1 || i > nx - 3 || j > nz - 3) return gridAt(change, x, z);
+  const w = (t: number) => [((2 - t) * t - 1) * t / 2, ((3 * t - 5) * t * t + 2) / 2, ((4 - 3 * t) * t + 1) * t / 2, ((t - 1) * t * t) / 2], wu = w(u), wv = w(v);
+  let sum = 0;
+  for (let q = 0; q < 4; q++) for (let p = 0; p < 4; p++) sum += wu[p] * wv[q] * change.data[(j - 1 + q) * nx + i - 1 + p];
+  return sum;
+};
+const whole: Grid = { ...change, data: f.data }, freeAt: Grid = { ...change, data: free }, crestAt: Grid = { ...change, data: crest };
 for (let j = 0; j < far.nz; j++) for (let i = 0; i < far.nx; i++) far.data[j * far.nx + i] = f.data[j * 2 * nx + i * 2];
 for (let j = 0; j < near.nz; j++) for (let i = 0; i < near.nx; i++) {
-  const k = j * near.nx + i, x = near.x0 + i * near.cell, z = near.z0 + j * near.cell, d = gridAt(change, x, z), loose = gridAt(freeAt, x, z);
+  const k = j * near.nx + i, x = near.x0 + i * near.cell, z = near.z0 + j * near.cell, d = changeAt(x, z), loose = gridAt(freeAt, x, z);
   if (Number.isNaN(near.data[k]) || Number.isNaN(d) || loose <= 0) continue;
   const gx = (gridAt(whole, x + 8, z) - gridAt(whole, x - 8, z)) / 16 || 0, gz = (gridAt(whole, x, z + 8) - gridAt(whole, x, z - 8)) / 16 || 0, steep = Math.hypot(gx, gz);
   const across = steep > 1e-3 ? (x * gz - z * gx) / steep : 0;
   const ribs = (ridgedFbm(x / 34 + across * 0.004, z / 34, 3, 303) - 0.5) * 7;
-  near.data[k] += d + ribs * smooth01((steep - 0.55) / 0.5) * loose;
+  // (And along a crest its teeth, blocks some twelve metres across, that eight metres cannot hold.)
+  const teeth = (ridgedFbm(x / 27, z / 27, 3, 619) - 0.55) * 11 * smooth01(gridAt(crestAt, x, z) * 1.4);
+  near.data[k] += d + ribs * smooth01((steep - 0.55) / 0.5) * loose + teeth;
 }
 slice.run.squash.shade = SHADE;
 writeFileSync(to, writeSlice(slice));

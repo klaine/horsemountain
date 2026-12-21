@@ -96,7 +96,7 @@ export function horseCoatMaterial(): MeshPhysicalNodeMaterial {
   m.sheenRoughnessNode = float(0.38);
   // The surface ruffled by the hair: its slope bent by how the streaks rise and fall across the picture, as a bump map bends it
   // (the coat lifted a millimetre or two along the lighter hair).
-  const rise: N = mix(hair.mul(0.0016), hornGrain.mul(0.002), hoof);
+  const rise: N = mix(hair.mul(0.0016).add(patches.mul(0.009)), hornGrain.mul(0.002), hoof); // (and the muscles under it, a few millimetres)
   const dx: N = dFdx(positionView), dy: N = dFdy(positionView), nv: N = normalViewGeometry.mul(faceDirection);
   const r1: N = cross(dy, nv), r2: N = cross(nv, dx), det: N = dot(dx, r1);
   const grad: N = sign(det).mul(dFdx(rise).mul(r1).add(dFdy(rise).mul(r2)));

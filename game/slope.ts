@@ -54,7 +54,7 @@ import { BODIES, FigureLibrary, figureBytes } from '../src/figures/library';
 import { putOn, skiMaterial } from '../src/figures/gear';
 import { type AirControls, type RideControls, Rider, SLASH_MARKS } from '../src/figures/alpine';
 import { type BodySpec, type Ground, HUMAN, humanSpec, JOINTS, Ragdoll } from '../src/figures/ragdoll';
-import { Horse, horseAirPose, horseRidePose, type HorseSkis, saddlePose } from '../src/figures/horse';
+import { Horse, horseAirPose, horseRidePose, loosely, type HorseSkis, saddlePose } from '../src/figures/horse';
 import { horseCoatMaterial } from '../src/figures/horseCoat';
 import { heroWindUniforms, outfitClothMaterial } from '../src/figures/outfitShader';
 import { Rng } from '../src/core/rng';
@@ -1745,6 +1745,7 @@ async function start() {
   const horseBody: Body = { get spec() { return horse.spec(); }, joints: () => horse.joints(), poseJoints: (p) => horse.poseJoints(p) };
   const jockeyBody: Body = { spec: humanSpec(false), joints: () => humanJoints(jockey.model, null), poseJoints: (p) => jockey.poseJoints(p) };
   const airSaddle = (c: AirControls) => saddlePose({ s: 0, brake: 0, tall: 0, flickL: 0, flickR: 0, ...c });
+  const loose = loosely();
   const skiers: Record<Who, Skier> = {
     person: {
       object: model, facing: 0.5,
@@ -1754,13 +1755,13 @@ async function start() {
     },
     horse: {
       object: horse.model, facing: 0.85,
-      ride: (c) => horse.pose(horseRidePose(c)), air: (c) => horse.pose(horseAirPose(c, horse.skis === 'four')),
+      ride: (c) => horse.pose(loose(horseRidePose(c))), air: (c) => horse.pose(loose(horseAirPose(c, horse.skis === 'four'))),
       skis: () => horse.skiMiddles(), bodies: () => [horseBody],
     },
     mounted: {
       object: horse.model, facing: 0.85,
-      ride: (c) => { horse.pose(horseRidePose(c)); jockey.posePose(saddlePose(c)); },
-      air: (c) => { horse.pose(horseAirPose(c, horse.skis === 'four')); jockey.posePose(airSaddle(c)); },
+      ride: (c) => { horse.pose(loose(horseRidePose(c))); jockey.posePose(saddlePose(c)); },
+      air: (c) => { horse.pose(loose(horseAirPose(c, horse.skis === 'four'))); jockey.posePose(airSaddle(c)); },
       skis: () => horse.skiMiddles(), bodies: () => [horseBody, jockeyBody],
     },
   };
@@ -1804,7 +1805,8 @@ async function start() {
       const spd: SkyN = (heroWindUniforms.uSpeed as unknown as SkyN).clamp(0, 2.2);
       const tWave: SkyN = sin(time.mul(spd.mul(8).add(5)).add(hp.y.mul(16)).add(hp.x.mul(11))).mul(tailMask).mul(spd.mul(0.02).add(0.003));
       const mWave: SkyN = sin(time.mul(spd.mul(10).add(6)).sub(hp.z.mul(18)).add(hp.y.mul(14))).mul(maneMask).mul(spd.mul(0.012).add(0.002));
-      hairM.positionNode = positionLocal.add(vec3(tWave.add(mWave), tWave.mul(0.35), mWave.mul(-0.6)));
+      const swung: SkyN = (heroWindUniforms.uSwing as unknown as SkyN).mul(tailMask.mul(smoothstep(1.3, 0.6, hp.y)).mul(0.24).add(maneMask.mul(0.05)));
+      hairM.positionNode = positionLocal.add(vec3(tWave.add(mWave).sub(swung), tWave.mul(0.35), mWave.mul(-0.6)));
       rimmed.set(hairM, hairM);
       hair.material = hairM;
     }
@@ -1823,6 +1825,7 @@ async function start() {
   const seat = () => { if (who === 'mounted') horse.saddle.add(jockey.model); else jockey.model.removeFromParent(); horse.setTack(who === 'mounted'); };
   /** The reins from the bit to the rider's hands, as they are now; none once the rider is thrown. */
   const jockeyHands = [jockey.model.getObjectByName('hand_l')!, jockey.model.getObjectByName('hand_r')!] as const;
+  let wayWas: number | null = null, swingRate = 0;
   const reinHands: [Vector3, Vector3] = [new Vector3(), new Vector3()];
   const reinsNow = () => {
     if (who !== 'mounted' || foot) return;
@@ -2308,7 +2311,7 @@ async function start() {
    */
   const ride = {
     x: 0, y: 0, z: 0, vy: 0, down: 0, left: 0, way: 0, speed: 0, facing: 0, tuck: 0, tall: 0, brake: 0, brakeSide: 1, lean: 0, leanSide: 0, flickL: 0, flickR: 0, time: 0,
-    out: 0, absorb: 0, sink: 0, pop: 0, settle: { spin: 0, flip: 0, left: 0 }, skid: 0, held: 0, ended: false,
+    out: 0, absorb: 0, sinking: 0, wind: 0, sink: 0, pop: 0, settle: { spin: 0, flip: 0, left: 0 }, skid: 0, held: 0, ended: false,
     /** Riding switch: backwards, the tails of its skis leading, its body facing back up the slope and looking over its shoulder. */
     switch: false,
     /** How far its knees give to the snow's shape under it (`RideControls.flex`), and how far it looks back over its shoulder (switch). */
@@ -3554,7 +3557,7 @@ async function start() {
     // (Nor the plane asked for from a forgotten slope's camp: a fall just after the skis were put on there had left it asked, to come
     // for the skier at the next run's top.)
     offPisteFor = 0; backOnto = null; liftAsked = false;
-    Object.assign(ride, { shove: 0, way: 0, speed: 7, facing: 0, tuck: 0, tall: 0, brake: 0, lean: 0, leanSide: 0, flickL: 0, flickR: 0, time: 0, out: 0, absorb: 0, sink: 0, pop: 0, skid: 0, ended: false, held: 0, switch: false, flex: 0, back: 0, turn180: null, stones: 0, overStones: 0, bare: 0, deep: 0 });
+    Object.assign(ride, { shove: 0, way: 0, speed: 7, facing: 0, tuck: 0, tall: 0, brake: 0, lean: 0, leanSide: 0, flickL: 0, flickR: 0, time: 0, out: 0, absorb: 0, sinking: 0, wind: 0, sink: 0, pop: 0, skid: 0, ended: false, held: 0, switch: false, flex: 0, back: 0, turn180: null, stones: 0, overStones: 0, bare: 0, deep: 0 });
     here = land.frame(0, 0);
     putAt(0, 0);
     ride.settle = { spin: 0, flip: 0, left: 0 };
@@ -4660,7 +4663,7 @@ async function start() {
   const finishInvert = (c: Catapult): Now => {
     const fl = c.flip!, eye = camera.position.clone(), look = c.eye.look.clone();
     inside!.reversed = true;
-    Object.assign(ride, { way: 0, speed: 6, facing: 0, tuck: 0, tall: 0, brake: 0, lean: 0, leanSide: 0, flickL: 0, flickR: 0, out: 0, absorb: 0, sink: 0, pop: 0, skid: 0, ended: false, held: 0, switch: false, flex: 0, back: 0, turn180: null, stones: 0, overStones: 0, bare: 0, deep: 0 });
+    Object.assign(ride, { way: 0, speed: 6, facing: 0, tuck: 0, tall: 0, brake: 0, lean: 0, leanSide: 0, flickL: 0, flickR: 0, out: 0, absorb: 0, sinking: 0, wind: 0, sink: 0, pop: 0, skid: 0, ended: false, held: 0, switch: false, flex: 0, back: 0, turn180: null, stones: 0, overStones: 0, bare: 0, deep: 0 });
     const at = land.frame(fl.on.x, fl.on.z);
     putAt(at.s, at.left);
     ride.settle = { spin: 0, flip: 0, left: 0 };
@@ -4738,7 +4741,7 @@ async function start() {
     dropKickers();
     rider.add(cart.group);
     cart.group.position.set(0, 0, 0); cart.group.quaternion.identity();
-    Object.assign(ride, { way: 0, speed: 4, facing: 0, tuck: 0, tall: 0, brake: 0, lean: 0, leanSide: 0, flickL: 0, flickR: 0, out: 0, absorb: 0, sink: 0, pop: 0, skid: 0, ended: false, held: 0, switch: false, flex: 0, back: 0, turn180: null, stones: 0, overStones: 0, bare: 0, deep: 0 });
+    Object.assign(ride, { way: 0, speed: 4, facing: 0, tuck: 0, tall: 0, brake: 0, lean: 0, leanSide: 0, flickL: 0, flickR: 0, out: 0, absorb: 0, sinking: 0, wind: 0, sink: 0, pop: 0, skid: 0, ended: false, held: 0, switch: false, flex: 0, back: 0, turn180: null, stones: 0, overStones: 0, bare: 0, deep: 0 });
     const at = land.frame(k.spot.x, k.spot.z);
     putAt(at.s, at.left);
     ride.settle = { spin: 0, flip: 0, left: 0 };
@@ -5623,7 +5626,13 @@ async function start() {
     ride.pop = ride.out > 0.02 && nose > 0.02 ? smooth((bumpShare(ride.x, ride.z) - 0.45) / 0.45) : 0;
     const crouch = ride.out > 0.05 ? 0.5 * clamp(Math.sin(nose) / 0.34, 0, 1) * (1 - ride.pop) : 0;
     ride.sink = Math.max(0, ride.sink - dt * 1.5);
-    ride.absorb += (Math.max(crouch, ride.sink, g180?.sink ?? 0) - ride.absorb) * ease(dt, 16);
+    // (On a spring: down hard, up past where it stood and settled, as legs take a landing.)
+    const deepest = Math.max(crouch, ride.sink, g180?.sink ?? 0);
+    ride.sinking += ((deepest - ride.absorb) * 300 - ride.sinking * 20) * Math.min(dt, 0.05);
+    ride.absorb = clamp(ride.absorb + ride.sinking * Math.min(dt, 0.05), -0.25, 1.15);
+    // (Wound up on the ramp against the spin asked for, and let go as it springs.)
+    const wound = ride.out > 0.05 && nose > 0.02 && Math.abs(ask.x) > 0.3 ? -Math.sign(ask.x) * smooth((Math.abs(ask.x) - 0.3) / 0.4) * (1 - ride.pop) * mirror : 0;
+    ride.wind += (wound - ride.wind) * ease(dt, 12);
     const settling = smooth(ride.settle.left / 0.25);
     ride.settle.left = Math.max(0, ride.settle.left - dt);
     // Its knees giving to the snow's shape: sunk into a hollow and let long over a crest, as much as the snow under it, taken at its
@@ -5639,7 +5648,7 @@ async function start() {
       s: ride.lean * mirror, ski: wrapAngle(ski + switched() - ride.facing), tuck: ride.tuck, brake: ride.brake, tall: ride.tall,
       flickL: bump(ride.switch ? ride.flickR : ride.flickL), flickR: bump(ride.switch ? ride.flickL : ride.flickR),
       absorb: ride.absorb, spin: ride.settle.spin * settling + (ride.turn180 && g180 ? ride.turn180.dir * Math.PI * g180.rot : 0), flip: ride.settle.flip * settling,
-      skid: Math.max(ride.skid, g180 ? 0.8 * g180.scrape * sideOn : 0), pop: ride.pop, life: ride.time, flex: ride.flex, back: ride.back, press: g180?.press ?? 0,
+      skid: Math.max(ride.skid, g180 ? 0.8 * g180.scrape * sideOn : 0), pop: ride.pop, wind: ride.wind, life: ride.time, flex: ride.flex, back: ride.back, press: g180?.press ?? 0,
       skate: ride.skate, stride: ride.stride, powder: powderNow(),
     } };
     sanePose(posed.c as unknown as Record<string, unknown>, 'on the snow');
@@ -6995,7 +7004,7 @@ async function start() {
       ride.y = ground(ride.x, ride.z);
       ride.vy = risingHere();
       ride.out = bumpAt(ride.x, ride.z);
-      ride.absorb = ride.skid = ride.sink = ride.pop = 0;
+      ride.absorb = ride.sinking = ride.wind = ride.skid = ride.sink = ride.pop = 0;
       ride.settle = { spin: 0, flip: 0, left: 0 };
     } else newRideRun();
     air = null; crash = null; joints = jointsBefore = null;
@@ -11916,6 +11925,13 @@ async function start() {
       showStance();
     }
     // (The tommy gun in the hands of whoever carries it, after the pose it was put in, and fired; or put away.)
+    // What hangs loose swings out of a turn and back: the cloak, the tail and the mane, late after the body as it comes round.
+    if (dt > 0) {
+      const round = wayWas === null ? 0 : clamp((wrapAngle(at.way - wayWas) / dt) * 0.5, -1, 1), h = Math.min(dt, 0.03);
+      wayWas = at.way;
+      swingRate += ((round - heroWindUniforms.uSwing.value) * 55 - swingRate * 5) * h;
+      heroWindUniforms.uSwing.value = clamp(heroWindUniforms.uSwing.value + swingRate * h, -1.4, 1.4);
+    }
     heroWindUniforms.uSpeed.value += (clamp(at.speed / 14, 0, 2.2) - heroWindUniforms.uSpeed.value) * Math.min(1, dt * 8);
     // Dynamic snow dusting accumulates on horse coat & rider shoulders during powder skiing, skidding, snowfall, and crashes,
     // gradually shaking off on clear groomed runs.

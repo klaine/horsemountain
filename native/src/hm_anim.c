@@ -355,6 +355,8 @@ static hm_horse_pose eval_horse_ride_pose(const hm_anim_pose_in *p, bool plain_s
     h.height -= 0.20f * absorb;
     h.neck   += deg2rad(10.0f) * absorb;
     h.head   += deg2rad(6.0f) * absorb;
+    h.arch   += deg2rad(7.0f) * absorb;
+    h.twist  += 0.14f * s * (1.0f - tuck);
 
     if (plain_stance) return h;
 
@@ -411,6 +413,12 @@ static hm_horse_pose eval_horse_ride_pose(const hm_anim_pose_in *p, bool plain_s
         h.neck   += deg2rad(7.0f) * out * sk;
         h.head   -= deg2rad(4.0f) * out * sk;
     }
+
+    /* Wound up for a spin */
+    h.neck_yaw -= 0.40f * p->wind;
+    h.twist    -= 0.16f * p->wind;
+    h.height   -= 0.04f * fabsf(p->wind);
+    h.arch     += deg2rad(5.0f) * p->flex;
 
     /* Springing off kicker lip (`pop`) */
     if (p->pop > 0.001f) {
@@ -574,8 +582,8 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         float h_yaw   = hp.yaw;
         float h_bx    = hp.body_x;
         float h_bz    = hp.body_z;
-        float h_neck  = hp.neck;
-        float h_nyaw  = hp.neck_yaw;
+        float h_neck  = hp.neck + hp.arch * 0.5f; /* (the barrel is one bone here: its arch and its twist are the neck's) */
+        float h_nyaw  = hp.neck_yaw + hp.twist * 0.5f;
         float h_head  = hp.head;
         float h_tail  = hp.tail;
         float h_tyaw  = hp.tail_yaw;
@@ -596,6 +604,24 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
             h_nyaw  = hm_clampf(p->foot_turn, -1.0f, 1.0f) * 0.35f;
             h_tail  = 0.18f + 0.05f * sinf(p->time_sec * 2.1f);
             h_tyaw  = 0.25f * sinf(p->time_sec * 1.7f) + 0.10f * sinf(p->time_sec * 4.3f);
+        }
+
+        /* The neck, the head and the tail come after the pose on springs, a little late and a little past it (`loosely`) */
+        {
+            static const float W[5] = { 13.0f, 10.0f, 15.0f, 8.0f, 7.0f }, D[5] = { 0.55f, 0.60f, 0.50f, 0.32f, 0.30f };
+            float *want[5] = { &h_neck, &h_nyaw, &h_head, &h_tail, &h_tyaw };
+            bool fresh = !a->loose_on || p->dt > 0.25f;
+            int steps = (int)ceilf(p->dt / 0.008f);
+            for (int k = 0; k < 5; k++) {
+                if (fresh) { a->loose[k] = *want[k]; a->loose_v[k] = 0.0f; }
+                for (int i = 0; !fresh && i < steps; i++) {
+                    float h = p->dt / (float)steps;
+                    a->loose_v[k] += ((*want[k] - a->loose[k]) * W[k] * W[k] - 2.0f * D[k] * W[k] * a->loose_v[k]) * h;
+                    a->loose[k] += a->loose_v[k] * h;
+                }
+                *want[k] = a->loose[k];
+            }
+            a->loose_on = true;
         }
 
         horse_barrel = mat_pivot_yzx(0.0f, 1.22f, 0.0f, h_pitch, h_yaw, h_roll, h_bx, h_drop, h_bz);
@@ -746,7 +772,7 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         float chest_rx = deg2rad(40.0f) * crouch - deg2rad(14.0f) * tall - deg2rad(18.0f) * brake
                        - deg2rad(20.0f) * th - deg2rad(30.0f) * layout - deg2rad(8.0f) * spread
                        + deg2rad(12.0f) * superman + deg2rad(14.0f) * p->press + deg2rad(6.0f) * pop + deg2rad(8.0f) * p->absorb;
-        float chest_ry = 0.35f * p->back + 0.25f * lead;
+        float chest_ry = 0.35f * p->back + 0.25f * lead - (p->airborne ? 0.0f : 0.40f * p->wind);
         float head_rx  = -deg2rad(38.0f) * crouch - deg2rad(26.0f) * th - deg2rad(10.0f) * layout
                        - deg2rad(12.0f) * spread - deg2rad(36.0f) * superman - deg2rad(24.0f) * spot;
         float head_ry  = 0.90f * p->back + 0.50f * lead;
@@ -939,7 +965,9 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         /* Terrain undulation knee flex & switch look-back */
         hips_dy  -= 0.07f * p->flex;
         chest_rx += deg2rad(4.0f) * p->flex;
-        chest_ry += 0.42f * sw;
+        chest_ry += 0.42f * sw - 0.50f * p->wind;
+        pelv_ry  -= 0.12f * p->wind;
+        hips_dy  -= 0.03f * fabsf(p->wind);
         pelv_ry  += 0.12f * sw;
         head_ry  += 0.95f * sw;
         head_rx  -= deg2rad(4.0f) * sw;
@@ -1016,7 +1044,7 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         }
     } else {
         /* ==================== SOLO SKIER IN AIR (`airPose` in `src/figures/alpine.ts` L666-760) ==================== */
-        float knees = 0.28f + 0.16f * p->air_tuck;
+        float knees = 0.28f + 0.16f * p->air_tuck + 0.08f * p->air_wrap * (1.0f - p->air_spread);
         float fl = p->air_flight, open = p->air_open, th = p->air_throw, wr = p->air_wrap;
         float layout = p->air_layout, spread = p->air_spread, mute = p->air_mute, tail = p->air_tail;
         float reach = p->air_reach, cross = p->air_cross, pop = p->air_pop;
@@ -1024,7 +1052,7 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
 
         /* Base tucked air pose */
         hips_dy  = -knees * 0.25f;
-        chest_rx =  deg2rad(6.0f) + deg2rad(10.0f) * p->air_tuck;
+        chest_rx =  deg2rad(6.0f) + deg2rad(10.0f) * p->air_tuck + deg2rad(10.0f) * wr;
         head_rx  = -deg2rad(6.0f);
         ski_l = (hm_ski_pose){ 0.0f, knees * 0.15f, knees, 0.0f, -deg2rad(8.0f), 0.0f };
         ski_r = (hm_ski_pose){ 0.0f, knees * 0.15f, knees, 0.0f, -deg2rad(8.0f), 0.0f };
@@ -1032,8 +1060,8 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         arm_r_rz = -0.38f + 0.22f * wr;
         arm_l_rx = -0.28f;
         arm_r_rx = -0.28f;
-        farm_l_rx = -deg2rad(34.0f) * wr;
-        farm_r_rx = -deg2rad(34.0f) * wr;
+        farm_l_rx = -deg2rad(46.0f) * wr;
+        farm_r_rx = -deg2rad(46.0f) * wr;
 
         /* Backflip throw */
         if (th > 0.001f) {

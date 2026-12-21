@@ -922,7 +922,13 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell, y = H(i, j) + lift(x, z) - drop;
         const g0 = groom ? groom[k * 3] : 0, g1 = groom ? groom[k * 3 + 1] : 0, g2 = groom ? groom[k * 3 + 2] : 0;
         const [nx, ny, nz, lies] = nrm(i, j, g0 > 0.5);
-        const id = B.addVertex(x, y, z, nx, ny, nz, x * 2.3, z * 2.3, tint.r, tint.g, tint.b, g0, g1, g2, lies);
+        // (Off the piste, the first field says instead how much of a gully it lies in, less than nothing: snow lies deeper there.)
+        let gully = 0;
+        if (g0 <= 0) {
+          const q = Math.max(1, Math.round(8 / g.cell)), y0 = H(i, j), l = H(i - q, j), r = H(i + q, j), u = H(i, j - q), d = H(i, j + q), sum = l + r + u + d;
+          if (!Number.isNaN(sum)) gully = Math.min(1, Math.max(0, ((sum / 4 - y0) / (q * g.cell)) * 6));
+        }
+        const id = B.addVertex(x, y, z, nx, ny, nz, x * 2.3, z * 2.3, tint.r, tint.g, tint.b, g0 > 0 ? g0 : -gully, g1, g2, lies);
         if (!drop) ids[k] = id;
         return id;
       };

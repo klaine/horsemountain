@@ -83,6 +83,7 @@ typedef struct {
     float flick_l;      /* 0..1 left pole flick / horse nod */
     float flick_r;      /* 0..1 right pole flick / horse nod */
     float pop;          /* 0..1 kicker lip pop */
+    float wind;         /* -1..1 wound up on a ramp for a spin, to the left positive (`RideControls.wind`) */
     float flex;         /* -1..+1 terrain undulation knee flex */
     float back;         /* 0..1 switch look-back blend */
     float press;        /* -1 tail butter .. +1 nose butter */
@@ -128,6 +129,9 @@ typedef struct {
     float stride_phase;
     float swing_timer;    /* melee sword / pole flick timer */
     float recoil;         /* weapon firing kickback */
+    /* What of a horse is loose, on springs after its pose (`loosely` in `src/figures/horse.ts`): neck, its yaw, head, tail, its yaw */
+    float loose[5], loose_v[5];
+    bool  loose_on;
     float switch_blend;   /* 0 = regular forward, 1 = riding switch (180 deg) */
     hm_grab_style grab_style;
 } hm_anim_state;

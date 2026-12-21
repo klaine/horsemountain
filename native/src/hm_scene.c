@@ -238,7 +238,7 @@ static void build_conifer_proto(foliage_buf *wood_fb, foliage_buf *fol_fb, int i
 
         if (kind == 1) {
             /* Pine brush: 3 crossed creased fans around local +Y for lush multi-angle silhouette */
-            float psx = sx * 1.45f, psy = sy * 1.28f, psz = sz * 1.35f;
+            float psx = sx * 1.15f, psy = sy * 1.12f, psz = sz * 1.15f;
             for (int q = 0; q < 3; q++) {
                 float a = (float)q * (3.14159265f / 3.0f);
                 hm_vec3 rbx = hm_v3_add(hm_v3_scale(bx, cosf(a)), hm_v3_scale(bz, sinf(a)));

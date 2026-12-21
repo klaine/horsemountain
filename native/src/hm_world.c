@@ -615,12 +615,16 @@ static void populate_forest(hm_world *w, const hm_slice *slice) {
                  * none on rock, snow or water (forest 6, pasture 5, moor 7, fields 4) */
                 double open = (cv == 5) ? 1.0 : (cv == 7 ? 0.6 : (cv == 4 ? 0.2 : 0.0));
                 double chance;
+                /* The woods thin toward the top and go on above in ragged clumps (`treesIn` in `game/slopeTrees.ts`) */
+                double up_here = (double)(wy - lift);
+                double thin = 1.0 - 0.55 * w_smooth_d((up_here - 240.0) / 160.0);
+                double straggle = (cv == 7 && !pair) ? 0.42 * w_smooth_d((dense - 0.42) / 0.2) * (1.0 - w_smooth_d((up_here - 300.0) / 170.0)) : 0.0;
                 if (cv == 6) {
-                    chance = pair
+                    chance = thin * (pair
                         ? (0.3 * w_smooth_d((deep - 18.0) / 25.0) * w_smooth_d((dense - 0.3) / 0.3))
-                        : ((0.32 + 0.6 * w_smooth_d(deep / 26.0)) * (0.8 + 0.2 * w_smooth_d((dense - 0.3) / 0.3)));
+                        : ((0.32 + 0.6 * w_smooth_d(deep / 26.0)) * (0.8 + 0.2 * w_smooth_d((dense - 0.3) / 0.3))));
                 } else {
-                    chance = pair ? 0.0 : (open * (0.022 + 0.2 * (1.0 - w_smooth_d(-deep / 45.0))));
+                    chance = pair ? 0.0 : fmax(straggle, open * (0.022 + 0.2 * (1.0 - w_smooth_d(-deep / 45.0))));
                 }
                 if (wy < 2.0f || w_hash_i(gi, gj, 3 + o, seed) > chance) continue;
 
@@ -1507,7 +1511,7 @@ void hm_world_update_fx(hm_world *w,
         float sz = p->size * (1.0f + t * 2.2f);
         float gy = hm_slice_height(slice, p->x, p->z);
         /* Soft ground-clearance fade prevents powder spray billboards from clipping the snow slope with sharp seams. */
-        float clr = hm_clampf((p->y - gy + sz * 0.25f) / fmaxf(0.18f, sz * 0.75f), 0.0f, 1.0f);
+        float clr = hm_clampf((p->y - gy + sz * 0.1f) / fmaxf(0.15f, sz * 1.1f), 0.0f, 1.0f); /* (`sz` is half its breadth here) */
         float alpha = (1.0f - t) * (1.0f - t) * 0.65f * clr * clr * (3.0f - 2.0f * clr);
         w->gpu_particles[w->gpu_particle_count++] = (hm_gpu_particle){
             p->x, p->y, p->z, sz, alpha, 1.0f, 0.0f, 0.0f

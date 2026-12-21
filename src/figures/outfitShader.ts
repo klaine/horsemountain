@@ -17,9 +17,11 @@ const {
 } = TSL as N;
 
 /** Shared rider speed (0 standing, ~1 cruising, ~2 fast tuck) and dynamic snow dusting (`0..1`) for cloak, horse coat, and hair. */
-export const heroWindUniforms: { uSpeed: { value: number }; uSnowDust: { value: number } } = {
+export const heroWindUniforms: { uSpeed: { value: number }; uSnowDust: { value: number }; uSwing: { value: number } } = {
   uSpeed: uniform(0) as N,
   uSnowDust: uniform(0) as N,
+  /** How hard it is coming round (-1 to 1, to the left positive), late and past it: what hangs loose swings out the other way. */
+  uSwing: uniform(0) as N,
 };
 
 export function outfitClothMaterial(o: { cloak?: boolean } = {}): MeshPhysicalNodeMaterial {
@@ -51,14 +53,21 @@ export function outfitClothMaterial(o: { cloak?: boolean } = {}): MeshPhysicalNo
   const warmBrown: N = smoothstep(0.98, 1.22, vc.r.div(vc.b.max(0.01)));
   const leather: N = o.cloak ? float(0) : smoothstep(0.16, 0.055, lum).mul(warmBrown).toVar();
 
-  const shade: N = vec3(1).add(weave.mul(0.1)).add(slub.mul(0.08)).add(broad.mul(0.07));
+  // Folds, as wool hangs in them: creases a hand apart running down the cloth and gathered slantwise, sharp in their hollows and round
+  // between; none in leather. Their hollows are a little darker.
+  const foldSeen: N = float(1).sub(smoothstep(0.2, 0.6, coarse.mul(12))).toVar();
+  const slant: N = mx_noise_float(vec3(p.x.mul(11), p.y.mul(4.2).add(p.x.mul(5)), p.z.mul(11)).add(5.3));
+  const gather: N = mx_noise_float(vec3(p.x.mul(6), p.y.mul(17).add(p.z.mul(7)), p.z.mul(6)).add(9.1));
+  const folds: N = abs(slant).oneMinus().mul(0.65).add(abs(gather).oneMinus().mul(0.35)).sub(0.75).mul(foldSeen).mul(float(1).sub(leather)).toVar();
+
+  const shade: N = vec3(1).sub(smoothstep(0.02, 0.24, folds).mul(0.2)).add(weave.mul(0.1)).add(slub.mul(0.08)).add(broad.mul(0.07));
   m.colorNode = vec4(mix(vc.mul(shade), vec3(0.89, 0.92, 0.97), frost), 1);
   m.roughnessNode = mix(mix(float(0.88), float(0.48), leather).sub(slub.mul(0.06)), float(0.68), frost);
   m.sheenNode = mix(mix(vc, vec3(0.22, 0.2, 0.18), 0.35), vec3(0.03), leather);
   m.sheenRoughnessNode = float(0.62);
 
   // Micro-bump from the weave and fabric slub.
-  const rise: N = weave.mul(0.0009).add(slub.mul(0.0014));
+  const rise: N = weave.mul(0.0009).add(slub.mul(0.0014)).sub(folds.mul(o.cloak ? 0.022 : 0.013));
   const dx: N = dFdx(positionView), dy: N = dFdy(positionView), nv: N = normalViewGeometry.mul(faceDirection);
   const r1: N = cross(dy, nv), r2: N = cross(nv, dx), det: N = dot(dx, r1);
   const grad: N = sign(det).mul(dFdx(rise).mul(r1).add(dFdy(rise).mul(r2)));
@@ -71,7 +80,7 @@ export function outfitClothMaterial(o: { cloak?: boolean } = {}): MeshPhysicalNo
     const wave: N = sin(time.mul(spd.mul(7).add(4.5)).sub(p.y.mul(14)).add(p.x.mul(9))).mul(0.65)
       .add(sin(time.mul(spd.mul(11).add(7.2)).sub(p.y.mul(22)).sub(p.x.mul(13))).mul(0.35));
     const amp: N = hang.mul(spd.mul(0.022).add(0.004));
-    m.positionNode = positionLocal.add(vec3(wave.mul(amp).mul(0.4), float(0), wave.mul(amp).sub(hang.mul(spd).mul(0.035))));
+    m.positionNode = positionLocal.add(vec3(wave.mul(amp).mul(0.4).sub(hang.mul(heroWindUniforms.uSwing as N).mul(0.13)), hang.mul(spd).mul(0.03), wave.mul(amp).sub(hang.mul(spd).mul(0.07))));
   }
   return m;
 }

@@ -121,9 +121,13 @@ function treesIn(x0: number, z0: number, size: number, g: WoodsGround, depthAt: 
       const cv = g.coverAt(x, z), y = g.worldHeight(g.heightAt(x, z)), deep = depthAt(x, z);
       const dense = fbm2(x * 0.012 + seed * 0.01, z * 0.012, 3);
       const open = cv === COVER.pasture ? 1 : cv === COVER.moor ? 0.6 : cv === COVER.fields ? 0.2 : 0;
+      // (The woods do not stop at a line: they thin toward the top, and go on above it in ragged clumps up the sheltered ground, fewer
+      // and more stunted, as a mountain's do.)
+      const upHere = y - (g.lift ?? 0), thin = 1 - 0.55 * smooth((upHere - 240) / 160);
+      const straggle = cv === COVER.moor && !pair ? 0.42 * smooth((dense - 0.42) / 0.2) * (1 - smooth((upHere - 300) / 170)) : 0;
       const chance = cv === COVER.forest
-        ? (pair ? 0.3 * smooth((deep - 18) / 25) * smooth((dense - 0.3) / 0.3) : (0.32 + 0.6 * smooth(deep / 26)) * (0.8 + 0.2 * smooth((dense - 0.3) / 0.3)))
-        : pair ? 0 : open * (0.022 + 0.2 * (1 - smooth(-deep / 45)));
+        ? thin * (pair ? 0.3 * smooth((deep - 18) / 25) * smooth((dense - 0.3) / 0.3) : (0.32 + 0.6 * smooth(deep / 26)) * (0.8 + 0.2 * smooth((dense - 0.3) / 0.3)))
+        : pair ? 0 : Math.max(straggle, open * (0.022 + 0.2 * (1 - smooth(-deep / 45))));
       if (y < 2 || hash(i, j, 3 + o) > chance) continue;
       if (g.steepAt(x, z) > 0.75) continue;
       const up = y - (g.lift ?? 0), r = hash(i, j, 4 + o), high = smooth((up - 90) / 120);

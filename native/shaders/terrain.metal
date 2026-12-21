@@ -945,7 +945,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     float snowyRaw = 0.75f + (up - 0.8f) * 2.4f
                    + (drift - 0.5f) * mix(1.5f, DRIFT_ON_FACE, steepFace)
                    - formed * FORM_SNOW
-                   + in.hollow * 0.32f * (1.0f - groomed)
+                   + (in.hollow > 0.0f ? 0.5f : 0.32f) * in.hollow * (1.0f - groomed)
                    + (fringe - 0.5f) * 0.35f
                    + groomed * 1.4f;
     float snowy = smoothstep(0.0f, 0.12f, snowyRaw);
@@ -1666,7 +1666,8 @@ fragment float4 tree_bark_fragment(BarkOut in [[stage_in]],
     float3 N = normalize(Ng + (T * invMax * bNrm.x + B * invMax * bNrm.y) * 1.65f);
 
     /* Baked bark albedo tinted by species bark color + wind-packed winter snow ridges on upper limbs & leaning trunks */
-    float3 albedo = bTex.rgb * in.color;
+    /* (Baked in the screen's colours, as the cards are: taken as light as it stood, every trunk was orange.) */
+    float3 albedo = srgbToLinear(bTex.rgb) * in.color;
     float limbSnow = smoothstep(0.45f, 0.78f, Ng.y) * smoothstep(0.32f, 0.72f, farNoise(P.xz * 0.85f + 2.1f));
     albedo = mix(albedo, float3(0.89f, 0.92f, 0.97f), limbSnow);
 
@@ -1778,7 +1779,9 @@ fragment float4 tree_foliage_fragment(FoliageOut in [[stage_in]],
                 + farNoise(float2(P.x * 0.90f + 6.2f, P.z * 0.90f + P.y * 0.50f)) * 0.33f;
     float lump  = 0.5f + 0.5f * sin(P.x * 5.3f + P.z * 3.7f) * sin(P.z * 6.1f - P.y * 4.3f);
     float crownUp = max(N.y, 0.0f);
-    float snowW = smoothstep(0.0f, 1.0f, (crownUp * 0.52f + in.faceUp * 0.38f + (drift - 0.46f) * 0.48f + (lump - 0.5f) * 0.24f - 0.48f) / 0.32f);
+    /* (A pine's brushes hold it only in clumps on top, dark between: laid as thick as on a spruce's flat boughs, they were puffs of wool.) */
+    float pineBrush = (in.uv.x > 0.5f && in.uv.y < 0.5f) ? 0.26f + 0.22f * in.uv.y * 2.0f : 0.0f;
+    float snowW = smoothstep(0.0f, 1.0f, (crownUp * 0.52f + in.faceUp * 0.38f + (drift - 0.46f) * 0.48f + (lump - 0.5f) * 0.24f - 0.48f - pineBrush) / 0.32f);
 
     float3 cardLin = srgbToLinear(card.rgb);
     float3 evergreen = in.color * cardLin;
@@ -2619,13 +2622,15 @@ fragment float4 actor_fragment(PropOut in [[stage_in]],
 
     /* Classify character materials cleanly from local height + albedo without world-space masonry bleed. */
     bool isSki       = (localY < 0.14f && abs(localZ) > 0.32f);
-    bool isCornea    = (localY > 1.25f && luma < 0.085f);
+    bool isTail      = (!isSki && localZ < -0.72f && localY > 0.3f && luma < 0.12f && sat < 0.05f);
+    bool isCornea    = (localY > 1.25f && luma < 0.085f && sat < 0.05f && !isTail);
     bool isHoof      = (!isSki && localY < 0.28f && luma < 0.22f);
     bool isGoldTack  = (baseCol.r > 0.52f && baseCol.g > 0.34f && baseCol.b < 0.20f && (baseCol.r - baseCol.b) > 0.30f);
     bool isSteel     = (!isSki && sat < 0.06f && luma > 0.42f && luma < 0.72f);
-    bool isBayCoat   = (!isSki && !isHoof && !isGoldTack && baseCol.r > baseCol.g * 1.15f && baseCol.g > baseCol.b * 1.05f && luma > 0.06f && luma < 0.50f);
+    /* (The coat is a brown: a red cloak, with less green in it by far, was given its shine, and stood like enamel.) */
+    bool isBayCoat   = (!isSki && !isHoof && !isGoldTack && baseCol.r > baseCol.g * 1.15f && baseCol.g > baseCol.r * 0.14f && baseCol.g > baseCol.b * 1.05f && luma > 0.06f && luma < 0.50f);
     bool isFurPale   = (!isSki && !isSteel && sat < 0.10f && luma > 0.56f && localY > 0.20f);
-    bool isLeather   = (!isSki && !isBayCoat && !isHoof && baseCol.r >= baseCol.b && luma >= 0.08f && luma < 0.28f);
+    bool isLeather   = (!isSki && baseCol.g > baseCol.r * 0.14f && !isBayCoat && !isHoof && baseCol.r >= baseCol.b && luma >= 0.08f && luma < 0.28f);
 
     float specExp = 28.0f;
     float specAmt = 0.18f;
@@ -2638,6 +2643,12 @@ fragment float4 actor_fragment(PropOut in [[stage_in]],
         specExp = isEdge ? 140.0f : 108.0f;
         specAmt = isEdge ? 0.78f : 0.56f;
         velvetAmt = 0.02f;
+    } else if (isTail) {
+        /* Hair gives back next to no sheen: seen edge on it caught the sky, and hung as a grey board */
+        float strand = farNoise(float2(P.x * 31.0f + localZ * 60.0f, localY * 7.0f));
+        baseCol *= mix(0.45f, 1.15f, strand);
+        specAmt = 0.05f;
+        velvetAmt = 0.0f;
     } else if (isCornea || isHoof) {
         /* Glossy wet cornea eyes & striated keratin hooves */
         float stria = farNoise(float2(localZ * 42.0f, localY * 18.0f));
@@ -2682,6 +2693,15 @@ fragment float4 actor_fragment(PropOut in [[stage_in]],
         /* Alpine wool jacket / trousers / knitwear: fine woven crosshatch + soft cloth sheen */
         float weave = 0.5f + 0.25f * sin(localY * 140.0f) + 0.25f * sin(localZ * 140.0f);
         baseCol *= mix(0.95f, 1.04f, weave);
+        /* Folds, as wool hangs in them (`outfitShader.ts`): creases a hand apart, sharp and darker in their hollows, and the cloth's
+         * own way up bent by them */
+        float2 foldAt = float2(localZ * 11.0f + localY * 3.0f, localY * 4.2f + localZ * 5.0f);
+        float fold0 = 1.0f - abs(farNoise(foldAt) * 2.0f - 1.0f);
+        float foldX = 1.0f - abs(farNoise(foldAt + float2(0.12f, 0.0f)) * 2.0f - 1.0f);
+        float foldY = 1.0f - abs(farNoise(foldAt + float2(0.0f, 0.12f)) * 2.0f - 1.0f);
+        float foldSeen = 1.0f - smoothstep(18.0f, 45.0f, dist);
+        baseCol *= 1.0f - smoothstep(0.72f, 0.98f, fold0) * 0.20f * foldSeen;
+        N = normalize(N + (float3(0.0f, 1.0f, 0.0f) * (foldY - fold0) + normalize(cross(N, float3(0.0f, 1.0f, 0.0f)) + float3(1e-4f, 0.0f, 0.0f)) * (foldX - fold0)) * 0.9f * foldSeen);
         specExp = 22.0f;
         specAmt = 0.14f;
         velvetAmt = 0.18f;

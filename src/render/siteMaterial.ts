@@ -1296,7 +1296,9 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
     });
     return out;
   })();
-  const snowy: N = smoothstep(0, 0.12, mix(-1.15, 0.75, snowUniforms.uSnow as N).add(up.sub(0.8).mul(2.4)).add(drift.sub(0.5).mul(mix(1.5, DRIFT_ON_FACE, steepFace))).sub(formed.mul(FORM_SNOW)).add(fringe.sub(0.5).mul(0.35))).mul(step(0.001, snowUniforms.uSnow as N)).toVar();
+  // (And by the land's own gullies, `f.x` below nothing: blown in and slid down from either side, it lies there on ground too steep
+  // to hold it elsewhere.)
+  const snowy: N = smoothstep(0, 0.12, mix(-1.15, 0.75, snowUniforms.uSnow as N).add(max(f.x.negate(), 0).mul(0.46)).add(up.sub(0.8).mul(2.4)).add(drift.sub(0.5).mul(mix(1.5, DRIFT_ON_FACE, steepFace))).sub(formed.mul(FORM_SNOW)).add(fringe.sub(0.5).mul(0.35))).mul(step(0.001, snowUniforms.uSnow as N)).toVar();
   // Where it does not lie, the mountain's rock (`cragOf`), as the far land draws it too: bedded, ledged and gullied, on the
   // face's own plane; tinted by the colour the sheet carries, in slow changes of tone from the turf read large; its planes, its
   // cracks and its depth from the rock's own picture (`rock`; the scree's, where none is given). (It had been that picture laid flat from above at two sizes, in level beds: drawn out down every steep face, and
@@ -2498,7 +2500,7 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
     });
     return out;
   })() : step(0.7, bed).mul(smoothstep(0.42, 0.56, fine.add(broad.sub(0.5).mul(0.8))));
-  const lodged: N = max(hollow, 0).mul(0.65).sub(max(hollow.negate(), 0).mul(0.35)).add(max(run.negate(), 0).mul(3).mul(sloping).mul(smoothstep(0.32, 0.62, broad.add(fine.sub(0.5).mul(0.3))))).add(ledgeSnow.mul(cragged ? 0.7 : 0.42).mul(steep)).toVar();
+  const lodged: N = max(hollow, 0).mul(0.95).sub(max(hollow.negate(), 0).mul(0.35)).add(max(run.negate(), 0).mul(3).mul(sloping).mul(smoothstep(0.32, 0.62, broad.add(fine.sub(0.5).mul(0.3))))).add(ledgeSnow.mul(cragged ? 0.7 : 0.42).mul(steep)).toVar();
   // (And in winter, everywhere that is not too steep to hold it, in the open: the woods stand dark out of it, and the snow is thinner
   // where the wind scours the crests.)
   // (And in a deep winter, `uFarDeep`, over all of the open ground, and on the woods too.)

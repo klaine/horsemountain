@@ -563,6 +563,8 @@ export function horseRidePose(c: RideControls): HorsePose {
   a.ears += 0.3 * sit;
   // Sunk into a landing.
   a.height -= 0.2 * absorb; a.neck += rad(10) * absorb; a.head += rad(6) * absorb;
+  // Its back at work: rounded as it sinks and let hollow as it comes up, bent into a turn, the chest round before the hips.
+  a.arch += rad(7) * absorb; a.twist += 0.14 * s * (1 - tuck);
   // Its life: breathing in the neck and the head's carriage, looking about, the ears turning to what it hears, the tail swishing; its
   // legs giving to the snow's shape; going switch, its neck turned to look back over its shoulder the way it goes.
   if (c.life !== undefined) {
@@ -574,7 +576,7 @@ export function horseRidePose(c: RideControls): HorsePose {
     a.bodyX += 0.015 * L.shift * easy; a.roll += rad(1.5) * L.shift * easy;
   }
   const flex = c.flex ?? 0, back = c.back ?? 0;
-  a.height -= 0.07 * flex; a.neck += rad(5) * flex;
+  a.height -= 0.07 * flex; a.neck += rad(5) * flex; a.arch += rad(5) * flex;
   a.neckYaw += 0.7 * back; a.head -= rad(6) * back; a.ears += 0.3 * back;
   // Pressed onto its skis' tips: its weight forward onto its fore legs, the neck down and out; onto their tails: sat back on its hocks.
   const press = c.press ?? 0;
@@ -592,6 +594,9 @@ export function horseRidePose(c: RideControls): HorsePose {
     f.x += sgn * 0.18 * out * sk; f.z -= 0.08 * out * sk; f.up += 0.1 * lift * sk; f.yaw += sgn * rad(5) * out * sk; f.edge += sgn * rad(18) * out * sk;
     a.height -= 0.06 * sk; a.bodyX -= sgn * 0.08 * (0.4 + 0.6 * out) * sk; a.roll -= sgn * rad(5) * out * sk; a.neck += rad(7) * out * sk; a.head -= rad(4) * out * sk;
   }
+  // Wound up for a spin: its neck and shoulders turned back against it, and sunk a little on its hocks.
+  const wind = c.wind ?? 0;
+  if (wind) { a.neckYaw -= 0.4 * wind; a.twist -= 0.16 * wind; a.height -= 0.04 * Math.abs(wind); a.ears += 0.3 * Math.abs(wind); }
   // Springing off a lip: the legs driven long, the head and neck up (and back, set for a backflip).
   const pop = c.pop ?? 0;
   if (pop) { a.height += (0.1 - a.height) * pop; a.neck += (rad(-10) - rad(18) * tall - a.neck) * pop; a.head += (rad(10) - a.head) * pop; a.ears *= 1 - pop; a.pitch += (rad(-4) - a.pitch) * pop; }
@@ -695,6 +700,29 @@ export function horseAirPose(c: AirControls, four: boolean): HorsePose {
   return a;
 }
 
+/**
+ * What of a horse is loose follows the rest of it: the tail, the neck and the ears come after the pose asked for on springs, a little
+ * late and a little past it, so that a landing nods the head and a turn swings the tail. (How it looks only: the legs, the skis and
+ * the body are where the pose has them.) Give it each pose as it is shown; one long after the last is taken as it is.
+ */
+export function loosely(): (a: HorsePose) => HorsePose {
+  const LOOSE = { neck: [13, 0.55], neckYaw: [10, 0.6], head: [15, 0.5], ears: [18, 0.6], tail: [8, 0.32], tailYaw: [7, 0.3] } as const;
+  type Part = keyof typeof LOOSE;
+  const at = {} as Record<Part, number>, v = {} as Record<Part, number>;
+  let last = -1;
+  return (a) => {
+    const now = performance.now() / 1000, gone = now - last, fresh = last < 0 || gone > 0.25;
+    last = now;
+    for (const k of Object.keys(LOOSE) as Part[]) {
+      if (fresh) { at[k] = a[k]; v[k] = 0; continue; }
+      const [w, damp] = LOOSE[k], steps = Math.ceil(gone / 0.008), dt = gone / Math.max(1, steps);
+      for (let i = 0; i < steps; i++) { v[k] += ((a[k] - at[k]) * w * w - 2 * damp * w * v[k]) * dt; at[k] += v[k] * dt; }
+      a[k] = at[k];
+    }
+    return a;
+  };
+}
+
 // ------------------------------------------------------------------ a rider on it
 
 /**
@@ -759,6 +787,8 @@ export function saddlePose(c: RideControls & Partial<AirControls> & { reins?: nu
   // (Pressed forward with the horse onto its skis' tips, or sat back with it onto their tails, the arms out.)
   const pressed = c.press ?? 0;
   if (pressed) { a.lean += rad(14) * pressed; both((_k, arm) => { arm.hang -= 22 * Math.abs(pressed); }); }
+  const wound = c.wind ?? 0;
+  if (wound) { a.chestYaw -= 0.4 * wound; a.arms.l.swing += rad(18) * wound; a.arms.r.swing -= rad(18) * wound; }
   // Springing off a lip: up in the stirrups, leant on with the horse; looking round a spin, ahead of the horse; looking for the snow.
   const pop = c.pop ?? 0, lead = Math.max(-1, Math.min(1, c.lead ?? 0)) * (1 - open), spot = (c.spot ?? 0) * (1 - open);
   a.hips += 0.06 * pop; a.lean += rad(6) * pop;
