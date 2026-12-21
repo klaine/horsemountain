@@ -8,6 +8,7 @@
 #include "hm_proc_dungeon.h"
 #include "hm_proc_props.h"
 #include "hm_proc_models.h"
+#include "hm_proc_fine.h"
 
 /*
  * Zero-import WebAssembly ABI for the shared C11 procedural generators.
@@ -39,6 +40,11 @@ void *hm_wasm_alloc(uint32_t bytes) {
 __attribute__((export_name("hm_wasm_free")))
 void hm_wasm_free(void *ptr) {
     free(ptr);
+}
+
+__attribute__((export_name("hm_wasm_fine_land")))
+void hm_wasm_fine_land(const float *in, const uint8_t *held, int32_t nx, int32_t nz, float x0, float z0, float cell, float *out) {
+    hm_proc_fine_land(in, held, nx, nz, x0, z0, cell, out);
 }
 
 __attribute__((export_name("hm_wasm_grow_tree")))

@@ -16,6 +16,7 @@ const srcs = [
   join(procDir, 'hm_proc_dungeon.c'),
   join(procDir, 'hm_proc_props.c'),
   join(procDir, 'hm_proc_models.c'),
+  join(procDir, 'hm_proc_fine.c'),
   join(procDir, 'hm_proc_wasm.c'),
 ];
 

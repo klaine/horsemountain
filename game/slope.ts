@@ -12359,10 +12359,16 @@ async function start() {
       const tick = () => new Promise((r) => requestAnimationFrame(r));
       await tick(); draw(p); await done();
       const frames = o.frames ?? 4;
-      let ms = 0;
-      for (let i = 0; i < frames; i++) { await tick(); const t0 = performance.now(); draw(p); await done(); ms += performance.now() - t0; }
+      // (What was drawn is read as soon as it is asked for: the count is begun again with the browser's next frame.)
+      let ms = 0, info = { triangles: 0, calls: 0 };
+      for (let i = 0; i < frames; i++) {
+        await tick();
+        const t0 = performance.now();
+        draw(p);
+        info = { triangles: renderer.info.render.triangles, calls: renderer.info.render.drawCalls };
+        await done(); ms += performance.now() - t0;
+      }
       ms /= frames;
-      const info = { triangles: renderer.info.render.triangles, calls: renderer.info.render.drawCalls };
       benching = false;
       for (const m of hidden) m.visible = true;
       if (firs) firs.castShadow = firsCast!;

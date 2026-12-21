@@ -32,7 +32,7 @@ $Sources = @(
     'src/hm_ghost.c', 'src/hm_combat.c', 'src/hm_dungeon.c', 'src/hm_village.c', 'src/hm_peers.c', 'src/hm_game.c',
     'src/hm_audio.c', 'src/hm_scene.c',
     'src/procgen/hm_proc_mesh.c', 'src/procgen/hm_proc_trees.c', 'src/procgen/hm_proc_buildings.c',
-    'src/procgen/hm_proc_dungeon.c', 'src/procgen/hm_proc_props.c', 'src/procgen/hm_proc_models.c',
+    'src/procgen/hm_proc_dungeon.c', 'src/procgen/hm_proc_props.c', 'src/procgen/hm_proc_models.c', 'src/procgen/hm_proc_fine.c',
     'platform/windows/hm_windows.c', 'platform/windows/hm_win_render.c', 'platform/windows/hm_win_ui.c'
 )
 $Libs = @('d3d11', 'dxgi', 'ole32', 'uuid', 'gdi32', 'user32', 'ws2_32')

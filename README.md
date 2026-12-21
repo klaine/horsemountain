@@ -378,7 +378,7 @@ it when they are brought down. (The light game has no village: its runs end at t
 begun has its own: clear half the time, and the first always; or snow falling out of a grey sky, the light flat and the far slopes gone
 into it; or a whiteout, a gale of snow with nothing seen past a hundred metres; or evening, the sun low and gold and the ridges' shadows long over the snow; or a night run, the moon where the sun was, stars, the
 village's windows and lamps lit, and a torch carried that lights the snow some tens of metres about. It changes what is seen, not how
-the snow rides (`?weather=clear`, `snow`, `white`, `night` or `any`).
+the snow rides (`?weather=clear`, `evening`, `snow`, `white`, `night` or `any`).
 
 **A gamepad, a ghost, the day's dungeons, and no network.** A gamepad is taken up as it is plugged in: its left stick (or its
 cross) steers as the stick on the picture does, riding and on foot; A or the right trigger attacks, and begins a run again once it is

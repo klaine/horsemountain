@@ -277,6 +277,8 @@ typedef struct {
 /* Build the entire world; narrows pistes & levels village pads on `slice` in-place BEFORE CDLOD build! */
 void hm_world_build(hm_world *w, hm_slice *slice, const char *village_path);
 void hm_world_free(hm_world *w);
+/* The land about the pistes brought to two metres, its steep faces carved finer (`hm_proc_fine.c`), and what stands on it seated again. */
+void hm_world_refine_land(hm_world *w, hm_slice *slice);
 
 /* Reset all slalom gates on `run_idx` to fresh red/blue and mark GPU pole buffer dirty. */
 void hm_world_reset_gates(hm_world *w, int run_idx);

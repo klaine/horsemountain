@@ -132,6 +132,7 @@ interface ProcgenExports {
     tall: number, girth: number, own: number,
     detail: number, applyWinterSnow: number,
   ) => number;
+  hm_wasm_fine_land: (inPtr: number, heldPtr: number, nx: number, nz: number, x0: number, z0: number, cell: number, outPtr: number) => void;
   hm_wasm_build_house: (descPtr: number) => number;
   hm_wasm_build_bridge: (descPtr: number) => number;
   hm_wasm_build_cave_mouth: (descPtr: number) => number;
@@ -202,6 +203,23 @@ export function procSeed(str: string): number {
     h = Math.imul(h, 16777619) >>> 0;
   }
   return h || 1;
+}
+
+/**
+ * The land about the pistes at twice the points, its steep faces carved finer than its slice holds them (`hm_proc_fine.c`, which the
+ * native game runs too): `heights`, nx by nz and NaN where there is none, from (x0, z0) in the world, `cell` apart; `held`, 1 where it
+ * is to be left as it is. Gives (2 nx - 1) by (2 nz - 1).
+ */
+export function fineLandWasm(heights: Float32Array, held: Uint8Array, nx: number, nz: number, x0: number, z0: number, cell: number): Float32Array {
+  const w = requireWasm(), n = nx * nz, m = (nx * 2 - 1) * (nz * 2 - 1);
+  const inPtr = w.hm_wasm_alloc(n * 4), heldPtr = w.hm_wasm_alloc(n), outPtr = w.hm_wasm_alloc(m * 4);
+  // (Views made after all is allocated: the memory growing leaves those made before it empty.)
+  new Float32Array(w.memory.buffer, inPtr, n).set(heights);
+  new Uint8Array(w.memory.buffer, heldPtr, n).set(held);
+  w.hm_wasm_fine_land(inPtr, heldPtr, nx, nz, x0, z0, cell, outPtr);
+  const out = new Float32Array(w.memory.buffer, outPtr, m).slice();
+  w.hm_wasm_free(inPtr); w.hm_wasm_free(heldPtr); w.hm_wasm_free(outPtr);
+  return out;
 }
 
 /** Grow one spruce (`isPine = false`) or pine (`isPine = true`) using the shared C11 `hm_proc_trees.c` generator. */

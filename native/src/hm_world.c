@@ -1,4 +1,5 @@
 #include "hm_world.h"
+#include "hm_proc_fine.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1157,6 +1158,28 @@ void hm_world_build(hm_world *w, hm_slice *slice, const char *village_path) {
             w->trail_pts[w->trail_count++] = hm_v3(tx, hm_slice_height(slice, tx, tz) + 0.4f, tz);
         }
     }
+}
+
+void hm_world_refine_land(hm_world *w, hm_slice *slice) {
+    hm_grid *g = &slice->near_grid;
+    /* (Only a land whose mountains have been sculpted, as in `sliceLand`.) */
+    if (slice->run_count < 1 || slice->runs[0].squash_shade <= 0.0f || g->nx < 8 || g->nz < 8) return;
+    size_t n = (size_t)g->nx * (size_t)g->nz, stood = (size_t)w->total_trees + (size_t)w->total_boulders;
+    int fx = g->nx * 2 - 1, fz = g->nz * 2 - 1;
+    uint8_t *held = (uint8_t *)malloc(n);
+    float *fine = (float *)malloc((size_t)fx * (size_t)fz * sizeof(float)), *was = (float *)malloc((stood + 1) * sizeof(float));
+    if (!held || !fine || !was) { free(held); free(fine); free(was); return; }
+    for (int j = 0; j < g->nz; j++) for (int i = 0; i < g->nx; i++) {
+        held[(size_t)j * g->nx + i] = !isnan(hm_grid_sample(&slice->snow, g->x0 + (float)i * g->cell, g->z0 + (float)j * g->cell));
+    }
+    for (int i = 0; i < w->total_trees; i++) was[i] = hm_slice_height(slice, w->all_trees[i].x, w->all_trees[i].z);
+    for (int i = 0; i < w->total_boulders; i++) was[w->total_trees + i] = hm_slice_height(slice, w->all_boulders[i].x, w->all_boulders[i].z);
+    hm_proc_fine_land(g->data, held, g->nx, g->nz, g->x0, g->z0, g->cell, fine);
+    free(g->data);
+    g->data = fine; g->nx = fx; g->nz = fz; g->cell *= 0.5f;
+    for (int i = 0; i < w->total_trees; i++) w->all_trees[i].y += hm_slice_height(slice, w->all_trees[i].x, w->all_trees[i].z) - was[i];
+    for (int i = 0; i < w->total_boulders; i++) w->all_boulders[i].y += hm_slice_height(slice, w->all_boulders[i].x, w->all_boulders[i].z) - was[w->total_trees + i];
+    free(held); free(was);
 }
 
 void hm_world_free(hm_world *w) {

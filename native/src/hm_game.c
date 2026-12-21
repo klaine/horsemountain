@@ -172,6 +172,8 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
         hm_slice_carve_cave(&g->slice, g->dungeon.mouth_pos[ci], g->dungeon.mouth_yaw[ci], g->dungeon.camp_pos[ci]);
     }
 
+    hm_world_refine_land(&g->world, &g->slice);
+
     /* The resort's own sun (`SUN` in `game/slopeLand.ts`, which the browser takes for `sunFrom` on loading it): lower and further round
      * than the default the w2 runs keep, (-0.55, 0.75, -0.35), so that the snow's relief shows and the ridges' shadows reach as far. */
     g->sun_dir = hm_v3_norm(DAY_SUN);

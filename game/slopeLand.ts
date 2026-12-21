@@ -11,7 +11,7 @@
  */
 import {
   BufferAttribute, BufferGeometry, Color, ConeGeometry, CylinderGeometry, DataTexture, Group, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, LinearFilter, type Material, Matrix4, Mesh,
-  MeshStandardMaterial, PlaneGeometry, Quaternion, RedFormat, type Texture, UnsignedByteType, Vector3,
+  MeshStandardMaterial, Object3D, PlaneGeometry, Quaternion, RedFormat, type Texture, UnsignedByteType, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
@@ -20,6 +20,8 @@ import { FAR_WOODS, glinting, snowGlints } from '../src/render/siteMaterial';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import { fbm2, Rng } from '../src/core/rng';
 import { type Grid, gridAt, gridGet, gridHasBox, type SkiSlice } from '../src/core/skiSlice';
+import { fineLandWasm, initProcgen } from '../src/procgen/wasm';
+import { FIT_TILE, fitTile } from './slopeMesh';
 import { sliceWoods, type Woods } from './slopeTrees';
 import { boulderMaterial, sliceRocks } from './slopeRocks';
 
@@ -188,6 +190,8 @@ export function ridgeShade(far: Grid, near: Grid, sun: [number, number, number])
   return { maps, dispose: () => { for (const m of maps) m.texture.dispose(); } };
 }
 
+/** How far the land about the runs may stand from the triangles it is drawn with, in metres (`fitTile`; `?fit=`). */
+const FIT_WITHIN = 0.7;
 const smooth01 = (t: number) => { const c = Math.min(1, Math.max(0, t)); return c * c * (3 - 2 * c); };
 
 // -------------------------------------------------------------------------------------------------------------- how high the woods reach
@@ -407,11 +411,27 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       const [ax, az] = line[Math.max(0, Math.min(n - 2, k))], [bx, bz] = line[Math.max(1, Math.min(n - 1, k + 1))], l = Math.hypot(bx - ax, bz - az) || 1;
       return [(bx - ax) / l, (bz - az) / l] as [number, number];
     });
+    // The line in groups of sixteen stretches, each by a circle about it: asked with no hint, a group whose circle lies further off than
+    // another's far side cannot hold the nearest point, and is passed over. (Every stretch was gone through for each point asked of, and
+    // that was most of the time it took to lay the land.)
+    const GROUP = 16, groups: [number, number, number][] = [];
+    for (let k0 = 0; k0 <= n - 2; k0 += GROUP) {
+      const [cx, cz] = line[Math.min(n - 1, k0 + GROUP / 2)];
+      let r = 0;
+      for (let k = k0; k < Math.min(n - 1, k0 + GROUP); k++) for (const t of [0, step]) r = Math.max(r, Math.hypot(line[k][0] + dirs[k][0] * t - cx, line[k][1] + dirs[k][1] * t - cz));
+      groups.push([cx, cz, r]);
+    }
     /** Where a point lies against the line: the nearest point on it, from the stretches about `hint` if given. */
     const frame = (x: number, z: number, hint?: number): Frame => {
       const k0 = hint === undefined ? 0 : Math.max(0, Math.floor(hint / step) - 16), k1 = hint === undefined ? n - 2 : Math.min(n - 2, Math.floor(hint / step) + 16);
-      let best = Infinity, out: Frame = { s: 0, left: 0, dx: dirs[0][0], dz: dirs[0][1] };
+      let best = Infinity, out: Frame = { s: 0, left: 0, dx: dirs[0][0], dz: dirs[0][1] }, within = Infinity;
+      if (hint === undefined) for (const [cx, cz, r] of groups) within = Math.min(within, Math.hypot(x - cx, z - cz) + r);
       for (let k = k0; k <= k1; k++) {
+        // (Not the first and the last, whose line goes on past their circles.)
+        if (hint === undefined && k % GROUP === 0 && k > 0 && k + GROUP < n - 1) {
+          const [cx, cz, r] = groups[k / GROUP];
+          if (Math.hypot(x - cx, z - cz) - r > within + 0.01) { k += GROUP - 1; continue; }
+        }
         const [ax, az] = line[k], [dx, dz] = dirs[k], rx = x - ax, rz = z - az;
         // (Before the first stretch and past the last, the line goes on straight.)
         let t = (rx * dx + rz * dz) / step;
@@ -737,6 +757,13 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
    * twenty metres about the run's own snow and about a hole in the land, so that the two meet at one height: raised up to them, it
    * stood over the run's edge, and over a cave's mouth.
    */
+  async function carvedFine(): Promise<Grid> {
+    await initProcgen();
+    const g = nearGround, held = new Uint8Array(g.nx * g.nz);
+    for (let j = 0, k = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++, k++) if (snowed(g.x0 + i * g.cell, g.z0 + j * g.cell)) held[k] = 1;
+    const data = fineLandWasm(g.data, held, g.nx, g.nz, g.x0 + ox, g.z0 + oz, g.cell);
+    return { x0: g.x0, z0: g.z0, cell: g.cell / 2, nx: g.nx * 2 - 1, nz: g.nz * 2 - 1, data };
+  }
   function risenUp(riseAt: NonNullable<GameLook['riseAt']>): Grid {
     const { nx, nz, cell, data } = near, out = data.slice();
     // (How far each point is from the run's snow or a hole, in thirds of a cell, as `nearIn` is reckoned: 255, far enough.)
@@ -764,6 +791,9 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   }
   let runOf: (g: Grid) => Mesh, pisteMap: Texture | null = null;
   if (game?.riseAt) nearGround = risenUp(game.riseAt);
+  // (And, on a land whose mountains have been sculpted, at two metres, its steep faces carved finer than its slice holds them:
+  // `hm_proc_fine.c`. Not where the pistes' own snow lies, nor by the land's edge. `?fine=0`: at four, as the slice has it.)
+  if (game && sq?.shade && new URLSearchParams(location.search).get('fine') !== '0') nearGround = await carvedFine();
   if (game) {
     const made = gameMeshes(game);
     group.add(...made.parts);
@@ -795,10 +825,13 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   // minute and a gigabyte, of which a ride ever comes near a few dozen. The nearest wanting one first, `FINE_A_TURN` a turn; until
   // its own is made, a tile is drawn at four metres. And let go of again once the eye is `FINE_KEPT` from it: kept, every tile a
   // long piste had been ridden past stayed made, and after three or four pistes the page ran out of memory and was opened again.)
-  const TILE = 64, runTiles: { x0: number; z0: number; x1: number; z1: number; i0: number; j0: number; fine: Mesh | null; coarse: Mesh }[] = [];
+  const TILE = 64, runTiles: { x0: number; z0: number; x1: number; z1: number; i0: number; j0: number; fine: Mesh | null; coarse: Mesh | null }[] = [];
+  // (Far off, the tiles are drawn by the block, sixteen in one: each its own, there were some six hundred to be asked for every frame.
+  // A block near enough for a tile of it to be made at a metre is drawn by its tiles instead, made as it is come to.)
+  const BLOCK = TILE * 4, runBlocks: { whole: Mesh; tiles: typeof runTiles; apart: boolean }[] = [];
   let lastLod: TerrainLodSpec = TERRAIN_LOD.normal;
-  const subGrid = (i0: number, j0: number, every: number): Grid => {
-    const nx = Math.floor(Math.min(TILE, snow.nx - 1 - i0) / every) + 1, nz = Math.floor(Math.min(TILE, snow.nz - 1 - j0) / every) + 1, data = new Float32Array(nx * nz);
+  const subGrid = (i0: number, j0: number, every: number, size = TILE): Grid => {
+    const nx = Math.floor(Math.min(size, snow.nx - 1 - i0) / every) + 1, nz = Math.floor(Math.min(size, snow.nz - 1 - j0) / every) + 1, data = new Float32Array(nx * nz);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) data[j * nx + i] = gridGet(snow, i0 + i * every, j0 + j * every);
     // Geomorph the outer 4 m ring of each 1 m fine tile onto the 4 m coarse bilinear heights so fine/coarse LOD swaps never visibly pop.
     if (every === 1 && nx > 8 && nz > 8) {
@@ -821,30 +854,46 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     return { x0: snow.x0 + i0 * snow.cell, z0: snow.z0 + j0 * snow.cell, cell: snow.cell * every, nx, nz, data };
   };
   /** Whether any snow lies in a tile: looked for along its rows, without the tile being cut out. */
-  const snowIn = (i0: number, j0: number) => gridHasBox(snow, i0, j0, Math.min(i0 + TILE, snow.nx - 1), Math.min(j0 + TILE, snow.nz - 1));
+  const snowIn = (i0: number, j0: number, size = TILE) => gridHasBox(snow, i0, j0, Math.min(i0 + size, snow.nx - 1), Math.min(j0 + size, snow.nz - 1));
   const runGroup = new Group();
   runGroup.name = 'run';
-  const tiles = Math.ceil((snow.nz - 1) / TILE) * Math.ceil((snow.nx - 1) / TILE);
-  let tilesDone = 0;
-  for (let j0 = 0; j0 < snow.nz - 1; j0 += TILE) for (let i0 = 0; i0 < snow.nx - 1; i0 += TILE) {
-    tilesDone++;
-    if (!snowIn(i0, j0)) continue;
-    if (pause && runTiles.length % 8 === 0) await pause(0.25 + (0.55 * tilesDone) / tiles);
-    const coarse = runOf(subGrid(i0, j0, 4));
-    runGroup.add(coarse);
-    runTiles.push({ x0: snow.x0 + i0 * snow.cell, z0: snow.z0 + j0 * snow.cell, x1: snow.x0 + Math.min(i0 + TILE, snow.nx - 1) * snow.cell, z1: snow.z0 + Math.min(j0 + TILE, snow.nz - 1) * snow.cell, i0, j0, fine: null, coarse });
+  const blocks = Math.ceil((snow.nz - 1) / BLOCK) * Math.ceil((snow.nx - 1) / BLOCK);
+  let blocksDone = 0;
+  for (let bj = 0; bj < snow.nz - 1; bj += BLOCK) for (let bi = 0; bi < snow.nx - 1; bi += BLOCK) {
+    blocksDone++;
+    if (!snowIn(bi, bj, BLOCK)) continue;
+    if (pause) await pause(0.25 + (0.55 * blocksDone) / blocks);
+    const whole = runOf(subGrid(bi, bj, 4, BLOCK)), mine: typeof runTiles = [];
+    runGroup.add(whole);
+    for (let j0 = bj; j0 < Math.min(bj + BLOCK, snow.nz - 1); j0 += TILE) for (let i0 = bi; i0 < Math.min(bi + BLOCK, snow.nx - 1); i0 += TILE) if (snowIn(i0, j0)) mine.push({ x0: snow.x0 + i0 * snow.cell, z0: snow.z0 + j0 * snow.cell, x1: snow.x0 + Math.min(i0 + TILE, snow.nx - 1) * snow.cell, z1: snow.z0 + Math.min(j0 + TILE, snow.nz - 1) * snow.cell, i0, j0, fine: null, coarse: null });
+    runTiles.push(...mine);
+    runBlocks.push({ whole, tiles: mine, apart: false });
   }
   group.add(runGroup);
   const lod = (x: number, z: number, detail?: TerrainLod | TerrainLodSpec) => {
     const spec = typeof detail === 'string' ? TERRAIN_LOD[detail] : detail ?? TERRAIN_LOD.normal;
     lastLod = spec;
     let wanting: { t: (typeof runTiles)[number]; d: number }[] | null = null;
-    for (const t of runTiles) {
-      const d = Math.hypot(Math.max(t.x0 - x, 0, x - t.x1), Math.max(t.z0 - z, 0, z - t.z1)), near = d < spec.within;
+    const awayFrom = (t: (typeof runTiles)[number]) => Math.hypot(Math.max(t.x0 - x, 0, x - t.x1), Math.max(t.z0 - z, 0, z - t.z1));
+    for (const b of runBlocks) {
+      let least = Infinity;
+      for (const t of b.tiles) least = Math.min(least, awayFrom(t));
+      // (Put together again only once well past where it was taken apart, so that one at the edge of it is not made over and over.)
+      const apart = least < spec.within || (b.apart && least <= spec.kept);
+      if (apart === b.apart) continue;
+      b.apart = apart; b.whole.visible = !apart;
+      for (const t of b.tiles) {
+        if (apart) runGroup.add(t.coarse = runOf(subGrid(t.i0, t.j0, 4)));
+        else for (const m of [t.coarse, t.fine]) if (m) { m.removeFromParent(); m.geometry.dispose(); }
+        if (!apart) t.coarse = t.fine = null;
+      }
+    }
+    for (const b of runBlocks) if (b.apart) for (const t of b.tiles) {
+      const d = awayFrom(t), near = d < spec.within;
       if (near && !t.fine) (wanting ??= []).push({ t, d });
       if (t.fine && d > spec.kept) { t.fine.removeFromParent(); t.fine.geometry.dispose(); t.fine = null; }
       if (t.fine) t.fine.visible = near;
-      t.coarse.visible = !near || !t.fine;
+      t.coarse!.visible = !near || !t.fine;
     }
     if (!wanting) return;
     wanting.sort((a, b) => a.d - b.d);
@@ -854,7 +903,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       if (made >= spec.perTurn && d > 8) break;
       t.fine = runOf(subGrid(t.i0, t.j0, 1));
       runGroup.add(t.fine);
-      t.coarse.visible = false;
+      t.coarse!.visible = false;
       made++;
     }
   };
@@ -873,12 +922,14 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
    * how much of a hollow it is. And each point lit by the sky as the game lights what it does not bake. (Laid as snow or rock a square
    * at a time, as the game's rock material wants, the rock near the run came out in squares four metres across.)
    */
-  function gameMeshes(look: GameLook): { parts: Mesh[]; runOf: (g: Grid) => Mesh } {
+  function gameMeshes(look: GameLook): { parts: Object3D[]; runOf: (g: Grid) => Mesh } {
     // (Under the snow, where it does not lie, the mountain's stones, grey.)
     const tint = new Color(0.72, 0.71, 0.7);
-    const gridBuilder = (g: Grid, lift: (x: number, z: number) => number, skirt: number, groomedHere: boolean, hole?: (x: number, z: number, cell: number) => boolean) => {
+    // (`fitted`: not one mesh of every square, but a mesh for each tile, as few triangles as keep within so many metres of the land.)
+    const gridBuilder = (g: Grid, lift: (x: number, z: number) => number, skirt: number, groomedHere: boolean, hole?: (x: number, z: number, cell: number) => boolean, fitted?: { within: number; made: (B: MeshBuilder) => void }) => {
       const cap = hole ? Math.min(g.nx * g.nz + 4 * (g.nx + g.nz), 65536) : g.nx * g.nz + 4 * (g.nx + g.nz);
-      const B = new MeshBuilder(cap), ids = new Int32Array(g.nx * g.nz).fill(-1);
+      let B = new MeshBuilder(fitted ? 4096 : cap);
+      const ids = new Int32Array(g.nx * g.nz).fill(-1), used: number[] = [];
       const H = (i: number, j: number) => (i < 0 || j < 0 || i >= g.nx || j >= g.nz ? NaN : gridGet(g, i, j));
       // (Off the skiable path, each point faces as the world's own land does there: where the slice's land was brought lower, as steep
       // as it was. The snow lies by how a point faces, and the light shades it so: lowered, the walls were gentle slopes, snow lay over
@@ -931,7 +982,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
           if (!Number.isNaN(sum)) gully = Math.min(1, Math.max(0, ((sum / 4 - y0) / (q * g.cell)) * 6));
         }
         const id = B.addVertex(x, y, z, nx, ny, nz, x * 2.3, z * 2.3, tint.r, tint.g, tint.b, g0 > 0 ? g0 : -gully, g1, g2, lies);
-        if (!drop) ids[k] = id;
+        if (!drop) { ids[k] = id; if (fitted) used.push(k); }
         return id;
       };
       const whole = (i: number, j: number) => !Number.isNaN(H(i, j)) && !Number.isNaN(H(i + 1, j)) && !Number.isNaN(H(i, j + 1)) && !Number.isNaN(H(i + 1, j + 1));
@@ -939,6 +990,16 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         const P = vertex(i0, j0), Q = vertex(i1, j1), P1 = vertex(i0, j0, skirt), Q1 = vertex(i1, j1, skirt);
         B.addTriangle(P, P1, Q); B.addTriangle(Q, P1, Q1); B.addTriangle(P, Q, P1); B.addTriangle(Q, Q1, P1);
       };
+      if (fitted) {
+        const drawn = (i: number, j: number) => i < g.nx - 1 && j < g.nz - 1 && whole(i, j) && !covered(g, i, j, hole);
+        for (let j0 = 0; j0 < g.nz - 1; j0 += FIT_TILE) for (let i0 = 0; i0 < g.nx - 1; i0 += FIT_TILE) {
+          if (!fitTile(i0, j0, fitted.within, H, drawn, (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), addSkirt)) continue;
+          fitted.made(B);
+          for (const k of used) ids[k] = -1;
+          used.length = 0; B = new MeshBuilder(4096);
+        }
+        return B;
+      }
       for (let j = 0; j < g.nz - 1; j++) for (let i = 0; i < g.nx - 1; i++) {
         if (!whole(i, j) || covered(g, i, j, hole)) continue;
         const a = vertex(i, j), b = vertex(i + 1, j), c = vertex(i, j + 1), d = vertex(i + 1, j + 1);
@@ -970,7 +1031,6 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       const a = fid[j * far.nx + i], b = fid[j * far.nx + i + 1], c = fid[(j + 1) * far.nx + i], d = fid[(j + 1) * far.nx + i + 1];
       farB.addTriangle(a, c, b); farB.addTriangle(b, c, d);
     }
-    const snowAbout = gridBuilder(nearGround, underSnow, 3, false, look.snowEdge ? (x, z, cell) => inSlice(x, z, cell) || inBand(x, z, cell) : inSlice);
     const lit = (builder: MeshBuilder, material: Material) => {
       // (As the walk page lights the world's land, `meshOf`: the sky's light by the share of it each point sees, here all of it.)
       // (Alike at every point: so one value of each, which every point reads, set in place of the builder's, one for each point. Those
@@ -988,15 +1048,25 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       mesh.receiveShadow = true; mesh.matrixAutoUpdate = false;
       return mesh;
     };
-    const parts = [lit(snowAbout, look.snow), lit(farB, look.far)];
-    ['about', 'country'].forEach((name, k) => { parts[k].name = name; });
+    // (The land about the runs in tiles, each drawn only where it is in view: as one mesh, all of it was drawn whichever way was looked.)
+    const about = new Group(), fit = Number(new URLSearchParams(location.search).get('fit')) || FIT_WITHIN;
+    about.name = 'about';
+    gridBuilder(nearGround, underSnow, 3, false, look.snowEdge ? (x, z, cell) => inSlice(x, z, cell) || inBand(x, z, cell) : inSlice, { within: fit, made: (B) => about.add(lit(B, look.snow)) });
+    const country = lit(farB, look.far);
+    country.name = 'country';
+    const parts: Object3D[] = [about, country];
     if (look.snowEdge) {
       // (Its band, drawn to be let go of: each point's share of the near ground with it, `aNear`, from how far inside its edge it is.)
-      const band = lit(gridBuilder(nearGround, underSnow, 3, false, (x, z, cell) => inSlice(x, z, cell) || !inBand(x, z, cell)), look.snowEdge), at = band.geometry.getAttribute('position');
-      const share = new Float32Array(at.count);
-      for (let k = 0; k < at.count; k++) share[k] = smooth01(intoNear(at.getX(k), at.getZ(k)) / EDGE_BAND);
-      band.geometry.setAttribute('aNear', new BufferAttribute(share, 1));
+      const band = new Group(), edge = look.snowEdge;
       band.name = 'about edge';
+      gridBuilder(nearGround, underSnow, 3, false, (x, z, cell) => inSlice(x, z, cell) || !inBand(x, z, cell), {
+        within: fit, made: (B) => {
+          const m = lit(B, edge), at = m.geometry.getAttribute('position'), share = new Float32Array(at.count);
+          for (let k = 0; k < at.count; k++) share[k] = smooth01(intoNear(at.getX(k), at.getZ(k)) / EDGE_BAND);
+          m.geometry.setAttribute('aNear', new BufferAttribute(share, 1));
+          band.add(m);
+        },
+      });
       parts.push(band);
     }
     return { parts, runOf: (g) => lit(gridBuilder(g, () => 0, 1.5, true), look.snow) };
