@@ -1794,6 +1794,16 @@ hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float 
     return res;
 }
 
+float hm_world_floor(const hm_world *w, float x, float z, float land) {
+    for (int i = 0; i < w->house_count; i++) {
+        const hm_house *b = &w->houses[i];
+        if (b->role != HM_HOUSE_INN && b->role != HM_HOUSE_SHOP && b->role != HM_HOUSE_LODGE) continue;
+        float fx = cosf(b->turn), fz = sinf(b->turn), dx = x - b->x, dz = z - b->z;
+        if (fabsf(dx * fz - dz * fx) < b->w * 0.5f && fabsf(dx * fx + dz * fz) < b->d * 0.5f) return b->y + HM_HOUSE_FLOOR;
+    }
+    return land;
+}
+
 hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r, bool on_foot) {
     /* Exact port of `VillageLook.wall` + `walkWall` open doors for Inn/Shop/Lake Lodge! */
     hm_hit_info res = { false, 0, 0, 0, NULL };

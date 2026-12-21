@@ -324,4 +324,10 @@ hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float bod
 hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float y, float body_r);
 hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r, bool on_foot);
 
+/* How high the boards of a house walked into (the inn, the shop, the lodge) lie over its foot: `timberFloor`, and the boards' top in
+ * `hm_proc_buildings.c`. */
+#define HM_HOUSE_FLOOR 0.48f
+/* What one on foot stands on at a point: the boards of a house walked into, within its walls, and the `land` anywhere else. */
+float hm_world_floor(const hm_world *w, float x, float z, float land);
+
 #endif /* HM_WORLD_H */

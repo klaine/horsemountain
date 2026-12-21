@@ -35,11 +35,13 @@ void hm_village_init(hm_village_sys *v, const hm_world *world, const hm_slice *s
         const hm_house *h = &world->houses[i];
         float fx = cosf(h->turn), fz = sinf(h->turn);
         float front_yaw = atan2f(fx, fz);
+        /* (Behind the counter, not in it: it is laid at 0.42 of the way back, eighty centimetres deep, in `hm_proc_buildings.c`.) */
+        float behind = h->d * 0.21f + 0.85f;
 
         if (h->role == HM_HOUSE_INN && !has_inn) {
             add_station(v, HM_STATION_INN, hm_v3(h->x, h->y, h->z), "Threewaters Inn");
             /* Innkeeper standing inside behind the back counter */
-            add_npc(v, h->x - fx * 1.4f, h->y, h->z - fz * 1.4f, front_yaw, 0.72f, 0.34f, 0.18f, 0.0f, "Bram the Innkeeper");
+            add_npc(v, h->x - fx * behind, h->y + HM_HOUSE_FLOOR, h->z - fz * behind, front_yaw, 0.72f, 0.34f, 0.18f, 0.0f, "Bram the Innkeeper");
             has_inn = true;
         } else if (h->role == HM_HOUSE_CHAPEL && !has_church) {
             add_station(v, HM_STATION_CHURCH, hm_v3(h->x, h->y, h->z), "Mountain Church");
@@ -53,11 +55,11 @@ void hm_village_init(hm_village_sys *v, const hm_world *world, const hm_slice *s
             has_smith = true;
         } else if (h->role == HM_HOUSE_SHOP && !has_shop) {
             add_station(v, HM_STATION_TRADER, hm_v3(h->x, h->y, h->z), "Ylva's Alpine Stall");
-            add_npc(v, h->x - fx * 1.2f, h->y, h->z - fz * 1.2f, front_yaw, 0.28f, 0.54f, 0.42f, 0.0f, "Ylva the Trader");
+            add_npc(v, h->x - fx * behind, h->y + HM_HOUSE_FLOOR, h->z - fz * behind, front_yaw, 0.28f, 0.54f, 0.42f, 0.0f, "Ylva the Trader");
             has_shop = true;
         } else if (h->role == HM_HOUSE_LODGE && !has_lodge) {
             add_station(v, HM_STATION_LODGE, hm_v3(h->x, h->y, h->z), "Lake Lodge & Ice Fishing");
-            add_npc(v, h->x - fx * 1.2f, h->y, h->z - fz * 1.2f, front_yaw, 0.26f, 0.44f, 0.66f, 0.0f, "Sigrun of the Tarn");
+            add_npc(v, h->x - fx * behind, h->y + HM_HOUSE_FLOOR, h->z - fz * behind, front_yaw, 0.26f, 0.44f, 0.66f, 0.0f, "Sigrun of the Tarn");
             has_lodge = true;
         }
     }

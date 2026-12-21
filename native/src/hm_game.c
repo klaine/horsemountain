@@ -1852,7 +1852,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             sk->ski_rel = 0.0f;
             sk->x += sk->vx * sim_dt;
             sk->z += sk->vz * sim_dt;
-            float fl = hm_slice_height(&g->slice, sk->x, sk->z);
+            float fl = hm_world_floor(&g->world, sk->x, sk->z, hm_slice_height(&g->slice, sk->x, sk->z));
             sk->y = (fabsf(fl - sk->y) > 1.0f) ? fl : (sk->y + (fl - sk->y) * ease_rate(sim_dt, 18.0f));
 
             float foot_r = horse_foot ? 0.62f : 0.35f;
@@ -1860,7 +1860,8 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             if (hh.hit) {
                 sk->x += hh.nx * hh.into;
                 sk->z += hh.nz * hh.into;
-                sk->y = hm_slice_height(&g->slice, sk->x, sk->z);
+                /* (Pushed off a wall from within, still on its boards; and no leap up onto them from without, only the ease above.) */
+                if (hm_world_floor(&g->world, sk->x, sk->z, -1e9f) < -1e8f) sk->y = hm_slice_height(&g->slice, sk->x, sk->z);
             }
             sk->ground_n = hm_v3(0.0f, 1.0f, 0.0f);
             sk->lean_angle = 0.0f; sk->tuck_amt = 0.0f; sk->tall_amt = 0.0f; sk->absorb = 0.0f; sk->skid = 0.0f; sk->airborne = false;

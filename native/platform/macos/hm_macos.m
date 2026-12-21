@@ -5060,6 +5060,27 @@ static int run_self_test(const char *slope_path, const char *village_path, NSStr
     if (cbDp.error) { fprintf(stderr, "FAIL: Underground Deeps GPU error\n"); hm_game_free(&game); return 1; }
     printf("  Underground Deeps Cavern render: OK\n");
 
+    /* On foot in each house walked into: on its boards within, and on the snow again once out of its door */
+    for (int i = 0; i < game.world.house_count; i++) {
+        const hm_house *h = &game.world.houses[i];
+        if (h->role != HM_HOUSE_INN && h->role != HM_HOUSE_SHOP && h->role != HM_HOUSE_LODGE) continue;
+        float fx = cosf(h->turn), fz = sinf(h->turn), highest = 0.0f, was = 0.0f;
+        hm_game_goto_village(&game);
+        for (int f = 0; f < 200; f++) {
+            float out = f < 40 ? 0.0f : fminf((float)(f - 40) * 0.05f, h->d * 0.5f + 2.0f);
+            game.skier.x = h->x + fx * out; game.skier.z = h->z + fz * out;
+            hm_game_step(&game, &zero_in, 1.0f / 60.0f, 1440.0f, 900.0f);
+            if (f == 39 && fabsf(game.skier.y - h->y - HM_HOUSE_FLOOR) > 0.02f) {
+                fprintf(stderr, "FAIL: indoors (%d) the feet are %.2f m over the house's foot\n", h->role, game.skier.y - h->y); hm_game_free(&game); return 1;
+            }
+            if (f > 39) highest = fmaxf(highest, fabsf(game.skier.y - was));
+            was = game.skier.y;
+        }
+        float land = hm_slice_height(&game.slice, game.skier.x, game.skier.z);
+        printf("  Out of house %d by its door: sharpest step %.2f m, %.3f m off the snow outside\n", h->role, highest, game.skier.y - land);
+        if (fabsf(game.skier.y - land) > 0.05f) { fprintf(stderr, "FAIL: out of doors, not on the snow\n"); hm_game_free(&game); return 1; }
+    }
+
     /* Test Threewaters Walkable Interior + Living NPCs + Village Raid */
     hm_game_goto_village(&game);
     hm_game_trigger_raid(&game);
@@ -5211,6 +5232,19 @@ static int run_snap_capture(const char *out_dir, const char *slope_path, const c
         /* (The rider is not drawn for a free eye: set back once the view is worked out, before it is drawn.) */
         game.cam_mode = HM_CAM_BEHIND;
         renderSnap(k ? @"native_rider_behind.png" : @"native_rider.png");
+    }
+
+    /* 1a''. Inside the inn, the shop and the lodge, on foot on their boards */
+    for (int i = 0; i < game.world.house_count; i++) {
+        const hm_house *h = &game.world.houses[i];
+        if (h->role != HM_HOUSE_INN && h->role != HM_HOUSE_SHOP && h->role != HM_HOUSE_LODGE) continue;
+        hm_game_goto_village(&game);
+        game.cam_mode = HM_CAM_ISO;
+        game.skier.x = h->x + cosf(h->turn) * 0.6f; game.skier.z = h->z + sinf(h->turn) * 0.6f;
+        game.skier.y = hm_slice_height(&game.slice, game.skier.x, game.skier.z);
+        for (int f = 0; f < 90; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
+        printf("  indoors (%d): feet %.3f m over the house's foot\n", h->role, game.skier.y - h->y);
+        renderSnap(h->role == HM_HOUSE_INN ? @"native_inn.png" : h->role == HM_HOUSE_SHOP ? @"native_shop.png" : @"native_lodge.png");
     }
 
     /* 1b. Close-Up of Kicker #0 (verify 40x19 smooth corduroy snow, sprayed blue lip dye & flanking orange flags!) */
