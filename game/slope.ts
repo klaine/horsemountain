@@ -67,7 +67,7 @@ import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
 import { initProcgen } from '../src/procgen/wasm';
 import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageCheer, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
-import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
+import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, sliceLand, spentShades, TERRAIN_LOD, type TerrainLod } from './slopeLand';
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
@@ -5250,7 +5250,19 @@ async function start() {
    * The mountains' shadows laid where the land now lies (each frame: it is moved, ridden off to from another), and faded in over a second
    * as a land with them is shown, out where they do not hold.
    */
-  let ridgeOf: Land['shade'] | null = null, ridgeAsked = true, hazeAsked = true;
+  let picturesDrawn = 0, ridgeOf: Land['shade'] | null = null, ridgeAsked = true, hazeAsked = true;
+  // (The shadows of a land let go of: what reads them given the blank at once, and they themselves freed after two pictures drawn since.
+  // Freed with their land, while the loading screen was up and nothing stepped (`stepRidge` among it), the shaders being made ready
+  // behind it could still be reading them; the graphics card refused the picture after, and the page fell back to drawing more simply.)
+  let shadesFreeAt = Infinity;
+  const freeShades = () => {
+    if (!spentShades.length) return;
+    if (ridgeOf && spentShades.includes(ridgeOf)) { ridgeOf = null; uRidge.value = 0; for (const r of ridgeMaps) r.map.value = blankShade; shadesFreeAt = Infinity; }
+    if (shadesFreeAt === Infinity) shadesFreeAt = picturesDrawn + 2;
+    if (picturesDrawn < shadesFreeAt || warming) return;
+    for (const s of spentShades.splice(0)) s.dispose();
+    shadesFreeAt = Infinity;
+  };
   const stepRidge = (dt: number) => {
     // (By evening the sun is lower and further round, and its shadows are others: both changed at once, the light's colour easing over.)
     const low = WEATHER[weather].low ? land.evening : undefined, from = low?.sun ?? land.sun;
@@ -11839,6 +11851,7 @@ async function start() {
     stepPad();
     // (What was taken out of the scene since the last frame let go of, now that no frame is making shaders ready: `toLetGo`.)
     if (!warming) for (const f of toLetGo.splice(0)) f();
+    freeShades();
     // (`?dt=` steps every frame by so many seconds whatever time has passed: for pictures, made by a browser too slow to keep pace.)
     // (Riding, slowed through a jump if so chosen: `stepSlowmo`. What keeps pace with the clock on the wall, the picture's blur, not.)
     const now = performance.now();
@@ -12027,6 +12040,7 @@ async function start() {
       uFocus.value = Number.isFinite(focusAt) ? Math.max(3, focusAt) : 10;
       pipeline.render();
     } else sharpNow().render();
+    picturesDrawn++;
     unwarm?.();
     if (warmWaiters.length && !warmWanted && !warming) { const w = warmWaiters; warmWaiters = []; for (const f of w) f(); }
     // (Only a picture just drawn is looked at: one left from before may read back as nothing.)

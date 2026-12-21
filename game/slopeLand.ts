@@ -138,6 +138,8 @@ export interface RidgeShade {
   maps: { texture: DataTexture; box: [number, number, number, number] }[];
   dispose(): void;
 }
+/** The shadows of lands let go of, for whoever draws them to free (`dispose`) once pictures have been drawn without them. */
+export const spentShades: RidgeShade[] = [];
 export function ridgeShade(far: Grid, near: Grid, sun: [number, number, number]): RidgeShade {
   const flat = Math.hypot(sun[0], sun[2]), dx = sun[0] / flat, dz = sun[2] / flat, rise = sun[1] / flat;
   /** One grid swept: its heights, and what is cast over it from beyond it toward the sun (by where, in the scene). */
@@ -937,8 +939,17 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // (And over several metres, as snow lies on a slope and not on each knob of it: from the next points, the snow's edges ran along
       // the grid's triangles.)
       const s = g.cell < 2 ? 3 : 2;
+      // (And, of the pistes' snow, past its tile's edge, into the next one's, and into the land about it where the snow ends. By its own
+      // points alone, a point on a tile's edge faced as the ground on one side of it does, its neighbour's as on the other, and the
+      // light broke along a straight line between them.)
+      const about = (i: number, j: number): number => {
+        const y = H(i, j);
+        if (y === y || !groomedHere) return y;
+        const x = g.x0 + i * g.cell, z = g.z0 + j * g.cell, v = gridAt(snow, x, z);
+        return v === v ? v : gridAt(nearGround, x, z);
+      };
       const span = (i: number, j: number, step: number, y: number): [number, number] => {
-        const l = H(i - step, j), r = H(i + step, j), u = H(i, j - step), d = H(i, j + step);
+        const l = about(i - step, j), r = about(i + step, j), u = about(i, j - step), d = about(i, j + step);
         return [
           ((Number.isNaN(r) ? y : r) - (Number.isNaN(l) ? y : l)) / ((Number.isNaN(r) || Number.isNaN(l) ? 1 : 2) * step * g.cell),
           ((Number.isNaN(d) ? y : d) - (Number.isNaN(u) ? y : u)) / ((Number.isNaN(d) || Number.isNaN(u) ? 1 : 2) * step * g.cell),
@@ -963,11 +974,20 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       };
       // (Each point's place against the line, once: how groomed it is, how far across the line and how far down it — only allocated when groomed.)
       const groom = groomedHere ? new Float32Array(g.nx * g.nz * 3) : null;
-      if (groom) for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
-        if (Number.isNaN(H(i, j))) continue;
-        pisteUv(g.x0 + i * g.cell, g.z0 + j * g.cell);
-        const o = (j * g.nx + i) * 3;
-        groom[o] = 1 - offPiste(); groom[o + 1] = -last.left; groom[o + 2] = last.s;
+      // (Looked for along each way about where the middle of its own square of sixty-four metres lies, found along all of it: from the
+      // last point's place, as it had been, a tile begun far from the last had only one way's place put right, and was groomed, faced
+      // and shaded as snow somewhere else on the mountain, dark against its neighbour along a straight line.)
+      if (groom) {
+        const per = Math.max(1, Math.round(64 / g.cell));
+        for (let j0 = 0; j0 < g.nz; j0 += per) for (let i0 = 0; i0 < g.nx; i0 += per) {
+          let seeds: number[] | null = null;
+          for (let j = j0; j < Math.min(g.nz, j0 + per); j++) for (let i = i0; i < Math.min(g.nx, i0 + per); i++) {
+            if (Number.isNaN(H(i, j))) continue;
+            seeds ??= ways.map((w) => w.frame(g.x0 + (i0 + per / 2) * g.cell, g.z0 + (j0 + per / 2) * g.cell).s);
+            const { f, out } = nearestWay(g.x0 + i * g.cell, g.z0 + j * g.cell, seeds), o = (j * g.nx + i) * 3;
+            groom[o] = 1 - smooth01((out + 1) / 6); groom[o + 1] = -f.left; groom[o + 2] = f.s;
+          }
+        }
       }
       const vertex = (i: number, j: number, drop = 0): number => {
         const k = j * g.nx + i;
@@ -978,7 +998,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         // (Off the piste, the first field says instead how much of a gully it lies in, less than nothing: snow lies deeper there.)
         let gully = 0;
         if (g0 <= 0) {
-          const q = Math.max(1, Math.round(8 / g.cell)), y0 = H(i, j), l = H(i - q, j), r = H(i + q, j), u = H(i, j - q), d = H(i, j + q), sum = l + r + u + d;
+          const q = Math.max(1, Math.round(8 / g.cell)), y0 = H(i, j), l = about(i - q, j), r = about(i + q, j), u = about(i, j - q), d = about(i, j + q), sum = l + r + u + d;
           if (!Number.isNaN(sum)) gully = Math.min(1, Math.max(0, ((sum / 4 - y0) / (q * g.cell)) * 6));
         }
         const id = B.addVertex(x, y, z, nx, ny, nz, x * 2.3, z * 2.3, tint.r, tint.g, tint.b, g0 > 0 ? g0 : -gully, g1, g2, lies);
@@ -1236,8 +1256,10 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // paint, nor the pictures of snow, but its own copy of one. The poles' shape is shared too, but let go of with the rest, as
       // the woods' cards are: it is made again on the graphics card when next drawn.)
       woodsGrown?.dispose();
-      shade.dispose();
-      eveningShade?.dispose(); eveningShade = null;
+      // (Its mountains' shadows, which every material the sun lights reads, only once nothing drawn can be reading them: `spentShades`.)
+      spentShades.push(shade);
+      if (eveningShade) spentShades.push(eveningShade);
+      eveningShade = null;
       const shared = new Set<Material>([POLE_PAINT, boulderMaterial(), ...(game ? [game.snow, game.far, ...(game.snowEdge ? [game.snowEdge] : [])] : [])]);
       const disposedMats = new Set<Material>();
       group.traverse((o) => {
