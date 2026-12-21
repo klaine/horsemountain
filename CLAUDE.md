@@ -83,6 +83,9 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
 - The sky, the haze, the clouds and the picture's tones are `game/slopeSky.ts` (`clearSky`, `airThrough`, `cloudsOver`, `photoTone`), worked out the same in
   `native/shaders/terrain.metal` and `native/shaders/hlsl/`; the sun's strength is `SUN_POWER` in all three. `?tone=agx` (or `aces`, `neutral`) and `?exposure=` to compare.
   Snow on a clear day is to come out near white in the sun and blue in the shade, the low sky darker than sunlit snow: lights are set by that.
+- The rider's helmet, hood and cowl are surfaces of their own laid round the head by its measure, in `src/figures/helm.ts` and `add_helm` in
+  `native/src/hm_models.c`: change both together. The native figure has no pictures on it, so its face is coloured point by point from
+  `native/src/hm_face_colours.h`, which `node tools/faceColours.mjs` writes (it needs ffmpeg) from the figure's own: run it when the figure is changed.
 - Every browser on an iPad runs on Safari's engine, which holds a shader to WebGPU's bounds where Chrome lets it by: 8192 bytes of variables
   for the module, and as many in one function. `src/render/shaderRoom.ts` declares what is past the first in `main`; a shader past both
   (some 16 kB, the ground's largest is at 12) is refused there, and what it draws is missing. The checks run in Chrome and do not see it.

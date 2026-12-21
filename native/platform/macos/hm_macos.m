@@ -5196,6 +5196,23 @@ static int run_snap_capture(const char *out_dir, const char *slope_path, const c
     renderSnap(@"native_evening.png");
     game.weather = HM_WX_CLEAR;
 
+    /* 1a'. The rider's head, helmet and cowl, from before and from behind */
+    for (int k = 0; k < 2; k++) {
+        float round = game.skier.facing + (k ? 2.6f : 0.55f);
+        hm_vec3 tgt = hm_v3(game.skier.x, game.skier.y + 2.12f, game.skier.z);
+        hm_vec3 eye = hm_v3(tgt.x + sinf(round) * 1.7f, tgt.y + 0.25f, tgt.z + cosf(round) * 1.7f), to = hm_v3_sub(tgt, eye);
+        game.cam_mode = HM_CAM_FREE;
+        game.cam_pos = eye;
+        game.cam_yaw = atan2f(to.x, to.z);
+        game.cam_pitch = atan2f(to.y, fmaxf(hypotf(to.x, to.z), 0.1f));
+        game.fovy_deg = 40.0f;
+        /* (Twice, the second time in next to no time: seen straight after the eye has leapt there, all of it is blurred by the leap.) */
+        for (int f = 0; f < 3; f++) hm_game_step(&game, &zero_in, f ? 1e-5f : 1.0f / 60.0f, (float)W, (float)H);
+        /* (The rider is not drawn for a free eye: set back once the view is worked out, before it is drawn.) */
+        game.cam_mode = HM_CAM_BEHIND;
+        renderSnap(k ? @"native_rider_behind.png" : @"native_rider.png");
+    }
+
     /* 1b. Close-Up of Kicker #0 (verify 40x19 smooth corduroy snow, sprayed blue lip dye & flanking orange flags!) */
     if (game.world.kicker_count > 0) {
         const hm_kicker *k0 = &game.world.kickers[0];

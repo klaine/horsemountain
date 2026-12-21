@@ -4,6 +4,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneRigged } from 'three/addons/utils/SkeletonUtils.js';
+import { makeHelm } from './helm';
 
 /**
  * Clothes for the figures (asked: "improve the skins/visuals for the horse and rider/skier: human skier/rider: a medieval fantasy
@@ -21,6 +22,8 @@ import { clone as cloneRigged } from 'three/addons/utils/SkeletonUtils.js';
  * scabbard slung across the back over the cloak, from the left hip up to the right shoulder, its hilt standing up behind that shoulder
  * to be drawn over it, on a baldric across the chest from the right shoulder to the left hip; hung from the chest, so that it goes with
  * the body as it bends and turns rather than swinging from the hips about the skis.
+ *
+ * And with `helm`, as the rider and the skier are: a steel helmet, a close hood and a cowl in place of the lifted hood (`helm.ts`).
  */
 
 export interface Look {
@@ -46,7 +49,7 @@ const mottle = (c: Color, p: Vector3, by = 0.07) => {
 };
 
 /** Dresses a copy of `base` (a body on the figures' skeleton, as loaded) as an adventurer; gives back the copy. */
-export function dressAdventurer(base: Object3D, look: Look = RANGER, o: { sword?: 'hip' | 'back' } = {}): Object3D {
+export function dressAdventurer(base: Object3D, look: Look = RANGER, o: { sword?: 'hip' | 'back'; helm?: boolean } = {}): Object3D {
   const model = cloneRigged(base);
   model.updateMatrixWorld(true);
   let body: SkinnedMesh | null = null;
@@ -85,7 +88,11 @@ export function dressAdventurer(base: Object3D, look: Look = RANGER, o: { sword?
     if (is(b, 'calf_', 'foot_', 'ball_') && p.y < knee - 0.05) return 'boot';
     if (is(b, 'thigh_', 'calf_') && p.y < hip - 0.14) return 'trousers';
     if (is(b, 'Head', 'neck_01')) {
-      const face = nrm[i].z > 0.2 && p.z > head.z && p.y < head.y + 0.62 * span && p.y > head.y - 0.42 * span && ax < 0.3 * span;
+      // (With a helmet, the head is drawn whole under what is made for it.)
+      if (o.helm) return null;
+      // (What is well forward is face whichever way it faces: the nostrils and between the lips, which do not face forward, had been
+      // given a hood of their own, in scraps across the mouth.)
+      const face = (nrm[i].z > 0.2 || p.z > head.z + 0.3 * span) && p.z > head.z && p.y < head.y + 0.62 * span && p.y > head.y - 0.42 * span && ax < 0.3 * span;
       return face ? null : 'hood';
     }
     return 'tunic';
@@ -95,7 +102,7 @@ export function dressAdventurer(base: Object3D, look: Look = RANGER, o: { sword?
     if (is(b, 'lowerarm_') && ax > elbow + 0.05 && ax < wrist - 0.02) out.push('bracer');
     // (The mantle's hem higher before than behind.)
     const hem = chest + (p.z > pelvis.z ? 0.08 : -0.04);
-    if (p.y > hem && (is(b, 'spine_', 'clavicle_', 'neck_01') || (is(b, 'upperarm_') && ax < shoulder + 0.1))) out.push('mantle');
+    if (p.y > hem && (is(b, 'spine_', 'clavicle_', ...(o.helm ? [] : ['neck_01'])) || (is(b, 'upperarm_') && ax < shoulder + 0.1))) out.push('mantle');
     return out;
   };
   const colours: Record<Kind, number> = { glove: look.leather, boot: look.boots, trousers: look.trousers, tunic: look.tunic, hood: look.cloak, bracer: look.leather, mantle: look.cloak };
@@ -105,6 +112,8 @@ export function dressAdventurer(base: Object3D, look: Look = RANGER, o: { sword?
     if (k === 'boot' && p.y > knee - 0.15) t += 0.009;
     if (k === 'tunic' && p.y < hip) t += Math.min(0.05, (hip - p.y) * 0.22);
     if (k === 'mantle') t += Math.max(0, chest + 0.12 - p.y) * 0.25;
+    // (Under a cowl, close about the foot of the neck, that its edge is hidden there.)
+    if (k === 'mantle' && o.helm) t *= 1 - 0.6 * Math.max(0, Math.min(1, (0.2 - Math.hypot(p.x, p.z - pelvis.z)) / 0.08)) * Math.max(0, Math.min(1, (p.y - joint('neck_01').y + 0.08) / 0.06));
     // (A hood stands off the back of the head, and rises there to a point, as a hood of cloth does.)
     if (k === 'hood') {
       const peak = head.clone().add(new Vector3(0, 0.2, -0.1)), d = p.distanceTo(peak);
@@ -278,7 +287,9 @@ export function dressAdventurer(base: Object3D, look: Look = RANGER, o: { sword?
     const strap: BufferGeometry[] = [];
     const band = (from: Vector3, to: Vector3, back: boolean) => {
       const pts: Vector3[] = [];
-      for (let i = 0; i <= 10; i++) { const q = from.clone().lerp(to, i / 10); q.z = trunkAt(q.x, q.y, back) + (back ? -1 : 1) * (THICK.tunic + 0.014); pts.push(q); }
+      for (let i = 0; i <= 10; i++) { const q = from.clone().lerp(to, i / 10); const under = Math.max(0, Math.min(1, (q.y - chest - 0.03) / 0.05));
+        // (Before, over the mantle where that hangs, not through it.)
+        q.z = trunkAt(q.x, q.y, back) + (back ? -1 : 1) * (THICK.tunic + 0.014 + (back ? 0 : under * 0.022)); pts.push(q); }
       for (let i = 1; i < pts.length; i++) {
         const a = pts[i - 1], b = pts[i], mid = a.clone().add(b).multiplyScalar(0.5), dir = b.clone().sub(a);
         const box = new BoxGeometry(0.05, 0.012, dir.length() + 0.006);
@@ -289,7 +300,8 @@ export function dressAdventurer(base: Object3D, look: Look = RANGER, o: { sword?
         strap.push(box.applyQuaternion(q).translate(mid.x, mid.y, mid.z).toNonIndexed());
       }
     };
-    band(new Vector3(pelvis.x - 0.12, chest + 0.13, 0), new Vector3(pelvis.x + 0.15, beltY + 0.02, 0), false);
+    // (Under a cowl, on up over the shoulder to it; else it ends beneath the hood's own skirts.)
+    band(new Vector3(pelvis.x - (o.helm ? 0.155 : 0.12), chest + (o.helm ? 0.225 : 0.13), 0), new Vector3(pelvis.x + 0.15, beltY + 0.02, 0), false);
     band(new Vector3(pelvis.x - 0.12, chest + 0.13, 0), new Vector3(pelvis.x + 0.15, beltY + 0.02, 0), true);
     solids.push(rigged(mergeGeometries(strap), look.leather, toChest));
   } else {
@@ -321,6 +333,13 @@ export function dressAdventurer(base: Object3D, look: Look = RANGER, o: { sword?
       const v = Math.min(1, Math.max(0, (topY - p.y) / (topY - bottomY)));
       return v < 0.5 ? [['spine_03', 1 - v * 2], ['spine_02', v * 2]] : [['spine_02', (1 - v) * 2], ['pelvis', (v - 0.5) * 2]];
     }));
+  }
+
+  if (o.helm) {
+    const about = at.filter((_, i) => is(bone[i], 'Head', 'neck_01')), neck = joint('neck_01').y;
+    for (const part of makeHelm(about, head, neck + 0.02, { cloth: look.cloak, steel: look.metal, trim: 0x8a6a3c, leather: look.leather })) (part.of === 'steel' ? metal : solids).push(rigged(part.geo, part.colour, part.weights));
+    // (The body's eyebrows come white, to be coloured: brown, as what hair shows at the temples is.)
+    model.traverse((x) => { const m = x as SkinnedMesh; if (m.isMesh && m.name === 'Eyebrows') { const hair = (m.material as MeshStandardMaterial).clone(); hair.color.set(0x4a3020); m.material = hair; } });
   }
 
   // The garments, each a skinned mesh bound as the body is.

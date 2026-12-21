@@ -119,10 +119,10 @@ export class FigureLibrary {
   /**
    * A body of the kind `id` as it is made, dressed if it is dressed: to be copied, or to make clips and live poses on (`Rider`), not to
    * show. Each kind is fetched and dressed once; an adventurer with its sword on its back (`sword: 'back'`, as the skier wears it)
-   * once more.
+   * once more, and in a helmet (`helm`) again.
    */
-  source(id: string, o: { sword?: 'hip' | 'back' } = {}): Promise<Object3D> {
-    const kind = BODIES.find((b) => b.id === id) ?? BODIES[0], key = o.sword === 'back' && kind.dress === 'adventurer' ? `${kind.id} sword on back` : kind.id;
+  source(id: string, o: { sword?: 'hip' | 'back'; helm?: boolean } = {}): Promise<Object3D> {
+    const kind = BODIES.find((b) => b.id === id) ?? BODIES[0], key = kind.dress === 'adventurer' ? `${kind.id}${o.sword === 'back' ? ' sword on back' : ''}${o.helm ? ' in a helmet' : ''}` : kind.id;
     let made = this.made.get(key);
     if (!made) {
       let file = this.sources.get(kind.file === 'clips.glb' ? 'mannequin' : kind.file);

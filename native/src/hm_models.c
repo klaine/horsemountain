@@ -1,4 +1,5 @@
 #include "hm_models.h"
+#include "hm_face_colours.h"
 #include "hm_anim.h"
 #include "procgen/hm_proc_mesh.h"
 #include "procgen/hm_proc_props.h"
@@ -375,6 +376,7 @@ typedef struct {
     bool is_yeti_fur;
     bool has_sword_back;
     bool has_accessories;
+    bool has_helm;      /* a steel helmet, a close hood and a cowl, and the face in its own colours (`src/figures/helm.ts`) */
 } glb_look;
 
 typedef enum {
@@ -457,6 +459,253 @@ static hm_vec3 pose_human_rest_pt(hm_vec3 p, glb_pose_mode mode, float broad_x) 
 }
 
 /* Exact `dressAdventurer` (`outfit.ts`) & `furCoat` (`slopeFoes.ts` Yeti) on `figures/superhero-male.glb`! */
+/* ---------------- The Rider's Helmet, Hood & Cowl (`src/figures/helm.ts`) ----------------
+ * Surfaces of their own laid round the head by its measure, the head under them drawn whole: the hood had been the head's own skin
+ * lifted off it, torn along the mesh's edges about the face, the ears swelling in it. The same shapes as the browser's. */
+
+#define HELM_PI 3.14159265f
+typedef struct { float w, f, b; } helm_slice;
+typedef enum { HELM_STEEL, HELM_LINING, HELM_TRIM, HELM_CLOTH, HELM_HEM, HELM_ROLL, HELM_LEATHER } helm_paint;
+typedef enum { HELM_ON_HEAD, HELM_BY_NECK, HELM_ON_COWL } helm_bones;
+
+#define HELM_ROWS 26
+#define HELM_GRID 48
+typedef struct {
+    hm_skin_mesh *out; glb_pose_mode mode; float broad_x;
+    const hm_vec3 *pts; int n;
+    float brow, chin, base, W, D, H, mid_z, high, low;
+    helm_slice rows[HELM_ROWS + 1];
+    hm_vec3 cloth, leather;
+    hm_vec3 g[(HELM_GRID + 1) * (HELM_GRID + 1)], posed[(HELM_GRID + 1) * (HELM_GRID + 1)], nrm[(HELM_GRID + 1) * (HELM_GRID + 1)];
+} helm_ctx;
+
+static inline float helm_mix(float a, float b, float t) { return a + (b - a) * t; }
+static inline float helm_step(float a, float b, float x) { return m_smooth((x - a) / (b - a)); }
+static float helm_grain(hm_vec3 p) { float h = sinf(p.x * 291.7f + p.y * 137.3f + p.z * 353.1f) * 43758.5453f; return h - floorf(h); }
+
+/* How far the head stands out at a height, to the side, before and behind. */
+static helm_slice helm_across(const helm_ctx *c, float y) {
+    helm_slice s = { 0.03f, -1.0f, 1.0f };
+    for (int i = 0; i < c->n; i++) {
+        hm_vec3 p = c->pts[i];
+        if (fabsf(p.y - y) >= 0.022f) continue;
+        s.w = fmaxf(s.w, fabsf(p.x)); s.f = fmaxf(s.f, p.z); s.b = fminf(s.b, p.z);
+    }
+    return s;
+}
+
+static hm_vec3 helm_colour(const helm_ctx *c, helm_paint paint, hm_vec3 p) {
+    float n = helm_grain(p) * 2.0f - 1.0f;
+    switch (paint) {
+        case HELM_STEEL: {
+            /* (Grey with next to no colour in it, and of a middling brightness, which is what the shader knows steel by.) */
+            float dint = 0.5f + 0.5f * sinf(p.x * 83.0f + sinf(p.y * 61.0f) * 2.0f) * sinf(p.z * 71.0f + p.y * 47.0f);
+            return hm_v3_scale(hm_v3(0.455f, 0.463f, 0.480f), 0.94f + 0.07f * dint + 0.02f * n + 0.05f * helm_step(c->brow - 0.05f, c->brow + c->H, p.y));
+        }
+        case HELM_LINING:  return hm_v3_scale(c->leather, 0.6f);
+        /* (Brass, as bright and as yellow as the shader knows the tack's gold by.) */
+        case HELM_TRIM:    return hm_v3_scale(hm_v3(0.535f, 0.350f, 0.130f), 1.0f + 0.01f * n);
+        case HELM_HEM:     return hm_v3_scale(c->cloth, 0.8f * (1.0f + 0.06f * n));
+        case HELM_ROLL:    return hm_v3_scale(c->cloth, (1.0f + 0.06f * n) * (0.92f + 0.12f * sinf(p.x * 60.0f + p.y * 90.0f)));
+        case HELM_LEATHER: return hm_v3_scale(c->leather, 1.0f + 0.06f * n);
+        default:           return hm_v3_scale(c->cloth, 1.0f + 0.06f * n);
+    }
+}
+
+/* A point as the body is posed. (What is worn about the neck goes no way round with the arms, however wide of it it stands: past the
+ * shoulders' breadth the pose bends a point with them, and it had torn the cowl's sides off into shards.) */
+static hm_vec3 helm_posed(const helm_ctx *c, hm_vec3 p) {
+    float over = p.x - hm_clampf(p.x, -0.185f, 0.185f);
+    hm_vec3 q = pose_human_rest_pt(hm_v3(p.x - over, p.y, p.z), c->mode, c->broad_x);
+    q.x += over * c->broad_x;
+    return q;
+}
+
+/* What is laid out in the grid drawn: smooth, and where it comes round to where it began, with no crease down the join. */
+static void helm_emit(helm_ctx *c, int rows, int cols, helm_paint paint, helm_bones bones) {
+    int across = cols + 1, all = (rows + 1) * across;
+    for (int i = 0; i < all; i++) { c->posed[i] = helm_posed(c, c->g[i]); c->nrm[i] = hm_v3(0, 0, 0); }
+    for (int r = 0; r < rows; r++) for (int k = 0; k < cols; k++) {
+        int a = r * across + k, b = a + 1, d = a + across, e = d + 1;
+        hm_vec3 n0 = hm_v3_cross(hm_v3_sub(c->posed[d], c->posed[a]), hm_v3_sub(c->posed[b], c->posed[a]));
+        hm_vec3 n1 = hm_v3_cross(hm_v3_sub(c->posed[d], c->posed[b]), hm_v3_sub(c->posed[e], c->posed[b]));
+        /* (The second square's half goes b, d, e.) */
+        c->nrm[a] = hm_v3_add(c->nrm[a], n0); c->nrm[d] = hm_v3_add(c->nrm[d], hm_v3_add(n0, n1)); c->nrm[b] = hm_v3_add(c->nrm[b], hm_v3_add(n0, n1)); c->nrm[e] = hm_v3_add(c->nrm[e], n1);
+    }
+    for (int r = 0; r <= rows; r++) {
+        int i = r * across, j = i + cols;
+        if (hm_v3_len(hm_v3_sub(c->g[i], c->g[j])) > 1e-5f) continue;
+        c->nrm[i] = c->nrm[j] = hm_v3_add(c->nrm[i], c->nrm[j]);
+    }
+    for (int r = 0; r < rows; r++) for (int k = 0; k < cols; k++) {
+        int a = r * across + k, b = a + 1, d = a + across, e = d + 1, six[6] = { a, d, b, b, d, e };
+        for (int q = 0; q < 6; q++) {
+            hm_vec3 rest = c->g[six[q]], p = c->posed[six[q]], n = hm_v3_norm(c->nrm[six[q]]), col = helm_colour(c, paint, rest);
+            float body = bones == HELM_ON_HEAD ? 0.0f : bones == HELM_ON_COWL ? 0.62f : 0.6f * helm_step(c->chin + 0.03f, c->chin - 0.05f, rest.y);
+            sm_push(c->out, (hm_skin_vert){ p.x, p.y, p.z, n.x, n.y, n.z, col.x, col.y, col.z, 0.0f, (float)HM_BONE_HEAD, (float)HM_BONE_TORSO, 1.0f - body, body });
+        }
+    }
+}
+
+static float helm_rim(float c) { return c > 0.0f ? helm_mix(-0.05f, 0.006f, helm_step(0.2f, 0.75f, c)) : helm_mix(-0.05f, -0.078f, m_smooth(-c)); }
+
+/* The helmet's surface, round it by `th` (before at none) and from its crown (0) to its rim (1), standing `lift` off. */
+static hm_vec3 helm_shell(const helm_ctx *h, float th, float v, float lift) {
+    float s = sinf(th), c = cosf(th), rim = helm_rim(c), a = v * HELM_PI * 0.5f;
+    float round = powf(fmaxf(0.0f, sinf(a)), 0.92f), high = fmaxf(0.0f, cosf(a));
+    float y = helm_mix(rim, h->H, powf(high, 1.06f)), out = 1.0f + (0.03f + 0.09f * helm_step(0.1f, 1.0f, -c)) * helm_step(0.02f, -0.07f, y);
+    float crest = 1.0f + 0.018f * expf(-(s / 0.12f) * (s / 0.12f)) * helm_step(0.0f, 0.5f, v);
+    return hm_v3(s * (h->W * round * out * crest + lift), h->brow + y + lift * high, h->mid_z + c * (h->D * round * out * crest + lift));
+}
+
+static helm_slice helm_slice_at(const helm_ctx *c, float y) {
+    float t = hm_clampf((c->high - y) / (c->high - c->low), 0.0f, 1.0f) * (float)HELM_ROWS;
+    int i = (int)t; if (i > HELM_ROWS - 1) i = HELM_ROWS - 1;
+    float f = t - (float)i; helm_slice a = c->rows[i], b = c->rows[i + 1];
+    return (helm_slice){ helm_mix(a.w, b.w, f), helm_mix(a.f, b.f, f), helm_mix(a.b, b.b, f) };
+}
+
+static hm_vec3 helm_hood(const helm_ctx *h, float th, float y, float lift) {
+    helm_slice q = helm_slice_at(h, y);
+    float off = 0.011f + lift - 0.016f * helm_step(h->brow - 0.04f, h->brow + 0.005f, y), s = sinf(th), c = cosf(th);
+    float mid = (q.f + q.b) * 0.5f - 0.004f, deep = (q.f - q.b) * 0.5f, fold = 0.0035f * sinf(th * 9.0f + y * 60.0f) * helm_step(h->chin + 0.02f, h->chin - 0.05f, y);
+    return hm_v3(s * (q.w + off + fold), y, mid + c * (deep + off + fold));
+}
+/* How far round from before the hood's edge stands at a height: open by the face, drawn in under the chin. */
+static float helm_open(const helm_ctx *h, float y) { return 0.98f * sqrtf(helm_step(h->chin - 0.012f, h->chin + 0.075f, y)); }
+
+/* A round cord along a line of points, so thick at each, closed on itself or not. */
+static void helm_cord(helm_ctx *c, const hm_vec3 *line, const float *thick, int n, bool closed, int sides, float flat, helm_paint paint, helm_bones bones) {
+    int rows = closed ? n : n - 1;
+    for (int r = 0; r <= rows; r++) {
+        int i = r % n;
+        hm_vec3 at = line[i], before = line[closed ? (r - 1 + n) % n : (r > 0 ? r - 1 : 0)], after = line[closed ? (r + 1) % n : (r < n - 1 ? r + 1 : n - 1)];
+        hm_vec3 along = hm_v3_norm(hm_v3_sub(after, before)), out = hm_v3_norm(hm_v3(at.x, 0.0f, at.z));
+        hm_vec3 side = hm_v3_norm(hm_v3_sub(out, hm_v3_scale(along, hm_v3_dot(out, along)))), up = hm_v3_cross(along, side);
+        for (int k = 0; k <= sides; k++) {
+            float th = -(float)(k % sides) / (float)sides * HELM_PI * 2.0f;
+            c->g[r * (sides + 1) + k] = hm_v3_add(at, hm_v3_add(hm_v3_scale(side, cosf(th) * thick[i] * flat), hm_v3_scale(up, sinf(th) * thick[i])));
+        }
+    }
+    helm_emit(c, rows, sides, paint, bones);
+}
+
+static void add_helm(hm_skin_mesh *out, const hm_vec3 *pts, int n, hm_vec3 head, float base, hm_vec3 cloth, hm_vec3 leather, glb_pose_mode mode, float broad_x) {
+    helm_ctx *c = (helm_ctx *)calloc(1, sizeof(helm_ctx));
+    if (!c || n < 50) { free(c); return; }
+    c->out = out; c->mode = mode; c->broad_x = broad_x; c->pts = pts; c->n = n; c->cloth = cloth; c->leather = leather; c->base = base;
+    float top = -1e9f; c->chin = 1e9f;
+    for (int i = 0; i < n; i++) { top = fmaxf(top, pts[i].y); if (pts[i].z > head.z + 0.07f) c->chin = fminf(c->chin, pts[i].y); }
+    const float tall = top - head.y, share[3] = { 0.62f, 0.70f, 0.78f }, turn = HELM_PI * 2.0f;
+    c->brow = head.y + tall * 0.64f;
+    helm_slice skull = helm_across(c, head.y + tall * share[0]);
+    for (int k = 1; k < 3; k++) { helm_slice q = helm_across(c, head.y + tall * share[k]); skull.w = fmaxf(skull.w, q.w); skull.f = fmaxf(skull.f, q.f); skull.b = fminf(skull.b, q.b); }
+    c->mid_z = (skull.f + skull.b) * 0.5f; c->W = skull.w + 0.02f; c->D = (skull.f - skull.b) * 0.5f + 0.022f; c->H = top - c->brow + 0.03f;
+
+    hm_vec3 line[HELM_GRID]; float thick[HELM_GRID];
+    /* The helmet, its lining, and the roll of its rim. */
+    for (int r = 0; r <= 16; r++) for (int k = 0; k <= 44; k++) c->g[r * 45 + k] = helm_shell(c, (float)(k % 44) / 44.0f * turn, (float)r / 16.0f, 0.0f);
+    helm_emit(c, 16, 44, HELM_STEEL, HELM_ON_HEAD);
+    for (int r = 0; r <= 10; r++) for (int k = 0; k <= 44; k++) c->g[r * 45 + k] = helm_shell(c, -(float)(k % 44) / 44.0f * turn, 0.55f + 0.045f * (float)r, -0.006f);
+    helm_emit(c, 10, 44, HELM_LINING, HELM_ON_HEAD);
+    for (int k = 0; k < 44; k++) { line[k] = helm_shell(c, (float)k / 44.0f * turn, 1.0f, -0.001f); thick[k] = 0.0048f; }
+    helm_cord(c, line, thick, 44, true, 7, 1.0f, HELM_TRIM, HELM_ON_HEAD);
+    /* A band about the brow, and one over the crown from before to behind, riveted. */
+    for (int r = 0; r <= 5; r++) for (int k = 0; k <= 44; k++) {
+        float v = hm_clampf(((float)r / 5.0f - 0.2f) / 0.6f, 0.0f, 1.0f);
+        c->g[r * 45 + k] = helm_shell(c, (float)(k % 44) / 44.0f * turn, helm_mix(0.76f, 0.955f, v), (r == 0 || r == 5) ? 0.0f : 0.0042f);
+    }
+    helm_emit(c, 5, 44, HELM_TRIM, HELM_ON_HEAD);
+    for (int r = 0; r <= 26; r++) for (int k = 0; k <= 6; k++) {
+        float a = (float)r / 13.0f - 1.0f, w = 1.0f - (float)k / 3.0f;
+        hm_vec3 p = helm_shell(c, a < 0.0f ? 0.0f : HELM_PI, fabsf(a) * 0.8f, 0.0f);
+        float lift = (k == 0 || k == 6) ? -0.001f : 0.0045f + 0.007f * fmaxf(0.0f, 1.0f - fabsf(w) * 1.4f);
+        hm_vec3 nn = hm_v3_norm(hm_v3(0.0f, (p.y - c->brow) / (c->H * c->H), (p.z - c->mid_z) / (c->D * c->D)));
+        c->g[r * 7 + k] = hm_v3_add(hm_v3_add(p, hm_v3_scale(nn, lift)), hm_v3(w * 0.0135f, -(w * w) * 0.0012f, 0.0f));
+    }
+    helm_emit(c, 26, 6, HELM_TRIM, HELM_ON_HEAD);
+    for (int i = 0; i < 16; i++) {
+        hm_vec3 p = pose_human_rest_pt(helm_shell(c, ((float)i + 0.5f) / 16.0f * turn, helm_mix(0.76f, 0.955f, 0.5f), 0.0045f), mode, broad_x);
+        add_skin_ellipsoid(out, p, hm_v3(0.0042f, 0.0042f, 0.0042f), 4, 6, 0.56f, 0.57f, 0.59f, 0.0f, (float)HM_BONE_HEAD);
+    }
+
+    /* The hood under it, open before the face from the brow to under the chin. */
+    c->low = base - 0.03f; c->high = c->brow + 0.03f;
+    helm_slice jaw = helm_across(c, c->chin + 0.03f), foot = helm_across(c, base);
+    for (int r = 0; r <= HELM_ROWS; r++) {
+        float y = helm_mix(c->high, c->low, (float)r / (float)HELM_ROWS); helm_slice s = helm_across(c, y);
+        /* (Below the last of the head's own points there is nothing to measure by: as wide as the row above.) */
+        if (s.f < s.b && r > 0) s = c->rows[r - 1];
+        s.w = fminf(s.w, jaw.w + 0.012f);
+        if (y < c->chin) { s.f = fminf(s.f, jaw.f - 0.03f); s.b = fmaxf(s.b, jaw.b - 0.05f); }
+        c->rows[r] = s;
+    }
+    for (int pass = 0; pass < 4; pass++) {
+        helm_slice was[HELM_ROWS + 1]; memcpy(was, c->rows, sizeof(was));
+        for (int r = 0; r <= HELM_ROWS; r++) {
+            helm_slice a = was[r > 0 ? r - 1 : 0], m = was[r], b = was[r < HELM_ROWS ? r + 1 : HELM_ROWS];
+            c->rows[r] = (helm_slice){ (a.w + 2.0f * m.w + b.w) * 0.25f, (a.f + 2.0f * m.f + b.f) * 0.25f, (a.b + 2.0f * m.b + b.b) * 0.25f };
+        }
+    }
+    for (int r = 0; r <= HELM_ROWS; r++) for (int k = 0; k <= 40; k++) {
+        float y = helm_mix(c->high, c->low, (float)r / (float)HELM_ROWS), o = helm_open(c, y);
+        c->g[r * 41 + k] = helm_hood(c, helm_mix(o, turn - o, (float)k / 40.0f), y, 0.0f);
+    }
+    helm_emit(c, HELM_ROWS, 40, HELM_CLOTH, HELM_BY_NECK);
+    for (int i = 0; i <= 40; i++) {
+        float k = (float)i / 20.0f - 1.0f, y = helm_mix(c->chin - 0.012f, c->brow + 0.01f, powf(fabsf(k), 1.5f)), o = helm_open(c, y);
+        line[i] = helm_hood(c, k < 0.0f ? -o : o, y, 0.001f); thick[i] = 0.0055f;
+    }
+    helm_cord(c, line, thick, 41, false, 6, 1.0f, HELM_HEM, HELM_BY_NECK);
+    for (int side = -1; side <= 1; side += 2) {
+        for (int i = 0; i <= 14; i++) {
+            float t = (float)i / 14.0f, y = helm_mix(c->brow - 0.045f, c->chin - 0.012f, powf(t, 0.8f));
+            line[i] = helm_hood(c, (float)side * helm_mix(1.32f, 0.0f, t * t), y, 0.004f); thick[i] = 0.0075f;
+        }
+        helm_cord(c, line, thick, 15, false, 6, 0.35f, HELM_LEATHER, HELM_BY_NECK);
+    }
+
+    /* The cowl: the hood's skirts wound about the neck, in two loose rolls, over where the mantle ends. */
+    static const float ROLLS[2][4] = { { 0.012f, 0.040f, 0.050f, 0.0f }, { 0.052f, 0.030f, 0.024f, 2.1f } };
+    for (int q = 0; q < 2; q++) {
+        float y0 = base + ROLLS[q][0], fat = ROLLS[q][1], wide = ROLLS[q][2], at = ROLLS[q][3];
+        float w = fminf(foot.w, jaw.w + 0.02f) + wide, f = fminf(foot.f, jaw.f - 0.035f) + wide, b = fmaxf(foot.b, jaw.b - 0.035f) - wide;
+        for (int i = 0; i < 40; i++) {
+            float v = (float)i / 40.0f, th = v * turn;
+            line[i] = hm_v3(sinf(th) * w, y0 - 0.022f * cosf(th) + 0.005f * sinf(th * 3.0f + at), (f + b) * 0.5f + cosf(th) * (f - b) * 0.5f);
+            thick[i] = fat * (1.0f + 0.13f * sinf(v * HELM_PI * 10.0f + at) + 0.07f * sinf(v * HELM_PI * 26.0f + at * 2.0f));
+        }
+        helm_cord(c, line, thick, 40, true, 12, 1.0f, HELM_ROLL, HELM_ON_COWL);
+    }
+    free(c);
+}
+
+/* The body keeps a point twice, or more, along each seam of its picture: the first of those standing at one place, for each point. */
+static int *weld_points(const hm_vec3 *p, int n) {
+    int size = 1; while (size < n * 2) size <<= 1;
+    int *table = (int *)malloc((size_t)size * sizeof(int)), *weld = (int *)malloc((size_t)n * sizeof(int));
+    if (!table || !weld) { free(table); free(weld); return NULL; }
+    for (int i = 0; i < size; i++) table[i] = -1;
+    for (int i = 0; i < n; i++) {
+        int32_t x = (int32_t)lroundf(p[i].x * 1e4f), y = (int32_t)lroundf(p[i].y * 1e4f), z = (int32_t)lroundf(p[i].z * 1e4f);
+        uint32_t at = ((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u) & (uint32_t)(size - 1);
+        for (;; at = (at + 1u) & (uint32_t)(size - 1)) {
+            int k = table[at];
+            if (k < 0) { table[at] = i; weld[i] = i; break; }
+            if (lroundf(p[k].x * 1e4f) == x && lroundf(p[k].y * 1e4f) == y && lroundf(p[k].z * 1e4f) == z) { weld[i] = k; break; }
+        }
+    }
+    free(table);
+    return weld;
+}
+/* What has been summed at each point (and of how many, `cnt`, where given) shared among those at one place: smoothed or lifted each by
+ * its own side of a seam alone, a garment opened there, at the shoulders and down the back of the head. */
+static void weld_sums(hm_vec3 *sum, int *cnt, const int *weld, int n) {
+    if (!weld) return;
+    for (int i = 0; i < n; i++) if (weld[i] != i) { sum[weld[i]] = hm_v3_add(sum[weld[i]], sum[i]); if (cnt) cnt[weld[i]] += cnt[i]; }
+    for (int i = 0; i < n; i++) if (weld[i] != i) { sum[i] = sum[weld[i]]; if (cnt) cnt[i] = cnt[weld[i]]; }
+}
+
 static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pose_mode mode, const glb_look *lk) {
     if (!glb_path || !glb_path[0]) return false;
     FILE *f = fopen(glb_path, "rb");
@@ -603,6 +852,8 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
                 rest_n[i0] = hm_v3_add(rest_n[i0], fn); rest_n[i1] = hm_v3_add(rest_n[i1], fn); rest_n[i2] = hm_v3_add(rest_n[i2], fn);
             }
         }
+        int *weld = weld_points(rest_p, nv);
+        weld_sums(rest_n, NULL, weld, nv);
         for (int vi = 0; vi < nv; vi++) rest_n[vi] = hm_v3_norm(rest_n[vi]);
 
         const float knee_y = 0.50f, hip_y = 0.94f, chest_y = 1.32f;
@@ -615,9 +866,34 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
             else if ((b == HM_BONE_CALF_L || b == HM_BONE_CALF_R) && pt.y < knee_y - 0.04f) under[vi] = GARM_BOOT;
             else if ((b == HM_BONE_THIGH_L || b == HM_BONE_THIGH_R || b == HM_BONE_CALF_L || b == HM_BONE_CALF_R) && pt.y < hip_y - 0.14f) under[vi] = GARM_TROUSERS;
             else if (b == HM_BONE_HEAD || pt.y > 1.54f) {
-                bool is_face = (nm.z > 0.22f && pt.z > head_c.z && pt.y < head_c.y + 0.62f * span && pt.y > head_c.y - 0.42f * span && ax < 0.34f * span);
-                under[vi] = is_face ? GARM_BARE : GARM_HOOD;
+                /* (With a helmet, the head is drawn whole under what is made for it. Else, what is well forward is face whichever way it
+                 * faces: the nostrils and between the lips had been given a hood of their own, in scraps across the mouth.) */
+                bool is_face = (lk->has_helm && b == HM_BONE_HEAD) || ((nm.z > 0.22f || pt.z > head_c.z + 0.18f * span) && pt.z > head_c.z && pt.y < head_c.y + 0.62f * span && pt.y > head_c.y - 0.42f * span && ax < 0.34f * span);
+                under[vi] = is_face ? GARM_BARE : lk->has_helm ? GARM_TUNIC : GARM_HOOD;
             } else under[vi] = GARM_TUNIC;
+        }
+
+        /* The face in its own colours, a point at a time (`hm_face_colours.h`), where the body is the one they were taken from. */
+        const uint32_t *face = NULL; bool face_all = true;
+        if (lk->has_helm) {
+            if (nv == HM_FACE_HEAD_POINTS) { face = HM_FACE_HEAD; face_all = false; }
+            else if (nv == HM_FACE_EYE_POINTS) face = HM_FACE_EYE;
+            else if (nv == HM_FACE_BROW_POINTS) face = HM_FACE_BROW;
+        }
+        /* (Which of them is each point's: those of the body are of its points over so high alone. And its normals, smooth, as posed.) */
+        int *face_of = face ? (int *)malloc((size_t)nv * sizeof(int)) : NULL;
+        hm_vec3 *face_n = face ? (hm_vec3 *)calloc((size_t)nv, sizeof(hm_vec3)) : NULL;
+        if (face_of && face_n) {
+            int next = 0;
+            for (int vi = 0; vi < nv; vi++) face_of[vi] = (face_all || rest_p[vi].y > HM_FACE_FROM) ? next++ : -1;
+            for (int ii = 0; ii + 2 < ni; ii += 3) {
+                uint32_t a = idx[ii], b = idx[ii + 1], c = idx[ii + 2];
+                if ((int)a >= nv || (int)b >= nv || (int)c >= nv) continue;
+                hm_vec3 pa = pose_human_rest_pt(rest_p[a], mode, broad_x), pb = pose_human_rest_pt(rest_p[b], mode, broad_x), pc = pose_human_rest_pt(rest_p[c], mode, broad_x);
+                hm_vec3 fn = hm_v3_cross(hm_v3_sub(pb, pa), hm_v3_sub(pc, pa));
+                face_n[a] = hm_v3_add(face_n[a], fn); face_n[b] = hm_v3_add(face_n[b], fn); face_n[c] = hm_v3_add(face_n[c], fn);
+            }
+            weld_sums(face_n, NULL, weld, nv);
         }
 
         /* Bare skin ONLY on the face */
@@ -631,11 +907,21 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
                 for (int k = 0; k < 3; k++) {
                     uint32_t v = tri[k];
                     hm_vec3 c = m_mottle(COL_SKIN, rest_p[v], 0.04f);
+                    if (face_of && face_n && face_of[v] >= 0) { c = hex_rgb(face[face_of[v]]); fn = hm_v3_norm(face_n[v]); }
                     sm_push(out, (hm_skin_vert){ tp[k].x, tp[k].y, tp[k].z, fn.x, fn.y, fn.z, c.x, c.y, c.z, 0.0f,
                                                  (float)b0_arr[v], (float)b1_arr[v], w0_arr[v], w1_arr[v] });
                 }
                 tris_loaded++;
             }
+        }
+        free(face_of); free(face_n);
+
+        if (lk->has_helm && nv == HM_FACE_HEAD_POINTS) {
+            hm_vec3 *about = (hm_vec3 *)malloc((size_t)nv * sizeof(hm_vec3)); int na = 0;
+            if (about) { for (int vi = 0; vi < nv; vi++) if (b0_arr[vi] == HM_BONE_HEAD) about[na++] = rest_p[vi]; }
+            /* (The joints of the head and of the neck, as the body has them.) */
+            if (about) add_helm(out, about, na, hm_v3(0.0f, 1.5998f, -0.0174f), 1.5205f + 0.02f, COL_CLOAK, COL_LEATHER, mode, broad_x);
+            free(about);
         }
 
         /* Lifted & Laplacian-smoothed garment shells (`outfit.ts`) OR Yeti Shaggy Fur Coat (`furCoat` in `slopeFoes.ts`) */
@@ -673,6 +959,7 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
                         acc[t1] = hm_v3_add(acc[t1], hm_v3_add(lifted[t0], lifted[t2])); cnt[t1] += 2;
                         acc[t2] = hm_v3_add(acc[t2], hm_v3_add(lifted[t0], lifted[t1])); cnt[t2] += 2;
                     }
+                    weld_sums(acc, cnt, weld, nv);
                     for (int vi = 0; vi < nv; vi++) {
                         if (in_g[vi] && cnt[vi] >= 6) lifted[vi] = v3_lerp(lifted[vi], hm_v3_scale(acc[vi], 1.0f / (float)cnt[vi]), 0.50f);
                     }
@@ -701,6 +988,7 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
                     hm_vec3 fn = hm_v3_cross(hm_v3_sub(p1, p0), hm_v3_sub(p2, p0));
                     snrm[t0] = hm_v3_add(snrm[t0], fn); snrm[t1] = hm_v3_add(snrm[t1], fn); snrm[t2] = hm_v3_add(snrm[t2], fn);
                 }
+                weld_sums(snrm, NULL, weld, nv);
                 for (int ii = 0; ii + 2 < ni; ii += 3) {
                     uint32_t tri[3] = { idx[ii], idx[ii + 1], idx[ii + 2] };
                     if ((int)tri[0] >= nv || (int)tri[1] >= nv || (int)tri[2] >= nv || !(in_g[tri[0]] || in_g[tri[1]] || in_g[tri[2]])) continue;
@@ -735,6 +1023,8 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
                         if (gk == GARM_BOOT && pt.y > knee_y - 0.15f) th += 0.010f;
                         if (gk == GARM_TUNIC && pt.y < hip_y) th += fminf(0.055f, (hip_y - pt.y) * 0.24f);
                         if (gk == GARM_MANTLE) th += fmaxf(0.0f, chest_y + 0.12f - pt.y) * 0.24f;
+                        /* (Under a cowl, close about the foot of the neck, that its edge is hidden there.) */
+                        if (gk == GARM_MANTLE && lk->has_helm) th *= 1.0f - 0.6f * hm_clampf((0.2f - hypotf(pt.x, pt.z)) / 0.08f, 0.0f, 1.0f) * hm_clampf((pt.y - 1.4405f) / 0.06f, 0.0f, 1.0f);
                         if (gk == GARM_HOOD) {
                             hm_vec3 peak = hm_v3(head_c.x, head_c.y + 0.20f, head_c.z - 0.10f);
                             float dp = hm_v3_len(hm_v3_sub(pt, peak));
@@ -753,6 +1043,7 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
                             acc[t1] = hm_v3_add(acc[t1], hm_v3_add(lifted[t0], lifted[t2])); cnt[t1] += 2;
                             acc[t2] = hm_v3_add(acc[t2], hm_v3_add(lifted[t0], lifted[t1])); cnt[t2] += 2;
                         }
+                        weld_sums(acc, cnt, weld, nv);
                         for (int vi = 0; vi < nv; vi++) {
                             if (in_g[vi] && cnt[vi] >= 6) lifted[vi] = v3_lerp(lifted[vi], hm_v3_scale(acc[vi], 1.0f / (float)cnt[vi]), 0.45f);
                         }
@@ -768,6 +1059,7 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
                         hm_vec3 fn = hm_v3_cross(hm_v3_sub(p1, p0), hm_v3_sub(p2, p0));
                         snrm[t0] = hm_v3_add(snrm[t0], fn); snrm[t1] = hm_v3_add(snrm[t1], fn); snrm[t2] = hm_v3_add(snrm[t2], fn);
                     }
+                    weld_sums(snrm, NULL, weld, nv);
                     hm_vec3 gcol = (gk == GARM_GLOVE || gk == GARM_BRACER) ? COL_LEATHER
                                  : (gk == GARM_BOOT) ? COL_BOOTS : (gk == GARM_TROUSERS) ? COL_TROUSERS
                                  : (gk == GARM_TUNIC) ? COL_TUNIC : COL_CLOAK;
@@ -790,7 +1082,7 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
             }
         }
         free(lifted); free(acc); free(cnt); free(in_g); free(snrm);
-        free(rest_p); free(rest_n); free(idx); free(b0_arr); free(b1_arr); free(w0_arr); free(w1_arr); free(under);
+        free(rest_p); free(rest_n); free(idx); free(b0_arr); free(b1_arr); free(w0_arr); free(w1_arr); free(under); free(weld);
     }
 
     if (tris_loaded > 500 && lk->eye_emissive > 0.01f) {
@@ -860,7 +1152,7 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
 static bool load_glb_human_skinned(hm_skin_mesh *out, const char *glb_path, glb_pose_mode mode) {
     static const glb_look RANGER = {
         0x41613a, 0x55504a, 0x3a261a, 0x6a4428, 0x7a3023, 0xbab4a8, 0x2e1d12, 0xd8a88a, 0,
-        0.0f, 1.0f, false, true, true
+        0.0f, 1.0f, false, true, true, true
     };
     return load_glb_human_look(out, glb_path, mode, &RANGER);
 }
@@ -1652,11 +1944,11 @@ void hm_models_build_foe_kind(hm_skin_mesh *out, int kind, const char *glb_path)
     }
 
     /* Exact `game/slopeFoes.ts` humanoid foes built on GPU-skinned `figures/superhero-male.glb`! */
-    static const glb_look LOOK_ORC    = { 0x5b5349, 0x433d36, 0x2b221a, 0x4b3726, 0x574c42, 0x7c776e, 0x24190f, 0x7c9a52, 0xffb030, 1.8f, 1.04f, false, false, true };
-    static const glb_look LOOK_GOBLIN = { 0x6b4c2c, 0x4d3b27, 0x2a1f15, 0x3e2a1a, 0x8a6a28, 0x7a5c44, 0x24190f, 0x93bb48, 0xff4a1c, 2.0f, 0.94f, false, true,  true };
-    static const glb_look LOOK_YETI   = { 0xe9eef2, 0xe9eef2, 0xe9eef2, 0xe9eef2, 0xe9eef2, 0xe9eef2, 0x24190f, 0x56606c, 0xa8ecff, 2.2f, 1.14f, true,  false, false };
-    static const glb_look LOOK_KING   = { 0x3d4652, 0x2c3138, 0x1d1f22, 0x4a3a2a, 0x2e5a7a, 0xc9a24a, 0x2a2018, 0xc8e4f2, 0x9ff0ff, 2.5f, 1.06f, false, true,  true };
-    static const glb_look LOOK_DRAUGR = { 0x76858f, 0x5a646c, 0x3a3f44, 0x5b5650, 0xa9bac6, 0xc4d2da, 0x2a2520, 0xd8f0ff, 0x7fe3ff, 2.3f, 0.98f, false, false, true };
+    static const glb_look LOOK_ORC    = { 0x5b5349, 0x433d36, 0x2b221a, 0x4b3726, 0x574c42, 0x7c776e, 0x24190f, 0x7c9a52, 0xffb030, 1.8f, 1.04f, false, false, true, false };
+    static const glb_look LOOK_GOBLIN = { 0x6b4c2c, 0x4d3b27, 0x2a1f15, 0x3e2a1a, 0x8a6a28, 0x7a5c44, 0x24190f, 0x93bb48, 0xff4a1c, 2.0f, 0.94f, false, true,  true, false };
+    static const glb_look LOOK_YETI   = { 0xe9eef2, 0xe9eef2, 0xe9eef2, 0xe9eef2, 0xe9eef2, 0xe9eef2, 0x24190f, 0x56606c, 0xa8ecff, 2.2f, 1.14f, true,  false, false, false };
+    static const glb_look LOOK_KING   = { 0x3d4652, 0x2c3138, 0x1d1f22, 0x4a3a2a, 0x2e5a7a, 0xc9a24a, 0x2a2018, 0xc8e4f2, 0x9ff0ff, 2.5f, 1.06f, false, true,  true, false };
+    static const glb_look LOOK_DRAUGR = { 0x76858f, 0x5a646c, 0x3a3f44, 0x5b5650, 0xa9bac6, 0xc4d2da, 0x2a2520, 0xd8f0ff, 0x7fe3ff, 2.3f, 0.98f, false, false, true, false };
 
     const glb_look *lk = &LOOK_ORC;
     glb_pose_mode mode = GLB_POSE_ORC;
@@ -1787,7 +2079,7 @@ void hm_models_build_npc(hm_skin_mesh *out, const char *glb_path) {
     memset(out, 0, sizeof(*out));
     static const glb_look LOOK_VILLAGER = {
         0x5a4838, 0x3f3934, 0x2c2018, 0x614228, 0x3b4d5c, 0xa8a49c, 0x2a1d12, 0xd8a88a, 0,
-        0.0f, 1.0f, false, false, true
+        0.0f, 1.0f, false, false, true, false
     };
     if (load_glb_human_look(out, glb_path, GLB_POSE_WALKER, &LOOK_VILLAGER)) {
         return;

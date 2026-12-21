@@ -1662,7 +1662,7 @@ async function start() {
   const idle = library.clips.find((c) => c.name === 'Idle_Loop')!;
   // (The skier, and a horse's rider, an adventurer: a ranger's clothes on a base body, `src/figures/outfit.ts`; `?body=mannequin`
   // for the plain mannequin, or any other body's name.)
-  const source = await library.source(bodyId, { sword: 'back' });
+  const source = await library.source(bodyId, { sword: 'back', helm: true });
   const live = new Rider(source, idle), model = live.model;
   const shade = (m: Object3D) => m.traverse((o) => { if ((o as Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; if ((o as SkinnedMesh).isSkinnedMesh) o.frustumCulled = false; } });
   shade(model);
