@@ -1416,6 +1416,25 @@ void hm_world_update_fx(hm_world *w,
         p->size = 0.32f + wrng_f(&w->rng_state) * 0.45f;
     }
 
+    /* The wind over the open snow: low scarves of it running along the ground across the way, more in a gale (`stepSpray` in
+     * `game/slope.ts`). */
+    if (!in_interior && dt > 0.0f) {
+        float blown = (7.0f + 16.0f * hm_clampf(snow_intensity, 0.0f, 1.0f)) * dt + wrng_f(&w->rng_state);
+        for (int s = (int)blown; s > 0; s--) {
+            hm_spray_part *p = &w->spray[w->spray_cursor];
+            w->spray_cursor = (w->spray_cursor + 1) % HM_MAX_SPRAY_PARTS;
+            float ahead = 5.0f + 21.0f * wrng_f(&w->rng_state), aside = 28.0f * (wrng_f(&w->rng_state) - 0.5f);
+            float gust = 6.0f + 5.0f * wrng_f(&w->rng_state);
+            p->x = skier_pos.x + fx * ahead + rx * aside;
+            p->z = skier_pos.z + fz * ahead + rz * aside;
+            p->y = hm_slice_height(slice, p->x, p->z) + 0.12f;
+            p->vx = 0.918f * gust; p->vy = 0.3f + 0.6f * wrng_f(&w->rng_state); p->vz = 0.396f * gust;
+            p->life = 0.0f;
+            p->max_life = 1.0f + 0.8f * wrng_f(&w->rng_state);
+            p->size = 0.55f + 0.5f * wrng_f(&w->rng_state);
+        }
+    }
+
     int grain_spawn = 0;
     if (!skier_airborne && !on_foot && skier_speed > 4.0f) {
         grain_spawn = (int)((skier_speed * 0.12f + skid_clamped * 7.0f + deep * 3.5f) * (dt * 60.0f));
@@ -1601,6 +1620,7 @@ float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_share
         if (lat >= half_w + side) continue;
 
         float edge_t = hm_clampf((lat - half_w) / fmaxf(side, 0.2f), 0.0f, 1.0f);
+        edge_t = edge_t * edge_t * (3.0f - 2.0f * edge_t); /* (eased, as `kickerShape` in `game/slope.ts`) */
         float edge = 1.0f - edge_t;
         float h = 0.0f;
         if (u <= k->length) {

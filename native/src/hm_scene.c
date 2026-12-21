@@ -672,7 +672,8 @@ static inline float kicker_shape_h(const hm_kicker *k, float u, float x) {
     float half_w = k->width * 0.5f;
     float side = 1.2f * (L / 7.0f);
     float ax = fabsf(x);
-    float s = (ax <= half_w) ? 1.0f : ((ax < half_w + side) ? (1.0f - (ax - half_w) / fmaxf(side, 0.2f)) : 0.0f);
+    float q = hm_clampf((ax - half_w) / fmaxf(side, 0.2f), 0.0f, 1.0f);
+    float s = 1.0f - q * q * (3.0f - 2.0f * q); /* (eased over at the top and out at the foot) */
     return f * s;
 }
 
@@ -762,12 +763,12 @@ static void build_kickers_mesh(foliage_buf *snow_fb, foliage_buf *dye_fb, foliag
         float half_w = k->width * 0.5f;
         float side = 1.2f * (L / 7.0f);
 
-        /* Exact `buildKicker` cross-section (`game/slope.ts` L1453-1457): 3 side-berm + 12 deck + 3 side-berm = 19 pts */
-        float xs[19];
+        /* Exact `buildKicker` cross-section (`game/slope.ts` L1453-1457): 6 side-berm + 11 deck + 6 side-berm = 25 pts */
+        float xs[25];
         int nx = 0;
-        for (int j = 0; j <= 3; j++) xs[nx++] = -half_w - side + (side * (float)j) / 3.0f;
+        for (int j = 0; j <= 6; j++) xs[nx++] = -half_w - side + (side * (float)j) / 6.0f;
         for (int j = 1; j < 12; j++) xs[nx++] = -half_w + (2.0f * half_w * (float)j) / 12.0f;
-        for (int j = 0; j <= 3; j++) xs[nx++] =  half_w + (side * (float)j) / 3.0f;
+        for (int j = 0; j <= 6; j++) xs[nx++] =  half_w + (side * (float)j) / 6.0f;
 
         /* 40 lengthwise slices + exact lip row `u = L` so the crest line is razor-crisp! */
         float us[42];

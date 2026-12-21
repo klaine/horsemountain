@@ -420,11 +420,10 @@ FoliageOut tree_far_vertex(FoliageVertex IN,
     float3 wn;
     float3 wp = treeWorldPos(IN.pos, inst, u.camPosTime.w, wn, IN.norm);
 
-    /* Exact `farTrees` winter conifer tint (`slopeTrees.ts` L216-220): 60% fir evergreen + 40% SNOWED */
-    float k = 0.75f + 0.30f * frac(inst.tint * 7.3f);
-    float3 c0 = (inst.tint < 0.333f) ? float3(0.05f, 0.12f, 0.05f)
-              : ((inst.tint < 0.666f) ? float3(0.06f, 0.14f, 0.06f) : float3(0.07f, 0.15f, 0.07f));
-    float3 col = (c0 * 0.60f + float3(0.80f, 0.84f, 0.90f) * 0.40f) * k;
+    /* `farTrees` in `slopeTrees.ts`: only sets one tree a little apart from the next; its green and its white are the card's */
+    float k = 0.80f + 0.30f * frac(inst.tint * 7.3f);
+    float3 col = ((inst.tint < 0.333f) ? float3(0.92f, 0.97f, 1.00f)
+               : ((inst.tint < 0.666f) ? float3(0.97f, 1.00f, 0.97f) : float3(1.00f, 0.99f, 0.94f))) * k;
 
     FoliageOut OUT;
     OUT.worldPos = wp;
@@ -449,9 +448,10 @@ float4 tree_far_fragment(FoliageOut IN) : SV_Target {
     float directLit = lerp(0.32f, 1.0f, IN.ridgeLit) * sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     BrowserLight bl = browserLightOf(u);
 
-    /* (The painted card decoded from sRGB as the near boughs' is, and not boosted: it had been taken as it was and brightened by a third,
-     * which made the far woods two or three times as light as the browser's.) */
-    float3 albedo = IN.color * srgbToLinear(card.rgb);
+    /* (The painted card decoded from sRGB as the near boughs' is; its needles tinted green and the snow on them not, `snowed` in
+     * `vegetation.ts`.) */
+    float tone = srgbToLinear(card.rgb).r;
+    float3 albedo = IN.color * tone * lerp(float3(0.44f, 0.62f, 0.47f), float3(0.86f, 0.90f, 0.96f), smoothstep(0.30f, 0.50f, tone));
     float3 lit = albedo * (actorSkyLight(bl, N.y) + bl.sun * (max(dot(N, L), 0.15f) * directLit));
     lit = applyAlpineFog(lit, P, u);
     float outAlpha = msaaOn ? saturate((card.a - 0.18f) / 0.45f) : 1.0f;

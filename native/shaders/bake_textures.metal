@@ -484,38 +484,35 @@ kernel void bake_conifer_atlas(texture2d<float, access::write> outAtlas [[textur
         bestA = res.x;
         bestT = saturate(res.y * (0.80f + 0.30f * p.x));
     } else {
-        /* Bottom-Right: Whole painted conifer silhouette (`fir` in `vegetation.ts` L388-404) for distant `farTrees`!
-         * 13 drooping scalloped evergreen tiers widest near foot + visible trunk base, lighter at top & outer tips. */
-        if (p.y >= 0.80f && p.y <= 0.99f && abs(p.x - 0.50f) < 0.022f) {
-            bestA = 1.0f; bestT = 0.28f;
-        }
-        float dx = abs(p.x - 0.50f);
-        for (int k = 0; k < 13; k++) {
-            float f = float(k) / 12.0f;
-            float y = 0.04f + 0.84f * f;
-            float hR = hash21(float2(float(k) * 3.7f, 11.3f));
-            float hD = hash21(float2(float(k) * 7.1f, 29.1f));
-            float halfW = (0.035f + 0.40f * pow(f, 0.85f)) * (0.86f + 0.24f * hR);
-            float drop = 0.088f * (0.85f + 0.35f * hD);
-            if (dx <= halfW) {
-                float u = dx / max(halfW, 1e-4f);
-                /* Drooping scalloped bough arch: highest at center, sweeping down toward outer tip with slight scallop notch underneath */
-                float topY = y - drop * 0.58f + drop * (0.48f * u + 0.82f * u * u);
-                float botY = y + drop * 0.86f - drop * 0.30f * sin(u * 3.14159f) + drop * 0.25f * u * u;
-                if (p.y >= topY && p.y <= botY) {
-                    float edge = 1.0f - smoothstep(0.84f, 1.0f, u);
-                    float topFade = smoothstep(topY, topY + 0.015f, p.y);
-                    float botFade = 1.0f - smoothstep(botY - 0.015f, botY, p.y);
-                    float a = saturate(edge * topFade * botFade * 1.4f);
-                    if (a > bestA) {
-                        bestA = a;
-                        float hT = hash21(float2(float(k) * 13.1f + floor(p.x * 16.0f), 5.7f));
-                        float tierFrac = saturate((p.y - topY) / max(botY - topY, 1e-4f));
-                        /* Snow pillow cap along upper edge of each drooping tier over dark shadowed evergreen underside */
-                        float snowCap = 1.0f - smoothstep(0.28f, 0.54f, tierFrac + (hT - 0.5f) * 0.14f);
-                        float darkUnder = 0.34f + 0.18f * hT + 0.14f * (1.0f - f);
-                        bestT = saturate(mix(darkUnder, 0.90f + 0.10f * hT, snowCap));
-                    }
+        /* Bottom-Right: a whole winter fir (`fir` in `vegetation.ts`) for the distant `farTrees`: whorl under whorl of drooping boughs, no
+         * two of a length, the dark of the tree between them, needles hanging ragged under each and snow along its back in lumps. The
+         * snow's tone is over 0.75 and the needles' under 0.6, for the shader to tint the one and not the other. */
+        float dx0 = p.x - 0.50f;
+        if (abs(dx0) < 0.012f && p.y > 0.10f) { bestA = 1.0f; bestT = 0.20f; }
+        if (p.y > 0.06f && p.y < 0.90f && abs(dx0) < 0.20f * (p.y - 0.06f) / 0.84f) { bestA = 1.0f; bestT = 0.27f; }
+        for (int k = 0; k < 24; k++) {
+            float f = float(k) / 23.0f;
+            float y0 = 0.035f + 0.83f * pow(f, 0.94f), reach = 0.018f + 0.37f * pow(f, 0.8f), grow = 0.55f + 0.6f * f;
+            if (p.y < y0 - 0.02f || p.y > y0 + reach * 0.5f + 0.09f || abs(dx0) > reach * 1.15f) continue;
+            int boughs = 3 + int(5.0f * f + 0.5f);
+            for (int b = 0; b < boughs; b++) {
+                float2 id = float2(float(k) * 3.7f + float(b) * 17.1f, float(b) * 7.3f + 11.3f);
+                float h1 = hash21(id), h2 = hash21(id + 31.7f), h3 = hash21(id + 71.3f), h4 = hash21(id + 113.9f);
+                float round = ((float(b) + h1) / float(boughs)) * 2.0f - 1.0f;
+                float len = reach * (0.68f + 0.44f * h2) * (h3 < 0.1f ? 0.55f : 1.0f);
+                float way = round < 0.0f ? -1.0f : 1.0f, x1 = max(sin(abs(round) * 1.5f) * len, 0.004f);
+                float t = dx0 * way / x1;
+                if (t < 0.0f || t > 1.02f) continue;
+                float sag = len * (0.24f + 0.18f * h4) + (1.0f - abs(round)) * 0.022f;
+                float y = y0 + (h3 - 0.5f) * 0.016f + sag * (1.55f * t - 0.55f * t * t * t);
+                float strand = hash21(float2(floor(p.x * 190.0f), id.x)), lump = hash21(float2(floor(p.x * 74.0f), id.y));
+                float hang = (4.0f + 15.0f * sin(3.14159f * min(1.0f, t * 0.8f + 0.16f))) / 512.0f * grow * (0.45f + 0.75f * strand);
+                float below = p.y - y;
+                if (below >= -0.002f && below < hang) { bestA = 1.0f; bestT = (0.30f + 0.14f * h4 + 0.10f * (1.0f - f)) * (0.75f + 0.45f * strand); }
+                float from = 0.05f + 0.25f * h2, to = 0.78f + 0.22f * h1;
+                if (h4 >= 0.14f && t > from && t < to && lump > 0.13f) {
+                    float thick = (2.2f + 4.6f * sin(3.14159f * (t - from) / (to - from))) / 512.0f * grow * (0.6f + 0.65f * lump);
+                    if (below > -thick * 1.2f && below < thick * 0.4f) { bestA = 1.0f; bestT = 0.80f + 0.20f * strand; }
                 }
             }
         }

@@ -1833,11 +1833,10 @@ vertex FoliageOut tree_far_vertex(FoliageVertex in [[stage_in]],
     float3 wn;
     float3 wp = treeWorldPos(in.pos, inst, u.camPosTime.w, wn, in.norm);
 
-    /* Exact `farTrees` winter conifer tint (`slopeTrees.ts` L216-220): 60% fir evergreen + 40% SNOWED */
-    float k = 0.75f + 0.30f * fract(inst.tint * 7.3f);
-    float3 c0 = (inst.tint < 0.333f) ? float3(0.05f, 0.12f, 0.05f)
-              : ((inst.tint < 0.666f) ? float3(0.06f, 0.14f, 0.06f) : float3(0.07f, 0.15f, 0.07f));
-    float3 col = (c0 * 0.60f + float3(0.80f, 0.84f, 0.90f) * 0.40f) * k;
+    /* `farTrees` in `slopeTrees.ts`: only sets one tree a little apart from the next; its green and its white are the card's */
+    float k = 0.80f + 0.30f * fract(inst.tint * 7.3f);
+    float3 col = ((inst.tint < 0.333f) ? float3(0.92f, 0.97f, 1.00f)
+               : ((inst.tint < 0.666f) ? float3(0.97f, 1.00f, 0.97f) : float3(1.00f, 0.99f, 0.94f))) * k;
 
     FoliageOut out;
     out.worldPos = wp;
@@ -1865,9 +1864,10 @@ fragment float4 tree_far_fragment(FoliageOut in [[stage_in]],
     float directLit = mix(0.32f, 1.0f, in.ridgeLit) * sampleCloudLit(P.xz, u.camPosTime.w, u.fxFlags.y);
     BrowserLight bl = browserLightOf(u);
 
-    /* (The painted card decoded from sRGB as the near boughs' is, and not boosted: it had been taken as it was and brightened by a third,
-     * which made the far woods two or three times as light as the browser's.) */
-    float3 albedo = in.color * srgbToLinear(card.rgb);
+    /* (The painted card decoded from sRGB as the near boughs' is; its needles tinted green and the snow on them not, `snowed` in
+     * `vegetation.ts`.) */
+    float tone = srgbToLinear(card.rgb).r;
+    float3 albedo = in.color * tone * mix(float3(0.44f, 0.62f, 0.47f), float3(0.86f, 0.90f, 0.96f), smoothstep(0.30f, 0.50f, tone));
     float3 lit = albedo * (actorSkyLight(bl, N.y) + bl.sun * (max(dot(N, L), 0.15f) * directLit));
     lit = applyAlpineFog(lit, P, u);
     float outAlpha = msaaOn ? saturate((card.a - 0.18f) / 0.45f) : 1.0f;
@@ -3114,12 +3114,15 @@ fragment float4 track_fragment(TrackOut in [[stage_in]],
     BrowserLight bl = browserLightOf(u);
     float3 irradiance = landSkyLight(bl, N.y);
     float pale = max(max(smoothstep(0.0f, 0.45f, u.wxParams.y) * 0.9f, smoothstep(0.45f, 1.00f, u.wxParams.y)), u.wxParams.x);
-    float3 paint = 1.0f + float3(0.9f, 0.5f, 0.15f) * pale;
+    float3 paint = 1.0f + float3(0.18f, 0.12f, 0.05f) * pale;
 
-    float3 carvedCol = float3(0.27f, 0.38f, 0.54f);
-    float3 scrapedCol = float3(0.65f, 0.72f, 0.82f);
-    float3 trenchCol = float3(0.21f, 0.29f, 0.45f);
-    float grooveAo = mix(0.82f, 1.08f, smoothstep(0.32f, 0.78f, ax));
+    /* (Snow's own colour: its depth is the light on its walls and the shade its near rim throws, as in `makeTrackMaterial`.) */
+    float3 carvedCol = float3(0.64f, 0.71f, 0.81f);
+    float3 scrapedCol = float3(0.76f, 0.81f, 0.87f);
+    float3 trenchCol = float3(0.55f, 0.63f, 0.75f);
+    float sunSide = dot(L, acr) / max(dot(L, n0), 0.12f);
+    float rimShade = smoothstep(-0.2f, 0.25f, tx * sign(sunSide) - (0.62f - abs(sunSide) * 0.62f)) * smoothstep(0.7f, 0.5f, ax) * smoothstep(0.04f, 0.4f, abs(sunSide));
+    float3 grooveAo = mix(0.80f, 1.05f, smoothstep(0.32f, 0.78f, ax)) * mix(float3(1.0f), float3(0.62f, 0.70f, 0.84f), rimShade * 0.75f);
     float3 albedo = mix(mix(carvedCol, scrapedCol, skid), trenchCol, 0.55f * deep) * paint * grooveAo;
 
     float ndlRaw = dot(N, L);

@@ -212,15 +212,17 @@ function treeGrower(heightAt: (x: number, z: number) => number, light: boolean) 
 
 /** Trees far off, each one card with a whole tree painted on it, as the game's valleys paint a conifer in winter: green and white together. */
 function farTrees(trees: WorldTree[], heightAt: (x: number, z: number) => number): CardSet[] {
-  const planting = new Planting(), firs: Colour[] = [[0.05, 0.12, 0.05], [0.06, 0.14, 0.06], [0.07, 0.15, 0.07]];
+  const planting = new Planting(), firs: Colour[] = [[0.92, 0.97, 1], [0.97, 1, 0.97], [1, 0.99, 0.94]];
   const tag = tagger(planting, new Map());
   for (const t of trees) {
-    const k = 0.75 + 0.3 * ((t.own * 7.3) % 1), y = heightAt(t.x, t.z), c0 = firs[Math.floor(t.own * 2.999)];
-    const c: Colour = [(c0[0] * 0.6 + SNOWED[0] * 0.4) * k, (c0[1] * 0.6 + SNOWED[1] * 0.4) * k, (c0[2] * 0.6 + SNOWED[2] * 0.4) * k];
+    const k = 0.8 + 0.3 * ((t.own * 7.3) % 1), y = heightAt(t.x, t.z), c0 = firs[Math.floor(t.own * 2.999)];
+    // (Its needles' green and its snow's white are the card's, `snowed`: this only sets one tree a little apart from the next.)
+    const c: Colour = [c0[0] * k, c0[1] * k, c0[2] * k];
     tag.begin();
     planting.farTree(true, t.x, y - 0.5, t.z, t.tall * 0.42, t.tall, t.own * 6.283, c);
     tag.end(t.x, y, t.z, t.own);
   }
+  planting.firs.snowed = true;
   return planting.sets;
 }
 

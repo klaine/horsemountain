@@ -44,7 +44,7 @@ import {
   PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, RGBAFormat, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, type Texture, UnsignedByteType, Vector2, Vector3, Vector4,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, PMREMGenerator, RenderPipeline, WebGPURenderer } from 'three/webgpu';
-import { abs, attribute, cameraPosition, clamp as clampNode, cos, cross, dFdx, dFdy, diffuseColor, dot, exp, float, floor, fract, Fn, If, int, length, Loop, materialColor, max, min, mix, mrt, mx_noise_float, normalize, normalMap, normalView, normalViewGeometry, normalWorld, output, pass, PCFShadowFilter, positionGeometry, positionLocal, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, select, sign, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexColor, vertexStage } from 'three/tsl';
+import { abs, attribute, cameraPosition, cameraViewMatrix, clamp as clampNode, cos, cross, dFdx, dFdy, diffuseColor, dot, exp, float, floor, fract, Fn, If, int, length, Loop, materialColor, max, min, mix, mrt, mx_noise_float, normalize, normalMap, normalView, normalViewGeometry, normalWorld, output, pass, PCFShadowFilter, positionGeometry, positionLocal, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, select, sign, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexColor, vertexStage } from 'three/tsl';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
@@ -245,7 +245,8 @@ const rise = (d: KickDims, u: number): [number, number] => {
 /** A kicker's height at `u` along it and `x` across it from its middle; and how it rises along and across. */
 const kickerShape = (d: KickDims, u: number, x: number) => {
   const [f, df] = rise(d, u), ax = Math.abs(x), { half, side } = d;
-  const s = ax <= half ? 1 : ax < half + side ? 1 - (ax - half) / side : 0, ds = ax > half && ax < half + side ? -Math.sign(x) / side : 0;
+  // (Its sides eased over at the top and out at the foot, as snow a machine has pushed up lies: ruled straight, it was a block of plaster.)
+  const q = Math.min(1, Math.max(0, (ax - half) / side)), s = 1 - q * q * (3 - 2 * q), ds = (-Math.sign(x) * 6 * q * (1 - q)) / side;
   return { h: f * s, dDown: df * s, dLeft: f * ds };
 };
 /** How steeply a kicker's lip throws a skier up off the land under it. */
@@ -1554,9 +1555,9 @@ async function start() {
   })();
   const buildKicker = (k: Kicker) => {
     const { L, B, half, side } = k, xs: number[] = [];
-    for (let j = 0; j <= 3; j++) xs.push(-half - side + (side * j) / 3);
+    for (let j = 0; j <= 6; j++) xs.push(-half - side + (side * j) / 6);
     for (let j = 1; j < 12; j++) xs.push(-half + (2 * half * j) / 12);
-    for (let j = 0; j <= 3; j++) xs.push(half + (side * j) / 3);
+    for (let j = 0; j <= 6; j++) xs.push(half + (side * j) / 6);
     const g = new Group(), body = new Mesh(kickerSurface(k, 0, L + B, 40, 0, 0, 0, 0.012, xs), kickerParts.snow), lip = new Mesh(kickerSurface(k, L - 0.38, L - 0.02, 3, -half, half, 12, 0.024, undefined, true), kickerParts.dye);
     body.castShadow = body.receiveShadow = true;
     lip.receiveShadow = true;
@@ -1857,16 +1858,22 @@ async function start() {
     const chatter = sin(uv().y.mul(18)).mul(0.06).mul(smoothstep(0.15, 0.65, ax));
     m.normalNode = normalize(nv.sub(across.mul(trough.add(berm).add(rail).add(chatter).mul(0.65))));
     // Subtle trough darkening and slightly brighter sunlit berm, modulated by materialColor so overcast/night pale adjustment holds.
-    const grooveAo = mix(0.84, 1.07, smoothstep(0.32, 0.78, ax));
+    // The groove's near wall shades it: how far across the sun's shadow of the rim reaches, the lower the sun and the more it stands
+    // across the track, the further. (That, and the light on its walls, is its depth: painted blue instead, it was a line drawn on the snow.)
+    const sunIn = normalize(cameraViewMatrix.mul(vec4(uSun, 0)).xyz), side = dot(sunIn, across).div(max(dot(sunIn, nv), 0.12));
+    const rimShade = smoothstep(-0.2, 0.25, tx.mul(sign(side)).sub(float(0.62).sub(abs(side).mul(0.62)))).mul(smoothstep(0.7, 0.5, ax)).mul(smoothstep(0.04, 0.4, abs(side)));
+    const grooveAo = mix(0.8, 1.05, smoothstep(0.32, 0.78, ax)).mul(mix(vec3(1), vec3(0.62, 0.7, 0.84), rimShade.mul(0.75)));
     m.colorNode = vec4(materialColor.rgb.mul(vertexColor().rgb).mul(grooveAo), 1);
     m.roughnessNode = mix(0.46, 0.82, smoothstep(0.28, 0.82, ax));
-    m.opacityNode = float(opacity).mul(smoothstep(1.0, 0.72, ax));
+    // (Its outer edge crumbled: loose snow thrown out in lumps, not ruled.)
+    const crumbs = sin(uv().y.mul(23)).mul(0.5).add(sin(uv().y.mul(57).add(tx.mul(2))).mul(0.5)).mul(0.09);
+    m.opacityNode = float(opacity).mul(smoothstep(0.98, 0.7, ax.add(crumbs)));
     const bermMask = smoothstep(0.52, 0.76, ax).mul(smoothstep(0.98, 0.78, ax));
     snowLit(m, { snowSss: float(0.9), glint: snowGlints(bermMask.mul(0.48)), gleam: float(0.48) });
     return m;
   };
   const trackPaint = makeTrackMaterial(0.9);
-  const groove = new Color(0x8ea5c2), scraped = new Color(0xd3dde9);
+  const groove = new Color(0xd2dce8), scraped = new Color(0xe2e8ef);
   const strip = (n: number, parent: Object3D = scene) => {
     const g = new BufferGeometry(), index: number[] = [], uvs = new Float32Array(n * 4);
     for (let j = 0; j < n; j++) { uvs[j * 4] = 0; uvs[j * 4 + 1] = j * 0.3; uvs[j * 4 + 2] = 1; uvs[j * 4 + 3] = j * 0.3; }
@@ -1892,17 +1899,17 @@ async function start() {
    * Writes the `j`th step of a strip: the ski's middle, the way it went (against the run's way at `f`), and how broad it is (half); and
    * how `deep` in loose snow it went, off the piste: a broader trench, its walls shadowed blue.
    */
-  const trench = new Color(0x7d92b2);
+  const trench = new Color(0xc3d0e0);
   const lay = (mesh: Mesh, j: number, at: Vector3, way: number, half: number, f: { dx: number; dz: number }, deep = 0) => {
     const across = along(way + Math.PI / 2, f).multiplyScalar(half + 0.1 * deep);
     (mesh.geometry.getAttribute('position') as BufferAttribute).set([...onSnow(at.clone().add(across)).toArray(), ...onSnow(at.clone().sub(across)).toArray()], j * 6);
-    const c = groove.clone().lerp(scraped, Math.min(1, (half - 0.035) * 2.5)).lerp(trench, 0.85 * deep);
+    const c = groove.clone().lerp(scraped, Math.min(1, (half - 0.07) * 2.5)).lerp(trench, 0.85 * deep);
     (mesh.geometry.getAttribute('color') as BufferAttribute).set([c.r, c.g, c.b, c.r, c.g, c.b], j * 6);
     // (Facing up from the snow under its middle, both its edges, to be lit as that snow is.)
     const up = normalAt(at.x, at.z);
     (mesh.geometry.getAttribute('normal') as BufferAttribute).set([up.x, up.y, up.z, up.x, up.y, up.z], j * 6);
   };
-  const halfOf = (skid: number) => 0.035 + 0.75 * skid;
+  const halfOf = (skid: number) => 0.07 + 0.72 * skid; // (the ski's groove, and the snow pressed up beside it)
   // The demo run's: worked out for the whole run (again for each skier), then shown as far as the skier has got. As many strips as the
   // skier has skis: two, or a horse's four short ones. (Room for four minutes of it.)
   const watchTracks = [0, 1, 2, 3].map(() => strip(3600));
@@ -2086,7 +2093,7 @@ async function start() {
   // plumes ground naturally in shade, overcast weather and night runs instead of glowing flat white.
   const puffPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
   const puffDirect = (uSunLight as SkyN).mul(ridgeLit).mul(cloudLit);
-  const puffBacklit = pow(max(dot(normalize(positionWorld.sub(cameraPosition)), uSun), 0), 4).mul(0.28);
+  const puffBacklit = pow(max(dot(normalize(positionWorld.sub(cameraPosition)), uSun), 0), 4).mul(0.62); // (thrown up against the sun, it is lit through)
   const puffTop = smoothstep(0.15, 0.85, uv().y);
   const puffSky = (siteUniforms.uFallback as SkyN).mul(mix(0.68, 0.92, puffTop));
   puffPaint.colorNode = puffSky.add(puffDirect.mul(mix(0.18, 0.34, puffTop).add(puffBacklit))).mul(vec3(0.96, 0.98, 1.03));
@@ -2108,6 +2115,8 @@ async function start() {
   let nextPuff = 0, nextGrain = 0, sprayAir = false;
   const hidden = new Matrix4().makeScale(0, 0, 0), m4 = new Matrix4(), size = new Vector3();
   const sprayRng = new Rng('spray');
+  /** The way the wind goes over the snow: the clouds'. */
+  const WIND_ALONG = new Vector3(6.5, 0, 2.8).normalize();
   const throwPuff = (from: Vector3, v: Vector3, big = 1, long = 1) => {
     const b = puffBits[nextPuff++ % PUFFS];
     b.p.copy(from); b.v.copy(v); b.age = 0; b.life = sprayRng.range(0.6, 1.1) * long; b.size = sprayRng.range(0.18, 0.32) * big; b.grow = sprayRng.range(0.35, 0.75) * big;
@@ -2157,6 +2166,14 @@ async function start() {
           const spot = spots[i % spots.length], out = new Vector3(sprayRng.range(-1, 1), 0, sprayRng.range(-1, 1)).normalize();
           throwGrain(onSnow(spot.clone()).addScaledVector(UP, 0.05), out.multiplyScalar(sprayRng.range(1, 4)).addScaledVector(go, now.speed * sprayRng.range(0.3, 0.8)).addScaledVector(UP, sprayRng.range(1, 3.5)));
         }
+      }
+    }
+    // The wind over the open snow: low scarves of it running along the ground across the way, more of them in a gale.
+    if (dt > 0 && now && !inside && land.length < Infinity) {
+      const go = along(now.way, here), aside = runLeft(here), gale = weather === 'white' ? 1 : weather === 'snow' ? 0.5 : 0;
+      for (let i = Math.floor((7 + 16 * gale) * dt + sprayRng.range(0, 1)); i > 0; i--) {
+        const from = onSnow(skier.skis()[0].clone().addScaledVector(go, sprayRng.range(5, 26)).addScaledVector(aside, sprayRng.range(-14, 14))).addScaledVector(UP, 0.12);
+        throwPuff(from, WIND_ALONG.clone().multiplyScalar(sprayRng.range(6, 11)).addScaledVector(UP, sprayRng.range(0.3, 0.9)), sprayRng.range(1.6, 3), 1.7);
       }
     }
     if (dt > 0) sprayAir = inAir;
@@ -5158,7 +5175,7 @@ async function start() {
     // (The tracks are painted the blue a groove is in the sun's shadow under a clear sky: under cloud, or by a torch, where no such
     // blue light is, they are made nearer the snow's own white, or a skid's broad band lay across grey snow as blue as ink.)
     const pale = Math.max(wx.over, wx.night);
-    for (const m of [trackPaint, ...runPaint]) m.color.setRGB(1 + 0.9 * pale, 1 + 0.5 * pale, 1 + 0.15 * pale);
+    for (const m of [trackPaint, ...runPaint]) m.color.setRGB(1 + 0.18 * pale, 1 + 0.12 * pale, 1 + 0.05 * pale);
     return wx;
   };
   let showWeather: () => void = () => {};
@@ -5227,6 +5244,9 @@ async function start() {
   const stepRidge = (dt: number) => {
     const shade = land.shade ?? null, o = land.group.position;
     if (shade !== ridgeOf && shade) { ridgeOf = shade; shade.maps.forEach((m, k) => { ridgeMaps[k].map.value = m.texture; }); }
+    // (Let go of at once where the land shown has none: faded out over the second, its maps were read after they were gone with their
+    // land, and the graphics card refused the frame.)
+    else if (!shade && ridgeOf) { ridgeOf = null; uRidge.value = 0; for (const r of ridgeMaps) r.map.value = blankShade; }
     if (ridgeOf) ridgeOf.maps.forEach((m, k) => ridgeMaps[k].box.value.set(m.box[0] + o.x, m.box[1] + o.z, m.box[2], m.box[3]));
     const want = shade && shade === ridgeOf && !inside && ridgeAsked ? 1 : 0;
     uRidge.value += (want - uRidge.value) * ease(dt, 3);

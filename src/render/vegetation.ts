@@ -18,7 +18,7 @@ import { CardSet } from './scene';
 // (The pieces of shader program used below, taken untyped: see the note in `siteMaterial.ts`.)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
-const { Fn, abs, attribute, cameraPosition, clamp, cos, diffuseColor, distance, dot, faceDirection, float, floor, mix, normalFlat, normalMap, normalView, normalViewGeometry, normalize, positionLocal, positionViewDirection, positionWorld, pow, sin, smoothstep, texture: tex, transformNormalToView, uniform, uv, vec2, vec3 } = TSL as N;
+const { Fn, abs, attribute, cameraPosition, clamp, cos, diffuseColor, distance, dot, faceDirection, float, floor, length, max, mix, normalFlat, normalMap, normalView, normalViewGeometry, normalize, positionLocal, positionViewDirection, positionWorld, pow, sin, smoothstep, texture: tex, transformNormalToView, uniform, uv, vec2, vec3, vec4 } = TSL as N;
 
 /**
  * `uGrassTall` multiplies how tall grass stands, and `uGrassVary` (0 to 1) makes it more unequal: at 0 it is as it was planted, at 1 some
@@ -441,29 +441,42 @@ export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
     texture.userData.relief = reliefFromCanvas(canvas, 2.4);
     return texture;
   } else if (kind === 'fir') {
-    // A whole winter fir: dark shadowed undersides beneath each drooping tier and crisp bright snow pillows capping each upper edge.
-    ctx.fillStyle = grey(0.26);
-    ctx.fillRect(size * 0.485, size * 0.82, size * 0.03, size * 0.18);
-    for (let k = 0; k < 13; k++) {
-      const f = k / 12, y = size * (0.04 + 0.84 * f), half = size * (0.03 + 0.4 * Math.pow(f, 0.85)) * rng.range(0.85, 1.1), drop = size * 0.085;
-      for (const side of [-1, 1]) {
-        const tipY = y + drop * rng.range(0.7, 1.2);
-        // Shadowed evergreen bough underside.
-        ctx.fillStyle = grey(rng.range(0.36, 0.52) + 0.14 * (1 - f));
-        ctx.beginPath();
-        ctx.moveTo(size / 2, y - drop * 0.6);
-        ctx.quadraticCurveTo(size / 2 + side * half * 0.6, y - drop * 0.1, size / 2 + side * half, tipY);
-        ctx.lineTo(size / 2 + side * half * 0.5, y + drop * 0.55);
-        ctx.lineTo(size / 2, y + drop * 0.9);
-        ctx.fill();
-        // Snow pillow cap draped across the upper edge of the tier.
-        ctx.fillStyle = grey(rng.range(0.88, 1.0));
-        ctx.beginPath();
-        ctx.moveTo(size / 2, y - drop * 0.62);
-        ctx.quadraticCurveTo(size / 2 + side * half * 0.58, y - drop * 0.14, size / 2 + side * half * 0.92, tipY - drop * 0.14);
-        ctx.quadraticCurveTo(size / 2 + side * half * 0.48, y + drop * 0.22, size / 2, y + drop * 0.12);
-        ctx.closePath();
-        ctx.fill();
+    // A whole winter fir, as one stands across a valley: whorl under whorl of boughs, each bough drooping from the trunk and turned up
+    // a little at its tip, no two of a length, with the dark of the tree between them, its needles hanging ragged under it and snow
+    // lying along its back in lumps. (Thirteen even tiers, each a smooth pillow of snow on a smooth skirt, were a stack of paper cones.)
+    ctx.fillStyle = grey(0.2);
+    ctx.fillRect(size * 0.488, size * 0.1, size * 0.024, size * 0.9);
+    ctx.lineCap = 'round';
+    const WHORLS = 24, lean = rng.range(-0.012, 0.012) * size, px = size / 512;
+    // (The body of it, seen dark between the boughs: narrower than they reach.)
+    ctx.fillStyle = grey(0.27);
+    ctx.beginPath(); ctx.moveTo(size / 2 + lean, size * 0.06);
+    ctx.lineTo(size * 0.5 + size * 0.2, size * 0.9); ctx.lineTo(size * 0.5 - size * 0.2, size * 0.9); ctx.fill();
+    for (let k = 0; k < WHORLS; k++) {
+      const f = k / (WHORLS - 1), y0 = size * (0.035 + 0.83 * Math.pow(f, 0.94)), reach = size * (0.018 + 0.37 * Math.pow(f, 0.8));
+      const boughs = 3 + Math.round(5 * f);
+      for (let b = 0; b < boughs; b++) {
+        // (How far round the trunk it points: out to one side, or towards the eye and so short.)
+        const round = ((b + rng.next()) / boughs) * 2 - 1, long = reach * rng.range(0.68, 1.12) * (rng.next() < 0.1 ? 0.55 : 1);
+        const x1 = Math.sign(round) * Math.sin(Math.abs(round) * 1.5) * long, sag = long * rng.range(0.24, 0.42) + (1 - Math.abs(round)) * size * 0.022, y = y0 + rng.range(-0.008, 0.008) * size;
+        const cx = size / 2 + lean * (1 - f), at = (t: number): [number, number] => [cx + x1 * t, y + sag * (1.55 * t - 0.55 * t * t * t)];
+        const steps = Math.max(5, Math.round((Math.abs(x1) + sag) / (5 * px))), dark = rng.range(0.3, 0.44) + 0.1 * (1 - f);
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps, [x, yy] = at(t), hang = (4 + 15 * Math.sin(Math.PI * Math.min(1, t * 0.8 + 0.16))) * px * (0.55 + 0.6 * f);
+          for (let q = 0; q < 2; q++) {
+            ctx.strokeStyle = grey(dark * rng.range(0.75, 1.2)); ctx.lineWidth = rng.range(1.6, 3.2) * px;
+            ctx.beginPath(); ctx.moveTo(x, yy); ctx.lineTo(x + Math.sign(x1) * hang * rng.range(0.1, 0.6), yy + hang * rng.range(0.55, 1.15)); ctx.stroke();
+          }
+        }
+        // (The snow on it: thick along its middle, lumped, broken here and there where it has slid, none on some boughs.)
+        if (rng.next() < 0.14) continue;
+        const from = rng.range(0.05, 0.3), to = rng.range(0.78, 1);
+        for (let i = 0; i <= steps; i++) {
+          const t = from + ((to - from) * i) / steps, [x, yy] = at(t), thick = (2.2 + 4.6 * Math.sin((Math.PI * i) / steps)) * px * (0.55 + 0.6 * f) * rng.range(0.6, 1.25);
+          if (rng.next() < 0.13) continue;
+          ctx.fillStyle = grey(rng.range(0.8, 1));
+          ctx.beginPath(); ctx.ellipse(x, yy - thick * 0.45, thick * 1.35, thick * 0.78, Math.sign(x1) * 0.35, 0, Math.PI * 2); ctx.fill();
+        }
       }
     }
   } else if (kind === 'tree') {
@@ -901,7 +914,8 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
     })();
     // Shade every card as part of one rounded body about its centre, not as a flat sheet. (A normal
     // given like this is not turned round on back faces, which a two-sided material would do to its own.)
-    const roundW: N = normalize(positionWorld.sub(attribute('aCentre', 'vec3')));
+    // (A fir's boughs all hang facing out and up: rounded under as a bush is, the foot of every fir far off was lit by the ground alone.)
+    const roundOut: N = positionWorld.sub(attribute('aCentre', 'vec3')), roundW: N = normalize(set.kind === 'fir' ? vec3(roundOut.x, max(roundOut.y, length(roundOut.xz).mul(0.45)), roundOut.z) : roundOut);
     const round: N = transformNormalToView(roundW);
     // Leaves and conifer sprays carry a painted relief normal map; leaves use tangent-space `normalMap` (they carry vertex normals),
     // while conifer cards perturb `round` directly to stay within WebGPU's 8-vertex-buffer limit.
@@ -916,6 +930,12 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
     if (leafRelief && !sprig) material.opacityNode = smoothstep(0.05, 0.32, abs(dot(positionViewDirection, normalViewGeometry)));
     // (A painted bough the same, more gently: there are few of them to a tree, and a spruce must not go thin from one side.)
     if (set.kind === 'needle' && !sprig) material.opacityNode = smoothstep(0.02, 0.16, abs(dot(positionViewDirection, normalFlat)));
+    // (A whole fir under snow, `snowed`: its needles tinted green and the snow on it not. Tinted alike, by the colour of the two together,
+    // the snow on a wood across the valley was the green of a pale lichen, and yellow where the light came through it.)
+    if (set.kind === 'fir' && set.snowed) {
+      const card: N = tex(texture, uv());
+      material.colorNode = vec4(mix(vec3(0.44, 0.62, 0.47), vec3(0.86, 0.9, 0.96), smoothstep(0.3, 0.5, card.r)).mul(card.r), card.a);
+    }
     // Per-texel winter snow pillows on snow-laden conifer cards (`needle`, `pine`, `fir`): bright snow SSS & crisp upper-bough caps
     // instead of flat grey-green tinting with yellow-green leaf translucency.
     const isConifer = set.kind === 'needle' || set.kind === 'pine' || set.kind === 'fir';
