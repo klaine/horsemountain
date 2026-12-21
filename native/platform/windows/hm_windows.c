@@ -719,7 +719,7 @@ static int run_snap_capture(const char *out_dir, const hm_paths *p, bool with_ov
     hm_input zero_in = { 0 };
     hm_game_set_lod_preset(&game, 2); /* High */
     hm_game_set_aa_mode(&game, HM_AA_MSAA4);
-    hm_game_set_tonemap_mode(&game, HM_TONE_AGX);
+    hm_game_set_tonemap_mode(&game, HM_TONE_PHOTO);
 
 #define SNAP(name) do { \
         hm_render_frame(ren, rt.rtv, (float)W, (float)H); \

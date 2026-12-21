@@ -47,8 +47,9 @@ typedef struct {
     uint8_t *cover;   /* far_grid.nx * far_grid.nz */
     int run_count;    /* 1 main run + branches */
     hm_run *runs;     /* runs[0] is main run, runs[1..] are branches */
-    /* Precomputed piste grooming & machine flow map at 2 m resolution (RGBA8: R=groom, G=dirX, B=dirZ, A=edge) */
-    uint8_t *piste_rgba;
+    /* Precomputed piste grooming & machine flow map at 2 m resolution (RGBA16: R=how far groomed; G, metres
+     * across the run's line, 64 either way; B, metres down it, to 8192; A, 65535 where a run's line reaches) */
+    uint16_t *piste_rgba;
     int piste_nx, piste_nz;
     float piste_x0, piste_z0, piste_cell;
     /* Precomputed mountain ridge self-shadow maps (0 = deep peak shadow, 255 = direct sun) */

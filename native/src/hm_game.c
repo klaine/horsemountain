@@ -81,7 +81,7 @@ const char *hm_game_tonemap_name(hm_tonemap_mode m) {
         case HM_TONE_ACES:    return "ACES Filmic";
         case HM_TONE_AGX:     return "AgX";
         case HM_TONE_NEUTRAL: return "Neutral";
-        default:              return "ACES Filmic";
+        default:              return "Photo";
     }
 }
 
@@ -102,7 +102,7 @@ void hm_game_set_aa_mode(hm_game *g, hm_aa_mode mode) {
 }
 
 void hm_game_set_tonemap_mode(hm_game *g, hm_tonemap_mode mode) {
-    if (mode >= HM_TONE_COUNT) mode = HM_TONE_ACES;
+    if (mode >= HM_TONE_COUNT) mode = HM_TONE_PHOTO;
     g->tonemap_mode = mode;
 }
 
@@ -189,7 +189,7 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
 
     g->fovy_deg = 50.0f;
     g->aa_mode = HM_AA_MSAA4;
-    g->tonemap_mode = HM_TONE_AGX; /* calibrated AgX at exposure 1.15 matching browser Phase 1 */
+    g->tonemap_mode = HM_TONE_PHOTO; /* the browser's `photoTone`, at its exposure of 1.04 */
     g->lod_preset = 2;
     g->lod_scale = LOD_PRESET_SCALES[2];
     g->micro_detail = true;
@@ -204,7 +204,7 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
     g->blur_level = 0.5f;          /* Exact browser default (`blurLevel = 0.5` in `slope.ts` L11257) */
     g->focus_dist = 10.0f;
     g->proj_near = 0.5f;
-    g->proj_far  = 9500.0f;
+    g->proj_far  = 11400.0f;
     g->prev_vp_valid = false;
     g->camp_left_run = -1;
     g->bloom_on = true;
@@ -2976,7 +2976,7 @@ post_physics:;
     g->inv_unjittered_vp = hm_mat4_invert(cur_unjit);
     g->prev_vp_valid = !g->paused;
     g->proj_near = 0.5f;
-    g->proj_far  = 9500.0f;
+    g->proj_far  = 11400.0f;
     {
         hm_vec3 subj = (g->cam_mode == HM_CAM_FREE) ? g->cam_target : hm_v3(sk->x, sk->y + 1.0f, sk->z);
         float fd = hm_v3_len(hm_v3_sub(g->cam_pos, subj));

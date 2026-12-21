@@ -40,11 +40,11 @@
  */
 import {
   ACESFilmicToneMapping, AdditiveBlending, AgXToneMapping, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DataTexture, DirectionalLight, DoubleSide,
-  EquirectangularReflectionMapping, FloatType, Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, LinearFilter, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, MultiplyBlending, NeutralToneMapping, Object3D,
+  EquirectangularReflectionMapping, FloatType, Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, LinearFilter, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, MultiplyBlending, NeutralToneMapping, NoToneMapping, Object3D,
   PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, RGBAFormat, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, type Texture, UnsignedByteType, Vector2, Vector3, Vector4,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, PMREMGenerator, RenderPipeline, WebGPURenderer } from 'three/webgpu';
-import { abs, attribute, cameraPosition, clamp as clampNode, cos, cross, dFdx, dFdy, diffuseColor, dot, exp, float, floor, fog as fogOf, fract, Fn, If, int, length, Loop, materialColor, max, min, mix, mrt, mx_noise_float, normalize, normalMap, normalView, normalViewGeometry, normalWorld, output, pass, PCFShadowFilter, positionGeometry, positionLocal, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, select, sign, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexColor, vertexStage } from 'three/tsl';
+import { abs, attribute, cameraPosition, clamp as clampNode, cos, cross, dFdx, dFdy, diffuseColor, dot, exp, float, floor, fract, Fn, If, int, length, Loop, materialColor, max, min, mix, mrt, mx_noise_float, normalize, normalMap, normalView, normalViewGeometry, normalWorld, output, pass, PCFShadowFilter, positionGeometry, positionLocal, positionView, positionViewDirection, positionWorld, positionWorldDirection, pow, rangeFogFactor, renderOutput, rtt, screenSize, select, sign, sin, smoothstep, texture, time, uniform, uv, vec2, vec3, vec4, velocity, vertexColor, vertexStage } from 'three/tsl';
 import { gaussianBlur } from 'three/addons/tsl/display/GaussianBlurNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
@@ -89,6 +89,7 @@ import { SNOWMAN, Snowman } from './slopeSnowman';
 import { type Fold, Folding, heightIn } from './slopeInvert';
 import { CART_DECK, RocketCart } from './slopeCart';
 import { CaveEcho } from './slopeEcho';
+import { airThrough, clearSky, cloudPicture, cloudsOver, photoTone } from './slopeSky';
 import { SnowSound } from './slopeSnow';
 import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT, webTexture } from './slopeDungeon';
 import { PROP_KINDS, Props } from './slopeProps';
@@ -110,7 +111,9 @@ const say = (el: HTMLElement, text: string) => { if (saidOn.get(el) !== text) { 
 
 const G = 9.81, UP = new Vector3(0, 1, 0);
 /** The sky's light, which no bake brings here: on level ground, from all of the sky (`uFallback` in the materials). */
-const SKY_LIGHT: [number, number, number] = [0.64, 0.78, 1.08];
+const SKY_LIGHT: [number, number, number] = [0.47, 0.61, 0.92];
+/** The sun's strength on a clear day, over all it lights (`SUN_POWER` in the native game's shaders too). */
+const SUN_POWER = 4.6;
 /**
  * How much of what a face looks out on below it is snow in the sun, for the light thrown back onto it (`bounceOf` in the materials);
  * `?bounce=` another, 0 for none.
@@ -640,11 +643,13 @@ async function start() {
   };
   // (How finely: see *Resolution*, below.)
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  // Default to AgX with calibrated exposure (1.15) so sunlit snow stays crisp white while torches, fire, and glints preserve hue
-  // instead of skewing yellow under ACES; `?tone=aces` or `?tone=neutral` remain available for comparison.
-  const toneAsked = query.get('tone');
+  // The picture's own tones (`photoTone`), made in the last pass over it: AgX, which had stood here, laid snow in the sun, the sky over it
+  // and snow in the shade within a seventh of the screen's range of one another, so that the snow came out grey and the ranges flat.
+  // (`?tone=agx`, `aces` or `neutral`: three's own, to compare. What is drawn past that pass, the menus' figures, keeps AgX.)
+  const toneAsked = query.get('tone'), ownTone = toneAsked !== 'aces' && toneAsked !== 'neutral' && toneAsked !== 'agx';
   renderer.toneMapping = toneAsked === 'aces' ? ACESFilmicToneMapping : toneAsked === 'neutral' ? NeutralToneMapping : AgXToneMapping;
-  const EXPOSURE = Number(query.get('exposure')) || (renderer.toneMapping === AgXToneMapping ? 1.15 : 1.02);
+  const EXPOSURE = Number(query.get('exposure')) || (ownTone ? 1.04 : 1.15), uExposure = uniform(1);
+  uExposure.value = EXPOSURE;
   renderer.toneMappingExposure = EXPOSURE;
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.shadowMap.enabled = true;
@@ -683,7 +688,7 @@ async function start() {
   const sky = new HemisphereLight(0xc2d6ff, 0xfff4e8, 1.3);
   sky.groundColor.multiplyScalar(Number(query.get('bounce')) || 1.8);
   scene.add(sky);
-  const sun = new DirectionalLight(0xffecd8, 3.25);
+  const sun = new DirectionalLight(0xfff0dd, SUN_POWER);
   const sunFrom = new Vector3(-0.55, 0.75, -0.35).normalize();
   // Environment reflections of the alpine sky and snow below: pre-baked once at startup into three tiny PMREMs (`clear`, `overcast`,
   // `night`) so switching runs or weather never creates/disposes GPU textures mid-frame, and aligned to each land's sun azimuth via
@@ -877,39 +882,18 @@ async function start() {
     const h = clampNode(dir.y, 0, 1), toSun = max(dot(dir, uSun), 0);
     // (Overcast, grey from the horizon up, the sun's glow and its disc gone behind it; at night nearly black, a little blue, and the
     // disc the moon's, pale. The haze takes its colour from here, so that it is grey in falling snow and dark at night.)
-    const clear: SkyN = mix(vec3(0.09, 0.24, 0.6), vec3(0.66, 0.77, 0.9), pow(float(1).sub(h), 5)).add(vec3(1, 0.84, 0.6).mul(pow(toSun, 5).mul(0.2).add(pow(toSun, 40).mul(0.45))));
-    const grey: SkyN = mix(vec3(0.47, 0.51, 0.57), vec3(0.72, 0.75, 0.79), pow(float(1).sub(h), 3));
+    const clear: SkyN = clearSky(dir, uSun);
+    const grey: SkyN = mix(vec3(0.5, 0.53, 0.58), vec3(0.58, 0.61, 0.65), pow(float(1).sub(h), 3));
     const col: SkyN = mix(clear, grey, uOver).mul(mix(float(1), float(0.04), uNight)).add(vec3(0.003, 0.006, 0.016).mul(uNight));
-    return disc ? col.add(vec3(1, 0.93, 0.8).mul(smoothstep(0.99955, 0.9998, toSun).mul(24)).mul(float(1).sub(uOver)).mul(mix(float(1), float(0.3), uNight))) : col;
+    return disc ? col.add(vec3(1, 0.93, 0.8).mul(smoothstep(0.99988, 0.99995, toSun).mul(30).add(pow(toSun, 900).mul(1.6))).mul(pow(float(1).sub(uOver), 4)).mul(mix(float(1), float(0.3), uNight))) : col;
   };
-  const cloudMap = (() => {
-    // 512px procedural alpine cloud sheet: layered soft cumulus billows and stretched cirrus wisps, tiling cleanly for both the sky
-    // dome and the ground cloud shadows.
-    const S = 512, c = document.createElement('canvas'); c.width = c.height = S;
-    const g = c.getContext('2d')!, rng = new Rng('cloud');
-    g.fillStyle = '#000'; g.fillRect(0, 0, S, S);
-    for (let i = 0; i < 85; i++) blot(g, S, `rgba(255,255,255,${rng.range(0.05, 0.12)})`, rng.range(0, S), rng.range(0, S), rng.range(38, 125));
-    for (let i = 0; i < 220; i++) blot(g, S, `rgba(255,255,255,${rng.range(0.03, 0.08)})`, rng.range(0, S), rng.range(0, S), rng.range(12, 38));
-    for (let i = 0; i < 140; i++) blot(g, S, `rgba(255,255,255,${rng.range(0.02, 0.055)})`, rng.range(0, S), rng.range(0, S), rng.range(5, 16));
-    const t = new CanvasTexture(c); t.wrapS = t.wrapT = RepeatWrapping;
-    return t;
-  })();
+  const cloudMap = cloudPicture();
   scene.backgroundNode = Fn(() => {
     const dir = positionWorldDirection, col = skyAt(dir, true).toVar();
-    // (Over a plane above, nearer the horizon further off: drawn out along it, as high cloud is seen, drifting slowly with the same
-    // wind that carries the clouds' shadows over the snow.)
-    const over = dir.xz.div(max(dir.y, 0.03).add(0.1));
+    // (Drifting slowly with the same wind that carries the clouds' shadows over the snow.)
     const drift = vec2(time.mul(CLOUDS.wind[0]), time.mul(CLOUDS.wind[1])).mul(0.00018);
-    const cUv = over.mul(vec2(0.11, 0.28)).add(drift);
-    const wisp = texture(cloudMap, cUv).r;
-    // Sample slightly toward the sun to give clouds warm sunlit silver linings and cooler blue-grey shadowed undersides.
-    const wispSun = texture(cloudMap, cUv.add(uSun.xz.mul(0.022))).r;
-    const cloud = smoothstep(0.36, 0.72, wisp).mul(smoothstep(0.02, 0.16, dir.y)).mul(0.56);
-    const sunEdge = clampNode(wisp.sub(wispSun).mul(2.4).add(0.55), 0, 1);
-    const toSun = max(dot(dir, uSun), 0);
-    const silver = pow(toSun, 6).mul(0.55).add(toSun.mul(0.2));
-    const litCloud = mix(vec3(0.68, 0.76, 0.88), vec3(1.04, 1.0, 0.94), sunEdge).add(vec3(1.0, 0.9, 0.74).mul(silver.mul(float(1).sub(wisp.mul(0.6))))).mul(mix(float(1), float(0.07), uNight));
-    col.assign(mix(col, litCloud, cloud.mul(float(1).sub(uOver))));
+    const { light, hides } = cloudsOver(dir, uSun, drift, (at: SkyN) => (texture(cloudMap, at) as SkyN).r), cloud = hides.toVar();
+    col.assign(mix(col, light.mul(mix(float(1), float(0.07), uNight)), cloud.mul(float(1).sub(uOver))));
     // (The stars, at night: one to a few hundred of the small squares the sky is cut into, round in its square, the brighter by its
     // own number; none through the high cloud, nor low in the haze.)
     If(uNight.greaterThan(0.01), () => {
@@ -930,7 +914,7 @@ async function start() {
     const lit: RidgeN = float(1).toVar();
     If(uClouds.greaterThan(0), () => {
       const at: RidgeN = positionWorld.xz.add(vec2(time.mul(CLOUDS.wind[0]), time.mul(CLOUDS.wind[1]))).mul(1 / CLOUDS.across);
-      lit.assign(float(1).sub(smoothstep(0.4, 0.74, texture(cloudMap, at, float(0)).r).mul(uClouds).mul(float(1).sub(uOver))));
+      lit.assign(float(1).sub(smoothstep(0.5, 0.78, texture(cloudMap, at, float(0)).r).mul(uClouds).mul(float(1).sub(uOver))));
     });
     return lit;
   })();
@@ -953,10 +937,12 @@ async function start() {
   const uHaze = uniform(0);
   // (At each point, not at the corners of what is drawn as the haze's colour is: see `ridgeLit`.)
   const lowHaze: SkyN = query.get('haze') === '0' ? float(0) : float(1).sub(exp(positionView.z.mul(1 / 5000).mul(exp(max(positionWorld.y, 0).mul(-1 / 140))))).mul(uHaze).mul(float(1).sub(uUnder));
-  scene.fogNode = fogOf(
-    mix(vertexStage(skyAt(vec3(level.x, 0.03, level.z), false).mul(float(1).sub(uGloom.mul(0.45)))), vec3(0.011, 0.012, 0.017), uUnder),
-    float(1).sub(float(1).sub(rangeFogFactor(mix(uFogNear, float(24), uUnder), mix(uFogFar, float(62), uUnder))).mul(float(1).sub(lowHaze))),
-  );
+  // (And the air itself between the eye and what is seen (`airThrough`), which takes the blue out of its light first and puts the sky's
+  // in its place, so that each range is bluer than the one before it; none underground. The haze's own share is of every colour alike.)
+  const hazeOf: SkyN = float(1).sub(rangeFogFactor(mix(uFogNear, float(24), uUnder), mix(uFogFar, float(62), uUnder))).mul(float(1).sub(lowHaze));
+  const throughAir: SkyN = mix(airThrough(positionView.z.negate()), vec3(1), uUnder).mul(hazeOf);
+  const hazeColour: SkyN = mix(vertexStage(skyAt(vec3(level.x, 0.03, level.z), false).mul(float(1).sub(uGloom.mul(0.45)))), vec3(0.011, 0.012, 0.017), uUnder);
+  scene.fogNode = vec4(mix(hazeColour, output.rgb, throughAir), output.a) as unknown as typeof scene.fogNode;
 
   // The snow: groomed corduroy faintly lined along the run, a little uneven in tone; and loose snow off the run, unlined.
   const snowMap = (() => {
@@ -1669,7 +1655,7 @@ async function start() {
     const leaning = max(dot(normalWorld, uSun), 0).mul(0.6).add(0.4);
     // Modulate by live directional sun radiance, mountain shadows, and cloud shadows so characters never retain a warm sunlit rim
     // during night runs, whiteouts, cloud shadow passes, or inside caves.
-    const sunShare = (uSunLight as SkyN).div(3.25).mul(ridgeLit).mul(cloudLit);
+    const sunShare = (uSunLight as SkyN).div(SUN_POWER).mul(ridgeLit).mul(cloudLit);
     return diffuseColor.rgb.mul(2.8).add(0.05).mul(sunShare).mul(edge.mul(leaning).mul(against.mul(0.85).add(0.1)));
   })();
   const rimmed = new Map<Material, Material>();
@@ -2110,7 +2096,7 @@ async function start() {
   const grainPaint = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending });
   const grainOf = attribute('aGrain', 'vec2'), twinkle = pow(sin(time.mul(21).add(grainOf.y.mul(57))).mul(0.5).add(0.5), 10);
   // Modulate ice-crystal glints by live sunlight, mountain/cloud shadows, and a subtle ambient floor so crystals don't blaze sunlit gold at night.
-  const grainSun = (uSunLight as SkyN).div(3.25).mul(ridgeLit).mul(cloudLit);
+  const grainSun = (uSunLight as SkyN).div(SUN_POWER).mul(ridgeLit).mul(cloudLit);
   const grainLightCol = grainSun.mul(twinkle.mul(9).add(0.35)).add((siteUniforms.uFallback as SkyN).mul(0.16));
   grainPaint.colorNode = grainLightCol.mul(grainOf.x);
   grainPaint.opacityNode = smoothstep(0.5, 0.06, length(uv().sub(0.5)));
@@ -5126,8 +5112,8 @@ async function start() {
    */
   const WEATHER = {
     clear: { label: 'Clear', sun: 1, sky: 1, over: 0, night: 0, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 1 },
-    snow: { label: 'Snowfall', sun: 0.3, sky: 1.5, over: 0.9, night: 0, snow: 0.6, gale: 0.12, near: 30, far: 1300, lit: 0.9 },
-    white: { label: 'Whiteout', sun: 0.12, sky: 1.7, over: 1, night: 0, snow: 1, gale: 1, near: 2, far: 85, lit: 0.95 },
+    snow: { label: 'Snowfall', sun: 0.16, sky: 1.6, over: 0.9, night: 0, snow: 0.6, gale: 0.12, near: 30, far: 1300, lit: 0.9 },
+    white: { label: 'Whiteout', sun: 0.05, sky: 1.7, over: 1, night: 0, snow: 1, gale: 1, near: 2, far: 85, lit: 0.95 },
     night: { label: 'Night', sun: 0.075, sky: 0.11, over: 0, night: 1, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 0.2 },
   } as const;
   type Weather = keyof typeof WEATHER;
@@ -5146,7 +5132,7 @@ async function start() {
   const SUN_COLOR = sun.color.clone(), MOON_COLOR = new Color(0.62, 0.74, 1), DUSK_COLOR = new Color(1, 0.56, 0.34);
   const SKY_COLOR = sky.color.clone(), CLOUD_COLOR = new Color(0.9, 0.92, 0.96);
   const GROUND_COLOR = sky.groundColor.clone(), GROUND_CLOUD = new Color(0.88, 0.91, 0.96).multiplyScalar(Number(query.get('bounce')) || 1.8), GROUND_NIGHT = new Color(0.16, 0.22, 0.34);
-  const LAND_SKY = new Vector3(0.64, 0.78, 1.08), LAND_CLOUD = new Vector3(1.05, 1.08, 1.15);
+  const LAND_SKY = new Vector3(...SKY_LIGHT), LAND_CLOUD = new Vector3(1.05, 1.08, 1.15);
   let syncWeatherLook: (over: number, night: number, duskAmt: number) => void = () => {};
   const stepWeather = (dt: number) => {
     const w = WEATHER[weather], k = wx.laid === null ? 1 : 1 - Math.exp(-dt / 2.2);
@@ -5230,7 +5216,7 @@ async function start() {
     if (IBL_STRENGTH > 0) scene.environmentIntensity = IBL_STRENGTH * Math.min(1.15, skyNow) + 0.08 * caveDark;
     const sunOnSnow = sun.intensity * Math.max(sunFrom.y, 0), thrown = 0.8 * BOUNCE_SHARE;
     snowUniforms.uBounce.value.set((SKY_LIGHT[0] * skyNow + sun.color.r * sunOnSnow) * thrown, (SKY_LIGHT[1] * skyNow + sun.color.g * sunOnSnow) * thrown, (SKY_LIGHT[2] * skyNow + sun.color.b * sunOnSnow) * thrown);
-    renderer.toneMappingExposure = EXPOSURE * (1 + 0.3 * caveDark);
+    uExposure.value = renderer.toneMappingExposure = EXPOSURE * (1 + 0.3 * caveDark);
     uGloom.value = g;
   };
   /**
@@ -11095,7 +11081,8 @@ async function start() {
       // eight places, a glint on the snow came out as a row of eight dots, a dotted line; so it comes out as one streak, a little grainy.)
       const off: N = fract(fract(dot(uv().mul(screenSize), vec2(0.06711056, 0.00583715))).mul(52.9829189)).toVar();
       Loop({ start: int(0), end: int(8), type: 'int' }, ({ i }: { i: N }) => {
-        sum.addAssign(picture.sample(uv().add(smear.mul(float(i).add(off).div(8).sub(0.5)))));
+        // (And none of them brighter than twice snow in the sun: a glint is hundreds of times that, and drawn out it was a white dash.)
+        sum.addAssign(min(picture.sample(uv().add(smear.mul(float(i).add(off).div(8).sub(0.5)))), vec4(2)));
       });
       sum.divAssign(8);
     }).Else(() => { sum.assign(picture.sample(uv())); });
@@ -11133,6 +11120,13 @@ async function start() {
     const both = rtt(vec4(near.rgb.mul(0.1).add(wide.rgb.mul(0.14)), 1), null, null, { resolutionScale: 0.25 });
     return vec4(both.rgb.mul(uGlare), 0);
   };
+  // (Only in the shots that are staged as a film's are, a beaten foe sent off: over the whole ride, all past some ninety metres was drawn
+  // from the half-sized blurred picture, and the mountains, which are what there is to see, were never once sharp. While it is not
+  // wanted none of its passes are drawn.)
+  const backdropSoft = (by: number) => {
+    uBlur.value = by;
+    for (const n of [bgOnly, softPremul] as unknown as { updateBeforeType: string }[]) n.updateBeforeType = by > 0 ? 'frame' : 'none';
+  };
   const away = smoothstep(uFocus.mul(2.2), uFocus.mul(9), depthHere).mul(min(0.95, uBlur.mul(0.85))).mul(smoothstep(0.05, 0.35, softPremul.a));
   // (The finished picture graded as a photograph of a bright day is: its tones drawn a little apart, a little more colour, and its
   // corners a little darker, which holds the eye on the middle. Worked out in the pass that is drawn anyway, for nothing more.)
@@ -11153,11 +11147,13 @@ async function start() {
     const grain: N = fract(fract(dot(uv().mul(screenSize), vec2(0.06711056, 0.00583715))).mul(52.9829189)).sub(0.5).div(255);
     return vec4(faded.mul(mix(1, float(1).sub(uVignette), smoothstep(0.32, 0.8, edge))).add(grain), c.a);
   };
+  /** A finished picture's light brought into what the screen shows (`photoTone`), as the screen takes it. */
+  const developed = (c: N): N => (ownTone ? renderOutput(vec4(photoTone(c.rgb.mul(uExposure)), c.a), NoToneMapping, SRGBColorSpace) : renderOutput(c));
   const LOOKS: Record<string, { shadow: number[]; high: number[]; curve: number; sat: number; fade: number; vignette: number }> = {
     plain: { shadow: [1, 1, 1], high: [1, 1, 1], curve: 0, sat: 1, fade: 0, vignette: 0 },
     current: { shadow: [1, 1, 1], high: [1, 1, 1], curve: 0.22, sat: 1.12, fade: 0, vignette: 0.2 },
     // Blue shadows, a faintly warm sun on the snow: the cold clear day.
-    alpine: { shadow: [0.9, 0.97, 1.1], high: [1.02, 1.0, 0.97], curve: 0.25, sat: 1.05, fade: 0.01, vignette: 0.22 },
+    alpine: { shadow: [0.95, 0.985, 1.05], high: [1.01, 1.0, 0.98], curve: 0.2, sat: 1.06, fade: 0.01, vignette: 0.22 },
     // Long warm light and deep blue shade.
     golden: { shadow: [0.9, 0.95, 1.1], high: [1.06, 1.0, 0.9], curve: 0.28, sat: 1.12, fade: 0.01, vignette: 0.25 },
     // Flat grey light: low colour, soft contrast, lifted blacks.
@@ -11210,19 +11206,19 @@ async function start() {
   };
   const pipeline = new RenderPipeline(renderer), glared = applyAo(mix(smeared, soft, away), scenePass.getTextureNode('depth'), depthHere).add(glareOf(picture));
   pipeline.outputColorTransform = false;
-  pipeline.outputNode = msaa ? grade(renderOutput(glared)) : grade(fxaa(renderOutput(glared)));
+  pipeline.outputNode = msaa ? grade(developed(glared)) : grade(fxaa(developed(glared)));
   // (With no blur, the scene alone, smoothed the same way: drawn straight to the canvas, it had its four times over, and cost more
   // than with the blur. Its glare too.)
   const sharp = new RenderPipeline(renderer), sharpPass = pass(scene, camera, { samples: msaa ? 4 : 0 });
   const sharpDepth: N = sharpPass.getViewZNode().negate();
   const sharpGlared = applyAo(sharpPass.getTextureNode(), sharpPass.getTextureNode('depth'), sharpDepth).add(glareOf(sharpPass.getTextureNode()));
   sharp.outputColorTransform = false;
-  sharp.outputNode = msaa ? grade(renderOutput(sharpGlared)) : grade(fxaa(renderOutput(sharpGlared)));
+  sharp.outputNode = msaa ? grade(developed(sharpGlared)) : grade(fxaa(developed(sharpGlared)));
   // (And without its glare, the same scene drawn: where *Auto* has let the blur go for frames that come slowly, the glare goes with it,
   // none of its passes drawn, `sharpNow`.)
   const bare = new RenderPipeline(renderer);
   bare.outputColorTransform = false;
-  bare.outputNode = msaa ? grade(renderOutput(sharpPass)) : grade(fxaa(renderOutput(sharpPass)));
+  bare.outputNode = msaa ? grade(developed(sharpPass)) : grade(fxaa(developed(sharpPass)));
   // Made ready ahead of need (asked: "there are still some unexplainable stutters that might happen just around when "something exciting
   // is about to happen" on mobile as well.. can there be somehow improved caching or any way to prepare for smoother experience?"; "can
   // happen also when orcs appear or when your starting to shoot at them or in the beginning of a transition to back up"): each thing
@@ -11977,7 +11973,7 @@ async function start() {
     const still = heldStill(now);
     if (still) { /* the last picture left on the canvas */ } else if (blurNow() > 0) {
       uShutter.value = clamp(1 / 60 / Math.max(realDt, 1e-3), 0.005, 3) * blurLevel;
-      uBlur.value = blurLevel;
+      backdropSoft(cat ? blurLevel : 0);
       // (The land turning over in focus as it does, rather than the skier, small in the middle of it.)
       // (A number gone bad here blackens the whole picture, every point of it blurred by it: kept to a sane one.)
       const focusAt = camera.position.distanceTo(cat?.flip ? cat.eye.look : rider.position);
@@ -12307,7 +12303,7 @@ async function start() {
       if (o.shadowSize) { sun.shadow.mapSize.set(o.shadowSize, o.shadowSize); sun.shadow.map?.dispose(); (sun.shadow as unknown as { map: unknown }).map = null; }
       const backend = (renderer as unknown as { backend: { gl?: WebGL2RenderingContext; device?: { queue: { onSubmittedWorkDone(): Promise<void> } } } }).backend;
       const done = async () => { if (backend.gl) backend.gl.readPixels(0, 0, 1, 1, backend.gl.RGBA, backend.gl.UNSIGNED_BYTE, new Uint8Array(4)); else await backend.device?.queue.onSubmittedWorkDone(); };
-      const draw = (p: RenderPipeline) => { if (blurLevel > 0) { uShutter.value = 0.3 * blurLevel; uBlur.value = blurLevel; uFocus.value = Math.max(3, camera.position.distanceTo(rider.position)); p.render(); } else sharpNow().render(); };
+      const draw = (p: RenderPipeline) => { if (blurLevel > 0) { uShutter.value = 0.3 * blurLevel; backdropSoft(blurLevel); uFocus.value = Math.max(3, camera.position.distanceTo(rider.position)); p.render(); } else sharpNow().render(); };
       const p = pipeline;
       // (Each drawn in a frame of the browser's own, as the page's frames are: the renderer counts frames by them, and the scene's
       // picture is drawn once a frame, so that drawn twice within one only the blur was drawn again. The page's own frames wait. The

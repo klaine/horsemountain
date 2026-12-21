@@ -1276,9 +1276,9 @@ static void build_boulder_mesh(mesh_buf *mb) {
     return tex;
 }
 
-- (id<MTLTexture>)uploadRGBA8:(const uint8_t *)data w:(int)w h:(int)h {
+- (id<MTLTexture>)uploadRGBA16:(const uint16_t *)data w:(int)w h:(int)h {
     MTLTextureDescriptor *desc =
-        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Unorm
                                                            width:(NSUInteger)w
                                                           height:(NSUInteger)h
                                                        mipmapped:NO];
@@ -1289,7 +1289,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
         [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h)
                mipmapLevel:0
                  withBytes:data
-               bytesPerRow:(NSUInteger)w * 4];
+               bytesPerRow:(NSUInteger)w * 8];
     }
     return tex;
 }
@@ -1901,7 +1901,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
     self.snowTex      = [self uploadFloatGrid:&game->slice.snow];
     self.nearTex      = [self uploadFloatGrid:&game->slice.near_grid];
     self.farTex       = [self uploadFloatGrid:&game->slice.far_grid];
-    self.pisteTex     = [self uploadRGBA8:game->slice.piste_rgba w:game->slice.piste_nx h:game->slice.piste_nz];
+    self.pisteTex     = [self uploadRGBA16:game->slice.piste_rgba w:game->slice.piste_nx h:game->slice.piste_nz];
     self.ridgeNearTex = [self uploadMaskR8:game->slice.ridge_near w:game->slice.near_grid.nx h:game->slice.near_grid.nz];
     self.ridgeFarTex  = [self uploadMaskR8:game->slice.ridge_far  w:game->slice.far_grid.nx  h:game->slice.far_grid.nz];
     /* The far woods are painted where the trees go by (`woods_cover`: the world's cover, woods laid on below `WOODS_UP`) */
@@ -2260,8 +2260,8 @@ static void build_boulder_mesh(mesh_buf *mb) {
     u.far_size      = (hm_vec4){ (float)g->slice.far_grid.nx, (float)g->slice.far_grid.nz, 0.0f, 0.0f };
     u.piste_meta    = (hm_vec4){ g->slice.piste_x0, g->slice.piste_z0, 1.0f / fmaxf(g->slice.piste_cell, 0.25f), 0.0f };
     u.piste_size    = (hm_vec4){ (float)g->slice.piste_nx, (float)g->slice.piste_nz, 0.0f, 0.0f };
-    /* The resort's haze, from 380 to 5200 m (`fog` in `game/slopeLand.ts`) */
-    u.flags         = (hm_vec4){ g->lod_heatmap ? 1.0f : 0.0f, 380.0f, 5200.0f, (float)HM_CDLOD_PATCH_RES };
+    /* The resort's haze, from 3000 to 11000 m (`fog` in `game/slopeLand.ts`) */
+    u.flags         = (hm_vec4){ g->lod_heatmap ? 1.0f : 0.0f, 3000.0f, 11000.0f, (float)HM_CDLOD_PATCH_RES };
     u.fx_flags      = (hm_vec4){ g->shadows_on ? 1.0f : 0.0f, g->weather_on ? 1.0f : 0.0f, g->cam_yaw, g->snow_dust };
     float sqAbove   = g->slice.run_count > 0 ? g->slice.runs[0].squash_above : 300.0f;
     float sqKeep    = g->slice.run_count > 0 ? g->slice.runs[0].squash_keep  : 0.5f;
@@ -3191,13 +3191,13 @@ static void build_boulder_mesh(mesh_buf *mb) {
     NSUInteger bw = self.bloomTexA.width, bh = self.bloomTexA.height;
     hm_gpu_post_uniforms pu;
     memset(&pu, 0, sizeof(pu));
-    /* Calibrated AgX exposure (1.15) keeps sunlit snow crisp white while preserving fire/glint hues; ACES/Neutral stay at 1.02. */
-    float tmExposure = (g->tonemap_mode == HM_TONE_AGX) ? 1.15f : 1.02f;
+    /* As the browser's `EXPOSURE` (`game/slope.ts`): 1.04 for its own tones, 1.15 for AgX. */
+    float tmExposure = (g->tonemap_mode == HM_TONE_PHOTO) ? 1.04f : (g->tonemap_mode == HM_TONE_AGX) ? 1.15f : 1.02f;
     pu.params0   = (hm_vec4){ g->bloom_on ? 0.24f : 0.0f /* the near and wide glare together, 0.1 + 0.14 */, g->combat.hurt_flash, g->night_amt, g->whiteout_amt };
     pu.texel_dir = (hm_vec4){ 1.0f / fmaxf(vw, 1.0f), 1.0f / fmaxf(vh, 1.0f), 1.05f /* glare from (`glareOf`) */, tmExposure };
     pu.params1        = (hm_vec4){ (float)g->tonemap_mode, (g->aa_mode == HM_AA_FXAA) ? 1.0f : 0.0f,
                                    self.taaHistoryValid ? 0.84f : 0.0f, g->blur_level };
-    pu.blur_params    = (hm_vec4){ g->focus_dist, g->blur_shutter, g->proj_near, g->proj_far };
+    pu.blur_params    = (hm_vec4){ (g->cam_mode == HM_CAM_CINEMA) ? g->focus_dist : -g->focus_dist /* the backdrop sharp but in staged shots */, g->blur_shutter, g->proj_near, g->proj_far };
     pu.inv_view_proj  = g->inv_unjittered_vp;
     pu.prev_view_proj = g->prev_unjittered_vp;
 
@@ -4184,6 +4184,7 @@ static void addFieldSeg(NSView *parent, CGFloat x, CGFloat *y, CGFloat w, NSStri
         case 210: hm_game_set_tonemap_mode(g, HM_TONE_ACES);    [self rebuildMenuPanel]; break;
         case 211: hm_game_set_tonemap_mode(g, HM_TONE_AGX);     [self rebuildMenuPanel]; break;
         case 212: hm_game_set_tonemap_mode(g, HM_TONE_NEUTRAL); [self rebuildMenuPanel]; break;
+        case 209: hm_game_set_tonemap_mode(g, HM_TONE_PHOTO);   [self rebuildMenuPanel]; break;
         case 220: g->shadows_on = !g->shadows_on; [self rebuildMenuPanel]; break;
         case 230: case 231: case 232: case 233: case 234: case 235: case 236:
             hm_game_set_lod_preset(g, (int)(sender.tag - 230));
@@ -4461,7 +4462,7 @@ static void addFieldSeg(NSView *parent, CGFloat x, CGFloat *y, CGFloat w, NSStri
 
         addSectionRule(doc, x, &y, cw, @"PICTURE");
         { static const int tg[5] = { 200, 201, 202, 203, 204 }; addFieldSeg(doc, x, &y, cw, @"Anti-aliasing", @[ @"4x MSAA", @"2x MSAA", @"FXAA", @"TAA", @"Off" ], tg, (int)g->aa_mode, self, @selector(onMenuAction:), 10.5); }
-        { static const int tg[3] = { 210, 211, 212 }; addFieldSeg(doc, x, &y, cw, @"Tone mapping", @[ @"ACES", @"AgX", @"Neutral" ], tg, (int)g->tonemap_mode, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[4] = { 210, 211, 212, 209 }; addFieldSeg(doc, x, &y, cw, @"Tone mapping", @[ @"ACES", @"AgX", @"Neutral", @"Photo" ], tg, (int)g->tonemap_mode, self, @selector(onMenuAction:), 12.0); }
         {
             static const int tg[6] = { 320, 322, 323, 324, 325, 321 };
             int bi = (g->blur_level < 0.05f) ? 1
@@ -5161,7 +5162,7 @@ static int run_snap_capture(const char *out_dir, const char *slope_path, const c
     hm_input zero_in = { 0 };
     hm_game_set_lod_preset(&game, 2); /* High */
     hm_game_set_aa_mode(&game, HM_AA_MSAA4);
-    hm_game_set_tonemap_mode(&game, HM_TONE_AGX);
+    hm_game_set_tonemap_mode(&game, HM_TONE_PHOTO);
 
     BOOL (^renderSnap)(NSString *) = ^BOOL(NSString *name) {
         id<MTLCommandBuffer> cb = [ren.cmdQueue commandBuffer];

@@ -562,39 +562,36 @@ void hm_slice_build_piste_mask(hm_slice *s) {
     s->piste_nz   = ng->nz * 2 - 1;
     size_t total = (size_t)s->piste_nx * (size_t)s->piste_nz;
     free(s->piste_rgba);
-    s->piste_rgba = (uint8_t *)malloc(total * 4);
+    s->piste_rgba = (uint16_t *)malloc(total * 4 * sizeof(uint16_t));
     if (!s->piste_rgba) return;
-    /* Default: groom=0, dir=(0,1) encoded as (128, 255) */
+    /* Default: not groomed, on the line */
     for (size_t i = 0; i < total; i++) {
         s->piste_rgba[i * 4 + 0] = 0;
-        s->piste_rgba[i * 4 + 1] = 128;
-        s->piste_rgba[i * 4 + 2] = 255;
+        s->piste_rgba[i * 4 + 1] = 32768;
+        s->piste_rgba[i * 4 + 2] = 0;
         s->piste_rgba[i * 4 + 3] = 0;
     }
 
-    /* Stamp every piste corridor + smoothly interpolated machine tangent direction at 2 m resolution. */
+    /* Stamp every piste corridor + how far across and down the run's line each point lies, at 2 m resolution, which the lanes
+     * and the corduroy are laid by (`groom` in `slopeLand.ts`). (It had been the machine's way in eight bits, and the lanes measured from
+     * the world's origin along it: a hair's turn threw them metres aside.) */
     for (int ri = 0; ri < s->run_count; ri++) {
         const hm_run *r = &s->runs[ri];
+        float next_s = 0.0f;
         for (int k = 0; k < r->count - 1; k++) {
             hm_vec2 p0 = r->points[k];
             hm_vec2 p1 = r->points[k + 1];
             float dx = p1.x - p0.x, dz = p1.y - p0.y;
             float seg = sqrtf(dx * dx + dz * dz);
+            float run_s = next_s;
+            next_s += seg;
             if (seg < 1e-4f) continue;
             float tx = dx / seg, tz = dz / seg;
             float lx = tz, lz = -tx;
 
-            /* Smooth endpoint tangents so corduroy lanes curve cleanly through bends */
-            hm_vec2 pm = (k > 0) ? r->points[k - 1] : p0;
-            hm_vec2 pn = (k + 2 < r->count) ? r->points[k + 2] : p1;
-            float dx0 = p1.x - pm.x, dz0 = p1.y - pm.y, l0 = fmaxf(sqrtf(dx0 * dx0 + dz0 * dz0), 1e-4f);
-            float dx1 = pn.x - p0.x, dz1 = pn.y - p0.y, l1 = fmaxf(sqrtf(dx1 * dx1 + dz1 * dz1), 1e-4f);
-            float tx0 = dx0 / l0, tz0 = dz0 / l0;
-            float tx1 = dx1 / l1, tz1 = dz1 / l1;
-
             float wr0 = fabsf(r->piste[k].x),     wr1 = fabsf(r->piste[k + 1].x);
             float wl0 = fabsf(r->piste[k].y),     wl1 = fabsf(r->piste[k + 1].y);
-            float half_w = fmaxf(fmaxf(wr0, wr1), fmaxf(wl0, wl1)) + 5.0f;
+            float half_w = fmaxf(fmaxf(wr0, wr1), fmaxf(wl0, wl1)) + 9.0f;
 
             float cx = 0.5f * (p0.x + p1.x);
             float cz = 0.5f * (p0.y + p1.y);
@@ -620,19 +617,16 @@ void hm_slice_build_piste_mask(hm_slice *s) {
                     float lat = rx * lx + rz * lz;
                     float limit = lat >= 0.0f ? w_left : w_right;
                     float edge = limit - fabsf(lat);
-                    if (edge > -4.5f) {
+                    /* (The line's own numbers a little past where the grooming ends, so that they run on evenly to its edge.) */
+                    if (edge > -8.5f) {
                         float v = hm_clampf((edge + 4.5f) / 6.5f, 0.0f, 1.0f);
-                        uint8_t b = (uint8_t)(v * 255.0f);
+                        uint16_t b = (uint16_t)(v * 65535.0f);
                         size_t idx = ((size_t)j * (size_t)s->piste_nx + (size_t)i) * 4;
-                        if (b > s->piste_rgba[idx]) {
-                            float itx = tx0 + (tx1 - tx0) * t;
-                            float itz = tz0 + (tz1 - tz0) * t;
-                            float il = fmaxf(sqrtf(itx * itx + itz * itz), 1e-4f);
-                            itx /= il; itz /= il;
+                        if (b > s->piste_rgba[idx] || !s->piste_rgba[idx + 3]) {
                             s->piste_rgba[idx + 0] = b;
-                            s->piste_rgba[idx + 1] = (uint8_t)(hm_clampf(itx * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
-                            s->piste_rgba[idx + 2] = (uint8_t)(hm_clampf(itz * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
-                            s->piste_rgba[idx + 3] = 255;
+                            s->piste_rgba[idx + 1] = (uint16_t)(hm_clampf(-lat / 128.0f + 0.5f, 0.0f, 1.0f) * 65535.0f);
+                            s->piste_rgba[idx + 2] = (uint16_t)(hm_clampf((run_s + along) / 8192.0f, 0.0f, 1.0f) * 65535.0f);
+                            s->piste_rgba[idx + 3] = 65535;
                         }
                     }
                 }

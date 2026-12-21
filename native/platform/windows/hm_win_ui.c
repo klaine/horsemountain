@@ -671,6 +671,7 @@ static void on_menu_action(hm_ui *ui, int tag) {
         case 210: hm_game_set_tonemap_mode(g, HM_TONE_ACES); break;
         case 211: hm_game_set_tonemap_mode(g, HM_TONE_AGX); break;
         case 212: hm_game_set_tonemap_mode(g, HM_TONE_NEUTRAL); break;
+        case 209: hm_game_set_tonemap_mode(g, HM_TONE_PHOTO); break;
         case 220: g->shadows_on = !g->shadows_on; break;
         case 230: case 231: case 232: case 233: case 234: case 235: case 236:
             hm_game_set_lod_preset(g, tag - 230);
@@ -1067,9 +1068,9 @@ static void draw_menu(hm_ui *ui) {
             field_seg(ui, x, &y, cw, "Anti-aliasing", 5, opts, tags, (int)g->aa_mode, 10.5f);
         }
         {
-            const char *opts[3] = { "ACES", "AgX", "Neutral" };
-            static const int tags[3] = { 210, 211, 212 };
-            field_seg(ui, x, &y, cw, "Tone mapping", 3, opts, tags, (int)g->tonemap_mode, 12.0f);
+            const char *opts[4] = { "ACES", "AgX", "Neutral", "Photo" };
+            static const int tags[4] = { 210, 211, 212, 209 };
+            field_seg(ui, x, &y, cw, "Tone mapping", 4, opts, tags, (int)g->tonemap_mode, 12.0f);
         }
         {
             if (g->blur_level <= 0.01f) snprintf(t, sizeof(t), "Blur (distance & motion)   Off");

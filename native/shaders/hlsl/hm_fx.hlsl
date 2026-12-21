@@ -357,7 +357,7 @@ float depth_resolve_ms_fragment(PostOut IN) : SV_Target {
 float4 dof_extract_fragment(PostOut IN) : SV_Target {
     float3 c = hdrTex.SampleLevel(sLin, IN.uv, 0.0f).rgb;
     float d  = linearViewDepth(depthTex.SampleLevel(sLin, IN.uv, 0.0f), pu.blurParams.z, pu.blurParams.w);
-    float focus = max(pu.blurParams.x, 3.0f);
+    float focus = max(abs(pu.blurParams.x), 3.0f);
     float bgMask = smoothstep(focus * 1.2f, focus * 2.2f, d);
     return float4(c * bgMask, bgMask);
 }
@@ -442,7 +442,19 @@ static float3 neutralToneMap(float3 c) {
     return lerp(c, (float3)newPeak, g);
 }
 
+/* `photoTone` in `game/slopeSky.ts`: straight through the darks and the middle, then over a shoulder, hue held as it brightens. */
+static float3 photoTone(float3 c) {
+    const float from = 0.45f, over = 0.55f;
+    float3 lit = max(c, (float3)0.0f);
+    float most = max(max(lit.r, max(lit.g, lit.b)), 1e-4f);
+    float3 each = min(lit, (float3)from) + (1.0f - exp(max(lit - from, (float3)0.0f) / -over)) * over;
+    float top = min(most, from) + (1.0f - exp(max(most - from, 0.0f) / -over)) * over;
+    float3 held = lerp(lit / most, (float3)1.0f, saturate((most - 1.0f) / (most + 2.0f)) * 0.6f) * top;
+    return lerp(each, held, 0.6f);
+}
+
 static float3 applySelectedToneMap(float3 hdr, float mode) {
+    if (mode > 2.5f) return saturate(photoTone(hdr));
     if (mode > 1.5f) return saturate(neutralToneMap(max(hdr, (float3)0.0f)));
     if (mode > 0.5f) return agxToneMap(hdr);
     /* three's ACESFilmicToneMapping, as the browser's (`game/slope.ts`: ACES, at an exposure of 1.02) */
@@ -453,11 +465,11 @@ static float3 applySelectedToneMap(float3 hdr, float mode) {
  * adaptive S-curve/saturation/vignette, and Jimenez IGN anti-banding dither. */
 static float3 browserGrade(float3 c, float2 uv, float2 pixel, float night, float over) {
     const float3 W = float3(0.2126f, 0.7152f, 0.0722f);
-    float3 shTint = lerp(lerp(float3(0.91f, 0.97f, 1.09f), float3(0.97f, 1.00f, 1.03f), over), float3(0.88f, 0.94f, 1.12f), night);
-    float3 hiTint = lerp(lerp(float3(1.03f, 1.00f, 0.96f), float3(1.00f, 1.00f, 1.01f), over), float3(1.04f, 0.98f, 0.94f), night);
+    float3 shTint = lerp(lerp(float3(0.95f, 0.985f, 1.05f), float3(0.97f, 1.00f, 1.03f), over), float3(0.88f, 0.94f, 1.12f), night);
+    float3 hiTint = lerp(lerp(float3(1.01f, 1.00f, 0.98f), float3(1.00f, 1.00f, 1.01f), over), float3(1.04f, 0.98f, 0.94f), night);
     float l0 = dot(c, W);
     float3 tinted = c * lerp(shTint, hiTint, smoothstep(0.15f, 0.75f, l0));
-    float curve = lerp(0.25f, 0.12f, over) + 0.04f * night;
+    float curve = lerp(0.20f, 0.12f, over) + 0.04f * night;
     float sat   = lerp(1.06f, 0.84f, over);
     float fade  = lerp(0.01f, 0.04f, over);
     float vig   = 0.22f + 0.06f * night;
@@ -524,7 +536,8 @@ static float3 sampleSceneBlurred(float2 uv, float2 pixel, bool doMotion) {
 
     float rawD = depthTex.SampleLevel(sLin, uv, 0.0f);
     float depthHere = linearViewDepth(rawD, pu.blurParams.z, pu.blurParams.w);
-    float focus = max(pu.blurParams.x, 3.0f);
+    float softBack = pu.blurParams.x < 0.0f ? 0.0f : blurLevel; /* (negative: the backdrop stays sharp) */
+    float focus = max(abs(pu.blurParams.x), 3.0f);
     float shutter = pu.blurParams.y;
 
     float3 smeared = hdrTex.SampleLevel(sLin, uv, 0.0f).rgb;
@@ -547,7 +560,7 @@ static float3 sampleSceneBlurred(float2 uv, float2 pixel, bool doMotion) {
                 float3 sum = (float3)0.0f;
                 [unroll] for (int i = 0; i < 8; i++) {
                     float2 suv = clamp(uv + smear * ((float(i) + off) * 0.125f - 0.5f), (float2)0.001f, (float2)0.999f);
-                    sum += hdrTex.SampleLevel(sLin, suv, 0.0f).rgb;
+                    sum += min(hdrTex.SampleLevel(sLin, suv, 0.0f).rgb, (float3)2.0f); /* a glint drawn out is not a white dash */
                 }
                 smeared = sum * 0.125f;
             }
@@ -557,7 +570,7 @@ static float3 sampleSceneBlurred(float2 uv, float2 pixel, bool doMotion) {
     float4 softPremul = dofTex.SampleLevel(sLin, uv, 0.0f);
     float3 soft = softPremul.rgb / max(softPremul.a, 0.001f);
     float away = smoothstep(focus * 2.2f, focus * 9.0f, depthHere)
-               * min(0.95f, blurLevel * 0.85f)
+               * min(0.95f, softBack * 0.85f)
                * smoothstep(0.05f, 0.35f, softPremul.a);
     return lerp(smeared, soft, away);
 }

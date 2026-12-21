@@ -337,7 +337,7 @@ static void hm_ios_audio_stop(hm_ios_audio *au) {
     u.far_size      = (hm_vec4){ (float)_game.slice.far_grid.nx, (float)_game.slice.far_grid.nz, 0.0f, 0.0f };
     u.piste_meta    = (hm_vec4){ _game.slice.piste_x0, _game.slice.piste_z0, 1.0f / fmaxf(_game.slice.piste_cell, 0.25f), 0.0f };
     u.piste_size    = (hm_vec4){ (float)_game.slice.piste_nx, (float)_game.slice.piste_nz, 0.0f, 0.0f };
-    u.flags         = (hm_vec4){ 0.0f, 380.0f, 5200.0f, (float)HM_CDLOD_PATCH_RES }; /* the resort's haze (`fog` in `game/slopeLand.ts`) */
+    u.flags         = (hm_vec4){ 0.0f, 3000.0f, 11000.0f, (float)HM_CDLOD_PATCH_RES }; /* the resort's haze (`fog` in `game/slopeLand.ts`) */
     u.wx_params     = (hm_vec4){ _game.night_amt, _game.whiteout_amt, 0.0f, 0.0f };
     u.fold_ab       = _game.ret.fold_active ? (hm_vec4){ _game.ret.fold_from_k, _game.ret.fold_from_c, _game.ret.fold_to_k, _game.ret.fold_to_c } : (hm_vec4){ 1, 0, 1, 0 };
     u.fold_wave     = (hm_vec4){ _game.ret.fold_cx, _game.ret.fold_cz, _game.ret.fold_front, _game.ret.fold_width };

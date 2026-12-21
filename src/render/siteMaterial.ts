@@ -25,7 +25,7 @@ import type { PaveFrame } from './scene';
 type N = any;
 const {
   Break, Fn, If, Loop, abs, attribute, cameraPosition, cameraProjectionMatrix, clamp, cos, cross, dFdx, dFdy, dot, exp, float, floor, fract, fwidth, int, ivec2, length, log2, mat3, mat4, materialRoughness, max, min, mix,
-  normalMap, normalView, normalViewGeometry, normalWorld, normalWorldGeometry, normalize, positionView, positionViewDirection, positionWorld, pow, screenSize, select, sin, smoothstep, step, texture, transformNormalToView,
+  normalMap, normalView, normalViewGeometry, normalWorld, normalWorldGeometry, normalize, positionView, positionViewDirection, positionWorld, pow, screenSize, select, sign, sin, smoothstep, step, texture, transformNormalToView,
   time, uniform, uv, vec2, vec3, vec4, vertexColor,
 } = TSL as N;
 
@@ -279,18 +279,18 @@ const lit = (m: MeshStandardNodeMaterial, o: { irradiance: N; sun?: N; sky?: N; 
 };
 
 /**
- * Sunlit snow's glints (asked: "a bit of snow sparkle ... also close by groomed / snow surface?"): in `share` of the cells of four
+ * Sunlit snow's glints (asked: "a bit of snow sparkle ... also close by groomed / snow surface?"): in `share` of the cells of two
  * centimetres near the eye, a grain of ice, a round spot within its cell, its face turned its own way, as much as seventy degrees off
  * the surface's. Each flashes where its face turns the sun to the eye (`glintFlash`), and as the eye moves others flash: they twinkle.
- * None past twenty-five metres, where a cell is smaller than a point of the picture. Only the flash takes the grain's face: the snow's
+ * None past seventeen metres, where a cell is smaller than a point of the picture. Only the flash takes the grain's face: the snow's
  * own shading keeps the surface's, so that the grains turned from the sun do not speckle it dark. (Turned no more than some twenty
  * degrees, only those looked at against the sun could flash, the sun and the eye both being low; and none were seen.)
  */
 export const snowGlints = (share: N): Glints => {
-  const P: N = positionWorld.mul(26), cell: N = floor(P);
+  const P: N = positionWorld.mul(48), cell: N = floor(P);
   const hash = (k: [number, number, number], s: number): N => fract(sin(dot(cell, vec3(...k))).mul(s));
   const spot: N = one(smoothstep(0.13, 0.34, length(fract(P).sub(0.5))));
-  const amount: N = step(one(share), hash([12.9898, 78.233, 37.719], 43758.5453)).mul(spot).mul(one(smoothstep(12, 26, length(positionView))));
+  const amount: N = step(one(share), hash([12.9898, 78.233, 37.719], 43758.5453)).mul(spot).mul(one(smoothstep(7, 17, length(positionView))));
   const lean: N = vec3(hash([39.3468, 11.135, 83.155], 24634.6345).sub(0.5), 0, hash([73.156, 52.235, 9.151], 43758.5453).sub(0.5)).mul(4.2);
   const h: N = hash([91.7, 23.4, 61.9], 19283.7).mul(6.2831853);
   const prism: N = vec3(float(1).add(cos(h).mul(0.24)), float(1).add(cos(h.add(2.094395)).mul(0.24)), float(1).add(cos(h.add(4.18879)).mul(0.24)));
@@ -1260,8 +1260,8 @@ export function makeGroundMaterial(turf: TextureSet, soil: TextureSet, shingle: 
  * ground itself lies, 1 level, where its points face otherwise than it does; a sheet that leaves it nought, as the ground re-laid
  * about a cave's mouth does, is taken to lie as it faces, where it had been taken for a wall). Two reads of one texture, and where rock shows three of the other.
  *
- * And snow that has been groomed, where the sheet says so: its first field how far groomed (0 to 1), its second and third the way the
- * machines went (level, a unit long). Groomed snow is smooth, the drifts gone, in lanes the breadth of a machine each a shade apart,
+ * And snow that has been groomed, where the sheet says so: its first field how far groomed (0 to 1), its second and third how far across
+ * the run's line it lies and how far down it (metres). Groomed snow is smooth, the drifts gone, in lanes the breadth of a machine each a shade apart,
  * pressed into the fine ridges of corduroy along its way, which fade out where they are finer than a point of the picture.
  */
 export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?: boolean; lies?: boolean; rock?: TextureSet; edge?: boolean } = {}): MeshStandardNodeMaterial {
@@ -1307,8 +1307,12 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
   // Groomed: lanes some five metres broad across the way the machines went, each its own shade; snowcat pass seams between them;
   // churned till-ball berms along piste borders; skied-out scraped wear in high-traffic lanes; and 6 cm corduroy.
   const groomed: N = clamp(f.x, 0, 1).toVar();
-  const way: N = normalize(vec2(f.y, f.z).add(vec2(0, 1e-4))).toVar(), across: N = vec2(way.y.negate(), way.x).toVar();
-  const alongP: N = dot(at0, way), acrossP: N = dot(at0, across);
+  // (How far across the line and how far down it, as the sheet has them, metres each; and which way is across, by which way the first
+  // grows over the picture. They had been measured from the world's own origin along the way the machines went at each point: kilometres
+  // off, where that way turned by a hair the lanes were thrown metres aside, and a groomed run looked laid in kinked slabs.)
+  const acrossP: N = f.y, alongP: N = f.z;
+  const gx: N = dFdx(at0), gy: N = dFdy(at0), cx: N = dFdx(acrossP), cy: N = dFdy(acrossP), turnedBy: N = gx.x.mul(gy.y).sub(gx.y.mul(gy.x));
+  const across: N = normalize(vec2(cx.mul(gy.y).sub(cy.mul(gx.y)), cy.mul(gx.x).sub(cx.mul(gy.x))).mul(sign(turnedBy)).add(vec2(1e-9, 0))).toVar();
   const lanePos: N = acrossP.div(4.8), lane: N = farHash(vec2(floor(lanePos), 7)).toVar();
   const ridgePos: N = acrossP.div(0.06);
   // (Let go of well before a ridge is as small as a point of the picture: nearer that, they beat against the points in broad stripes.)

@@ -18,7 +18,7 @@ struct TerrainOut {
     float  lie         : TEXCOORD2;  // actual drawn geometry flatness (`lies` in `slopeLand.ts`)
     float  lodLevel    : TEXCOORD3;
     float  morphK      : TEXCOORD4;
-    float3 groomWay    : TEXCOORD5;  // x = groom (0..1), y = dirX, z = dirZ
+    float3 groomWay    : TEXCOORD5;  // x = groom (0..1), y = metres across the line, z = metres down it
     float  ridgeLit    : TEXCOORD6;
     float  forestCov   : TEXCOORD7;
     float  hollow      : TEXCOORD8;  // Laplacian terrain curvature: >0 gully/bowl, <0 convex ridge
@@ -124,7 +124,8 @@ TerrainOut terrain_vertex(PatchVertex IN,
     float morphedY = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ, subMetreBicubic, tier);
     float4 pRGBA = samplePisteRGBA(pisteTex, u.pisteMeta, u.pisteSize, morphedXZ);
     float groom = pRGBA.r;
-    float2 pWay = normalize(pRGBA.gb * 2.0f - 1.0f + float2(0.0f, 1e-4f));
+    /* How far across the run's line and how far down it, in metres (`hm_slice_build_piste_mask`) */
+    float2 pLine = float2((pRGBA.g - 0.5f) * 128.0f, pRGBA.b * 8192.0f);
 
     /* Central-difference slope matching `slopeLand.ts` `nrm()` + `worldSlope(y)` */
     float eps = clamp(cellStep * 0.9f, 1.5f, 16.0f);
@@ -184,7 +185,7 @@ TerrainOut terrain_vertex(PatchVertex IN,
     OUT.lie = lie;
     OUT.lodLevel = p.lodLevel;
     OUT.morphK = morphK;
-    OUT.groomWay = float3(groom, pWay.x, pWay.y);
+    OUT.groomWay = float3(groom, pLine.x, pLine.y);
     OUT.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, morphedXZ);
     OUT.forestCov = forestCov;
     OUT.hollow = hollow;
@@ -516,10 +517,12 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
     }
 
     /* ---------------- Groomed Piste Lanes (4.8m), Pass Seams, Edge Berms & Skied Wear ---------------- */
-    float2 way = normalize(IN.groomWay.yz + float2(0.0f, 1e-4f));
-    float2 across = float2(-way.y, way.x);
-    float alongP = dot(at0, way);
-    float acrossP = dot(at0, across);
+    /* (By the run's own line, not from the world's origin along the way there, where a hair's turn threw the lanes metres aside.) */
+    float acrossP = IN.groomWay.y, alongP = IN.groomWay.z;
+    float2 gxz = ddx(at0), gyz = ddy(at0);
+    float cdx = ddx(acrossP), cdy = ddy(acrossP);
+    float turnedBy = gxz.x * gyz.y - gxz.y * gyz.x;
+    float2 across = normalize(float2(cdx * gyz.y - cdy * gxz.y, cdy * gxz.x - cdx * gyz.x) * (turnedBy < 0.0f ? -1.0f : 1.0f) + float2(1e-9f, 0.0f));
     float lanePos = acrossP / 4.8f;
     float lane = farHash(float2(floor(lanePos), 7.0f));
     float ridgePos = acrossP / 0.06f;

@@ -592,23 +592,31 @@ static float sampleRidgeLit(Texture2D<float> rNear,
     return sampleMaskR8(rFar, fu.farMeta, fu.farSize, xz, 1.0f);
 }
 
-/* Exact `skyAt(dir, disc)` from `game/slope.ts` L762-771 (horizon-matched alpine sky & fog!) */
+/* `skyAt(dir, disc)` in `game/slope.ts`: `clearSky` in `game/slopeSky.ts` (what the air along the way looked scatters), or the weather's grey. */
 static float3 browserSkyAt(float3 dir, float3 sunDir, float overAmt, float nightAmt, bool disc) {
+    const float3 AIR_UP = float3(0.07f, 0.16f, 0.38f);
     float h = saturate(dir.y);
-    float toSun = max(dot(dir, sunDir), 0.0f);
-    float3 clearSky = lerp(float3(0.09f, 0.24f, 0.60f), float3(0.66f, 0.77f, 0.90f), pow(1.0f - h, 5.0f))
-                    + float3(1.0f, 0.84f, 0.60f) * (pow(toSun, 5.0f) * 0.20f + pow(toSun, 40.0f) * 0.45f);
-    float3 greySky  = lerp(float3(0.47f, 0.51f, 0.57f), float3(0.72f, 0.75f, 0.79f), pow(1.0f - h, 3.0f));
+    float c = dot(dir, sunDir);
+    float toSun = max(c, 0.0f);
+    float air = 1.0f / (h * 0.97f + 0.035f);
+    float3 blue = AIR_UP * air;
+    float dust = air * 0.018f;
+    float glow = pow(toSun, 5.0f) * 0.9f + pow(toSun, 40.0f) * 3.2f + 0.55f;
+    float3 from = (blue * ((c * c + 1.0f) * 0.75f) + float3(1.0f, 0.92f, 0.80f) * (dust * glow)) / (blue + dust);
+    float3 clearSky = from * (1.0f - exp(-(blue + dust))) * float3(0.78f, 0.89f, 1.04f) * 0.64f;
+    float3 greySky  = lerp(float3(0.50f, 0.53f, 0.58f), float3(0.58f, 0.61f, 0.65f), pow(1.0f - h, 3.0f));
     float3 col = lerp(clearSky, greySky, overAmt) * lerp(1.0f, 0.04f, nightAmt)
                + float3(0.003f, 0.006f, 0.016f) * nightAmt;
     if (disc) {
-        col += float3(1.0f, 0.93f, 0.80f) * smoothstep(0.99955f, 0.99980f, toSun) * 24.0f
-             * (1.0f - overAmt) * lerp(1.0f, 0.30f, nightAmt);
+        float open = 1.0f - overAmt;
+        open = open * open * open * open;
+        col += float3(1.0f, 0.93f, 0.80f) * (smoothstep(0.99988f, 0.99995f, toSun) * 30.0f + pow(toSun, 900.0f) * 1.6f)
+             * open * lerp(1.0f, 0.30f, nightAmt);
     }
     return col;
 }
 
-/* The haze (`scene.fogNode` in `game/slope.ts`): the land's own (`land.fog`, sent as fogNear and fogFar: 380 to 5200 m on Aror) or the
+/* The haze (`scene.fogNode` in `game/slope.ts`): the land's own (`land.fog`, sent as fogNear and fogFar: 3000 to 11000 m) or the
  * weather's, the nearer of the two as `stepWeather` takes them (`WEATHER`: falling snow 30 to 1300 m, a whiteout 2 to 85 m), eased in
  * as three's `rangeFogFactor` is; and with it the haze lying in the low ground (`lowHaze`), thickest near the sea. Both by the depth
  * along the view, `positionView.z` there: the w of a perspective projection, here. */
@@ -626,14 +634,15 @@ static float3 applyAlpineFog(float3 lit, float3 worldPos, FrameUniforms fu) {
     float distFog = smoothstep(fn, max(ff, fn + 1.0f), depth);
     /* (Measured from the sea, `max(positionWorld.y, 0)`, not from the valley's floor: from there it had been some five times as thick.) */
     float lowHaze = 1.0f - exp(-(depth / 5000.0f) * exp(-max(worldPos.y, 0.0f) / 140.0f));
-    float fogT = saturate(1.0f - (1.0f - distFog) * (1.0f - lowHaze));
+    /* And the air between (`airThrough` in `game/slopeSky.ts`), which takes the blue out of its light first: each range bluer than the last. */
+    float3 through = exp(float3(0.42e-4f, 0.72e-4f, 1.25e-4f) * -depth) * ((1.0f - distFog) * (1.0f - lowHaze));
 
     float3 fogColor = browserSkyAt(normalize(float3(level.x, 0.03f, level.z)), sunDir, max(over * 0.9f, white), nightAmt, false);
-    return lerp(lit, fogColor, fogT);
+    return lerp(fogColor, lit, saturate(through));
 }
 
 /*
- * The browser's lights as its materials take them (`game/slope.ts`): the sun, 0xffecd8 at 3.25 (by night the moon, 0.62, 0.74, 1),
+ * The browser's lights as its materials take them (`game/slope.ts`): the sun, 0xfff0dd at 4.6 (by night the moon, 0.62, 0.74, 1),
  * and `WEATHER`'s share of it; the sky's light that the land's own snow and rock keep for themselves (`SKY_LIGHT`, `uFallback` in
  * `siteMaterial.ts`), and the snow's thrown back onto what faces down (`uBounce`, `BOUNCE_SHARE`); and for everything else, the
  * HemisphereLight 0xc2d6ff over 0xfff4e8 x 1.8 and the sky's synthesized picture at 0.55 (`IBL_STRENGTH`). All linear, and divided by
@@ -650,18 +659,19 @@ struct BrowserLight {
 
 static BrowserLight browserLightOf(FrameUniforms fu) {
     const float INV_PI = 0.318309886f;
+    const float SUN_POWER = 4.6f;   /* `SUN_POWER` in `game/slope.ts` */
     float night = fu.wxParams.x;
     float over  = smoothstep(0.0f, 0.45f, fu.wxParams.y);
     float white = smoothstep(0.45f, 1.00f, fu.wxParams.y);
-    float wSun  = lerp(lerp(lerp(1.0f, 0.30f, over), 0.12f, white), 0.075f, night);
-    float wSky  = lerp(lerp(lerp(1.0f, 1.50f, over), 1.70f, white), 0.11f, night);
+    float wSun  = lerp(lerp(lerp(1.0f, 0.16f, over), 0.05f, white), 0.075f, night);
+    float wSky  = lerp(lerp(lerp(1.0f, 1.60f, over), 1.70f, white), 0.11f, night);
     float overB = max(over * 0.9f, white);
-    float3 sunCol = lerp(float3(1.0f, 0.839f, 0.687f), float3(0.62f, 0.74f, 1.0f), night);
+    float3 sunCol = lerp(float3(1.0f, 0.871f, 0.723f), float3(0.62f, 0.74f, 1.0f), night);
     float sunUp = max(normalize(fu.sunDirMicro.xyz).y, 0.0f);
     BrowserLight b;
-    b.sun = sunCol * (3.25f * wSun * INV_PI);
-    b.land = lerp(float3(0.64f, 0.78f, 1.08f), float3(1.05f, 1.08f, 1.15f), overB) * ((1.0f - 0.72f * night) * INV_PI);
-    b.bounce = (float3(0.64f, 0.78f, 1.08f) * wSky + sunCol * (3.25f * wSun * sunUp)) * (0.8f * 0.35f * INV_PI);
+    b.sun = sunCol * (SUN_POWER * wSun * INV_PI);
+    b.land = lerp(float3(0.47f, 0.61f, 0.92f), float3(1.05f, 1.08f, 1.15f), overB) * ((1.0f - 0.72f * night) * INV_PI);
+    b.bounce = (float3(0.47f, 0.61f, 0.92f) * wSky + sunCol * (SUN_POWER * wSun * sunUp)) * (0.8f * 0.35f * INV_PI);
     b.hemiSky = lerp(float3(0.539f, 0.672f, 1.0f), float3(0.9f, 0.92f, 0.96f), overB) * (wSky * INV_PI);
     /* Weather-aware underside snow bounce and analytic sky IBL: cool under overcast clouds, deep indigo moonlight at night. */
     float3 groundCol = lerp(lerp(float3(1.8f, 1.629f, 1.452f), float3(1.58f, 1.64f, 1.73f), overB), float3(0.24f, 0.32f, 0.48f), night);
@@ -702,11 +712,11 @@ static float3 evalTorchLight(float3 worldPos, float3 N, FrameUniforms fu) {
 
 static float3 computeSnowGlint(float3 worldPos, float3 N, float3 L, float3 V, float dist, float share, bool ultra) {
     if (share < 0.01f || dist > 28.0f) return (float3)0.0f;
-    float3 P = worldPos * 26.0f;
+    float3 P = worldPos * 48.0f;
     float3 cell = floor(P);
     float spot = 1.0f - smoothstep(0.13f, 0.34f, length(frac(P) - 0.5f));
     float amount = step(1.0f - share, hash31(cell, float3(12.9898f, 78.233f, 37.719f), 43758.5453f))
-                 * spot * (1.0f - smoothstep(12.0f, 26.0f, dist));
+                 * spot * (1.0f - smoothstep(7.0f, 17.0f, dist));
     float3 lean = float3(hash31(cell, float3(39.3468f, 11.135f, 83.155f), 24634.6345f) - 0.5f,
                          0.0f,
                          hash31(cell, float3(73.156f, 52.235f, 9.151f), 43758.5453f) - 0.5f) * 4.2f;

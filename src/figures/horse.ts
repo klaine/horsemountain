@@ -225,7 +225,7 @@ export class Horse {
     // Separate leather saddle/bridle (pebbled micro-bump, roughness ~0.46) from woven wool saddle cloth (matt + velvet sheen) and gold trim.
     const tackMat = (() => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const { abs, cross, dFdx, dFdy, dot, float, mix, mx_noise_float, normalViewGeometry, normalize, positionGeometry, positionView, select, sign, smoothstep, vec3, vertexColor } = TSL as any;
+      const { abs, cross, dFdx, dFdy, dot, faceDirection, float, mix, mx_noise_float, normalViewGeometry, normalize, positionGeometry, positionView, select, sign, smoothstep, vec3, vertexColor } = TSL as any;
       const m = new MeshPhysicalNodeMaterial({ vertexColors: true, roughness: 0.6, metalness: 0, side: DoubleSide });
       const vc = vertexColor().rgb, p = positionGeometry;
       const wool = smoothstep(1.06, 1.26, vc.b.div(vc.r.max(0.01))).toVar();
@@ -236,7 +236,7 @@ export class Horse {
       m.sheenNode = mix(vec3(0.03), vc.mul(0.6).add(0.08), wool);
       m.sheenRoughnessNode = float(0.68);
       const rise = grain.mul(mix(float(0.0014), float(0.0008), wool));
-      const dx = dFdx(positionView), dy = dFdy(positionView), nv = normalViewGeometry;
+      const dx = dFdx(positionView), dy = dFdy(positionView), nv = normalViewGeometry.mul(faceDirection);
       const r1 = cross(dy, nv), r2 = cross(nv, dx), det = dot(dx, r1);
       const grad = sign(det).mul(dFdx(rise).mul(r1).add(dFdy(rise).mul(r2)));
       m.normalNode = select(abs(det).greaterThan(1e-10), normalize(abs(det).max(1e-12).mul(nv).sub(grad)), nv);

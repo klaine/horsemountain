@@ -34,10 +34,11 @@ typedef enum {
 } hm_aa_mode;
 
 typedef enum {
-    HM_TONE_ACES    = 0, /* the browser's (three's `ACESFilmicToneMapping`, exposure 1.02) */
+    HM_TONE_ACES    = 0, /* three's `ACESFilmicToneMapping` */
     HM_TONE_AGX     = 1, /* Filmic AgX Punchy */
     HM_TONE_NEUTRAL = 2, /* Neutral linear-shoulder */
-    HM_TONE_COUNT   = 3
+    HM_TONE_PHOTO   = 3, /* the browser's own (`photoTone` in `game/slopeSky.ts`): the default */
+    HM_TONE_COUNT   = 4
 } hm_tonemap_mode;
 
 typedef enum {

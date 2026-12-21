@@ -534,23 +534,31 @@ static inline float sampleRidgeLit(texture2d<float, access::read> ridgeNear,
     return sampleMaskR8(ridgeFar, u.farMeta, u.farSize, xz, 1.0f);
 }
 
-/* Exact `skyAt(dir, disc)` from `game/slope.ts` L762-771 (horizon-matched alpine sky & fog!) */
+/* `skyAt(dir, disc)` in `game/slope.ts`: `clearSky` in `game/slopeSky.ts` (what the air along the way looked scatters), or the weather's grey. */
 static inline float3 browserSkyAt(float3 dir, float3 sunDir, float overAmt, float nightAmt, bool disc) {
+    const float3 AIR_UP = float3(0.07f, 0.16f, 0.38f);
     float h = saturate(dir.y);
-    float toSun = max(dot(dir, sunDir), 0.0f);
-    float3 clearSky = mix(float3(0.09f, 0.24f, 0.60f), float3(0.66f, 0.77f, 0.90f), pow(1.0f - h, 5.0f))
-                    + float3(1.0f, 0.84f, 0.60f) * (pow(toSun, 5.0f) * 0.20f + pow(toSun, 40.0f) * 0.45f);
-    float3 greySky  = mix(float3(0.47f, 0.51f, 0.57f), float3(0.72f, 0.75f, 0.79f), pow(1.0f - h, 3.0f));
+    float c = dot(dir, sunDir);
+    float toSun = max(c, 0.0f);
+    float air = 1.0f / (h * 0.97f + 0.035f);
+    float3 blue = AIR_UP * air;
+    float dust = air * 0.018f;
+    float glow = pow(toSun, 5.0f) * 0.9f + pow(toSun, 40.0f) * 3.2f + 0.55f;
+    float3 from = (blue * ((c * c + 1.0f) * 0.75f) + float3(1.0f, 0.92f, 0.80f) * (dust * glow)) / (blue + dust);
+    float3 clearSky = from * (1.0f - exp(-(blue + dust))) * float3(0.78f, 0.89f, 1.04f) * 0.64f;
+    float3 greySky  = mix(float3(0.50f, 0.53f, 0.58f), float3(0.58f, 0.61f, 0.65f), pow(1.0f - h, 3.0f));
     float3 col = mix(clearSky, greySky, overAmt) * mix(1.0f, 0.04f, nightAmt)
                + float3(0.003f, 0.006f, 0.016f) * nightAmt;
     if (disc) {
-        col += float3(1.0f, 0.93f, 0.80f) * smoothstep(0.99955f, 0.99980f, toSun) * 24.0f
-             * (1.0f - overAmt) * mix(1.0f, 0.30f, nightAmt);
+        float open = 1.0f - overAmt;
+        open = open * open * open * open;
+        col += float3(1.0f, 0.93f, 0.80f) * (smoothstep(0.99988f, 0.99995f, toSun) * 30.0f + pow(toSun, 900.0f) * 1.6f)
+             * open * mix(1.0f, 0.30f, nightAmt);
     }
     return col;
 }
 
-/* The haze (`scene.fogNode` in `game/slope.ts`): the land's own (`land.fog`, sent as fogNear and fogFar: 380 to 5200 m on Aror) or the
+/* The haze (`scene.fogNode` in `game/slope.ts`): the land's own (`land.fog`, sent as fogNear and fogFar: 3000 to 11000 m) or the
  * weather's, the nearer of the two as `stepWeather` takes them (`WEATHER`: falling snow 30 to 1300 m, a whiteout 2 to 85 m), eased in
  * as three's `rangeFogFactor` is; and with it the haze lying in the low ground (`lowHaze`), thickest near the sea. Both by the depth
  * along the view, `positionView.z` there: the w of a perspective projection, here. */
@@ -568,14 +576,15 @@ static inline float3 applyAlpineFog(float3 lit, float3 worldPos, constant FrameU
     float distFog = smoothstep(fn, max(ff, fn + 1.0f), depth);
     /* (Measured from the sea, `max(positionWorld.y, 0)`, not from the valley's floor: from there it had been some five times as thick.) */
     float lowHaze = 1.0f - exp(-(depth / 5000.0f) * exp(-max(worldPos.y, 0.0f) / 140.0f));
-    float fogT = saturate(1.0f - (1.0f - distFog) * (1.0f - lowHaze));
+    /* And the air between (`airThrough` in `game/slopeSky.ts`), which takes the blue out of its light first: each range bluer than the last. */
+    float3 through = exp(float3(0.42e-4f, 0.72e-4f, 1.25e-4f) * -depth) * ((1.0f - distFog) * (1.0f - lowHaze));
 
     float3 fogColor = browserSkyAt(normalize(float3(level.x, 0.03f, level.z)), sunDir, max(over * 0.9f, white), nightAmt, false);
-    return mix(lit, fogColor, fogT);
+    return mix(fogColor, lit, saturate(through));
 }
 
 /*
- * The browser's lights as its materials take them (`game/slope.ts`): the sun, 0xffecd8 at 3.25 (by night the moon, 0.62, 0.74, 1),
+ * The browser's lights as its materials take them (`game/slope.ts`): the sun, 0xfff0dd at 4.6 (by night the moon, 0.62, 0.74, 1),
  * and `WEATHER`'s share of it; the sky's light that the land's own snow and rock keep for themselves (`SKY_LIGHT`, `uFallback` in
  * `siteMaterial.ts`), and the snow's thrown back onto what faces down (`uBounce`, `BOUNCE_SHARE`); and for everything else, the
  * HemisphereLight 0xc2d6ff over 0xfff4e8 x 1.8 and the sky's synthesized picture at 0.55 (`IBL_STRENGTH`). All linear, and divided by
@@ -592,18 +601,19 @@ struct BrowserLight {
 
 static inline BrowserLight browserLightOf(constant FrameUniforms &u) {
     const float INV_PI = 0.318309886f;
+    const float SUN_POWER = 4.6f;   /* `SUN_POWER` in `game/slope.ts` */
     float night = u.wxParams.x;
     float over  = smoothstep(0.0f, 0.45f, u.wxParams.y);
     float white = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float wSun  = mix(mix(mix(1.0f, 0.30f, over), 0.12f, white), 0.075f, night);
-    float wSky  = mix(mix(mix(1.0f, 1.50f, over), 1.70f, white), 0.11f, night);
+    float wSun  = mix(mix(mix(1.0f, 0.16f, over), 0.05f, white), 0.075f, night);
+    float wSky  = mix(mix(mix(1.0f, 1.60f, over), 1.70f, white), 0.11f, night);
     float overB = max(over * 0.9f, white);
-    float3 sunCol = mix(float3(1.0f, 0.839f, 0.687f), float3(0.62f, 0.74f, 1.0f), night);
+    float3 sunCol = mix(float3(1.0f, 0.871f, 0.723f), float3(0.62f, 0.74f, 1.0f), night);
     float sunUp = max(normalize(u.sunDirMicro.xyz).y, 0.0f);
     BrowserLight b;
-    b.sun = sunCol * (3.25f * wSun * INV_PI);
-    b.land = mix(float3(0.64f, 0.78f, 1.08f), float3(1.05f, 1.08f, 1.15f), overB) * ((1.0f - 0.72f * night) * INV_PI);
-    b.bounce = (float3(0.64f, 0.78f, 1.08f) * wSky + sunCol * (3.25f * wSun * sunUp)) * (0.8f * 0.35f * INV_PI);
+    b.sun = sunCol * (SUN_POWER * wSun * INV_PI);
+    b.land = mix(float3(0.47f, 0.61f, 0.92f), float3(1.05f, 1.08f, 1.15f), overB) * ((1.0f - 0.72f * night) * INV_PI);
+    b.bounce = (float3(0.47f, 0.61f, 0.92f) * wSky + sunCol * (SUN_POWER * wSun * sunUp)) * (0.8f * 0.35f * INV_PI);
     b.hemiSky = mix(float3(0.539f, 0.672f, 1.0f), float3(0.9f, 0.92f, 0.96f), overB) * (wSky * INV_PI);
     /* Weather-aware underside snow bounce and analytic sky IBL: cool under overcast clouds, deep indigo moonlight at night. */
     float3 groundCol = mix(mix(float3(1.8f, 1.629f, 1.452f), float3(1.58f, 1.64f, 1.73f), overB), float3(0.24f, 0.32f, 0.48f), night);
@@ -644,11 +654,11 @@ static inline float3 evalTorchLight(float3 worldPos, float3 N, constant FrameUni
 
 static inline float3 computeSnowGlint(float3 worldPos, float3 N, float3 L, float3 V, float dist, float share, bool ultra) {
     if (share < 0.01f || dist > 28.0f) return float3(0.0f);
-    float3 P = worldPos * 26.0f;
+    float3 P = worldPos * 48.0f;
     float3 cell = floor(P);
     float spot = 1.0f - smoothstep(0.13f, 0.34f, length(fract(P) - 0.5f));
     float amount = step(1.0f - share, hash31(cell, float3(12.9898f, 78.233f, 37.719f), 43758.5453f))
-                 * spot * (1.0f - smoothstep(12.0f, 26.0f, dist));
+                 * spot * (1.0f - smoothstep(7.0f, 17.0f, dist));
     float3 lean = float3(hash31(cell, float3(39.3468f, 11.135f, 83.155f), 24634.6345f) - 0.5f,
                          0.0f,
                          hash31(cell, float3(73.156f, 52.235f, 9.151f), 43758.5453f) - 0.5f) * 4.2f;
@@ -683,7 +693,7 @@ struct TerrainOut {
     float  lie;          // actual drawn geometry flatness (`lies` in `slopeLand.ts`)
     float  lodLevel;
     float  morphK;
-    float3 groomWay;     // x = groom (0..1), y = dirX, z = dirZ
+    float3 groomWay;     // x = groom (0..1), y = metres across the line, z = metres down it
     float  ridgeLit;
     float  forestCov;
     float  hollow;       // Laplacian terrain curvature: >0 gully/bowl, <0 convex ridge
@@ -801,7 +811,8 @@ vertex TerrainOut terrain_vertex(PatchVertex in [[stage_in]],
     float morphedY = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ, subMetreBicubic, tier);
     float4 pRGBA = samplePisteRGBA(pisteTex, u.pisteMeta, u.pisteSize, morphedXZ);
     float groom = pRGBA.r;
-    float2 pWay = normalize(pRGBA.gb * 2.0f - 1.0f + float2(0.0f, 1e-4f));
+    /* How far across the run's line and how far down it, in metres (`hm_slice_build_piste_mask`) */
+    float2 pLine = float2((pRGBA.g - 0.5f) * 128.0f, pRGBA.b * 8192.0f);
 
     /* Central-difference slope matching `slopeLand.ts` `nrm()` + `worldSlope(y)` */
     float eps = clamp(cellStep * 0.9f, 1.5f, 16.0f);
@@ -861,7 +872,7 @@ vertex TerrainOut terrain_vertex(PatchVertex in [[stage_in]],
     out.lie = lie;
     out.lodLevel = p.lodLevel;
     out.morphK = morphK;
-    out.groomWay = float3(groom, pWay.x, pWay.y);
+    out.groomWay = float3(groom, pLine.x, pLine.y);
     out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, morphedXZ);
     out.forestCov = forestCov;
     out.hollow = hollow;
@@ -1161,10 +1172,12 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     }
 
     /* ---------------- Groomed Piste Lanes (4.8m), Pass Seams, Edge Berms & Skied Wear ---------------- */
-    float2 way = normalize(in.groomWay.yz + float2(0.0f, 1e-4f));
-    float2 across = float2(-way.y, way.x);
-    float alongP = dot(at0, way);
-    float acrossP = dot(at0, across);
+    /* (By the run's own line, not from the world's origin along the way there, where a hair's turn threw the lanes metres aside.) */
+    float acrossP = in.groomWay.y, alongP = in.groomWay.z;
+    float2 gxz = dfdx(at0), gyz = dfdy(at0);
+    float cdx = dfdx(acrossP), cdy = dfdy(acrossP);
+    float turnedBy = gxz.x * gyz.y - gxz.y * gyz.x;
+    float2 across = normalize(float2(cdx * gyz.y - cdy * gxz.y, cdy * gxz.x - cdx * gyz.x) * (turnedBy < 0.0f ? -1.0f : 1.0f) + float2(1e-9f, 0.0f));
     float lanePos = acrossP / 4.8f;
     float lane = farHash(float2(floor(lanePos), 7.0f));
     float ridgePos = acrossP / 0.06f;
@@ -1482,6 +1495,42 @@ vertex SkyOut sky_vertex(uint vid [[vertex_id]]) {
     return out;
 }
 
+/* The clouds' picture (`cloudPicture` in `game/slopeSky.ts`), worked out where it is read: noise at some sizes, bent by noise of its own. */
+static inline float cloudField(float2 at, int sizes) {
+    float2 p = at * 4.0f;
+    p += (float2(farNoise(p * 0.75f + 3.1f), farNoise(p * 0.75f + 17.7f)) - 0.5f) * 0.88f;
+    float sum = 0.0f, share = 0.5f, all = 0.0f;
+    for (int i = 0; i < sizes; i++) {
+        sum += farNoise(p + float2(7.3f, 1.9f) * float(i)) * share;
+        all += share;
+        share *= 0.53f;
+        p *= 2.03f;
+    }
+    return saturate((sum / all - 0.5f) * 1.35f + 0.5f);
+}
+
+/* `cloudsOver` in `game/slopeSky.ts`: high thin cloud drawn out in the wind, and broken banks under it. The fourth: how far they hide the sky. */
+static inline float4 cloudsOver(float3 dir, float3 sun, float2 drift) {
+    float2 over = dir.xz / (max(dir.y, 0.03f) + 0.1f);
+    float toSun = max(dot(dir, sun), 0.0f);
+    float along = over.x * 0.82f + over.y * 0.57f, aside = over.y * 0.82f - over.x * 0.57f;
+    float wisp = smoothstep(0.46f, 0.86f, cloudField(float2(along * 0.035f, aside * 0.16f) + drift * 0.6f, 4) * 0.62f
+                                        + cloudField(float2(along * 0.11f, aside * 0.62f) + drift, 3) * 0.38f) * 0.55f;
+    float2 low = over * 0.085f + drift * 1.7f + 0.37f;
+    float thick = cloudField(low, 7);
+    float sunward = cloudField(low + sun.xz * 0.035f, 4);
+    float bank = smoothstep(0.56f, 0.72f, thick);
+    float lit = saturate((thick - sunward) * 2.6f + 0.62f - bank * 0.22f);
+    float silver = pow(toSun, 8.0f) * 0.7f;
+    float3 bankLight = mix(float3(0.27f, 0.34f, 0.46f), float3(0.95f, 0.90f, 0.84f), lit)
+                     + float3(1.0f, 0.88f, 0.70f) * (silver * (1.0f - bank * 0.6f));
+    float3 wispLight = float3(0.70f, 0.74f, 0.80f) + float3(1.0f, 0.88f, 0.70f) * silver;
+    float seen = smoothstep(0.015f, 0.2f, dir.y);
+    float b = bank * 0.9f * seen;
+    float w = wisp * seen * (1.0f - b);
+    return float4((bankLight * b + wispLight * w) / max(b + w, 1e-3f), b + w);
+}
+
 fragment float4 sky_fragment(SkyOut in [[stage_in]],
                              constant FrameUniforms &u [[buffer(1)]]) {
     if (u.wxParams.w > 0.5f) {
@@ -1496,21 +1545,11 @@ fragment float4 sky_fragment(SkyOut in [[stage_in]],
 
     float3 sky = browserSkyAt(rd, L, overAmt, nightAmt, true);
 
-    /* Exact browser high drifting sunlit clouds (`slope.ts` L788-799) */
+    /* The clouds (`cloudsOver`), drifting with the wind that carries their shadows */
     if (rd.y > 0.01f && overAmt < 0.98f) {
-        float2 over = rd.xz / (max(rd.y, 0.03f) + 0.10f);
-        float2 drift = float2(u.camPosTime.w * 0.0022f, u.camPosTime.w * 0.0010f);
-        float2 cUv = over * float2(0.11f, 0.28f) + drift;
-        float wisp = fbm4(cUv * 2.8f);
-        float wispSun = fbm4((cUv + L.xz * 0.022f) * 2.8f);
-        float cloud = smoothstep(0.42f, 0.74f, wisp) * smoothstep(0.02f, 0.16f, rd.y) * 0.56f;
-        float sunEdge = saturate((wisp - wispSun) * 2.4f + 0.55f);
-        float toSun = max(dot(rd, L), 0.0f);
-        float silver = pow(toSun, 6.0f) * 0.55f + toSun * 0.20f;
-        float3 litCloud = (mix(float3(0.68f, 0.76f, 0.88f), float3(1.04f, 1.00f, 0.94f), sunEdge)
-                        + float3(1.0f, 0.90f, 0.74f) * (silver * (1.0f - wisp * 0.6f)))
-                        * mix(1.0f, 0.07f, nightAmt);
-        sky = mix(sky, litCloud, cloud * (1.0f - overAmt));
+        float2 drift = float2(6.5f, 2.8f) * (u.camPosTime.w * 0.00018f);
+        float4 cloud = cloudsOver(rd, L, drift);
+        sky = mix(sky, cloud.rgb * mix(1.0f, 0.07f, nightAmt), cloud.a * (1.0f - overAmt));
     }
 
     /* Starry Alpine Night + Shimmering Aurora Borealis Ribbons (`slope.ts` L802-806) */
@@ -3256,7 +3295,7 @@ fragment float4 dof_extract_fragment(PostOut in [[stage_in]],
     constexpr sampler sLin(filter::linear, address::clamp_to_edge);
     float3 c = hdrTex.sample(sLin, in.uv).rgb;
     float d  = linearViewDepth(depthTex.sample(sLin, in.uv), pu.blurParams.z, pu.blurParams.w);
-    float focus = max(pu.blurParams.x, 3.0f);
+    float focus = max(abs(pu.blurParams.x), 3.0f);
     float bgMask = smoothstep(focus * 1.2f, focus * 2.2f, d);
     return float4(c * bgMask, bgMask);
 }
@@ -3340,7 +3379,19 @@ static inline float3 neutralToneMap(float3 c) {
     return mix(c, float3(newPeak), g);
 }
 
+/* `photoTone` in `game/slopeSky.ts`: straight through the darks and the middle, then over a shoulder, hue held as it brightens. */
+static inline float3 photoTone(float3 c) {
+    const float from = 0.45f, over = 0.55f;
+    float3 lit = max(c, float3(0.0f));
+    float most = max(max(lit.r, max(lit.g, lit.b)), 1e-4f);
+    float3 each = min(lit, float3(from)) + (1.0f - exp(max(lit - from, float3(0.0f)) / -over)) * over;
+    float top = min(most, from) + (1.0f - exp(max(most - from, 0.0f) / -over)) * over;
+    float3 held = mix(lit / most, float3(1.0f), saturate((most - 1.0f) / (most + 2.0f)) * 0.6f) * top;
+    return mix(each, held, 0.6f);
+}
+
 static inline float3 applySelectedToneMap(float3 hdr, float mode) {
+    if (mode > 2.5f) return saturate(photoTone(hdr));
     if (mode > 1.5f) return saturate(neutralToneMap(max(hdr, float3(0.0f))));
     if (mode > 0.5f) return agxToneMap(hdr);
     /* three's ACESFilmicToneMapping, as the browser's (`game/slope.ts`: ACES, at an exposure of 1.02) */
@@ -3351,11 +3402,11 @@ static inline float3 applySelectedToneMap(float3 hdr, float mode) {
  * adaptive S-curve/saturation/vignette, and Jimenez IGN anti-banding dither. */
 static inline float3 browserGrade(float3 c, float2 uv, float2 pixel, float night, float over) {
     const float3 W = float3(0.2126f, 0.7152f, 0.0722f);
-    float3 shTint = mix(mix(float3(0.91f, 0.97f, 1.09f), float3(0.97f, 1.00f, 1.03f), over), float3(0.88f, 0.94f, 1.12f), night);
-    float3 hiTint = mix(mix(float3(1.03f, 1.00f, 0.96f), float3(1.00f, 1.00f, 1.01f), over), float3(1.04f, 0.98f, 0.94f), night);
+    float3 shTint = mix(mix(float3(0.95f, 0.985f, 1.05f), float3(0.97f, 1.00f, 1.03f), over), float3(0.88f, 0.94f, 1.12f), night);
+    float3 hiTint = mix(mix(float3(1.01f, 1.00f, 0.98f), float3(1.00f, 1.00f, 1.01f), over), float3(1.04f, 0.98f, 0.94f), night);
     float l0 = dot(c, W);
     float3 tinted = c * mix(shTint, hiTint, smoothstep(0.15f, 0.75f, l0));
-    float curve = mix(0.25f, 0.12f, over) + 0.04f * night;
+    float curve = mix(0.20f, 0.12f, over) + 0.04f * night;
     float sat   = mix(1.06f, 0.84f, over);
     float fade  = mix(0.01f, 0.04f, over);
     float vig   = 0.22f + 0.06f * night;
@@ -3432,7 +3483,9 @@ fragment float4 composite_agx_fragment(PostOut in [[stage_in]],
         if (blurLevel <= 0.001f) return hdrTex.sample(sLin, uv).rgb;
         float rawD = depthTex.sample(sLin, uv);
         float depthHere = linearViewDepth(rawD, pu.blurParams.z, pu.blurParams.w);
-        float focus = max(pu.blurParams.x, 3.0f);
+        /* (The backdrop out of focus only in staged shots: the host sends the focus negative where it is to stay sharp.) */
+        float softBack = pu.blurParams.x < 0.0f ? 0.0f : blurLevel;
+        float focus = max(abs(pu.blurParams.x), 3.0f);
         float shutter = pu.blurParams.y;
         float3 smeared = hdrTex.sample(sLin, uv).rgb;
         if (doMotion && shutter > 0.001f) {
@@ -3453,7 +3506,7 @@ fragment float4 composite_agx_fragment(PostOut in [[stage_in]],
                     float3 sum = float3(0.0f);
                     for (int i = 0; i < 8; i++) {
                         float2 suv = clamp(uv + smear * ((float(i) + off) * 0.125f - 0.5f), float2(0.001f), float2(0.999f));
-                        sum += hdrTex.sample(sLin, suv).rgb;
+                        sum += min(hdrTex.sample(sLin, suv).rgb, float3(2.0f)); /* a glint drawn out is not a white dash */
                     }
                     smeared = sum * 0.125f;
                 }
@@ -3462,7 +3515,7 @@ fragment float4 composite_agx_fragment(PostOut in [[stage_in]],
         float4 softPremul = dofTex.sample(sLin, uv);
         float3 soft = softPremul.rgb / max(softPremul.a, 0.001f);
         float away = smoothstep(focus * 2.2f, focus * 9.0f, depthHere)
-                   * min(0.95f, blurLevel * 0.85f)
+                   * min(0.95f, softBack * 0.85f)
                    * smoothstep(0.05f, 0.35f, softPremul.a);
         return mix(smeared, soft, away);
     };

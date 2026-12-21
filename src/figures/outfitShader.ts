@@ -12,7 +12,7 @@ import * as TSL from 'three/tsl';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
 const {
-  abs, clamp, cross, dFdx, dFdy, dot, float, fwidth, length, mix, mx_noise_float, normalViewGeometry, normalWorld, normalize, positionGeometry, positionLocal, positionView, select, sign,
+  abs, clamp, cross, dFdx, dFdy, dot, faceDirection, float, fwidth, length, mix, mx_noise_float, normalViewGeometry, normalWorld, normalize, positionGeometry, positionLocal, positionView, select, sign,
   sin, smoothstep, time, uniform, vec3, vec4, vertexColor,
 } = TSL as N;
 
@@ -39,7 +39,9 @@ export function outfitClothMaterial(o: { cloak?: boolean } = {}): MeshPhysicalNo
 
   // Boot/cuff frost plus dynamic snow dusting settling on upward-facing shoulders, hood, mantle, and cloak during powder & snowfall.
   const frostNoise: N = mx_noise_float(p.mul(18).add(7.1)).mul(0.5).add(0.5);
-  const bootFrost: N = o.cloak ? float(0) : smoothstep(0.32, 0.04, p.y).mul(smoothstep(0.38, 0.72, frostNoise)).mul(0.38);
+  // (The boots' fine as rime, thickest at the sole: in patches a hand across, half of them white and half bare, they were a cow's hide.)
+  const bootRime: N = mx_noise_float(p.mul(130).add(7.1)).mul(0.3).add(mx_noise_float(p.mul(34).add(2.3)).mul(0.2)).add(0.6).clamp(0, 1);
+  const bootFrost: N = o.cloak ? float(0) : smoothstep(0.2, 0.0, p.y).mul(bootRime).mul(0.3);
   const shoulderDust: N = smoothstep(0.38, 0.78, normalWorld.y).mul(smoothstep(0.32, 0.74, frostNoise)).mul((heroWindUniforms.uSnowDust as N).mul(0.68));
   const frost: N = clamp(bootFrost.add(shoulderDust), 0, 0.78).toVar();
 
@@ -57,7 +59,7 @@ export function outfitClothMaterial(o: { cloak?: boolean } = {}): MeshPhysicalNo
 
   // Micro-bump from the weave and fabric slub.
   const rise: N = weave.mul(0.0009).add(slub.mul(0.0014));
-  const dx: N = dFdx(positionView), dy: N = dFdy(positionView), nv: N = normalViewGeometry;
+  const dx: N = dFdx(positionView), dy: N = dFdy(positionView), nv: N = normalViewGeometry.mul(faceDirection);
   const r1: N = cross(dy, nv), r2: N = cross(nv, dx), det: N = dot(dx, r1);
   const grad: N = sign(det).mul(dFdx(rise).mul(r1).add(dFdy(rise).mul(r2)));
   m.normalNode = select(abs(det).greaterThan(1e-10), normalize(abs(det).max(1e-12).mul(nv).sub(grad)), nv);

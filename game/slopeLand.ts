@@ -905,13 +905,13 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         const nl = Math.hypot(gx, 1, gz);
         return [-gx / nl, 1 / nl, -gz / nl, lies];
       };
-      // (Each point's place against the line, once: how groomed it is and which way the machines went — only allocated when groomed.)
+      // (Each point's place against the line, once: how groomed it is, how far across the line and how far down it — only allocated when groomed.)
       const groom = groomedHere ? new Float32Array(g.nx * g.nz * 3) : null;
       if (groom) for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
         if (Number.isNaN(H(i, j))) continue;
         pisteUv(g.x0 + i * g.cell, g.z0 + j * g.cell);
         const o = (j * g.nx + i) * 3;
-        groom[o] = 1 - offPiste(); groom[o + 1] = last.dx; groom[o + 2] = last.dz;
+        groom[o] = 1 - offPiste(); groom[o + 1] = -last.left; groom[o + 2] = last.s;
       }
       const vertex = (i: number, j: number, drop = 0): number => {
         const k = j * g.nx + i;
@@ -1142,7 +1142,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       },
     } : {}),
     // (Off the piste, as far out over the land about the run as it is drawn, short of its edge by thirty metres.)
-    roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, lodStats, fog: [380, 5200], sun: SUN, sky: 1.0, shade,
+    roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, lodStats, fog: [3000, 11000], sun: SUN, sky: 1.0, shade,
     farWoods: woodsUp ? (woodsUp - 60) / 600 : undefined,
     trees: woodsGrown ? (eye, seconds) => woodsGrown!.update(eye, seconds) : undefined,
     dispose: () => {

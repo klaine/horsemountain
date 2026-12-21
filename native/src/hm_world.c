@@ -340,7 +340,7 @@ static uint8_t sample_piste(const hm_slice *s, float x, float z) {
     int i = (int)floorf((x - s->piste_x0) / s->piste_cell + 0.5f);
     int j = (int)floorf((z - s->piste_z0) / s->piste_cell + 0.5f);
     if (i < 0 || j < 0 || i >= s->piste_nx || j >= s->piste_nz) return 0;
-    return s->piste_rgba[((size_t)j * (size_t)s->piste_nx + (size_t)i) * 4];
+    return (uint8_t)(s->piste_rgba[((size_t)j * (size_t)s->piste_nx + (size_t)i) * 4] >> 8);
 }
 
 static bool near_village_or_lake(const hm_world *w, float x, float z, float extra_margin) {

@@ -26,7 +26,7 @@ import { heroWindUniforms } from './outfitShader';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
 const {
-  abs, clamp, cross, dFdx, dFdy, dot, float, Fn, fwidth, If, length, mix, mx_noise_float, normalViewGeometry, normalWorld, normalize, positionGeometry, positionView, select, sign,
+  abs, clamp, cross, dFdx, dFdy, dot, faceDirection, float, Fn, fwidth, If, length, mix, mx_noise_float, normalViewGeometry, normalWorld, normalize, positionGeometry, positionView, select, sign,
   smoothstep, vec3, vec4, vertexColor,
 } = TSL as N;
 
@@ -78,7 +78,9 @@ export function horseCoatMaterial(): MeshPhysicalNodeMaterial {
   const hoof: N = smoothstep(0.13, 0.085, p.y).toVar();
   const hornGrain: N = mx_noise_float(vec3(p.x.mul(95), p.y.mul(14), p.z.mul(95))).mul(0.08);
   const frostNoise: N = mx_noise_float(p.mul(19).add(4.2)).mul(0.5).add(0.5);
-  const fetlockFrost: N = smoothstep(0.32, 0.07, p.y).mul(float(1).sub(hoof)).mul(smoothstep(0.35, 0.72, frostNoise)).mul(0.34);
+  // (Fine as rime caught in the hair, not in patches: those, half white and half bare over dark legs, were a cow's hide.)
+  const fetlockRime: N = mx_noise_float(vec3(p.x.mul(150), p.y.mul(38), p.z.mul(150))).mul(0.35).add(mx_noise_float(p.mul(36).add(1.7)).mul(0.2)).add(0.55).clamp(0, 1);
+  const fetlockFrost: N = smoothstep(0.26, 0.08, p.y).mul(float(1).sub(hoof)).mul(fetlockRime).mul(0.26);
   const backDust: N = smoothstep(0.42, 0.8, normalWorld.y).mul(smoothstep(0.3, 0.72, frostNoise)).mul((heroWindUniforms.uSnowDust as N).mul(0.65));
   const frost: N = clamp(fetlockFrost.add(backDust), 0, 0.75).toVar();
   // (Lighter along the lighter hair and warmer, as a bay's hair is redder and more golden at its tips; times the coat's colour.)
@@ -95,7 +97,7 @@ export function horseCoatMaterial(): MeshPhysicalNodeMaterial {
   // The surface ruffled by the hair: its slope bent by how the streaks rise and fall across the picture, as a bump map bends it
   // (the coat lifted a millimetre or two along the lighter hair).
   const rise: N = mix(hair.mul(0.0016), hornGrain.mul(0.002), hoof);
-  const dx: N = dFdx(positionView), dy: N = dFdy(positionView), nv: N = normalViewGeometry;
+  const dx: N = dFdx(positionView), dy: N = dFdy(positionView), nv: N = normalViewGeometry.mul(faceDirection);
   const r1: N = cross(dy, nv), r2: N = cross(nv, dx), det: N = dot(dx, r1);
   const grad: N = sign(det).mul(dFdx(rise).mul(r1).add(dFdy(rise).mul(r2)));
   m.normalNode = select(abs(det).greaterThan(1e-10), normalize(abs(det).max(1e-12).mul(nv).sub(grad)), nv);

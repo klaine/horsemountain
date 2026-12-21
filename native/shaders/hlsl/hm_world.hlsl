@@ -120,6 +120,42 @@ SkyOut sky_vertex(uint vid : SV_VertexID) {
     return OUT;
 }
 
+/* The clouds' picture (`cloudPicture` in `game/slopeSky.ts`), worked out where it is read: noise at some sizes, bent by noise of its own. */
+static float cloudField(float2 at, int sizes) {
+    float2 p = at * 4.0f;
+    p += (float2(farNoise(p * 0.75f + 3.1f), farNoise(p * 0.75f + 17.7f)) - 0.5f) * 0.88f;
+    float sum = 0.0f, share = 0.5f, all = 0.0f;
+    for (int i = 0; i < sizes; i++) {
+        sum += farNoise(p + float2(7.3f, 1.9f) * float(i)) * share;
+        all += share;
+        share *= 0.53f;
+        p *= 2.03f;
+    }
+    return saturate((sum / all - 0.5f) * 1.35f + 0.5f);
+}
+
+/* `cloudsOver` in `game/slopeSky.ts`: high thin cloud drawn out in the wind, and broken banks under it. The fourth: how far they hide the sky. */
+static float4 cloudsOver(float3 dir, float3 sun, float2 drift) {
+    float2 over = dir.xz / (max(dir.y, 0.03f) + 0.1f);
+    float toSun = max(dot(dir, sun), 0.0f);
+    float along = over.x * 0.82f + over.y * 0.57f, aside = over.y * 0.82f - over.x * 0.57f;
+    float wisp = smoothstep(0.46f, 0.86f, cloudField(float2(along * 0.035f, aside * 0.16f) + drift * 0.6f, 4) * 0.62f
+                                        + cloudField(float2(along * 0.11f, aside * 0.62f) + drift, 3) * 0.38f) * 0.55f;
+    float2 low = over * 0.085f + drift * 1.7f + 0.37f;
+    float thick = cloudField(low, 7);
+    float sunward = cloudField(low + sun.xz * 0.035f, 4);
+    float bank = smoothstep(0.56f, 0.72f, thick);
+    float lit = saturate((thick - sunward) * 2.6f + 0.62f - bank * 0.22f);
+    float silver = pow(toSun, 8.0f) * 0.7f;
+    float3 bankLight = lerp(float3(0.27f, 0.34f, 0.46f), float3(0.95f, 0.90f, 0.84f), lit)
+                     + float3(1.0f, 0.88f, 0.70f) * (silver * (1.0f - bank * 0.6f));
+    float3 wispLight = float3(0.70f, 0.74f, 0.80f) + float3(1.0f, 0.88f, 0.70f) * silver;
+    float seen = smoothstep(0.015f, 0.2f, dir.y);
+    float b = bank * 0.9f * seen;
+    float w = wisp * seen * (1.0f - b);
+    return float4((bankLight * b + wispLight * w) / max(b + w, 1e-3f), b + w);
+}
+
 float4 sky_fragment(SkyOut IN) : SV_Target {
     if (u.wxParams.w > 0.5f) {
         return float4(0.011f, 0.012f, 0.017f, 1.0f); /* exact browser `uUnder` cave dark backdrop */
@@ -133,21 +169,11 @@ float4 sky_fragment(SkyOut IN) : SV_Target {
 
     float3 sky = browserSkyAt(rd, L, overAmt, nightAmt, true);
 
-    /* Exact browser high drifting sunlit clouds (`slope.ts` L788-799) */
+    /* The clouds (`cloudsOver`), drifting with the wind that carries their shadows */
     if (rd.y > 0.01f && overAmt < 0.98f) {
-        float2 over = rd.xz / (max(rd.y, 0.03f) + 0.10f);
-        float2 drift = float2(u.camPosTime.w * 0.0022f, u.camPosTime.w * 0.0010f);
-        float2 cUv = over * float2(0.11f, 0.28f) + drift;
-        float wisp = fbm4(cUv * 2.8f);
-        float wispSun = fbm4((cUv + L.xz * 0.022f) * 2.8f);
-        float cloud = smoothstep(0.42f, 0.74f, wisp) * smoothstep(0.02f, 0.16f, rd.y) * 0.56f;
-        float sunEdge = saturate((wisp - wispSun) * 2.4f + 0.55f);
-        float toSun = max(dot(rd, L), 0.0f);
-        float silver = pow(toSun, 6.0f) * 0.55f + toSun * 0.20f;
-        float3 litCloud = (lerp(float3(0.68f, 0.76f, 0.88f), float3(1.04f, 1.00f, 0.94f), sunEdge)
-                        + float3(1.0f, 0.90f, 0.74f) * (silver * (1.0f - wisp * 0.6f)))
-                        * lerp(1.0f, 0.07f, nightAmt);
-        sky = lerp(sky, litCloud, cloud * (1.0f - overAmt));
+        float2 drift = float2(6.5f, 2.8f) * (u.camPosTime.w * 0.00018f);
+        float4 cloud = cloudsOver(rd, L, drift);
+        sky = lerp(sky, cloud.rgb * lerp(1.0f, 0.07f, nightAmt), cloud.a * (1.0f - overAmt));
     }
 
     /* Starry Alpine Night + Shimmering Aurora Borealis Ribbons (`slope.ts` L802-806) */
