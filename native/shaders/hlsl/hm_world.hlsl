@@ -478,7 +478,7 @@ TreeDiscOut tree_shadow_disc_vertex(FoliageVertex IN,
                                     uint iid : SV_InstanceID) {
     TreeInstance inst = trees[instBase + iid];
     float r = inst.scale * 0.48f;
-    float3 wp = float3(inst.x + IN.pos.x * r, inst.y + 0.10f, inst.z + IN.pos.z * r);
+    float3 wp = float3(inst.x + IN.pos.x * r, inst.y + 0.90f /* (the trees stand 0.8 m deep: `HM_SNOW_DEEPER`) */, inst.z + IN.pos.z * r);
     TreeDiscOut OUT;
     OUT.position = mul(float4(wp, 1.0f), u.viewProj);
     OUT.uv = IN.uv;

@@ -67,7 +67,7 @@ import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
 import { initProcgen } from '../src/procgen/wasm';
 import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageCheer, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
-import { type Branch, type Frame, type GameLook, groomedLand, type Land, type LandWay, type RidgeShade, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
+import { type Branch, DEEPER, type Frame, type GameLook, groomedLand, type Land, type LandWay, type RidgeShade, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
@@ -1017,7 +1017,9 @@ async function start() {
     doneGenerating();
     // (A whole winter: snow wherever the ground holds it, near and far; and the sky's light, which no bake brings here, as the game
     // has it before its bake arrives.)
-    snowUniforms.uSnow.value = 1;
+    // (And deeper than a deep winter's, `DEEPER`: a steeper face holds its snow, by as much near as far.)
+    snowUniforms.uSnow.value = 1 + 0.1 * DEEPER;
+    farUniforms.uFarMore.value = 0.075 * DEEPER;
     farUniforms.uFarSnow.value = 1;
     // (A deep one: the low country about the runs, woods and pasture, under snow too, not green with snow in patches.)
     farUniforms.uFarDeep.value = 1;

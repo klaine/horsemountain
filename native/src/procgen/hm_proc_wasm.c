@@ -43,8 +43,8 @@ void hm_wasm_free(void *ptr) {
 }
 
 __attribute__((export_name("hm_wasm_fine_land")))
-void hm_wasm_fine_land(const float *in, const uint8_t *held, int32_t nx, int32_t nz, float x0, float z0, float cell, float *out) {
-    hm_proc_fine_land(in, held, nx, nz, x0, z0, cell, out);
+void hm_wasm_fine_land(const float *in, const uint8_t *held, int32_t nx, int32_t nz, float x0, float z0, float cell, float deeper, float *out) {
+    hm_proc_fine_land(in, held, nx, nz, x0, z0, cell, deeper, out);
 }
 
 __attribute__((export_name("hm_wasm_grow_tree")))

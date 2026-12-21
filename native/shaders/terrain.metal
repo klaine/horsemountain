@@ -706,6 +706,9 @@ struct TerrainOut {
     float  hollow;       // Laplacian terrain curvature: >0 gully/bowl, <0 convex ridge
 };
 
+/* What the rule for where snow lies begins from: 0.75, and 0.19 more for the metre more of it (`HM_SNOW_DEEPER`; `uSnow` in the browser). */
+constant float SNOW_LIES = 0.94f;
+
 static inline float terrainDisplaceDelta(float2 xz, float baseY, float3 baseNormal, float groom, float dist, constant FrameUniforms &u) {
     if (u.sunDirMicro.w <= 0.5f || groom >= 0.05f) return 0.0f;
     float dy = 0.0f;
@@ -715,7 +718,7 @@ static inline float terrainDisplaceDelta(float2 xz, float baseY, float3 baseNorm
         float wx = baseNormal.z * baseNormal.z;
         float form = (faceForm(xz.x, baseY) * wx + faceForm(xz.y, baseY) * wz) / max(wx + wz, 0.0001f);
         float bare = 1.0f - smoothstep(0.0f, 0.12f,
-            0.75f + (baseNormal.y - 0.80f) * 2.4f - (form - 0.84f) * steep * 1.4f);
+            SNOW_LIES + (baseNormal.y - 0.80f) * 2.4f - (form - 0.84f) * steep * 1.4f);
         float rise = bare * steep * (1.0f + 4.5f * max(form - 0.55f, 0.0f));
         float distFade = 1.0f - smoothstep(500.0f, 1800.0f, dist);
         dy += rise * distFade * (1.0f - smoothstep(0.0f, 0.05f, groom));
@@ -949,7 +952,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
 
     float groomed = clamp(in.groomWay.x, 0.0f, 1.0f);
     /* Exact `snowy` formula + convex-ridge wind scour / gully drift accumulation */
-    float snowyRaw = 0.75f + (up - 0.8f) * 2.4f
+    float snowyRaw = SNOW_LIES + (up - 0.8f) * 2.4f
                    + (drift - 0.5f) * mix(1.5f, DRIFT_ON_FACE, steepFace)
                    - formed * FORM_SNOW
                    + (in.hollow > 0.0f ? 0.5f : 0.32f) * in.hollow * (1.0f - groomed)
@@ -1903,7 +1906,7 @@ vertex TreeDiscOut tree_shadow_disc_vertex(FoliageVertex in [[stage_in]],
                                            const device TreeInstance *trees [[buffer(2)]]) {
     TreeInstance inst = trees[iid];
     float r = inst.scale * 0.48f;
-    float3 wp = float3(inst.x + in.pos.x * r, inst.y + 0.10f, inst.z + in.pos.z * r);
+    float3 wp = float3(inst.x + in.pos.x * r, inst.y + 0.90f /* (the trees stand 0.8 m deep: `HM_SNOW_DEEPER`) */, inst.z + in.pos.z * r);
     TreeDiscOut out;
     out.position = u.viewProj * float4(wp, 1.0f);
     out.uv = in.uv;

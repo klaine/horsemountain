@@ -61,6 +61,8 @@ export interface RockGround {
   /** Distance to nearest piste edge (metres): focuses boulders where the rider actually skis past them. */
   nearPiste(x: number, z: number): number;
   seed: string;
+  /** How much deeper the snow lies about them, in metres. */
+  buried?: number;
 }
 
 /** Scatters instanced snow-capped boulders across rocky off-piste borders and hillsides; returns a group with shared material. */
@@ -87,7 +89,7 @@ export function sliceRocks(g: RockGround): Group {
       if (y < 1.5) continue;
       const size = rng.chance(0.22) ? rng.range(2.0, 3.6) : rng.range(0.85, 2.0);
       // Embed deeper on steeper slopes so no underside hangs in the air.
-      pos.set(px, y - size * (0.18 + Math.min(0.35, steep * 0.3)), pz);
+      pos.set(px, y - size * (0.18 + Math.min(0.35, steep * 0.3)) - (g.buried ?? 0), pz);
       q.setFromAxisAngle(up, rng.range(0, Math.PI * 2));
       sc.set(size * rng.range(0.82, 1.2), size * rng.range(0.7, 1.1), size * rng.range(0.82, 1.2));
       const bIdx = rng.int(0, 2);
@@ -100,7 +102,7 @@ export function sliceRocks(g: RockGround): Group {
           const sx = px + Math.cos(ang) * rad, sz = pz + Math.sin(ang) * rad;
           if (g.keepOff(sx, sz) || g.nearPiste(sx, sz) < 4) continue;
           const ss = size * rng.range(0.35, 0.62);
-          pos.set(sx, g.heightAt(sx, sz) - ss * 0.25, sz);
+          pos.set(sx, g.heightAt(sx, sz) - ss * 0.25 - (g.buried ?? 0), sz);
           q.setFromAxisAngle(up, rng.range(0, Math.PI * 2));
           sc.set(ss * rng.range(0.8, 1.25), ss * rng.range(0.65, 1.05), ss * rng.range(0.8, 1.25));
           buckets[(bIdx + k + 1) % 3].push(new Matrix4().compose(pos, q, sc));

@@ -79,7 +79,7 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
 - The land about the pistes is held at four metres in its slice and carved finer as it is laid, at two (`native/src/procgen/hm_proc_fine.c`, run by
   both games: `fineLandWasm` in the browser, `hm_world_refine_land` in the native one), only on a sculpted land's steep faces, never where the pistes' own snow
   lies. The browser draws it with as few triangles as keep within `FIT_WITHIN` metres of it (`game/slopeMesh.ts`), in tiles; the native game by its own
-  levels. `?fine=0` leaves it at four metres, `?fit=` is how close the triangles keep. The pistes' snow is drawn in blocks far off, in tiles near by.
+  levels. `?fine=0` leaves it at four metres, `?deep=` is how many metres more snow lies in its hollows than its slice was made with (`DEEPER` in `game/slopeLand.ts`, 1; the native game's `HM_SNOW_DEEPER`, and `SNOW_LIES` in its shaders: change all three together), `?fit=` is how close the triangles keep. The pistes' snow is drawn in blocks far off, in tiles near by.
 - The sky, the haze, the clouds and the picture's tones are `game/slopeSky.ts` (`clearSky`, `airThrough`, `cloudsOver`, `photoTone`), worked out the same in
   `native/shaders/terrain.metal` and `native/shaders/hlsl/`; the sun's strength is `SUN_POWER` in all three. `?tone=agx` (or `aces`, `neutral`) and `?exposure=` to compare.
   Snow on a clear day is to come out near white in the sun and blue in the shade, the low sky darker than sunlit snow: lights are set by that.

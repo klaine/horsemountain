@@ -9,8 +9,9 @@
  * opened, the same in the browser (through WebAssembly) and here, so that nothing more is fetched for it.
  *
  * `in`: nx by nz heights, NaN where there is no land; (x0, z0) and `cell` where they lie in the world. `held`: as many, 1 where the
- * land is to be left as it is (the pistes' own snow at a metre). `out`: (2 nx - 1) by (2 nz - 1).
+ * land is to be left as it is (the pistes' own snow at a metre). `deeper`: how many metres more snow lies over it, filling its hollows.
+ * `out`: (2 nx - 1) by (2 nz - 1).
  */
-void hm_proc_fine_land(const float *in, const uint8_t *held, int nx, int nz, float x0, float z0, float cell, float *out);
+void hm_proc_fine_land(const float *in, const uint8_t *held, int nx, int nz, float x0, float z0, float cell, float deeper, float *out);
 
 #endif

@@ -24,6 +24,9 @@ struct TerrainOut {
     float  hollow      : TEXCOORD8;  // Laplacian terrain curvature: >0 gully/bowl, <0 convex ridge
 };
 
+/* What the rule for where snow lies begins from: 0.75, and 0.19 more for the metre more of it (`HM_SNOW_DEEPER`; `uSnow` in the browser). */
+static const float SNOW_LIES = 0.94f;
+
 static float terrainDisplaceDelta(float2 xz, float baseY, float3 baseNormal, float groom, float dist, FrameUniforms fu) {
     if (fu.sunDirMicro.w <= 0.5f || groom >= 0.05f) return 0.0f;
     float dy = 0.0f;
@@ -33,7 +36,7 @@ static float terrainDisplaceDelta(float2 xz, float baseY, float3 baseNormal, flo
         float wx = baseNormal.z * baseNormal.z;
         float form = (faceForm(xz.x, baseY) * wx + faceForm(xz.y, baseY) * wz) / max(wx + wz, 0.0001f);
         float bare = 1.0f - smoothstep(0.0f, 0.12f,
-            0.75f + (baseNormal.y - 0.80f) * 2.4f - (form - 0.84f) * steep * 1.4f);
+            SNOW_LIES + (baseNormal.y - 0.80f) * 2.4f - (form - 0.84f) * steep * 1.4f);
         float rise = bare * steep * (1.0f + 4.5f * max(form - 0.55f, 0.0f));
         float distFade = 1.0f - smoothstep(500.0f, 1800.0f, dist);
         dy += rise * distFade * (1.0f - smoothstep(0.0f, 0.05f, groom));
@@ -317,7 +320,7 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
 
     float groomed = clamp(IN.groomWay.x, 0.0f, 1.0f);
     /* Exact `snowy` formula + convex-ridge wind scour / gully drift accumulation */
-    float snowyRaw = 0.75f + (up - 0.8f) * 2.4f
+    float snowyRaw = SNOW_LIES + (up - 0.8f) * 2.4f
                    + (drift - 0.5f) * lerp(1.5f, DRIFT_ON_FACE, steepFace)
                    - formed * FORM_SNOW
                    + (IN.hollow > 0.0f ? 0.5f : 0.32f) * IN.hollow * (1.0f - groomed)

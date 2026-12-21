@@ -105,7 +105,7 @@ static void spread(float *away, int nx, int nz, float cell) {
     }
 }
 
-void hm_proc_fine_land(const float *in, const uint8_t *held, int nx, int nz, float x0, float z0, float cell, float *out) {
+void hm_proc_fine_land(const float *in, const uint8_t *held, int nx, int nz, float x0, float z0, float cell, float deeper, float *out) {
     int fx = nx * 2 - 1, fz = nz * 2 - 1;
     size_t n = (size_t)nx * (size_t)nz;
     /* How free each point is: none within eight metres of what is held, all of it forty off; and by the land's own edge, where the
@@ -158,6 +158,30 @@ void hm_proc_fine_land(const float *in, const uint8_t *held, int nx, int nz, flo
 #undef MID
     }
 #undef IN
+    /* Last, the snow lying deeper: each hollow filled toward the mean of the land ten metres about it, by no more than `deeper`, so that
+     * gullies, ledges and the feet of the crags are drifted over and what stands proud is not. (Added evenly it would change nothing:
+     * the land only stood higher.) The mean taken from the four-metre points of what has been carved, along the rows and then down. */
+    float *mean = deeper > 0.0f ? (float *)malloc(n * sizeof(float)) : NULL;
+    if (mean) {
+        for (int j = 0; j < nz; j++) for (int i = 0; i < nx; i++) {
+            float sum = 0.0f; int c = 0;
+            for (int q = i > 2 ? i - 2 : 0; q <= i + 2 && q < nx; q++) { float v = out[(size_t)(j * 2) * fx + q * 2]; if (!isnan(v)) { sum += v; c++; } }
+            edge[(size_t)j * nx + i] = c ? sum / (float)c : NAN;
+        }
+        for (int j = 0; j < nz; j++) for (int i = 0; i < nx; i++) {
+            float sum = 0.0f; int c = 0;
+            for (int q = j > 2 ? j - 2 : 0; q <= j + 2 && q < nz; q++) { float v = edge[(size_t)q * nx + i]; if (!isnan(v)) { sum += v; c++; } }
+            mean[(size_t)j * nx + i] = c ? sum / (float)c : NAN;
+        }
+        for (int j = 0; j < fz; j++) for (int i = 0; i < fx; i++) {
+            float *o = out + (size_t)j * fx + i;
+            size_t p = (size_t)(j >> 1) * nx + (i >> 1), q = p + (size_t)(i & 1), r = p + (size_t)(j & 1) * nx, s = r + (size_t)(i & 1);
+            float loose = 0.25f * (away[p] + away[q] + away[r] + away[s]);
+            float under = 0.25f * (mean[p] + mean[q] + mean[r] + mean[s]) - *o;
+            if (loose > 0.0f && under > 0.0f) *o += deeper * (1.0f - expf(-under / deeper)) * loose;
+        }
+        free(mean);
+    }
     free(away);
     free(edge);
 }

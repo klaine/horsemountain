@@ -38,6 +38,8 @@ export interface WoodsGround {
   box: [number, number, number, number];
   /** The snow's height at a point; and a height as the world has it (where the slice's land was brought lower). */
   heightAt(x: number, z: number): number;
+  /** How deep the trees' feet stand in the snow, in metres, past what they are grown for. */
+  buried?: number;
   worldHeight(y: number): number;
   /** How steep the world's own land is at a point (rise over run). */
   steepAt(x: number, z: number): number;
@@ -323,8 +325,9 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
   const [x0, z0, x1, z1] = g.box;
   // The painted trees, every one of them, made at once (drawn only beyond where each is drawn simply, or where its nearer way is not
   // grown yet), and casting no shadow, as the walk's.
+  const footAt = (x: number, z: number) => g.heightAt(x, z) - (g.buried ?? 0);
   const all = treesIn(x0, z0, Math.max(x1 - x0, z1 - z0) + 1, g, depthAt);
-  for (const m of cardsOf(k, farTrees(all, g.heightAt), 'painted')) { m.castShadow = false; group.add(m); }
+  for (const m of cardsOf(k, farTrees(all, footAt), 'painted')) { m.castShadow = false; group.add(m); }
   // Grounded soft contact-shadow discs under every tree trunk so distant evergreens outside the directional shadow box still read as
   // anchored to the snow instead of floating on white. One instanced draw call, tilted to each tree's local slope.
   if (all.length) {
@@ -364,7 +367,7 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
       const sy = g.heightAt(sx, sz);
       const wide = 0.75 + ((t.own * 7.1) % 0.65), high = wide * (0.55 + ((t.own * 3.7) % 0.25));
       sq.setFromAxisAngle(sup, ang);
-      sm.compose(sp.set(sx, sy - 0.05, sz), sq, ssc.set(wide, high, wide));
+      sm.compose(sp.set(sx, sy - 0.05 - (g.buried ?? 0) * 0.8, sz), sq, ssc.set(wide, high, wide));
       for (let c = 0; c < 16; c++) shrubMatrices.push(sm.elements[c]);
       // Snow-dusted dark spruce cushion color so `vegetation.ts` snow-pillow shader caps the upper needles in bright snow.
       const snowMix = 0.42 + ((t.own * 9.1) % 0.28);
@@ -390,7 +393,7 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
   // woods of the other kind, and its shaders made then, a moment's halt.
   const samples: Object3D[] = [];
   for (const simply of [false, true]) {
-    const level = simply ? 'simple' : 'whole', grower = treeGrower(g.heightAt, simply);
+    const level = simply ? 'simple' : 'whole', grower = treeGrower(footAt, simply);
     for (const kind of ['pine', 'spruce'] as const) grower.grow({ x: x0 + 3, z: z0 + 3, kind, tall: 10, girth: 0.2, own: 0.5 });
     const d = grower.done(), made: Object3D[] = [];
     for (const [name, builder] of d.wood) {
@@ -422,7 +425,7 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
     made: { wood: [string, MeshBuilder][]; sets: CardSet[]; owners: Map<string, Float32Array> } | null; out: Object3D[];
   } | null = null;
   const start = (bi: number, bj: number, simply: boolean) => {
-    growing = { bi, bj, simply, trees: treesIn(bi * LOW, bj * LOW, LOW, g, depthAt), next: 0, grower: treeGrower(g.heightAt, simply), made: null, out: [] };
+    growing = { bi, bj, simply, trees: treesIn(bi * LOW, bj * LOW, LOW, g, depthAt), next: 0, grower: treeGrower(footAt, simply), made: null, out: [] };
   };
   /** A step of growing: a tree, or a bark's mesh, or the cards and the block done. */
   const grow = () => {

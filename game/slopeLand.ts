@@ -189,6 +189,12 @@ export function ridgeShade(far: Grid, near: Grid, sun: [number, number, number])
   return { maps: [map(far, country.lit), map(near, about.lit)] };
 }
 
+/**
+ * How much more snow lies over the mountains than their slices were made for, in metres (asked: "What if we added 1m more snow overall"):
+ * their hollows filled by it (`hm_proc_fine.c`), steeper faces holding it, near and far (`uSnow`, `uFarMore`), the trees and the boulders
+ * standing the deeper in it. The pistes as they were. The native game's is `HM_SNOW_DEEPER`. (`?deep=0` for pictures without.)
+ */
+export const DEEPER = Math.min(3, Math.max(0, Number(new URLSearchParams(location.search).get('deep') ?? 1) || 0));
 /** How far the land about the runs may stand from the triangles it is drawn with, in metres (`fitTile`; `?fit=`). */
 const FIT_WITHIN = 0.7;
 const smooth01 = (t: number) => { const c = Math.min(1, Math.max(0, t)); return c * c * (3 - 2 * c); };
@@ -762,7 +768,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     await initProcgen();
     const g = nearGround, held = new Uint8Array(g.nx * g.nz);
     for (let j = 0, k = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++, k++) if (snowed(g.x0 + i * g.cell, g.z0 + j * g.cell)) held[k] = 1;
-    const data = fineLandWasm(g.data, held, g.nx, g.nz, g.x0 + ox, g.z0 + oz, g.cell);
+    const data = fineLandWasm(g.data, held, g.nx, g.nz, g.x0 + ox, g.z0 + oz, g.cell, DEEPER);
     return { x0: g.x0, z0: g.z0, cell: g.cell / 2, nx: g.nx * 2 - 1, nz: g.nz * 2 - 1, data };
   }
   function risenUp(riseAt: NonNullable<GameLook['riseAt']>): Grid {
@@ -1122,6 +1128,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     // (Where the woods reach higher than the world's cover has them, `WOODS_UP`, the trees stand by the cover with those woods laid on.)
     const woodsCover = woodsUp ? woodsReaching(far, slice.cover, woodsUp, worldHeight, worldSlope) : slice.cover;
     woodsGrown = sliceWoods({
+      buried: DEEPER * 0.8,
       box: [nearBox[0], nearBox[1], nearBox[2], nearBox[3]], heightAt: height, worldHeight,
       steepAt: (x, z) => (Math.hypot(height(x + 2, z) - height(x - 2, z), height(x, z + 2) - height(x, z - 2)) / 4) * worldSlope(height(x, z)),
       coverAt: (x, z) => {
@@ -1172,6 +1179,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   // Instanced 3D snow-capped boulders along steep rock/snow borders and off-piste flanks to break up the 2.5D heightfield silhouette.
   if (game) {
     const boulders = sliceRocks({
+      buried: DEEPER * 0.8,
       box: [nearBox[0], nearBox[1], nearBox[2], nearBox[3]],
       heightAt: height,
       snowAt,

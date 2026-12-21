@@ -1900,7 +1900,7 @@ export function makeRockMaterial(base: TextureSet, moss: TextureSet, o: { scale?
 export const FAR_WOODS = 0.37;
 
 /** What far land is covered with in this season: its woods and its open ground. */
-export const farUniforms: { uFarWood: { value: Vector3 }; uFarGrass: { value: Vector3 }; uFarSnow: { value: number }; uFarDeep: { value: number }; uFarRing: { value: Vector3 }; uFarTrees: { value: number } } = {
+export const farUniforms: { uFarWood: { value: Vector3 }; uFarGrass: { value: Vector3 }; uFarSnow: { value: number }; uFarDeep: { value: number }; uFarMore: { value: number }; uFarRing: { value: Vector3 }; uFarTrees: { value: number } } = {
   uFarWood: uniform(new Vector3(0.07, 0.15, 0.06)) as N, uFarGrass: uniform(new Vector3(0.16, 0.2, 0.08)) as N,
   // (How high its woods reach, `FAR_WOODS` or a land's own.)
   uFarTrees: uniform(FAR_WOODS) as N,
@@ -1911,6 +1911,8 @@ export const farUniforms: { uFarWood: { value: Vector3 }; uFarGrass: { value: Ve
   // and on the woods' crowns, which stand grey out of it rather than dark green: at 0, the low country about the runs, which is
   // woods and pasture, was green with snow here and there.)
   uFarDeep: uniform(0) as N,
+  /** How much steeper a face may be and still hold its snow, in a winter deeper than that (of the way from upright to level). */
+  uFarMore: uniform(0) as N,
   // (Where the far land begins about a valley: its middle, x and z, and how far out from it. The woods it paints come in over the
   // next 180 metres, as its trees do; none of it where the radius is 0.)
   uFarRing: uniform(new Vector3(0, 0, 0)) as N,
@@ -2511,8 +2513,8 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
   // (Its edge ragged and near sharp, as the winter ground's is, `crag`: let go over a fifth of the way from level to upright, snow and
   // rock ran into one another as in a watercolour. Each size of the raggedness only as long as it is a few points of the picture.)
   const torn: N = cragged ? farNoise(fq.mul(0.62).add(7.7)).sub(0.5).mul(0.15).mul(one(smoothstep(0.5, 1.4, grain))).add(farNoise(fq.mul(1.9).add(2.1)).sub(0.5).mul(0.09).mul(one(smoothstep(0.16, 0.45, grain)))).add(fine.sub(0.5).mul(0.14)).toVar() : float(0);
-  const lies: N = snowN.y.add(torn), holds: N = lodged.mul(-0.4).add(cragged ? 0.575 : 0.5).toVar();
-  const lowSnow: N = (farUniforms.uFarSnow as N).mul(smoothstep(cragged ? 0.6 : 0.5, cragged ? 0.68 : 0.78, lies)).mul(one(wood.mul(mix(0.85, 0.42, deep)))).mul(mix(smoothstep(0.25, 0.55, broad.add(fine.sub(0.5).mul(0.4)).add(max(hollow, 0).mul(0.5)).add(0.15)), 1, deep));
+  const lies: N = snowN.y.add(torn), more: N = farUniforms.uFarMore as N, holds: N = lodged.mul(-0.4).add(cragged ? 0.575 : 0.5).sub(more).toVar();
+  const lowSnow: N = (farUniforms.uFarSnow as N).mul(smoothstep(float(cragged ? 0.6 : 0.5).sub(more), float(cragged ? 0.68 : 0.78).sub(more), lies)).mul(one(wood.mul(mix(0.85, 0.42, deep)))).mul(mix(smoothstep(0.25, 0.55, broad.add(fine.sub(0.5).mul(0.4)).add(max(hollow, 0).mul(0.5)).add(0.15)), 1, deep));
   const snow: N = max(smoothstep(0, 0.08, high.sub(0.6).add(hollow.mul(0.22)).add(ragged.mul(0.35))).mul(smoothstep(holds, holds.add(cragged ? 0.07 : 0.22), lies)), lowSnow).toVar();
   // (`snow`: as the winter ground's own snow, `makeSnowMaterial`, in colour and in sheen, for land that the far land meets and runs
   // on from, as the game's does. Its own is whiter than white, and matt: where the two met, the far land's was the brighter, by some

@@ -1162,6 +1162,9 @@ void hm_world_build(hm_world *w, hm_slice *slice, const char *village_path) {
 
 void hm_world_refine_land(hm_world *w, hm_slice *slice) {
     hm_grid *g = &slice->near_grid;
+    /* (The trees and the boulders standing deeper in the snow, on any land.) */
+    for (int i = 0; i < w->total_trees; i++) w->all_trees[i].y -= HM_SNOW_DEEPER * 0.8f;
+    for (int i = 0; i < w->total_boulders; i++) w->all_boulders[i].y -= HM_SNOW_DEEPER * 0.8f;
     /* (Only a land whose mountains have been sculpted, as in `sliceLand`.) */
     if (slice->run_count < 1 || slice->runs[0].squash_shade <= 0.0f || g->nx < 8 || g->nz < 8) return;
     size_t n = (size_t)g->nx * (size_t)g->nz, stood = (size_t)w->total_trees + (size_t)w->total_boulders;
@@ -1174,7 +1177,7 @@ void hm_world_refine_land(hm_world *w, hm_slice *slice) {
     }
     for (int i = 0; i < w->total_trees; i++) was[i] = hm_slice_height(slice, w->all_trees[i].x, w->all_trees[i].z);
     for (int i = 0; i < w->total_boulders; i++) was[w->total_trees + i] = hm_slice_height(slice, w->all_boulders[i].x, w->all_boulders[i].z);
-    hm_proc_fine_land(g->data, held, g->nx, g->nz, g->x0, g->z0, g->cell, fine);
+    hm_proc_fine_land(g->data, held, g->nx, g->nz, g->x0, g->z0, g->cell, HM_SNOW_DEEPER, fine);
     free(g->data);
     g->data = fine; g->nx = fx; g->nz = fz; g->cell *= 0.5f;
     for (int i = 0; i < w->total_trees; i++) w->all_trees[i].y += hm_slice_height(slice, w->all_trees[i].x, w->all_trees[i].z) - was[i];
