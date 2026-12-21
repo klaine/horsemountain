@@ -1008,6 +1008,10 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
                 }
                 free(shag_arr);
             } else {
+                /* What the mantle lies over, a little in from its hem: the tunic is drawn close to the body there, and not at all where the
+                 * mantle hides all of it. (An arm raised, it came through the mantle's folds at the shoulder in patches of green.) */
+                #define UNDER_MANTLE(p, b, in) ((p).y > chest_y + ((p).z > 0.0f ? 0.08f : -0.05f) + (in) && (p).y < 1.56f - (in) && ((b) == HM_BONE_TORSO \
+                    || (((b) == HM_BONE_UARM_L || (b) == HM_BONE_UARM_R) && fabsf((p).x) < shoulder_x + 0.14f - (in))))
                 for (int gk = GARM_GLOVE; gk <= GARM_MANTLE; gk++) {
                     memset(in_g, 0, (size_t)nv);
                     for (int vi = 0; vi < nv; vi++) {
@@ -1021,6 +1025,7 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
                         in_g[vi] = covers ? 1 : 0;
                         float th = THICK[gk];
                         if (gk == GARM_BOOT && pt.y > knee_y - 0.15f) th += 0.010f;
+                        if (gk == GARM_TUNIC && UNDER_MANTLE(pt, b, 0.0f)) th *= 0.3f;
                         if (gk == GARM_TUNIC && pt.y < hip_y) th += fminf(0.055f, (hip_y - pt.y) * 0.24f);
                         if (gk == GARM_MANTLE) th += fmaxf(0.0f, chest_y + 0.12f - pt.y) * 0.24f;
                         /* (Under a cowl, close about the foot of the neck, that its edge is hidden there.) */
@@ -1066,6 +1071,8 @@ static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pos
                     for (int ii = 0; ii + 2 < ni; ii += 3) {
                         uint32_t tri[3] = { idx[ii], idx[ii + 1], idx[ii + 2] };
                         if ((int)tri[0] >= nv || (int)tri[1] >= nv || (int)tri[2] >= nv || !(in_g[tri[0]] || in_g[tri[1]] || in_g[tri[2]])) continue;
+                        if (gk == GARM_TUNIC && UNDER_MANTLE(rest_p[tri[0]], b0_arr[tri[0]], 0.02f) && UNDER_MANTLE(rest_p[tri[1]], b0_arr[tri[1]], 0.02f)
+                            && UNDER_MANTLE(rest_p[tri[2]], b0_arr[tri[2]], 0.02f)) continue;
                         for (int k = 0; k < 3; k++) {
                             uint32_t v = tri[k];
                             hm_vec3 pv = in_g[v] ? acc[v] : pose_human_rest_pt(lifted[v], mode, broad_x);

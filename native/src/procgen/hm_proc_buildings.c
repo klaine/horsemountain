@@ -379,7 +379,9 @@ void hm_proc_build_house(const hm_proc_house_desc *h, hm_proc_geom *out) {
     float door_x = -hw + h->w * h->door;
     if (walkable) {
         float wt = 0.44f;
-        h_box(out, orig, h->turn, 0.0f, PLINTH + 0.04f, 0.0f, h->w - 0.3f, 0.14f, h->d - 0.3f, 0.42f, 0.28f, 0.17f, 0.0f, 0.0f, HM_MAT_WOOD);
+        /* (The boards' top at `timberFloor`, 0.48, where one walking stands: three centimetres lower they lay under the plinth's top,
+         * which is out of doors, and the floor was snow.) */
+        h_box(out, orig, h->turn, 0.0f, PLINTH + 0.09f, 0.0f, h->w - 0.3f, 0.14f, h->d - 0.3f, 0.42f, 0.28f, 0.17f, 0.0f, 0.0f, HM_MAT_WOOD);
         h_box(out, orig, h->turn, 0.0f, gy_mid, -hd + wt * 0.5f, h->w, H0, wt, lwr, lwg, lwb, 0.0f, 1.0f, HM_MAT_PLASTER);
         h_box(out, orig, h->turn, -hw + wt * 0.5f, gy_mid, 0.0f, wt, H0, h->d, lwr, lwg, lwb, 0.0f, 1.0f, HM_MAT_PLASTER);
         h_box(out, orig, h->turn,  hw - wt * 0.5f, gy_mid, 0.0f, wt, H0, h->d, lwr, lwg, lwb, 0.0f, 1.0f, HM_MAT_PLASTER);
