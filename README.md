@@ -376,7 +376,7 @@ it when they are brought down. (The light game has no village: its runs end at t
 
 **Weather.** A run has its weather and its hour. *Weather* in the menu chooses one, or leaves it *As it comes*, when each run
 begun has its own: clear half the time, and the first always; or snow falling out of a grey sky, the light flat and the far slopes gone
-into it; or a whiteout, a gale of snow with nothing seen past a hundred metres; or a night run, the moon where the sun was, stars, the
+into it; or a whiteout, a gale of snow with nothing seen past a hundred metres; or evening, the sun low and gold and the ridges' shadows long over the snow; or a night run, the moon where the sun was, stars, the
 village's windows and lamps lit, and a torch carried that lights the snow some tens of metres about. It changes what is seen, not how
 the snow rides (`?weather=clear`, `snow`, `white`, `night` or `any`).
 

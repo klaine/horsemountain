@@ -1097,6 +1097,7 @@ static void build_boulder_mesh(mesh_buf *mb) {
 @property (nonatomic, strong) id<MTLTexture> farTex;
 @property (nonatomic, strong) id<MTLTexture> pisteTex;
 @property (nonatomic, strong) id<MTLTexture> ridgeNearTex;
+@property (nonatomic) uint32_t sunSerial; /* the sun's place the two are for (`sun_serial`) */
 @property (nonatomic, strong) id<MTLTexture> ridgeFarTex;
 @property (nonatomic, strong) id<MTLTexture> coverTex;
 @property (nonatomic, strong) id<MTLTexture> cragMapTex;
@@ -2238,6 +2239,12 @@ static void build_boulder_mesh(mesh_buf *mb) {
     if ((int)g->dungeon.mode != self.lastDungeonMode) {
         self.lastDungeonMode = (int)g->dungeon.mode;
         self.taaHistoryValid = NO;
+    }
+
+    if (self.sunSerial != g->sun_serial) { /* the sun moved: its ridges' shadows again */
+        self.ridgeNearTex = [self uploadMaskR8:g->slice.ridge_near w:g->slice.near_grid.nx h:g->slice.near_grid.nz];
+        self.ridgeFarTex  = [self uploadMaskR8:g->slice.ridge_far  w:g->slice.far_grid.nx  h:g->slice.far_grid.nz];
+        self.sunSerial = g->sun_serial;
     }
 
     if (g->dungeon.mesh_dirty) {
@@ -4212,6 +4219,7 @@ static void addFieldSeg(NSView *parent, CGFloat x, CGFloat *y, CGFloat w, NSStri
             g->weather_on = (g->weather != HM_WX_CLEAR);
             [self rebuildMenuPanel];
             break;
+        case 330: g->weather = HM_WX_EVENING; g->weather_on = true; [self rebuildMenuPanel]; break;
         case 265: g->daily_dungeon = false; [self rebuildMenuPanel]; break;
         case 266: g->daily_dungeon = true;  [self rebuildMenuPanel]; break;
         case 267: g->off_piste_on = true;   [self rebuildMenuPanel]; break;
@@ -4350,7 +4358,7 @@ static void addFieldSeg(NSView *parent, CGFloat x, CGFloat *y, CGFloat w, NSStri
             int wi = (g->trick_wildness < 0.55f) ? 0 : (g->trick_wildness < 0.90f ? 1 : 2);
             addFieldSeg(doc, x, &y, cw, @"Trick style", @[ @"Mild", @"Wild", @"Crazy" ], tg, wi, self, @selector(onMenuAction:), 12.0);
         }
-        { static const int tg[4] = { 261, 262, 263, 264 }; addFieldSeg(doc, x, &y, cw, @"Weather", @[ @"Clear", @"Snow", @"Whiteout", @"Night" ], tg, (int)g->weather, self, @selector(onMenuAction:), 11.5); }
+        { static const int tg[5] = { 261, 262, 263, 264, 330 }; addFieldSeg(doc, x, &y, cw, @"Weather", @[ @"Clear", @"Snow", @"Whiteout", @"Night", @"Evening" ], tg, (int)g->weather, self, @selector(onMenuAction:), 11.5); }
         { static const int tg[2] = { 265, 266 }; addFieldSeg(doc, x, &y, cw, @"Dungeons", @[ @"Random", @"Daily" ], tg, g->daily_dungeon ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
         { static const int tg[2] = { 267, 268 }; addFieldSeg(doc, x, &y, cw, @"Off piste", @[ @"Allowed", @"Not allowed" ], tg, g->off_piste_on ? 0 : 1, self, @selector(onMenuAction:), 12.0); }
         {
@@ -5181,6 +5189,12 @@ static int run_snap_capture(const char *out_dir, const char *slope_path, const c
     hm_game_reset_run(&game, 0);
     for (int f = 0; f < 4; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
     renderSnap(@"native_start.png");
+
+    /* 1a. The same by evening, the sun low */
+    game.weather = HM_WX_EVENING;
+    for (int f = 0; f < 4; f++) hm_game_step(&game, &zero_in, 1.0f / 60.0f, (float)W, (float)H);
+    renderSnap(@"native_evening.png");
+    game.weather = HM_WX_CLEAR;
 
     /* 1b. Close-Up of Kicker #0 (verify 40x19 smooth corduroy snow, sprayed blue lip dye & flanking orange flags!) */
     if (game.world.kicker_count > 0) {

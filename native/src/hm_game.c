@@ -127,12 +127,16 @@ const char *hm_game_rider_name(hm_rider_kind k) {
     }
 }
 
+/* The day's sun, and the evening's, lower and further round (`SUN` and `EVENING_SUN` in `game/slopeLand.ts`). */
+static const hm_vec3 DAY_SUN = { -0.6f, 0.42f, -0.5f }, EVENING_SUN = { -0.39f, 0.26f, -0.676f };
+
 const char *hm_game_weather_name(hm_weather_kind w) {
     switch (w) {
         case HM_WX_CLEAR:    return "Clear Sun";
         case HM_WX_SNOW:     return "Snowfall";
         case HM_WX_WHITEOUT: return "Whiteout";
         case HM_WX_NIGHT:    return "Aurora Night";
+        case HM_WX_EVENING:  return "Evening Sun";
         default:             return "Alpine";
     }
 }
@@ -170,7 +174,7 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
 
     /* The resort's own sun (`SUN` in `game/slopeLand.ts`, which the browser takes for `sunFrom` on loading it): lower and further round
      * than the default the w2 runs keep, (-0.55, 0.75, -0.35), so that the snow's relief shows and the ridges' shadows reach as far. */
-    g->sun_dir = hm_v3_norm((hm_vec3){ -0.6f, 0.42f, -0.5f });
+    g->sun_dir = hm_v3_norm(DAY_SUN);
     hm_slice_build_ridge_shade(&g->slice, g->sun_dir);
 
     if (!hm_cdlod_build(&g->cdlod, &g->slice)) {
@@ -1258,6 +1262,14 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
 
     memset(&g->sfx, 0, sizeof(g->sfx));
     g->context_prompt[0] = '\0';
+
+    /* The sun where the weather has it, and the ridges' shadows under it: moved at once, as in the browser (`stepRidge`). */
+    hm_vec3 want_sun = hm_v3_norm(g->weather == HM_WX_EVENING ? EVENING_SUN : DAY_SUN);
+    if (fabsf(want_sun.y - g->sun_dir.y) > 1e-4f) {
+        g->sun_dir = want_sun;
+        hm_slice_build_ridge_shade(&g->slice, g->sun_dir);
+        g->sun_serial++;
+    }
 
     /* Smoothly blend exact 4-state browser weather: Clear (0), Snowfall (overcast 0.45), Whiteout (gale 1.0), Night (1.0) */
     float want_night    = (g->weather == HM_WX_NIGHT) ? 1.0f : 0.0f;

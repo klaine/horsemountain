@@ -28,8 +28,29 @@ export const clearSky = (dir: N, sun: N): N => {
   const blue: N = vec3(...AIR.up).mul(air), dust: N = air.mul(AIR.dust);
   const glow: N = pow(to, 5).mul(0.9).add(pow(to, 40).mul(3.2)).add(0.55);
   const from: N = blue.mul(c.mul(c).add(1).mul(0.75)).add(vec3(1, 0.92, 0.8).mul(dust.mul(glow))).div(blue.add(dust));
-  return from.mul(float(1).sub(exp(blue.add(dust).negate()))).mul(vec3(...AIR.tint)).mul(AIR.bright);
+  return from.mul(float(1).sub(exp(blue.add(dust).negate()))).mul(vec3(...AIR.tint)).mul(AIR.bright).mul(lowTint(h, to, sun));
 };
+
+/** How low the sun stands: 0 as by day, 1 as at evening (`EVENING_SUN` in `slopeLand.ts`), whose light has come a long way through the air. */
+export const lowSun = (sun: N): N => float(1).sub(smoothstep(0.33, 0.46, sun.y));
+/**
+ * What a low sun does to the sky's colour: its light has lost its blue on the way, so that what the air low down scatters of it is
+ * gold, and more so toward the sun, while overhead, lit through less of the air, it is a deeper blue than by day.
+ */
+const lowTint = (h: N, to: N, sun: N): N => {
+  const near: N = pow(float(1).sub(h), 5).mul(to.mul(to).mul(0.75).add(0.25));
+  return mix(vec3(1), mix(vec3(0.8, 0.84, 0.94), vec3(1.42, 0.92, 0.56), near), lowSun(sun));
+};
+/** `clearSky` in plain numbers, for the small picture of the sky that the models are lit by (`bakeEnv` in `slope.ts`): the same sums. */
+export function clearSkyAt(x: number, y: number, z: number, sun: [number, number, number]): [number, number, number] {
+  const h = Math.min(1, Math.max(0, y)), air = 1 / (h * 0.97 + 0.035), c = x * sun[0] + y * sun[1] + z * sun[2], to = Math.max(c, 0);
+  const s = Math.min(1, Math.max(0, (sun[1] - 0.33) / 0.13)), low = 1 - s * s * (3 - 2 * s), near = (1 - h) ** 5 * (to * to * 0.75 + 0.25);
+  const dust = air * AIR.dust, glow = to ** 5 * 0.9 + to ** 40 * 3.2 + 0.55, warm = [1, 0.92, 0.8], deep = [0.8, 0.84, 0.94], gold = [1.42, 0.92, 0.56];
+  return [0, 1, 2].map((k) => {
+    const blue = AIR.up[k] * air, from = (blue * (c * c + 1) * 0.75 + warm[k] * dust * glow) / (blue + dust);
+    return from * (1 - Math.exp(-(blue + dust))) * AIR.tint[k] * AIR.bright * (1 + (deep[k] + (gold[k] - deep[k]) * near - 1) * low);
+  }) as [number, number, number];
+}
 
 /** How much of the light from something `away` metres off comes through the air between, by its colour: the blue lost first. */
 export const airThrough = (away: N): N => exp(vec3(...AIR.along).mul(away).negate());
@@ -103,7 +124,9 @@ export const cloudsOver = (dir: N, sun: N, drift: N, read: (at: N) => N): { ligh
   const silver: N = pow(to, 8).mul(0.7);
   const bankLight: N = mix(vec3(0.27, 0.34, 0.46), vec3(0.95, 0.9, 0.84), lit).add(vec3(1, 0.88, 0.7).mul(silver.mul(float(1).sub(bank.mul(0.6)))));
   const wispLight: N = vec3(0.7, 0.74, 0.8).add(vec3(1, 0.88, 0.7).mul(silver));
+  // (By a low sun their lit sides gold, the high cloud rose.)
+  const evening: N = lowSun(sun), bankTint: N = mix(vec3(1), mix(vec3(0.78, 0.76, 0.86), vec3(1.12, 0.82, 0.58), lit), evening), wispTint: N = mix(vec3(1), vec3(1.14, 0.84, 0.74), evening);
   // (Both gone into the haze low down, where the air hides them.)
   const seen: N = smoothstep(0.015, 0.2, dir.y), b: N = bank.mul(0.9).mul(seen).toVar(), w: N = wisp.mul(seen).mul(float(1).sub(b)).toVar();
-  return { light: bankLight.mul(b).add(wispLight.mul(w)).div(max(b.add(w), 1e-3)), hides: b.add(w) };
+  return { light: bankLight.mul(bankTint).mul(b).add(wispLight.mul(wispTint).mul(w)).div(max(b.add(w), 1e-3)), hides: b.add(w) };
 };

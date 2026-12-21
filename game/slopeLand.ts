@@ -81,6 +81,8 @@ export interface Land {
   farWoods?: number;
   /** The mountains' own shadows as its sun casts them over it (`ridgeShade`), where it has them. */
   shade?: RidgeShade;
+  /** The evening's sun over it, and the shadows it casts then, worked out when they are first asked for (`WEATHER.evening`). */
+  evening?: { sun: [number, number, number]; shade: () => RidgeShade };
   /**
    * The ways down a run that parts in two (its slice's `branches`, `FORKS` in `tools/skiRun.ts`), each to be asked of itself (`LandWay`):
    * the first its own, each other the run it is (by its slice's name), from where it parts from the first. What is laid on the run, or
@@ -1118,6 +1120,11 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   const kickable = (s: number, left: number, kick: number, least?: number) => way.kickable(s, left, kick, least);
   // (The mountains' shadows under its sun, worked out once: `ridgeShade`.)
   const SUN: [number, number, number] = [-0.6, 0.42, -0.5], shade = ridgeShade(far, near, SUN);
+  // (The evening's stands some eighteen degrees up, and further round: from there it comes down along the valley, and lies on two
+  // thirds of every piste of the resort and nearly all of most. A little to either side of it, half of them are in shadow from top to
+  // foot. `EVENING_SUN` in `native/src/hm_game.c`.)
+  const EVENING_SUN: [number, number, number] = [-0.39, 0.26, -0.676];
+  let eveningShade: RidgeShade | null = null;
 
   return {
     name: `${slice.worldName}, below ${slice.peak}`, short: `below ${slice.peak}`,
@@ -1151,7 +1158,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       },
     } : {}),
     // (Off the piste, as far out over the land about the run as it is drawn, short of its edge by thirty metres.)
-    roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, lodStats, fog: [3000, 11000], sun: SUN, sky: 1.0, shade,
+    roam: (x, z) => intoNear(x, z) > 30, keepAbout: () => {}, lod, lodStats, fog: [3000, 11000], sun: SUN, sky: 1.0, shade, evening: { sun: EVENING_SUN, shade: () => (eveningShade ??= ridgeShade(far, near, EVENING_SUN)) },
     farWoods: woodsUp ? (woodsUp - 60) / 600 : undefined,
     trees: woodsGrown ? (eye, seconds) => woodsGrown!.update(eye, seconds) : undefined,
     dispose: () => {
@@ -1160,6 +1167,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // the woods' cards are: it is made again on the graphics card when next drawn.)
       woodsGrown?.dispose();
       shade.dispose();
+      eveningShade?.dispose(); eveningShade = null;
       const shared = new Set<Material>([POLE_PAINT, boulderMaterial(), ...(game ? [game.snow, game.far, ...(game.snowEdge ? [game.snowEdge] : [])] : [])]);
       const disposedMats = new Set<Material>();
       group.traverse((o) => {

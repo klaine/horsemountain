@@ -52,7 +52,8 @@ typedef enum {
     HM_WX_SNOW     = 1,
     HM_WX_WHITEOUT = 2,
     HM_WX_NIGHT    = 3,
-    HM_WX_COUNT    = 4
+    HM_WX_EVENING  = 4, /* a clear day with the sun low (`WEATHER.evening`) */
+    HM_WX_COUNT    = 5
 } hm_weather_kind;
 
 typedef struct {
@@ -377,6 +378,7 @@ typedef struct {
     uint32_t frame_index;
     float   jitter_x, jitter_y;
     hm_vec3 sun_dir;
+    uint32_t sun_serial;    /* counted up each time the sun is moved and the ridges' shadows are worked out anew, to be sent again */
     float   night_amt;
     float   whiteout_amt;
     float   snow_dust;      /* 0..1 dynamic powder dusting clinging to horse, rider & skis */

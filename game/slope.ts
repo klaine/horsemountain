@@ -89,7 +89,7 @@ import { SNOWMAN, Snowman } from './slopeSnowman';
 import { type Fold, Folding, heightIn } from './slopeInvert';
 import { CART_DECK, RocketCart } from './slopeCart';
 import { CaveEcho } from './slopeEcho';
-import { airThrough, clearSky, cloudPicture, cloudsOver, photoTone } from './slopeSky';
+import { airThrough, clearSky, clearSkyAt, cloudPicture, cloudsOver, photoTone } from './slopeSky';
 import { SnowSound } from './slopeSnow';
 import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT, webTexture } from './slopeDungeon';
 import { PROP_KINDS, Props } from './slopeProps';
@@ -695,10 +695,13 @@ async function start() {
   // `night`) so switching runs or weather never creates/disposes GPU textures mid-frame, and aligned to each land's sun azimuth via
   // `scene.environmentRotation.y`. (`?ibl=0` none.)
   const IBL_STRENGTH = query.get('ibl') === '0' ? 0 : 0.55;
-  type EnvMode = 'clear' | 'overcast' | 'night';
+  type EnvMode = 'clear' | 'evening' | 'overcast' | 'night';
   const envMaps: Partial<Record<EnvMode, Texture>> = {};
   let envModeNow: EnvMode = 'clear';
   const baseEnvAzimuth = Math.atan2(sunFrom.z, sunFrom.x);
+  // (Each as high as the land's own stands, `SUN` and `EVENING_SUN` in `slopeLand.ts`, and the way the picture is turned from.)
+  const envSun = Object.fromEntries((['clear', 'evening', 'overcast', 'night'] as const).map((m) => { const y = m === 'evening' ? 0.316 : 0.474, f = Math.sqrt(1 - y * y); return [m, [Math.cos(baseEnvAzimuth) * f, y, Math.sin(baseEnvAzimuth) * f]]; })) as Record<EnvMode, [number, number, number]>;
+  const ENV_GAIN = 3;
   if (IBL_STRENGTH > 0) {
     const pmrem = new PMREMGenerator(renderer);
     const bakeEnv = (mode: EnvMode): Texture => {
@@ -727,17 +730,18 @@ async function start() {
               r = 0.05 + 0.03 * down; g = 0.065 + 0.035 * down; b = 0.11 + 0.05 * down;
             }
           } else if (dy >= 0) {
-            const h = Math.pow(1 - dy, 4.2), toSun = Math.max(0, dx * sunFrom.x + dy * sunFrom.y + dz * sunFrom.z);
-            const halo = Math.pow(toSun, 6) * 0.35 + Math.pow(toSun, 48) * 1.4 + Math.pow(toSun, 320) * 6.0;
-            r = 0.14 + (0.72 - 0.14) * h + halo * 1.0;
-            g = 0.32 + (0.82 - 0.32) * h + halo * 0.9;
-            b = 0.72 + (0.94 - 0.72) * h + halo * 0.72;
+            // (The sky that is drawn (`clearSky`), brighter by as much as this picture had been, so that the models are lit as strongly
+            // as they were, but by the sky they stand under; and the sun's own glint, for what is polished.)
+            const [cr, cg, cb] = clearSkyAt(dx, dy, dz, envSun[mode]), toSun = Math.max(0, dx * envSun[mode][0] + dy * envSun[mode][1] + dz * envSun[mode][2]);
+            const glint = Math.pow(toSun, 48) * 0.8 + Math.pow(toSun, 320) * 6;
+            r = cr * ENV_GAIN + glint; g = cg * ENV_GAIN + glint * 0.88; b = cb * ENV_GAIN + glint * 0.7;
           } else {
             // Sunlit snow bounce from below: bright cool-white near the horizon, slightly warmer where the snow faces the sun.
             const down = Math.min(1, -dy * 2.2), sunSide = Math.max(0, dx * sunFrom.x + dz * sunFrom.z) * 0.15;
             r = 0.68 + 0.16 * down + sunSide;
             g = 0.74 + 0.14 * down + sunSide * 0.85;
             b = 0.85 + 0.08 * down + sunSide * 0.6;
+            if (mode === 'evening') { r *= 0.74; g *= 0.62; b *= 0.6; }
           }
           const k = (y * ew + x) * 4;
           envData[k] = r; envData[k + 1] = g; envData[k + 2] = b; envData[k + 3] = 1;
@@ -752,6 +756,7 @@ async function start() {
       return out;
     };
     envMaps.clear = bakeEnv('clear');
+    envMaps.evening = bakeEnv('evening');
     envMaps.overcast = bakeEnv('overcast');
     envMaps.night = bakeEnv('night');
     pmrem.dispose();
@@ -5131,15 +5136,17 @@ async function start() {
    * clear half the time, the first always (`rollWeather`). It changes nothing of the ride: what is seen, not what is done.
    */
   const WEATHER = {
-    clear: { label: 'Clear', sun: 1, sky: 1, over: 0, night: 0, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 1 },
-    snow: { label: 'Snowfall', sun: 0.16, sky: 1.6, over: 0.9, night: 0, snow: 0.6, gale: 0.12, near: 30, far: 1300, lit: 0.9 },
-    white: { label: 'Whiteout', sun: 0.05, sky: 1.7, over: 1, night: 0, snow: 1, gale: 1, near: 2, far: 85, lit: 0.95 },
-    night: { label: 'Night', sun: 0.075, sky: 0.11, over: 0, night: 1, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 0.2 },
+    clear: { label: 'Clear', sun: 1, sky: 1, over: 0, night: 0, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 1, low: 0 },
+    evening: { label: 'Evening', sun: 1.05, sky: 0.8, over: 0, night: 0, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 1, low: 1 },
+    snow: { label: 'Snowfall', sun: 0.16, sky: 1.6, over: 0.9, night: 0, snow: 0.6, gale: 0.12, near: 30, far: 1300, lit: 0.9, low: 0 },
+    white: { label: 'Whiteout', sun: 0.05, sky: 1.7, over: 1, night: 0, snow: 1, gale: 1, near: 2, far: 85, lit: 0.95, low: 0 },
+    night: { label: 'Night', sun: 0.075, sky: 0.11, over: 0, night: 1, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 0.2, low: 0 },
   } as const;
   type Weather = keyof typeof WEATHER;
   const isWeather = (w: string | null): w is Weather => !!w && w in WEATHER;
   const WEATHER_SAYS: Record<Weather, [string, string]> = {
     clear: ['A clear day', 'the whole mountain to be seen'],
+    evening: ['Evening', 'the sun low and gold, the shadows long'],
     snow: ['Snow is falling', 'the light flat, the far slopes gone into it'],
     white: ['A whiteout', 'ride by the piste underfoot: little else is to be seen'],
     night: ['A night run', 'by the torch you carry, under the moon'],
@@ -5148,15 +5155,15 @@ async function start() {
   let weatherAsked: Weather | 'any' = (() => { const q = query.get('weather'); let k: string | null = null; try { k = localStorage.getItem('slope.weather'); } catch { /* (nothing kept) */ } return isWeather(q) ? q : q === 'any' ? 'any' : isWeather(k) ? k : 'any'; })();
   let weather: Weather = weatherAsked === 'any' ? 'clear' : weatherAsked;
   /** The weather as it is drawn this frame, come round to `weather` over some seconds (`stepWeather`). */
-  const wx = { sun: 1, sky: 1, over: 0, night: 0, near: 1e6, far: 1e6, lit: 1, laid: null as Land | null };
-  const SUN_COLOR = sun.color.clone(), MOON_COLOR = new Color(0.62, 0.74, 1), DUSK_COLOR = new Color(1, 0.56, 0.34);
+  const wx = { sun: 1, sky: 1, over: 0, night: 0, low: 0, near: 1e6, far: 1e6, lit: 1, laid: null as Land | null };
+  const SUN_COLOR = sun.color.clone(), MOON_COLOR = new Color(0.62, 0.74, 1), DUSK_COLOR = new Color(1, 0.56, 0.34), LOW_COLOR = new Color(1, 0.72, 0.46);
   const SKY_COLOR = sky.color.clone(), CLOUD_COLOR = new Color(0.9, 0.92, 0.96);
   const GROUND_COLOR = sky.groundColor.clone(), GROUND_CLOUD = new Color(0.88, 0.91, 0.96).multiplyScalar(Number(query.get('bounce')) || 1.8), GROUND_NIGHT = new Color(0.16, 0.22, 0.34);
   const LAND_SKY = new Vector3(...SKY_LIGHT), LAND_CLOUD = new Vector3(1.05, 1.08, 1.15);
   let syncWeatherLook: (over: number, night: number, duskAmt: number) => void = () => {};
   const stepWeather = (dt: number) => {
     const w = WEATHER[weather], k = wx.laid === null ? 1 : 1 - Math.exp(-dt / 2.2);
-    wx.sun += (w.sun - wx.sun) * k; wx.sky += (w.sky - wx.sky) * k; wx.over += (w.over - wx.over) * k; wx.night += (w.night - wx.night) * k; wx.lit += (w.lit - wx.lit) * k;
+    wx.sun += (w.sun - wx.sun) * k; wx.sky += (w.sky - wx.sky) * k; wx.over += (w.over - wx.over) * k; wx.night += (w.night - wx.night) * k; wx.lit += (w.lit - wx.lit) * k; wx.low += (w.low - wx.low) * k;
     // (The haze, by how many times nearer: eased as a ratio, a kilometre to a hundred metres as evenly as ten to one; and set at once
     // on a land just come to, whose own haze is another.)
     const near = Math.min(land.fog[0], w.near), far = Math.min(land.fog[1], w.far), at = wx.laid === land ? k : 1;
@@ -5164,17 +5171,17 @@ async function start() {
     wx.laid = land;
     uOver.value = wx.over; uNight.value = wx.night;
     uFogNear.value = wx.near; uFogFar.value = wx.far;
-    sun.color.copy(SUN_COLOR).lerp(DUSK_COLOR, dusk * 0.8).lerp(MOON_COLOR, wx.night);
+    sun.color.copy(SUN_COLOR).lerp(LOW_COLOR, wx.low).lerp(DUSK_COLOR, dusk * 0.8).lerp(MOON_COLOR, wx.night);
     // (The sky's light is the blue of a clear sky, which is what shadows on snow are; under an overcast one it is the cloud's grey.)
     sky.color.copy(SKY_COLOR).lerp(CLOUD_COLOR, wx.over);
     // Underside snow bounce cools under overcast clouds and dims to deep cold moonlight at night.
     sky.groundColor.copy(GROUND_COLOR).lerp(GROUND_CLOUD, wx.over).lerp(GROUND_NIGHT, wx.night);
     // Swap prefiltered environment reflection map to match current sky condition.
-    if (IBL_STRENGTH > 0) setEnvMode(wx.night > 0.5 ? 'night' : wx.over > 0.55 ? 'overcast' : 'clear');
-    syncWeatherLook(wx.over, wx.night, dusk);
+    if (IBL_STRENGTH > 0) setEnvMode(wx.night > 0.5 ? 'night' : wx.over > 0.55 ? 'overcast' : wx.low > 0.5 ? 'evening' : 'clear');
+    syncWeatherLook(wx.over, wx.night, Math.max(dusk, wx.low * 0.35));
     // (And the light the land's own snow and rock take from the sky, which they keep for themselves (`uFallback` in
     // `siteMaterial.ts`): the same blue by day, grey and stronger under cloud, where it is all the light there is, and little at night.)
-    siteUniforms.uFallback.value.copy(LAND_SKY).lerp(LAND_CLOUD, wx.over).multiplyScalar(1 - 0.72 * wx.night);
+    siteUniforms.uFallback.value.copy(LAND_SKY).lerp(LAND_CLOUD, wx.over).multiplyScalar((1 - 0.72 * wx.night) * (1 - 0.12 * wx.low));
     // (The tracks are painted the blue a groove is in the sun's shadow under a clear sky: under cloud, or by a torch, where no such
     // blue light is, they are made nearer the snow's own white, or a skid's broad band lay across grey snow as blue as ink.)
     const pale = Math.max(wx.over, wx.night);
@@ -5191,13 +5198,13 @@ async function start() {
   /**
    * A run's own weather, as it comes: rolled as a run is begun riding by the player (not by a script, nor for the demo, which are
    * shown the mountain clear), each from the one before in this browser, so that it is another the next time the game is opened; the
-   * first of all is clear. Half of them are; a fifth snow, a sixth night, an eighth a whiteout.
+   * first of all is clear. A third of them are; a sixth evening, a fifth snow, a sixth night, an eighth a whiteout.
    */
   const rollWeather = () => {
     if (weatherAsked !== 'any' || quiet || !playing || mode !== 'ride') return;
     const n = Math.max(0, Math.floor(Number(kept('weatherRuns')) || 0)), r = new Rng('weather').fork(`run ${n}`).next();
     keep('weatherRuns', String(n + 1));
-    const to: Weather = n === 0 || r < 0.5 ? 'clear' : r < 0.71 ? 'snow' : r < 0.88 ? 'night' : 'white';
+    const to: Weather = n === 0 || r < 0.33 ? 'clear' : r < 0.5 ? 'evening' : r < 0.71 ? 'snow' : r < 0.88 ? 'night' : 'white';
     if (to !== weather) { weather = to; tell(...WEATHER_SAYS[to], true, 3.5); showWeather(); }
   };
   /**
@@ -5245,7 +5252,11 @@ async function start() {
    */
   let ridgeOf: Land['shade'] | null = null, ridgeAsked = true, hazeAsked = true;
   const stepRidge = (dt: number) => {
-    const shade = land.shade ?? null, o = land.group.position;
+    // (By evening the sun is lower and further round, and its shadows are others: both changed at once, the light's colour easing over.)
+    const low = WEATHER[weather].low ? land.evening : undefined, from = low?.sun ?? land.sun;
+    sunFrom.set(...from).normalize();
+    if (IBL_STRENGTH > 0) scene.environmentRotation.y = baseEnvAzimuth - Math.atan2(sunFrom.z, sunFrom.x);
+    const shade = low?.shade() ?? land.shade ?? null, o = land.group.position;
     if (shade !== ridgeOf && shade) { ridgeOf = shade; shade.maps.forEach((m, k) => { ridgeMaps[k].map.value = m.texture; }); }
     // (Let go of at once where the land shown has none: faded out over the second, its maps were read after they were gone with their
     // land, and the graphics card refused the frame.)
@@ -6485,9 +6496,9 @@ async function start() {
   });
   // The weather (`WEATHER`): as it comes, or one of them always.
   {
-    const kinds = ['any', 'clear', 'snow', 'white', 'night'] as const;
+    const kinds = ['any', 'clear', 'evening', 'snow', 'white', 'night'] as const;
     const buttons = kinds.map((k) => button('weatherSeg', k === 'any' ? 'As it comes' : WEATHER[k].label, () => setWeather(k),
-      k === 'any' ? 'Each run its own: clear half the time, or snow falling, a night run by torchlight, a whiteout' : WEATHER_SAYS[k].join(': ')));
+      k === 'any' ? 'Each run its own: clear half the time, some of it at evening, or snow falling, a night run by torchlight, a whiteout' : WEATHER_SAYS[k].join(': ')));
     showWeather = () => {
       buttons.forEach((b, i) => b.classList.toggle('on', kinds[i] === weatherAsked));
       say($('weatherSays'), weatherAsked === 'any' ? `Now: ${WEATHER[weather].label.toLowerCase()}` : '');
@@ -8198,7 +8209,7 @@ async function start() {
    */
   let stormWas: Weather | null = null;
   const stormFor = () => {
-    if (stormWas !== null || weather !== 'clear') return;
+    if (stormWas !== null || (weather !== 'clear' && weather !== 'evening')) return;
     stormWas = weather; weather = 'snow'; showWeather();
   };
   const stormOver = () => {

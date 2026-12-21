@@ -699,6 +699,7 @@ static void on_menu_action(hm_ui *ui, int tag) {
             g->weather = (hm_weather_kind)(tag - 261);
             g->weather_on = (g->weather != HM_WX_CLEAR);
             break;
+        case 330: g->weather = HM_WX_EVENING; g->weather_on = true; break;                 /* Evening */
         case 265: g->daily_dungeon = false; break;                                         /* Random dungeons */
         case 266: g->daily_dungeon = true;  break;                                         /* Daily dungeon */
         case 267: g->off_piste_on = true;   break;                                         /* Off piste Allowed */
@@ -888,9 +889,9 @@ static void draw_menu(hm_ui *ui) {
             field_seg(ui, x, &y, cw, "Trick style", 3, opts, tags, wi, 12.0f);
         }
         {
-            const char *opts[4] = { "Clear", "Snow", "Whiteout", "Night" };
-            static const int tags[4] = { 261, 262, 263, 264 };
-            field_seg(ui, x, &y, cw, "Weather", 4, opts, tags, (int)g->weather, 11.5f);
+            const char *opts[5] = { "Clear", "Snow", "Whiteout", "Night", "Evening" };
+            static const int tags[5] = { 261, 262, 263, 264, 330 };
+            field_seg(ui, x, &y, cw, "Weather", 5, opts, tags, (int)g->weather, 11.5f);
         }
         {
             const char *opts[2] = { "Random", "Daily" };

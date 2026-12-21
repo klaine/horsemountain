@@ -150,6 +150,10 @@ static float4 cloudsOver(float3 dir, float3 sun, float2 drift) {
     float3 bankLight = lerp(float3(0.27f, 0.34f, 0.46f), float3(0.95f, 0.90f, 0.84f), lit)
                      + float3(1.0f, 0.88f, 0.70f) * (silver * (1.0f - bank * 0.6f));
     float3 wispLight = float3(0.70f, 0.74f, 0.80f) + float3(1.0f, 0.88f, 0.70f) * silver;
+    /* (By a low sun their lit sides gold, the high cloud rose.) */
+    float evening = lowSunOf(sun);
+    bankLight *= lerp((float3)1.0f, lerp(float3(0.78f, 0.76f, 0.86f), float3(1.12f, 0.82f, 0.58f), lit), evening);
+    wispLight *= lerp((float3)1.0f, float3(1.14f, 0.84f, 0.74f), evening);
     float seen = smoothstep(0.015f, 0.2f, dir.y);
     float b = bank * 0.9f * seen;
     float w = wisp * seen * (1.0f - b);

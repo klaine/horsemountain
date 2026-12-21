@@ -47,7 +47,7 @@ You can also pass any slope file directly:
 | `Z` or Left Click | Fire active weapon (`Tommy Gun`, `Frost Crossbow`, `Dragon Flamer`, `Avalanche Rocket`, `Runed Greatsword`) |
 | `B` / `Tab` / `O` | Switch weapon / Cycle locked target / Toggle Orc Hunt |
 | `K` | Cycle mount (`Horse & Rider` → `Skier` → `Horse`) |
-| `X` | Cycle weather & hour (`Clear Sun` → `Snowfall` → `Whiteout` → `Aurora Night` with headlamp & stars!) |
+| `X` | Cycle weather & hour (`Clear Sun` → `Snowfall` → `Whiteout` → `Aurora Night` with headlamp & stars → `Evening Sun`, low and gold) |
 | `E` | Interact (Threewaters Inn, Smithy, Trader, Church, Lift Rack, Lake Lodge Ice Fishing, Cave Mouth, Treasure Chest) |
 | `T` | Toggle On-Foot walking / Skis |
 | `Y` | Enter / exit mid-run Mountain Cave Dungeon & Ice Escape Tunnel |

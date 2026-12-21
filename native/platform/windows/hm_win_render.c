@@ -361,6 +361,7 @@ struct hm_renderer {
 
     /* Terrain & procedural textures */
     gtex snow, near_t, far_t, piste, ridge_near, ridge_far, cover;
+    uint32_t sun_serial;
     gtex crag_map, crag_norm, turf_map, conifer_atlas, bark_fir_map, bark_fir_norm, bark_pine_map, bark_pine_norm;
 
     /* Geometry */
@@ -1428,6 +1429,15 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
     if ((int)g->dungeon.mode != r->last_dungeon_mode) {
         r->last_dungeon_mode = (int)g->dungeon.mode;
         r->taa_history_valid = false;
+    }
+    if (r->sun_serial != g->sun_serial) { /* the sun moved: its ridges' shadows again */
+        gtex_release(&r->ridge_near);
+        gtex_release(&r->ridge_far);
+        upload_tex(r, &r->ridge_near, DXGI_FORMAT_R8_UNORM, g->slice.near_grid.nx, g->slice.near_grid.nz, g->slice.ridge_near,
+                   (UINT)g->slice.near_grid.nx);
+        upload_tex(r, &r->ridge_far, DXGI_FORMAT_R8_UNORM, g->slice.far_grid.nx, g->slice.far_grid.nz, g->slice.ridge_far,
+                   (UINT)g->slice.far_grid.nx);
+        r->sun_serial = g->sun_serial;
     }
     if (g->dungeon.mesh_dirty) {
         rebuild_dungeon_buffer(r, &g->dungeon);

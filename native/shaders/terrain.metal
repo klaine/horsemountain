@@ -534,6 +534,9 @@ static inline float sampleRidgeLit(texture2d<float, access::read> ridgeNear,
     return sampleMaskR8(ridgeFar, u.farMeta, u.farSize, xz, 1.0f);
 }
 
+/* How low the sun stands (`lowSun` in `game/slopeSky.ts`): 0 by day, 1 at evening. */
+static inline float lowSunOf(float3 sunDir) { return 1.0f - smoothstep(0.33f, 0.46f, sunDir.y); }
+
 /* `skyAt(dir, disc)` in `game/slope.ts`: `clearSky` in `game/slopeSky.ts` (what the air along the way looked scatters), or the weather's grey. */
 static inline float3 browserSkyAt(float3 dir, float3 sunDir, float overAmt, float nightAmt, bool disc) {
     const float3 AIR_UP = float3(0.07f, 0.16f, 0.38f);
@@ -546,6 +549,9 @@ static inline float3 browserSkyAt(float3 dir, float3 sunDir, float overAmt, floa
     float glow = pow(toSun, 5.0f) * 0.9f + pow(toSun, 40.0f) * 3.2f + 0.55f;
     float3 from = (blue * ((c * c + 1.0f) * 0.75f) + float3(1.0f, 0.92f, 0.80f) * (dust * glow)) / (blue + dust);
     float3 clearSky = from * (1.0f - exp(-(blue + dust))) * float3(0.78f, 0.89f, 1.04f) * 0.64f;
+    /* (`lowTint` there: gold low down toward a low sun, a deeper blue overhead.) */
+    float lowNear = pow(1.0f - h, 5.0f) * (toSun * toSun * 0.75f + 0.25f);
+    clearSky *= mix(float3(1.0f), mix(float3(0.80f, 0.84f, 0.94f), float3(1.42f, 0.92f, 0.56f), lowNear), lowSunOf(sunDir));
     float3 greySky  = mix(float3(0.50f, 0.53f, 0.58f), float3(0.58f, 0.61f, 0.65f), pow(1.0f - h, 3.0f));
     float3 col = mix(clearSky, greySky, overAmt) * mix(1.0f, 0.04f, nightAmt)
                + float3(0.003f, 0.006f, 0.016f) * nightAmt;
@@ -605,22 +611,23 @@ static inline BrowserLight browserLightOf(constant FrameUniforms &u) {
     float night = u.wxParams.x;
     float over  = smoothstep(0.0f, 0.45f, u.wxParams.y);
     float white = smoothstep(0.45f, 1.00f, u.wxParams.y);
-    float wSun  = mix(mix(mix(1.0f, 0.16f, over), 0.05f, white), 0.075f, night);
-    float wSky  = mix(mix(mix(1.0f, 1.60f, over), 1.70f, white), 0.11f, night);
+    float low   = lowSunOf(normalize(u.sunDirMicro.xyz)) * (1.0f - night);   /* evening (`WEATHER.evening`) */
+    float wSun  = mix(mix(mix(1.0f + 0.05f * low, 0.16f, over), 0.05f, white), 0.075f, night);
+    float wSky  = mix(mix(mix(1.0f - 0.2f * low, 1.60f, over), 1.70f, white), 0.11f, night);
     float overB = max(over * 0.9f, white);
-    float3 sunCol = mix(float3(1.0f, 0.871f, 0.723f), float3(0.62f, 0.74f, 1.0f), night);
+    float3 sunCol = mix(mix(float3(1.0f, 0.871f, 0.723f), float3(1.0f, 0.72f, 0.46f), low), float3(0.62f, 0.74f, 1.0f), night);
     float sunUp = max(normalize(u.sunDirMicro.xyz).y, 0.0f);
     BrowserLight b;
     b.sun = sunCol * (SUN_POWER * wSun * INV_PI);
-    b.land = mix(float3(0.47f, 0.61f, 0.92f), float3(1.05f, 1.08f, 1.15f), overB) * ((1.0f - 0.72f * night) * INV_PI);
+    b.land = mix(float3(0.47f, 0.61f, 0.92f), float3(1.05f, 1.08f, 1.15f), overB) * ((1.0f - 0.72f * night) * (1.0f - 0.12f * low) * INV_PI);
     b.bounce = (float3(0.47f, 0.61f, 0.92f) * wSky + sunCol * (SUN_POWER * wSun * sunUp)) * (0.8f * 0.35f * INV_PI);
     b.hemiSky = mix(float3(0.539f, 0.672f, 1.0f), float3(0.9f, 0.92f, 0.96f), overB) * (wSky * INV_PI);
     /* Weather-aware underside snow bounce and analytic sky IBL: cool under overcast clouds, deep indigo moonlight at night. */
     float3 groundCol = mix(mix(float3(1.8f, 1.629f, 1.452f), float3(1.58f, 1.64f, 1.73f), overB), float3(0.24f, 0.32f, 0.48f), night);
     b.hemiGround = groundCol * (wSky * INV_PI);
     float env = 0.55f * min(1.15f, wSky);
-    float3 envUpCol = mix(mix(float3(0.176f, 0.351f, 0.734f), float3(0.68f, 0.72f, 0.79f), overB), float3(0.04f, 0.06f, 0.14f), night);
-    float3 envDnCol = mix(mix(float3(0.80f, 0.85f, 0.92f), float3(0.62f, 0.65f, 0.72f), overB), float3(0.06f, 0.08f, 0.13f), night);
+    float3 envUpCol = mix(mix(mix(float3(0.176f, 0.351f, 0.734f), float3(0.135f, 0.29f, 0.69f), low), float3(0.68f, 0.72f, 0.79f), overB), float3(0.04f, 0.06f, 0.14f), night);
+    float3 envDnCol = mix(mix(mix(float3(0.80f, 0.85f, 0.92f), float3(0.59f, 0.53f, 0.55f), low), float3(0.62f, 0.65f, 0.72f), overB), float3(0.06f, 0.08f, 0.13f), night);
     b.envUp = envUpCol * env;
     b.envDown = envDnCol * env;
     return b;
@@ -1527,6 +1534,10 @@ static inline float4 cloudsOver(float3 dir, float3 sun, float2 drift) {
     float3 bankLight = mix(float3(0.27f, 0.34f, 0.46f), float3(0.95f, 0.90f, 0.84f), lit)
                      + float3(1.0f, 0.88f, 0.70f) * (silver * (1.0f - bank * 0.6f));
     float3 wispLight = float3(0.70f, 0.74f, 0.80f) + float3(1.0f, 0.88f, 0.70f) * silver;
+    /* (By a low sun their lit sides gold, the high cloud rose.) */
+    float evening = lowSunOf(sun);
+    bankLight *= mix(float3(1.0f), mix(float3(0.78f, 0.76f, 0.86f), float3(1.12f, 0.82f, 0.58f), lit), evening);
+    wispLight *= mix(float3(1.0f), float3(1.14f, 0.84f, 0.74f), evening);
     float seen = smoothstep(0.015f, 0.2f, dir.y);
     float b = bank * 0.9f * seen;
     float w = wisp * seen * (1.0f - b);
