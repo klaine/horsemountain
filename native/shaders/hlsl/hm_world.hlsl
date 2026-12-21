@@ -95,7 +95,7 @@ float4 lake_ice_fragment(IceOut IN) : SV_Target {
     float3 H = normalize(L + V);
     float rough = lerp(clamp(0.12f + skateMarks * 0.16f - rinkMask * 0.03f, 0.08f, 0.34f), 0.78f, snowMask);
     float spec = pow(max(dot(N, H), 0.0f), lerp(18.0f, 140.0f, 1.0f - rough)) * lerp(0.95f, 0.32f, snowMask) * sunVis;
-    float3 glint = computeSnowGlint(P, N, L, V, dist, lerp(0.14f, 0.42f, snowMask), ultra) * sunVis;
+    float3 glint = computeSnowGlint(P, N, L, V, dist, lerp(0.14f, 0.42f, snowMask), ultra) * glintSun(sunVis);
     float3 torchLit = evalTorchLight(P, N, u);
 
     float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit) + bl.sun * (spec + glint * 3.14159265f);
@@ -120,9 +120,11 @@ SkyOut sky_vertex(uint vid : SV_VertexID) {
     return OUT;
 }
 
-/* The clouds' picture (`cloudPicture` in `game/slopeSky.ts`), worked out where it is read: noise at some sizes, bent by noise of its own. */
-static float cloudField(float2 at, int sizes) {
-    float2 p = at * 4.0f;
+/* The clouds' picture (`cloudPicture` in `game/slopeSky.ts`), worked out where it is read: noise at some sizes, bent by noise of its own.
+ * `gain` spreads its values as the picture's own are spread, measured, for so many sizes of it; and it is read where as much of the sky
+ * is clouded, over the first half hour, as under the picture. (Else half the sky was grey cloud on a clear day.) */
+static float cloudField(float2 at, int sizes, float gain) {
+    float2 p = (at + float2(7.0f, 24.0f)) * 4.0f;
     p += (float2(farNoise(p * 0.75f + 3.1f), farNoise(p * 0.75f + 17.7f)) - 0.5f) * 0.88f;
     float sum = 0.0f, share = 0.5f, all = 0.0f;
     for (int i = 0; i < sizes; i++) {
@@ -131,7 +133,7 @@ static float cloudField(float2 at, int sizes) {
         share *= 0.53f;
         p *= 2.03f;
     }
-    return saturate((sum / all - 0.5f) * 1.35f + 0.5f);
+    return saturate((sum / all - 0.5f) * gain + 0.49f);
 }
 
 /* `cloudsOver` in `game/slopeSky.ts`: high thin cloud drawn out in the wind, and broken banks under it. The fourth: how far they hide the sky. */
@@ -139,11 +141,11 @@ static float4 cloudsOver(float3 dir, float3 sun, float2 drift) {
     float2 over = dir.xz / (max(dir.y, 0.03f) + 0.1f);
     float toSun = max(dot(dir, sun), 0.0f);
     float along = over.x * 0.82f + over.y * 0.57f, aside = over.y * 0.82f - over.x * 0.57f;
-    float wisp = smoothstep(0.46f, 0.86f, cloudField(float2(along * 0.035f, aside * 0.16f) + drift * 0.6f, 4) * 0.62f
-                                        + cloudField(float2(along * 0.11f, aside * 0.62f) + drift, 3) * 0.38f) * 0.55f;
+    float wisp = smoothstep(0.46f, 0.86f, cloudField(float2(along * 0.035f, aside * 0.16f) + drift * 0.6f, 4, 1.45f) * 0.62f
+                                        + cloudField(float2(along * 0.11f, aside * 0.62f) + drift, 3, 1.37f) * 0.38f) * 0.55f;
     float2 low = over * 0.085f + drift * 1.7f + 0.37f;
-    float thick = cloudField(low, 7);
-    float sunward = cloudField(low + sun.xz * 0.035f, 4);
+    float thick = cloudField(low, 7, 1.14f);
+    float sunward = cloudField(low + sun.xz * 0.035f, 4, 1.45f);
     float bank = smoothstep(0.56f, 0.72f, thick);
     float lit = saturate((thick - sunward) * 2.6f + 0.62f - bank * 0.22f);
     float silver = pow(toSun, 8.0f) * 0.7f;
@@ -552,7 +554,7 @@ static float3 shadeKickerSurface(float3 P, float3 N, float3 albedo, float glintA
 
     float3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0f), 34.0f) * 0.42f * sunVis;
-    float3 glint = computeSnowGlint(P, N, L, V, farDist, glintAmt, ultra) * sunVis;
+    float3 glint = computeSnowGlint(P, N, L, V, farDist, glintAmt, ultra) * glintSun(sunVis);
     float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + evalTorchLight(P, N, fu))
                + bl.sun * (sss + spec + glint * 3.14159265f);
     return applyAlpineFog(lit, P, fu);
@@ -691,7 +693,7 @@ float4 boulder_fragment(PropOut IN) : SV_Target {
     BrowserLight bl = browserLightOf(u);
     float wrapS = max((ndlRaw + 0.24f) / 1.24f - ndl, 0.0f);
     float3 sss = (float3(0.68f, 0.84f, 1.00f) * (wrapS * 0.22f) + float3(0.95f, 0.98f, 1.00f) * (pow(1.0f - ndv, 3.2f) * ndl * 0.22f)) * cap * sunVis;
-    float3 glint = computeSnowGlint(P, finalN, L, V, dist, cap * 0.42f, ultra) * sunVis;
+    float3 glint = computeSnowGlint(P, finalN, L, V, dist, cap * 0.42f, ultra) * glintSun(sunVis);
 
     float3 lit = albedo * (landSkyLight(bl, finalN.y) + bl.sun * (ndl * sunVis) + evalTorchLight(P, finalN, u))
                + bl.sun * (sss + glint * 3.14159265f);

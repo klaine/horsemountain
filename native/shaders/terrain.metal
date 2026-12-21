@@ -182,8 +182,12 @@ struct SkierUniforms {
 
 /* ---------------- Exact Noise & Analytic Gradient Helpers (`siteMaterial.ts`) ---------------- */
 
+/* (The browser's, `farHash` in `siteMaterial.ts`: by a sine, as it had been, no gully, ledge or drift lay as it does there, and past
+ * some thousands of metres from the world's origin the sine of so great a number came out in rows.) */
 static inline float farHash(float2 p) {
-    return fract(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453123f);
+    float3 q = fract(float3(p.x, p.y, p.x) * 0.1031f);
+    q += dot(q, q.yzx + 33.33f);
+    return fract((q.x + q.y) * q.z);
 }
 
 static inline float hash31(float3 p, float3 k, float s) {
@@ -659,10 +663,22 @@ static inline float3 evalTorchLight(float3 worldPos, float3 N, constant FrameUni
 
 /* ---------------- Snow Glints (`snowGlints` in `siteMaterial.ts`) ---------------- */
 
+/* A grain's cell, told apart from its neighbours by numbers no larger than five hundred: the sine of one some hundreds of thousands
+ * large, as they are so far from the world's origin, comes out nearly alike along whole rows, and the grains lay in lines. */
+static inline float3 glintCell(float3 p) { float3 c = floor(p); return c - 512.0f * floor(c / 512.0f); }
+/* How much of the sun a grain flashes with, so much of it reaching the ground: none in the edges of a shadow, where a little does, and
+ * so bright a thing showed as on open snow. */
+static inline float glintSun(float sunVis) { return sunVis * smoothstep(0.45f, 0.9f, sunVis); }
+/* The sun off a grain, within some three degrees (`glintFlash` in `siteMaterial.ts`). (Within twice that, as it had been, four times
+ * as many flashed at once, and the snow was peppered with white specks. Half as bright as there: here nothing smooths them after.) */
+static inline float glintFlash(float3 facet, float3 L, float3 H, float amount) {
+    return min(pow(max(dot(facet, H), 0.0f), 400.0f) * max(dot(facet, L), 0.0f) * amount * 26.0f, 17.0f) / 3.14159265f;
+}
+
 static inline float3 computeSnowGlint(float3 worldPos, float3 N, float3 L, float3 V, float dist, float share, bool ultra) {
     if (share < 0.01f || dist > 28.0f) return float3(0.0f);
     float3 P = worldPos * 48.0f;
-    float3 cell = floor(P);
+    float3 cell = glintCell(P);
     float spot = 1.0f - smoothstep(0.13f, 0.34f, length(fract(P) - 0.5f));
     float amount = step(1.0f - share, hash31(cell, float3(12.9898f, 78.233f, 37.719f), 43758.5453f))
                  * spot * (1.0f - smoothstep(7.0f, 17.0f, dist));
@@ -673,20 +689,20 @@ static inline float3 computeSnowGlint(float3 worldPos, float3 N, float3 L, float
     float3 H = normalize(L + V);
     float h1 = hash31(cell, float3(91.7f, 23.4f, 61.9f), 19283.7f) * 6.2831853f;
     float3 prism1 = mix(float3(1.0f), 1.0f + 0.26f * cos(h1 + float3(0.0f, 2.094395f, 4.18879f)), 0.55f);
-    float3 flash = prism1 * (pow(max(dot(facet, H), 0.0f), 96.0f) * amount * 3.8f);
+    float3 flash = prism1 * glintFlash(facet, L, H, amount);
 
     /* Ultra+ adds a second finer 48-cell diamond ice crystal shimmer right near the skis */
     if (ultra && dist < 14.0f) {
         float3 P2 = worldPos * 48.0f + 13.7f;
-        float3 c2 = floor(P2);
+        float3 c2 = glintCell(P2);
         float sp2 = 1.0f - smoothstep(0.10f, 0.30f, length(fract(P2) - 0.5f));
-        float am2 = step(1.0f - share * 0.75f, hash31(c2, float3(19.19f, 91.37f, 47.11f), 29183.123f))
+        float am2 = step(1.0f - share * 0.3f, hash31(c2, float3(19.19f, 91.37f, 47.11f), 29183.123f))
                   * sp2 * (1.0f - smoothstep(5.0f, 14.0f, dist));
         float3 ln2 = float3(hash31(c2, float3(51.2f, 17.8f, 73.1f), 19283.4f) - 0.5f, 0.0f,
                             hash31(c2, float3(83.4f, 29.1f, 41.7f), 31721.9f) - 0.5f) * 4.5f;
         float h2 = hash31(c2, float3(67.3f, 31.9f, 17.4f), 27193.5f) * 6.2831853f;
         float3 prism2 = mix(float3(1.0f), 1.0f + 0.26f * cos(h2 + float3(0.0f, 2.094395f, 4.18879f)), 0.55f);
-        flash += prism2 * (pow(max(dot(normalize(N + ln2), H), 0.0f), 110.0f) * am2 * 3.2f);
+        flash += prism2 * glintFlash(normalize(N + ln2), L, H, am2);
     }
     return flash;
 }
@@ -703,33 +719,20 @@ struct TerrainOut {
     float3 groomWay;     // x = groom (0..1), y = metres across the line, z = metres down it
     float  ridgeLit;
     float  forestCov;
-    float  hollow;       // Laplacian terrain curvature: >0 gully/bowl, <0 convex ridge
+    float  hollow;       // how much of a gully it lies in (near, 0..1, over eight metres; on the far land -1..1, over its grid's)
+    float  farLand;      // 1 where the far grid gives the height: the country, by the browser's `makeFarMaterial`
 };
 
 /* What the rule for where snow lies begins from: 0.75, and 0.19 more for the metre more of it (`HM_SNOW_DEEPER`; `uSnow` in the browser). */
 constant float SNOW_LIES = 0.94f;
 
-static inline float terrainDisplaceDelta(float2 xz, float baseY, float3 baseNormal, float groom, float dist, constant FrameUniforms &u) {
-    if (u.sunDirMicro.w <= 0.5f || groom >= 0.05f) return 0.0f;
-    float dy = 0.0f;
-    float steep = smoothstep(0.72f, 0.52f, baseNormal.y);
-    if (steep > 0.001f) {
-        float wz = baseNormal.x * baseNormal.x;
-        float wx = baseNormal.z * baseNormal.z;
-        float form = (faceForm(xz.x, baseY) * wx + faceForm(xz.y, baseY) * wz) / max(wx + wz, 0.0001f);
-        float bare = 1.0f - smoothstep(0.0f, 0.12f,
-            SNOW_LIES + (baseNormal.y - 0.80f) * 2.4f - (form - 0.84f) * steep * 1.4f);
-        float rise = bare * steep * (1.0f + 4.5f * max(form - 0.55f, 0.0f));
-        float distFade = 1.0f - smoothstep(500.0f, 1800.0f, dist);
-        dy += rise * distFade * (1.0f - smoothstep(0.0f, 0.05f, groom));
-    }
+/* The wind's small drifts, a hand high, near the eye. (The rock standing out of the snow is laid in the land itself: `raise_rock` in
+ * `hm_world.c`. Raised here, at each point by itself, it was spikes.) */
+static inline float terrainDisplaceDelta(float2 xz, float groom, float dist, constant FrameUniforms &u) {
     float microWeight = (1.0f - smoothstep(22.0f, 120.0f, dist)) * (u.matParams.z > 0.5f ? 1.25f : 0.85f);
-    if (microWeight > 0.001f) {
-        float drift = (fbm3(xz * float2(0.08f, 0.28f)) - 0.5f) * 0.24f;
-        float fine  = (fbm3(xz * 0.42f) - 0.5f) * 0.12f;
-        dy += (drift + fine) * microWeight * (1.0f - groom);
-    }
-    return dy;
+    float drift = (fbm3(xz * float2(0.08f, 0.28f)) - 0.5f) * 0.24f;
+    float fine  = (fbm3(xz * 0.42f) - 0.5f) * 0.12f;
+    return (drift + fine) * microWeight * (1.0f - groom);
 }
 
 vertex float4 terrain_shadow_vertex(PatchVertex in [[stage_in]],
@@ -760,20 +763,7 @@ vertex float4 terrain_shadow_vertex(PatchVertex in [[stage_in]],
     float4 pRGBA = samplePisteRGBA(pisteTex, u.pisteMeta, u.pisteSize, morphedXZ);
     float groom = pRGBA.r;
 
-    if (u.sunDirMicro.w > 0.5f && groom < 0.05f && dist < 1800.0f) {
-        float eps = clamp(cellStep * 0.9f, 1.5f, 16.0f);
-        float tDummy = 0.0f;
-        float hL = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ - float2(eps, 0.0f), false, tDummy);
-        float hR = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ + float2(eps, 0.0f), false, tDummy);
-        float hD = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ - float2(0.0f, eps), false, tDummy);
-        float hU = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ + float2(0.0f, eps), false, tDummy);
-        float gx = (hR - hL) / (2.0f * eps);
-        float gz = (hU - hD) / (2.0f * eps);
-        float kWorld = (morphedY > u.matParams.x) ? u.matParams.y : 1.0f;
-        float slopeScale = mix(kWorld, 1.0f, smoothstep(0.35f, 0.65f, groom));
-        float3 baseWorldN = normalize(float3(-gx * slopeScale, 1.0f, -gz * slopeScale));
-        morphedY += terrainDisplaceDelta(morphedXZ, morphedY, baseWorldN, groom, dist, u);
-    }
+    if (u.sunDirMicro.w > 0.5f && groom < 0.05f && dist < 120.0f) morphedY += terrainDisplaceDelta(morphedXZ, groom, dist, u);
 
     if (u.foldFx.z > 0.5f) {
         float fd = length(morphedXZ - u.foldWave.xy);
@@ -824,15 +814,16 @@ vertex TerrainOut terrain_vertex(PatchVertex in [[stage_in]],
     /* How far across the run's line and how far down it, in metres (`hm_slice_build_piste_mask`) */
     float2 pLine = float2((pRGBA.g - 0.5f) * 128.0f, pRGBA.b * 8192.0f);
 
-    /* Central-difference slope matching `slopeLand.ts` `nrm()` + `worldSlope(y)` */
-    float eps = clamp(cellStep * 0.9f, 1.5f, 16.0f);
+    /* Central-difference slope matching `slopeLand.ts` `nrm()` + `worldSlope(y)`. (Over no less than the cell of the grid it is read
+     * from: within one, the slope is the cell's own from edge to edge, and a face was lit in flat squares. And over two of them about
+     * the pistes, as snow lies on a slope and not on each knob of it.) */
+    float eps = max(clamp(cellStep * 0.9f, 1.5f, 16.0f), tier > 1.5f ? 1.0f / u.farMeta.z : tier > 0.5f ? 2.0f / u.nearMeta.z : 0.0f);
+    float farLand = step(1.5f, tier);
     float tDummy = 0.0f;
     float hL = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ - float2(eps, 0.0f), false, tDummy);
     float hR = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ + float2(eps, 0.0f), false, tDummy);
     float hD = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ - float2(0.0f, eps), false, tDummy);
     float hU = sampleHeight3Tier(snowTex, nearTex, farTex, u, morphedXZ + float2(0.0f, eps), false, tDummy);
-
-    float hollow = clamp((((hL + hR + hD + hU) * 0.25f) - morphedY) / max(eps, 1.0f) * 6.0f, -1.0f, 1.0f);
 
     float gx = (hR - hL) / (2.0f * eps);
     float gz = (hU - hD) / (2.0f * eps);
@@ -845,18 +836,36 @@ vertex TerrainOut terrain_vertex(PatchVertex in [[stage_in]],
     float wgz = gz * slopeScale;
     float3 baseWorldN = normalize(float3(-wgx, 1.0f, -wgz));
 
-    /* Physical cliff rib protrusion + sastrugi displacement, with post-displacement normal gradient! */
-    float dispC = terrainDisplaceDelta(morphedXZ, morphedY, baseWorldN, groom, dist, u);
-    float3 worldNormal = baseWorldN;
-    if (u.sunDirMicro.w > 0.5f && groom < 0.05f && dist < 1800.0f) {
-        float epsD = clamp(cellStep, 0.75f, 4.0f);
-        float dispX = terrainDisplaceDelta(morphedXZ + float2(epsD, 0.0f), morphedY, baseWorldN, groom, dist, u);
-        float dispZ = terrainDisplaceDelta(morphedXZ + float2(0.0f, epsD), morphedY, baseWorldN, groom, dist, u);
-        float dgx = (dispX - dispC) / epsD;
-        float dgz = (dispZ - dispC) / epsD;
-        worldNormal = normalize(float3(-(wgx + dgx * 0.65f), 1.0f, -(wgz + dgz * 0.65f)));
+    /* How much of a gully it lies in, as the browser has it: over eight metres about the pistes, over the grid's own cell on the far
+     * land. (Over the step to the next point, on land carved at two metres, it was each point's own roughness, and the snow it
+     * gathers lay in scraps. And only where the ground is steep enough for rock to show: gentler, it is all snow whatever the gully.) */
+    float hollow = 0.0f;
+    if (farLand > 0.5f) {
+        hollow = clamp((((hL + hR + hD + hU) * 0.25f) - morphedY) / eps * 9.0f, -1.0f, 1.0f);
+    } else if (baseWorldN.y < 0.97f && groom < 0.95f) {
+        /* (Of the grid's own points, about the one nearest: five reads, where between its points it would be five times as many.) */
+        int n = int(8.0f * u.nearMeta.z + 0.5f);
+        int2 c = int2((morphedXZ - u.nearMeta.xy) * u.nearMeta.z + 0.5f);
+        if (c.x >= n && c.y >= n && c.x + n < int(u.nearSize.x) && c.y + n < int(u.nearSize.y)) {
+            float at = nearTex.read(uint2(c)).r;
+            float around = nearTex.read(uint2(c - int2(n, 0))).r + nearTex.read(uint2(c + int2(n, 0))).r
+                         + nearTex.read(uint2(c - int2(0, n))).r + nearTex.read(uint2(c + int2(0, n))).r;
+            float in8 = (around * 0.25f - at) / 8.0f * 6.0f;
+            /* (Where the grid has no land, there is no number.) */
+            if (!isnan(in8)) hollow = clamp(in8, 0.0f, 1.0f) * smoothstep(0.97f, 0.92f, baseWorldN.y);
+        }
     }
-    morphedY += dispC;
+
+    /* The wind's drifts near the eye, and the way the snow faces on them. */
+    float3 worldNormal = baseWorldN;
+    if (u.sunDirMicro.w > 0.5f && groom < 0.05f && dist < 120.0f) {
+        float epsD = clamp(cellStep, 0.75f, 4.0f);
+        float dispC = terrainDisplaceDelta(morphedXZ, groom, dist, u);
+        float dgx = (terrainDisplaceDelta(morphedXZ + float2(epsD, 0.0f), groom, dist, u) - dispC) / epsD;
+        float dgz = (terrainDisplaceDelta(morphedXZ + float2(0.0f, epsD), groom, dist, u) - dispC) / epsD;
+        worldNormal = normalize(float3(-(wgx + dgx * 0.65f), 1.0f, -(wgz + dgz * 0.65f)));
+        morphedY += dispC;
+    }
 
     /* The woods painted on the country (`COVER.forest == 6` in the cover the trees go by, `woods_cover`): only where the far grid
      * gives the height (`tier` 2), as the browser paints them only on its far land; about the runs the trees stand instead. */
@@ -886,7 +895,76 @@ vertex TerrainOut terrain_vertex(PatchVertex in [[stage_in]],
     out.ridgeLit = sampleRidgeLit(ridgeNear, ridgeFar, u, morphedXZ);
     out.forestCov = forestCov;
     out.hollow = hollow;
+    out.farLand = farLand;
     return out;
+}
+
+/* `farFbm` in `siteMaterial.ts`. */
+static inline float farFbm(float2 p) {
+    float s = 0.0f, a = 0.5f;
+    for (int i = 0; i < 4; i++) { s += a * farNoise(p); p = p * 2.03f + 17.1f; a *= 0.5f; }
+    return s;
+}
+
+/* How much snow lies at a point of the far land (w: 1, snow), and the way the face there looks without its rock's blocks, which the snow
+ * lies over (xyz): `makeFarMaterial`'s own rule, `cragOf`'s `broad`. By how nearly that faces up; more in the land's hollows, down its
+ * gullies and on the ledges of its beds; less on its crests; its edge torn, and near sharp. */
+static inline float4 farSnowOf(float3 P, float3 n0, float hollow, float grain, constant FrameUniforms &u) {
+    const float MORE = 0.075f; /* (for the metre more of it: `uFarMore`) */
+    /* (Gentler than this it is snow whatever the rest says.) */
+    if (n0.y > 0.86f) return float4(n0, 1.0f);
+    float world = P.y <= u.matParams.x ? P.y : u.matParams.x + (P.y - u.matParams.x) * 2.0f;
+    float high = clamp((world - 60.0f) / 600.0f, 0.0f, 1.3f);
+    float steep = 1.0f - smoothstep(0.52f, 0.74f, n0.y);
+    /* (Read by the height too: by the place alone, all that is patchy about a face was drawn out down it, as curtains.) */
+    float2 fq = float2(P.x + P.y * 0.71f, P.z - P.y * 0.63f);
+    float broad = farFbm(fq * 0.03f), fine = farNoise(fq * 0.21f);
+    float sloping = smoothstep(0.015f, 0.16f, 1.0f - n0.y) * (1.0f - smoothstep(3.0f, 9.0f, grain));
+    float run = 0.0f;
+    if (sloping > 0.001f) {
+        float2 down = n0.xz / max(length(n0.xz), 0.04f);
+        float sum = 0.0f;
+        for (int k = -2; k <= 2; k++) sum += farNoise((P.xz + down * (float(k) * 10.0f)) * 0.075f) + farNoise((P.xz + down * (float(k) * 4.0f)) * 0.19f + 9.0f) * 0.5f;
+        run = sum / 7.5f - 0.5f;
+    }
+    float ragged = broad - 0.5f + (fine - 0.5f) * 0.2f + run * 0.9f * sloping;
+
+    /* The face's gullies and ribs, as its rock is drawn with them. */
+    float side = smoothstep(0.1f, 0.4f, 1.0f - n0.y), weight = smoothstep(0.86f, 0.6f, n0.y) * smoothstep(0.3f, 0.55f, high);
+    float3 snowN = n0;
+    if (side * weight > 0.01f) {
+        float o1 = (1.0f - smoothstep(2.2f, 4.5f, grain)) * 0.8f, o2 = (1.0f - smoothstep(0.9f, 1.8f, grain)) * 0.5f;
+        float wz = n0.x * n0.x, wx = n0.z * n0.z, wsum = max(wx + wz, 0.0001f);
+        float3 g = float3(0.0f);
+        for (int k = 0; k < 2; k++) {
+            float share = side * (k == 0 ? wx : wz) / wsum, sx = k == 0 ? P.x : P.z;
+            if (share <= 0.02f) continue;
+            float wv = farNoise(float2(sx / 37.0f, P.y / 61.0f) + 5.3f);
+            float3 gully = lineBoth(float2(sx / 19.0f + wv * 1.6f, P.y / 48.0f) + 1.7f) * o1;
+            float3 rib = lineBoth(float2(sx / 7.3f + wv * 2.4f, P.y / 17.0f) + 8.2f) * o2;
+            float along = (gully.y / 19.0f + rib.y / 7.3f) * share;
+            g += float3(k == 0 ? along : 0.0f, (gully.z / 48.0f + rib.z / 17.0f) * share, k == 0 ? 0.0f : along);
+        }
+        float3 upFace = normalize(float3(0.0f, 1.0f, 0.0f) - n0 * n0.y + float3(0.0f, 0.0001f, 0.0f));
+        snowN = normalize(n0 - (float3(g.x, 0.0f, g.z) + upFace * (g.y * upFace.y)) * (weight * 3.4f));
+    }
+
+    /* Lodged on a ledge here and there along the beds. */
+    float ledge = 0.0f;
+    if (steep > 0.001f) {
+        float along = P.x * 0.8f + P.z * 0.6f;
+        float bedY = P.y + along * 0.09f + farNoise(float2(along / 70.0f, P.y / 90.0f) + 2.1f) * 16.0f + farNoise(float2(along / 8.3f, P.y / 12.7f) + 6.6f) * 2.6f;
+        float uneven = bedY + sin(bedY * 0.23f) * 3.1f + sin(bedY * 0.071f + 1.9f) * 9.0f, b = fract(uneven / 11.0f);
+        float on = mix(0.05f, smoothstep(0.84f, 0.9f, b) * (1.0f - smoothstep(0.95f, 0.99f, b)), 1.0f - smoothstep(0.8f, 2.5f, grain));
+        ledge = on * smoothstep(0.58f, 0.8f, farNoise(float2(along / 31.0f, floor(uneven / 11.0f) * 1.7f) + 4.4f) * 0.55f + farNoise(float2(along / 6.1f, bedY / 5.3f) + 9.9f) * 0.45f);
+    }
+    float lodged = max(hollow, 0.0f) * 0.95f - max(-hollow, 0.0f) * 0.35f
+                 + max(-run, 0.0f) * 3.0f * sloping * smoothstep(0.32f, 0.62f, broad + (fine - 0.5f) * 0.3f) + ledge * 0.7f * steep;
+    float torn = (farNoise(fq * 0.62f + 7.7f) - 0.5f) * 0.15f * (1.0f - smoothstep(0.5f, 1.4f, grain))
+               + (farNoise(fq * 1.9f + 2.1f) - 0.5f) * 0.09f * (1.0f - smoothstep(0.16f, 0.45f, grain)) + (fine - 0.5f) * 0.14f;
+    float lies = snowN.y + torn, holds = 0.575f - lodged * 0.4f - MORE;
+    float onHigh = smoothstep(0.0f, 0.08f, high - 0.6f + hollow * 0.22f + ragged * 0.35f) * smoothstep(holds, holds + 0.07f, lies);
+    return float4(snowN, max(onHigh, smoothstep(0.6f - MORE, 0.68f - MORE, lies)));
 }
 
 static inline float3 lodHeatmapColor(float level, float morphK) {
@@ -955,7 +1033,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     float snowyRaw = SNOW_LIES + (up - 0.8f) * 2.4f
                    + (drift - 0.5f) * mix(1.5f, DRIFT_ON_FACE, steepFace)
                    - formed * FORM_SNOW
-                   + (in.hollow > 0.0f ? 0.5f : 0.32f) * in.hollow * (1.0f - groomed)
+                   + max(in.hollow, 0.0f) * 0.46f * (1.0f - groomed)
                    + (fringe - 0.5f) * 0.35f
                    + groomed * 1.4f;
     float snowy = smoothstep(0.0f, 0.12f, snowyRaw);
@@ -963,6 +1041,14 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     /* Screen-space pixel footprint (`grainOf` in `siteMaterial.ts`) */
     float facing = abs(dot(V, n0));
     float grain = (farDist * 2.0f) / max(u.matParams.w * 2.0f * sqrt(clamp(facing, 0.08f, 1.0f)), 1e-4f);
+
+    /* The country past the grids about the pistes: where its snow lies, and the way that faces, by the browser's rule for it. */
+    float3 snowOnto = n0;
+    if (in.farLand > 0.001f) {
+        float4 fs = farSnowOf(P, n0, in.hollow, grain, u);
+        snowy = mix(snowy, fs.w, in.farLand);
+        snowOnto = normalize(mix(n0, fs.xyz, in.farLand));
+    }
 
     /* Pre-compute screen derivatives before branching (required for Metal `sample(..., gradient2d)`) */
     float3 dPx = dfdx(P);
@@ -1304,7 +1390,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     float3 albedo = mix(cragCol, snowWithScree, snowCover) * lipAo;
 
     /* Perturb snow normal cleanly in world XZ (including scree cobbles & distant 3D tree crowns) */
-    float3 snowBaseN = normalize(n0 + float3(-snowTilt.x, 0.0f, -snowTilt.y) * 0.70f + crownTilt);
+    float3 snowBaseN = normalize(snowOnto + float3(-snowTilt.x, 0.0f, -snowTilt.y) * 0.70f + crownTilt);
     float3 screeN    = normalize(n0 - float3(screeGrad.x, 0.0f, screeGrad.y) * 0.55f);
     float3 snowN     = normalize(mix(snowBaseN, screeN, screeAmt));
     float3 N = normalize(mix(cragNormal, snowN, snowCover));
@@ -1350,7 +1436,7 @@ fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
     float rough = mix(cragRough, snowRough, snowCover);
     float specExp = mix(10.0f, 64.0f, 1.0f - rough);
     float spec = pow(max(dot(N, H), 0.0f), specExp) * mix(0.12f, mix(0.42f, 0.14f, screeAmt), snowCover) * sunVis;
-    float3 glint = computeSnowGlint(P, N, L, V, farDist, mix(mix(0.56f, 0.30f, crust), 0.28f, groomed) * (1.0f - screeAmt) * snowCover, ultra) * sunVis;
+    float3 glint = computeSnowGlint(P, N, L, V, farDist, mix(mix(0.56f, 0.30f, crust), 0.28f, groomed) * (1.0f - screeAmt) * snowCover, ultra) * glintSun(sunVis);
 
     /* (A grain's flash is of the sun's own light, not of it divided by pi as a matt surface takes it: `glintFlash`.) */
     float3 lampDiff = float3(0.0f);
@@ -1482,7 +1568,7 @@ fragment float4 lake_ice_fragment(IceOut in [[stage_in]],
     float3 H = normalize(L + V);
     float rough = mix(clamp(0.12f + skateMarks * 0.16f - rinkMask * 0.03f, 0.08f, 0.34f), 0.78f, snowMask);
     float spec = pow(max(dot(N, H), 0.0f), mix(18.0f, 140.0f, 1.0f - rough)) * mix(0.95f, 0.32f, snowMask) * sunVis;
-    float3 glint = computeSnowGlint(P, N, L, V, dist, mix(0.14f, 0.42f, snowMask), ultra) * sunVis;
+    float3 glint = computeSnowGlint(P, N, L, V, dist, mix(0.14f, 0.42f, snowMask), ultra) * glintSun(sunVis);
     float3 torchLit = evalTorchLight(P, N, u);
 
     float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit) + bl.sun * (spec + glint * 3.14159265f);
@@ -1507,9 +1593,11 @@ vertex SkyOut sky_vertex(uint vid [[vertex_id]]) {
     return out;
 }
 
-/* The clouds' picture (`cloudPicture` in `game/slopeSky.ts`), worked out where it is read: noise at some sizes, bent by noise of its own. */
-static inline float cloudField(float2 at, int sizes) {
-    float2 p = at * 4.0f;
+/* The clouds' picture (`cloudPicture` in `game/slopeSky.ts`), worked out where it is read: noise at some sizes, bent by noise of its own.
+ * `gain` spreads its values as the picture's own are spread, measured, for so many sizes of it; and it is read where as much of the sky
+ * is clouded, over the first half hour, as under the picture. (Else half the sky was grey cloud on a clear day.) */
+static inline float cloudField(float2 at, int sizes, float gain) {
+    float2 p = (at + float2(7.0f, 24.0f)) * 4.0f;
     p += (float2(farNoise(p * 0.75f + 3.1f), farNoise(p * 0.75f + 17.7f)) - 0.5f) * 0.88f;
     float sum = 0.0f, share = 0.5f, all = 0.0f;
     for (int i = 0; i < sizes; i++) {
@@ -1518,7 +1606,7 @@ static inline float cloudField(float2 at, int sizes) {
         share *= 0.53f;
         p *= 2.03f;
     }
-    return saturate((sum / all - 0.5f) * 1.35f + 0.5f);
+    return saturate((sum / all - 0.5f) * gain + 0.49f);
 }
 
 /* `cloudsOver` in `game/slopeSky.ts`: high thin cloud drawn out in the wind, and broken banks under it. The fourth: how far they hide the sky. */
@@ -1526,11 +1614,11 @@ static inline float4 cloudsOver(float3 dir, float3 sun, float2 drift) {
     float2 over = dir.xz / (max(dir.y, 0.03f) + 0.1f);
     float toSun = max(dot(dir, sun), 0.0f);
     float along = over.x * 0.82f + over.y * 0.57f, aside = over.y * 0.82f - over.x * 0.57f;
-    float wisp = smoothstep(0.46f, 0.86f, cloudField(float2(along * 0.035f, aside * 0.16f) + drift * 0.6f, 4) * 0.62f
-                                        + cloudField(float2(along * 0.11f, aside * 0.62f) + drift, 3) * 0.38f) * 0.55f;
+    float wisp = smoothstep(0.46f, 0.86f, cloudField(float2(along * 0.035f, aside * 0.16f) + drift * 0.6f, 4, 1.45f) * 0.62f
+                                        + cloudField(float2(along * 0.11f, aside * 0.62f) + drift, 3, 1.37f) * 0.38f) * 0.55f;
     float2 low = over * 0.085f + drift * 1.7f + 0.37f;
-    float thick = cloudField(low, 7);
-    float sunward = cloudField(low + sun.xz * 0.035f, 4);
+    float thick = cloudField(low, 7, 1.14f);
+    float sunward = cloudField(low + sun.xz * 0.035f, 4, 1.45f);
     float bank = smoothstep(0.56f, 0.72f, thick);
     float lit = saturate((thick - sunward) * 2.6f + 0.62f - bank * 0.22f);
     float silver = pow(toSun, 8.0f) * 0.7f;
@@ -1985,7 +2073,7 @@ static inline float3 shadeKickerSurface(float3 P, float3 N, float3 albedo, float
 
     float3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0f), 34.0f) * 0.42f * sunVis;
-    float3 glint = computeSnowGlint(P, N, L, V, farDist, glintAmt, ultra) * sunVis;
+    float3 glint = computeSnowGlint(P, N, L, V, farDist, glintAmt, ultra) * glintSun(sunVis);
     float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + evalTorchLight(P, N, u))
                + bl.sun * (sss + spec + glint * 3.14159265f);
     return applyAlpineFog(lit, P, u);
@@ -2140,7 +2228,7 @@ fragment float4 boulder_fragment(PropOut in [[stage_in]],
     BrowserLight bl = browserLightOf(u);
     float wrapS = max((ndlRaw + 0.24f) / 1.24f - ndl, 0.0f);
     float3 sss = (float3(0.68f, 0.84f, 1.00f) * (wrapS * 0.22f) + float3(0.95f, 0.98f, 1.00f) * (pow(1.0f - ndv, 3.2f) * ndl * 0.22f)) * cap * sunVis;
-    float3 glint = computeSnowGlint(P, finalN, L, V, dist, cap * 0.42f, ultra) * sunVis;
+    float3 glint = computeSnowGlint(P, finalN, L, V, dist, cap * 0.42f, ultra) * glintSun(sunVis);
 
     float3 lit = albedo * (landSkyLight(bl, finalN.y) + bl.sun * (ndl * sunVis) + evalTorchLight(P, finalN, u))
                + bl.sun * (sss + glint * 3.14159265f);
@@ -2425,7 +2513,7 @@ fragment float4 prop_fragment(PropOut in [[stage_in]],
              + float3(1.0f, 0.96f, 0.90f) * (rim * 0.28f)
              + float3(0.95f, 0.98f, 1.00f) * sheen) * sunVis;
         float dist = length(u.camPosTime.xyz - in.worldPos);
-        glint = computeSnowGlint(in.worldPos, N, L, V, dist, isGlacialIce ? 0.42f : 0.32f, ultra) * (sunVis * 3.14159265f);
+        glint = computeSnowGlint(in.worldPos, N, L, V, dist, isGlacialIce ? 0.42f : 0.32f, ultra) * (glintSun(sunVis) * 3.14159265f);
     }
 
     float3 lit;
@@ -2762,7 +2850,7 @@ fragment float4 actor_fragment(PropOut in [[stage_in]],
     float3 rimCol = sunCol * (fresnel * (0.28f * backLit + velvetAmt * 0.35f) * sunVis)
                   + hemi * (fresnel * velvetAmt * 0.55f);
     float3 snowGlint = (snowMask > 0.05f && u.wxParams.w < 0.5f)
-                     ? (computeSnowGlint(P, N, L, V, dist, snowMask * 0.38f, ultra) * (sunVis * 3.14159265f))
+                     ? (computeSnowGlint(P, N, L, V, dist, snowMask * 0.38f, ultra) * (glintSun(sunVis) * 3.14159265f))
                      : float3(0.0f);
 
     /* Local point lights: 16 nearest dungeon torches/crystals underground OR village street lamps outdoors at night */
@@ -3167,7 +3255,7 @@ fragment float4 track_fragment(TrackOut in [[stage_in]],
     float rough = mix(0.46f, 0.82f, smoothstep(0.28f, 0.82f, ax));
     float spec = pow(max(dot(N, H), 0.0f), mix(12.0f, 54.0f, 1.0f - rough)) * 0.36f * sunVis;
     float bermMask = smoothstep(0.50f, 0.75f, ax) * smoothstep(0.98f, 0.78f, ax);
-    float3 glint = computeSnowGlint(P, N, L, V, dist, bermMask * 0.48f, ultra) * sunVis;
+    float3 glint = computeSnowGlint(P, N, L, V, dist, bermMask * 0.48f, ultra) * glintSun(sunVis);
     float3 torchLit = evalTorchLight(P, N, u);
 
     float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit) + bl.sun * (sss + spec + glint * 3.14159265f);

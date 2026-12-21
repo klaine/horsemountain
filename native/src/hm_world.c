@@ -1160,7 +1160,81 @@ void hm_world_build(hm_world *w, hm_slice *slice, const char *village_path) {
     }
 }
 
-void hm_world_refine_land(hm_world *w, hm_slice *slice) {
+/* `farHash`, `farNoise` and `faceForm` of the shaders, off the graphics card: a face's ribs are to stand where they are drawn. */
+static float rock_fract(float v) { return v - floorf(v); }
+static float rock_hash(float x, float y) {
+    float a = rock_fract(x * 0.1031f), b = rock_fract(y * 0.1031f), c = a;
+    float d = a * (b + 33.33f) + b * (c + 33.33f) + c * (a + 33.33f);
+    return rock_fract(((a + d) + (b + d)) * (c + d));
+}
+static float rock_noise(float x, float y) {
+    float ix = floorf(x), iy = floorf(y), fx = x - ix, fy = y - iy, sx = fx * fx * (3.0f - 2.0f * fx), sy = fy * fy * (3.0f - 2.0f * fy);
+    float a = rock_hash(ix, iy), b = rock_hash(ix + 1.0f, iy), c = rock_hash(ix, iy + 1.0f), d = rock_hash(ix + 1.0f, iy + 1.0f);
+    return (a + (b - a) * sx) * (1.0f - sy) + (c + (d - c) * sx) * sy;
+}
+static float rock_line(float x, float y) {
+    float t = rock_noise(x, y) * 2.0f - 1.0f, w = 1.0f - sqrtf(t * t + 0.0484f) + 0.22f;
+    return w * w;
+}
+static float rock_form(float sx, float y) {
+    float wv = rock_noise(sx / 37.0f + 5.3f, y / 61.0f + 5.3f);
+    return rock_line(sx / 19.0f + wv * 1.6f + 1.7f, y / 48.0f + 1.7f) * 0.8f + rock_line(sx / 7.3f + wv * 2.4f + 8.2f, y / 17.0f + 8.2f) * 0.5f;
+}
+static float rock_smooth(float t) { t = hm_clampf(t, 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); }
+
+/* The land about the pistes laid higher where its rock stands out of the snow: `risenUp` in `game/slopeLand.ts` and `rockRiseAt` in
+ * `src/render/siteMaterial.ts`, which say why. Here, once, and not by the graphics card at each point as it is drawn: carved over
+ * afterwards it is whole crags, where each point raised by itself was a spike; and the ride goes over it as it is drawn. */
+static void raise_rock(hm_slice *slice, const uint8_t *held, const hm_vec3 *clear, int n) {
+    hm_grid *g = &slice->near_grid;
+    const int nx = g->nx, nz = g->nz;
+    const size_t all = (size_t)nx * (size_t)nz;
+    float *was = (float *)malloc(all * sizeof(float));
+    uint8_t *far = (uint8_t *)malloc(all);
+    if (!was || !far) { free(was); free(far); return; }
+    memcpy(was, g->data, all * sizeof(float));
+    /* (How far each point is from the pistes' snow or a hole, in thirds of a cell: 255, far enough.) */
+    #define FAR_AT(i, j) ((i) < 0 || (j) < 0 || (i) >= nx || (j) >= nz ? 255 : (int)far[(size_t)(j) * nx + (i)])
+    #define NEARER(v, i, j, by) do { int o = FAR_AT(i, j) + (by); if (o < (v)) (v) = o; } while (0)
+    for (size_t k = 0; k < all; k++) far[k] = (isnan(was[k]) || held[k]) ? 0 : 255;
+    for (int j = 0; j < nz; j++) for (int i = 0; i < nx; i++) {
+        int v = far[(size_t)j * nx + i];
+        NEARER(v, i - 1, j, 3); NEARER(v, i, j - 1, 3); NEARER(v, i - 1, j - 1, 4); NEARER(v, i + 1, j - 1, 4);
+        far[(size_t)j * nx + i] = (uint8_t)v;
+    }
+    for (int j = nz - 1; j >= 0; j--) for (int i = nx - 1; i >= 0; i--) {
+        int v = far[(size_t)j * nx + i];
+        NEARER(v, i + 1, j, 3); NEARER(v, i, j + 1, 3); NEARER(v, i + 1, j + 1, 4); NEARER(v, i - 1, j + 1, 4);
+        far[(size_t)j * nx + i] = (uint8_t)v;
+    }
+    #undef NEARER
+    #undef FAR_AT
+    const float s2 = 4.0f * g->cell;
+    /* (What the snow's rule begins from, `SNOW_LIES` in the shaders.) */
+    const float lies = 0.75f + 0.19f * HM_SNOW_DEEPER;
+    for (int j = 0; j < nz; j++) for (int i = 0; i < nx; i++) {
+        size_t k = (size_t)j * nx + i;
+        float y = was[k];
+        if (isnan(y)) continue;
+        float open = rock_smooth(((float)far[k] / 3.0f * g->cell - 4.0f) / 16.0f);
+        if (open <= 0.0f) continue;
+        int il = i < 2 ? 0 : i - 2, ir = i + 2 >= nx ? nx - 1 : i + 2, ju = j < 2 ? 0 : j - 2, jd = j + 2 >= nz ? nz - 1 : j + 2;
+        float l = was[(size_t)j * nx + il], r = was[(size_t)j * nx + ir], u = was[(size_t)ju * nx + i], d = was[(size_t)jd * nx + i];
+        if (isnan(l) || isnan(r) || isnan(u) || isnan(d)) continue;
+        float w = world_slope_of(slice, y), gx = w * (r - l) / s2, gz = w * (d - u) / s2, up = 1.0f / sqrtf(gx * gx + 1.0f + gz * gz);
+        if (up > 0.72f) continue;
+        float x = g->x0 + (float)i * g->cell, z = g->z0 + (float)j * g->cell;
+        for (int c = 0; c < n; c++) open *= rock_smooth((hypotf(x - clear[c].x, z - clear[c].z) - 14.0f) / 16.0f);
+        if (open <= 0.0f) continue;
+        float steep = rock_smooth((0.72f - up) / 0.2f), wz = gx * gx, wx = gz * gz;
+        float form = (rock_form(x, y) * wx + rock_form(z, y) * wz) / fmaxf(wx + wz, 0.0001f);
+        float bare = 1.0f - rock_smooth((lies + (up - 0.8f) * 2.4f - (form - 0.84f) * steep * 1.4f) / 0.12f);
+        g->data[k] = y + open * bare * steep * (1.0f + 4.5f * fmaxf(form - 0.55f, 0.0f));
+    }
+    free(was); free(far);
+}
+
+void hm_world_refine_land(hm_world *w, hm_slice *slice, const hm_vec3 *clear, int n_clear) {
     hm_grid *g = &slice->near_grid;
     /* (The trees and the boulders standing deeper in the snow, on any land.) */
     for (int i = 0; i < w->total_trees; i++) w->all_trees[i].y -= HM_SNOW_DEEPER * 0.8f;
@@ -1177,6 +1251,7 @@ void hm_world_refine_land(hm_world *w, hm_slice *slice) {
     }
     for (int i = 0; i < w->total_trees; i++) was[i] = hm_slice_height(slice, w->all_trees[i].x, w->all_trees[i].z);
     for (int i = 0; i < w->total_boulders; i++) was[w->total_trees + i] = hm_slice_height(slice, w->all_boulders[i].x, w->all_boulders[i].z);
+    raise_rock(slice, held, clear, n_clear);
     hm_proc_fine_land(g->data, held, g->nx, g->nz, g->x0, g->z0, g->cell, HM_SNOW_DEEPER, fine);
     free(g->data);
     g->data = fine; g->nx = fx; g->nz = fz; g->cell *= 0.5f;

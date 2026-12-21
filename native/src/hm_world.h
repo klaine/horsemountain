@@ -280,7 +280,9 @@ void hm_world_free(hm_world *w);
 /* How much more snow lies over the mountains, in metres: `DEEPER` in `game/slopeLand.ts`, and `SNOW_LIES` in the shaders. */
 #define HM_SNOW_DEEPER 1.0f
 /* The land about the pistes brought to two metres, its steep faces carved finer (`hm_proc_fine.c`), and what stands on it seated again. */
-void hm_world_refine_land(hm_world *w, hm_slice *slice);
+/* First its rock is laid higher where it stands out of the snow (`risenUp` in `game/slopeLand.ts`), but by the `n` places in `clear`
+ * (the caves' mouths and camps), which are to stay as they were dug. */
+void hm_world_refine_land(hm_world *w, hm_slice *slice, const hm_vec3 *clear, int n);
 
 /* Reset all slalom gates on `run_idx` to fresh red/blue and mark GPU pole buffer dirty. */
 void hm_world_reset_gates(hm_world *w, int run_idx);

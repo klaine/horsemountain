@@ -231,8 +231,12 @@ SamplerComparisonState sCmp : register(s5); /* linear, compare_func::less_equal,
 
 /* ---------------- Exact Noise & Analytic Gradient Helpers (`siteMaterial.ts`) ---------------- */
 
+/* (The browser's, `farHash` in `siteMaterial.ts`: by a sine, as it had been, no gully, ledge or drift lay as it does there, and past
+ * some thousands of metres from the world's origin the sine of so great a number came out in rows.) */
 static float farHash(float2 p) {
-    return frac(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453123f);
+    float3 q = frac(float3(p.x, p.y, p.x) * 0.1031f);
+    q += dot(q, q.yzx + 33.33f);
+    return frac((q.x + q.y) * q.z);
 }
 
 static float hash31(float3 p, float3 k, float s) {
@@ -717,10 +721,22 @@ static float3 evalTorchLight(float3 worldPos, float3 N, FrameUniforms fu) {
 
 /* ---------------- Snow Glints (`snowGlints` in `siteMaterial.ts`) ---------------- */
 
+/* A grain's cell, told apart from its neighbours by numbers no larger than five hundred: the sine of one some hundreds of thousands
+ * large, as they are so far from the world's origin, comes out nearly alike along whole rows, and the grains lay in lines. */
+static float3 glintCell(float3 p) { float3 c = floor(p); return c - 512.0f * floor(c / 512.0f); }
+/* How much of the sun a grain flashes with, so much of it reaching the ground: none in the edges of a shadow, where a little does, and
+ * so bright a thing showed as on open snow. */
+static float glintSun(float sunVis) { return sunVis * smoothstep(0.45f, 0.9f, sunVis); }
+/* The sun off a grain, within some three degrees (`glintFlash` in `siteMaterial.ts`). (Within twice that, as it had been, four times
+ * as many flashed at once, and the snow was peppered with white specks. Half as bright as there: here nothing smooths them after.) */
+static float glintFlash(float3 facet, float3 L, float3 H, float amount) {
+    return min(pow(max(dot(facet, H), 0.0f), 400.0f) * max(dot(facet, L), 0.0f) * amount * 26.0f, 17.0f) / 3.14159265f;
+}
+
 static float3 computeSnowGlint(float3 worldPos, float3 N, float3 L, float3 V, float dist, float share, bool ultra) {
     if (share < 0.01f || dist > 28.0f) return (float3)0.0f;
     float3 P = worldPos * 48.0f;
-    float3 cell = floor(P);
+    float3 cell = glintCell(P);
     float spot = 1.0f - smoothstep(0.13f, 0.34f, length(frac(P) - 0.5f));
     float amount = step(1.0f - share, hash31(cell, float3(12.9898f, 78.233f, 37.719f), 43758.5453f))
                  * spot * (1.0f - smoothstep(7.0f, 17.0f, dist));
@@ -731,20 +747,20 @@ static float3 computeSnowGlint(float3 worldPos, float3 N, float3 L, float3 V, fl
     float3 H = normalize(L + V);
     float h1 = hash31(cell, float3(91.7f, 23.4f, 61.9f), 19283.7f) * 6.2831853f;
     float3 prism1 = lerp((float3)1.0f, 1.0f + 0.26f * cos(h1 + float3(0.0f, 2.094395f, 4.18879f)), 0.55f);
-    float3 flash = prism1 * (pow(max(dot(facet, H), 0.0f), 96.0f) * amount * 3.8f);
+    float3 flash = prism1 * glintFlash(facet, L, H, amount);
 
     /* Ultra+ adds a second finer 48-cell diamond ice crystal shimmer right near the skis */
     if (ultra && dist < 14.0f) {
         float3 P2 = worldPos * 48.0f + 13.7f;
-        float3 c2 = floor(P2);
+        float3 c2 = glintCell(P2);
         float sp2 = 1.0f - smoothstep(0.10f, 0.30f, length(frac(P2) - 0.5f));
-        float am2 = step(1.0f - share * 0.75f, hash31(c2, float3(19.19f, 91.37f, 47.11f), 29183.123f))
+        float am2 = step(1.0f - share * 0.3f, hash31(c2, float3(19.19f, 91.37f, 47.11f), 29183.123f))
                   * sp2 * (1.0f - smoothstep(5.0f, 14.0f, dist));
         float3 ln2 = float3(hash31(c2, float3(51.2f, 17.8f, 73.1f), 19283.4f) - 0.5f, 0.0f,
                             hash31(c2, float3(83.4f, 29.1f, 41.7f), 31721.9f) - 0.5f) * 4.5f;
         float h2 = hash31(c2, float3(67.3f, 31.9f, 17.4f), 27193.5f) * 6.2831853f;
         float3 prism2 = lerp((float3)1.0f, 1.0f + 0.26f * cos(h2 + float3(0.0f, 2.094395f, 4.18879f)), 0.55f);
-        flash += prism2 * (pow(max(dot(normalize(N + ln2), H), 0.0f), 110.0f) * am2 * 3.2f);
+        flash += prism2 * glintFlash(normalize(N + ln2), L, H, am2);
     }
     return flash;
 }

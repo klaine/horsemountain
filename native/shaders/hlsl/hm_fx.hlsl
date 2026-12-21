@@ -189,7 +189,7 @@ float4 track_fragment(TrackOut IN) : SV_Target {
     float rough = lerp(0.46f, 0.82f, smoothstep(0.28f, 0.82f, ax));
     float spec = pow(max(dot(N, H), 0.0f), lerp(12.0f, 54.0f, 1.0f - rough)) * 0.36f * sunVis;
     float bermMask = smoothstep(0.50f, 0.75f, ax) * smoothstep(0.98f, 0.78f, ax);
-    float3 glint = computeSnowGlint(P, N, L, V, dist, bermMask * 0.48f, ultra) * sunVis;
+    float3 glint = computeSnowGlint(P, N, L, V, dist, bermMask * 0.48f, ultra) * glintSun(sunVis);
     float3 torchLit = evalTorchLight(P, N, u);
 
     float3 lit = albedo * (irradiance + bl.sun * (directDiff * sunVis) + torchLit) + bl.sun * (sss + spec + glint * 3.14159265f);

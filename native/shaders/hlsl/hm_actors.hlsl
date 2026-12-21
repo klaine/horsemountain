@@ -234,7 +234,7 @@ float4 prop_fragment(PropOut input) : SV_Target {
              + float3(1.0f, 0.96f, 0.90f) * (rim * 0.28f)
              + float3(0.95f, 0.98f, 1.00f) * sheen) * sunVis;
         float dist = length(u.camPosTime.xyz - input.worldPos);
-        glint = computeSnowGlint(input.worldPos, N, L, V, dist, isGlacialIce ? 0.42f : 0.32f, ultra) * (sunVis * 3.14159265f);
+        glint = computeSnowGlint(input.worldPos, N, L, V, dist, isGlacialIce ? 0.42f : 0.32f, ultra) * (glintSun(sunVis) * 3.14159265f);
     }
 
     float3 lit;
@@ -565,7 +565,7 @@ float4 actor_fragment(PropOut input) : SV_Target {
     float3 rimCol = sunCol * (fresnel * (0.28f * backLit + velvetAmt * 0.35f) * sunVis)
                   + hemi * (fresnel * velvetAmt * 0.55f);
     float3 snowGlint = (snowMask > 0.05f && u.wxParams.w < 0.5f)
-                     ? (computeSnowGlint(P, N, L, V, dist, snowMask * 0.38f, ultra) * (sunVis * 3.14159265f))
+                     ? (computeSnowGlint(P, N, L, V, dist, snowMask * 0.38f, ultra) * (glintSun(sunVis) * 3.14159265f))
                      : (float3)0.0f;
 
     /* Local point lights: 16 nearest dungeon torches/crystals underground OR village street lamps outdoors at night */
