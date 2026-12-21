@@ -83,4 +83,7 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
 - The sky, the haze, the clouds and the picture's tones are `game/slopeSky.ts` (`clearSky`, `airThrough`, `cloudsOver`, `photoTone`), worked out the same in
   `native/shaders/terrain.metal` and `native/shaders/hlsl/`; the sun's strength is `SUN_POWER` in all three. `?tone=agx` (or `aces`, `neutral`) and `?exposure=` to compare.
   Snow on a clear day is to come out near white in the sun and blue in the shade, the low sky darker than sunlit snow: lights are set by that.
+- Every browser on an iPad runs on Safari's engine, which holds a shader to WebGPU's bounds where Chrome lets it by: 8192 bytes of variables
+  for the module, and as many in one function. `src/render/shaderRoom.ts` declares what is past the first in `main`; a shader past both
+  (some 16 kB, the ground's largest is at 12) is refused there, and what it draws is missing. The checks run in Chrome and do not see it.
 - Comments say why, in plain prose; random choices go through `Rng.fork(label)`.

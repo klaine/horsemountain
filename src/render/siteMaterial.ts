@@ -1433,8 +1433,11 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
 /**
  * Kicker ramp snow matching `makeSnowMaterial`'s groomed piste shading (`BakedLighting`, `SNOW`, corduroy normal tilt, SSS, and glints)
  * so kickers blend seamlessly into the surrounding slope without a separate material/lighting tint. Corduroy fades out on steep side walls.
+ *
+ * `plain`: for the plain snow, which is lit by the scene's own lights: lit as the detailed snow is, by `uFallback`, a kicker stood on
+ * it dark grey under cloud (asked: "the simple snow mode looks weird with grey?? kickers and tracks").
  */
-export function makeKickerSnowMaterial(): MeshStandardNodeMaterial {
+export function makeKickerSnowMaterial(plain = false): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 0.58, metalness: 0, color: new Color(1, 1, 1) });
   const P: N = positionWorld;
   const wn: N = normalize(normalWorldGeometry);
@@ -1447,7 +1450,10 @@ export function makeKickerSnowMaterial(): MeshStandardNodeMaterial {
   m.colorNode = vec4(vec3(...SNOW).mul(kMacro).mul(kRidge.mul(0.015).add(1)), 1);
   m.roughnessNode = mix(float(0.68), mix(float(0.58), float(0.45), wear), deckMask);
   m.normalNode = normalMap(vec3(cos(fract(kRidgePos).mul(Math.PI * 2)).mul(0.1).mul(kRidgeSeen), float(0), float(1)).mul(0.5).add(0.5));
-  lit(m, { irradiance: uFallback.mul(float(0.55).add(wn.y.mul(0.45))).add(bounceOf(wn)), sky: float(0.3), gleam: float(0.55), glint: snowGlints(float(0.28)), snowSss: float(1) });
+  if (plain) {
+    m.roughnessNode = float(0.92);
+    glinting(m, snowGlints(float(0.28)));
+  } else lit(m, { irradiance: uFallback.mul(float(0.55).add(wn.y.mul(0.45))).add(bounceOf(wn)), sky: float(0.3), gleam: float(0.55), glint: snowGlints(float(0.28)), snowSss: float(1) });
   return m;
 }
 

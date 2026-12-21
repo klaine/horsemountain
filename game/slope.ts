@@ -40,7 +40,7 @@
  */
 import {
   ACESFilmicToneMapping, AdditiveBlending, AgXToneMapping, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DataTexture, DirectionalLight, DoubleSide,
-  EquirectangularReflectionMapping, FloatType, Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, LinearFilter, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, MultiplyBlending, NeutralToneMapping, NoToneMapping, Object3D,
+  EquirectangularReflectionMapping, FloatType, Group, HemisphereLight, InstancedBufferAttribute, InstancedMesh, LinearFilter, type Material, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, MultiplyBlending, NeutralToneMapping, NoToneMapping, Object3D, setConsoleFunction,
   PCFShadowMap, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion, Raycaster, RedFormat, RepeatWrapping, RGBAFormat, RingGeometry, Scene, SkinnedMesh, Sphere, SRGBColorSpace, type Texture, UnsignedByteType, Vector2, Vector3, Vector4,
 } from 'three';
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, PMREMGenerator, RenderPipeline, WebGPURenderer } from 'three/webgpu';
@@ -99,6 +99,7 @@ import { Deeps, planDeeps } from './slopeDeeps';
 import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
 import { doneGenerating, generateTextureSet } from '../src/render/textures';
+import { makeShaderRoom } from '../src/render/shaderRoom';
 import { FAR_WOODS, farUniforms, glinting, makeFarMaterial, makeKickerSnowMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowLit, snowUniforms } from '../src/render/siteMaterial';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -561,8 +562,9 @@ async function start() {
   // try the full picture again; `?safe=0` forgets it, `?safe=1` or `2` asks for it.)
   // (`v`, what a falling back kept is good for: one kept before it is forgotten, the full picture tried again. Raised when a fault of the
   // game's own, not the device's, had made it fall back: the land's sky light laid in four buffers of its points, more than WebGPU
-  // takes, sent every WebGPU device back to the plain snow, and kept it there.)
-  const SAFE = { most: 2, key: 'slope.safe', within: 12000, v: 2 };
+  // takes, sent every WebGPU device back to the plain snow, and kept it there. And again, for the ground's shaders with more variables
+  // than Safari's engine allows, `shaderRoom.ts`.)
+  const SAFE = { most: 2, key: 'slope.safe', within: 12000, v: 3 };
   const safe: { level: number; why: string } = (() => {
     const asked = query.get('safe');
     if (asked !== null) { try { localStorage.removeItem(SAFE.key); } catch { /* (not kept) */ } return { level: clamp(Number(asked) || 0, 0, SAFE.most), why: 'asked for in the address' }; }
@@ -588,6 +590,7 @@ async function start() {
   // found to go black by WebGL as well, from a number gone bad, not from WebGPU (`keepSane`).)
   const renderer = new WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance', forceWebGL: query.has('webgl') || safe.level >= 2, reversedDepthBuffer: true });
   await renderer.init();
+  makeShaderRoom(renderer);
   /** When the page was opened, to the moment: what fails while it opens, or in the seconds after, is the device's; later, it is let be. */
   let openedAt = Infinity, fallingBack = false;
   /**
@@ -625,6 +628,12 @@ async function start() {
    * frame black, and the page had gone on drawing nothing with nothing said. One now and then, only told of in the console.
    */
   let lateErrors: number[] = [];
+  // (A shader refused is caught by three itself, which only writes it in the console and leaves out what it was to draw: heard here, or
+  // the ground was missing on an iPad and nothing fell back for it.)
+  setConsoleFunction((type, message, ...more) => {
+    console[type](message, ...more);
+    if (type === 'error' && /pipeline creation failed/i.test(message)) fallBack(message.replace(/^.*?failed\s*/i, 'a shader was refused ').slice(0, 160));
+  });
   gpu?.addEventListener('uncapturederror', (e) => {
     const why = String((e as Event & { error?: { message?: string } }).error?.message ?? 'a graphics error').split(/\r?\n/)[0].slice(0, 160), now = performance.now();
     if (now <= openedAt + SAFE.within) { fallBack(why); return; }
@@ -1542,6 +1551,8 @@ async function start() {
     g.computeVertexNormals();
     return g;
   };
+  /** Whether the ground is the plain snow, lit by the scene's own lights: chosen, fallen back on, or the groomed slope's, which has no other. */
+  const plainGround = () => snowLook === 'plain' || landKind === 'groomed';
   const kickerParts = (() => {
     const pole = new CylinderGeometry(0.03, 0.03, 1.7, 6).translate(0, 0.85, 0);
     // Subdivided pennant along `-z` so cloth waves naturally in the wind instead of pivoting as a rigid single triangle.
@@ -1559,7 +1570,7 @@ async function start() {
     const kWave: SkyN = sin(time.mul(7.2).add(positionLocal.z.mul(12)).add(positionWorld.x.mul(0.8))).mul(0.055).mul(kOut);
     flagCloth.positionNode = positionLocal.add(vec3(kWave, kWave.mul(0.25), float(0)));
     // Match the piste's snow material (`makeSnowMaterial`) so kickers blend seamlessly with surrounding groomed snow.
-    const snow = makeKickerSnowMaterial();
+    const detailedSnow = makeKickerSnowMaterial(), plainSnow = makeKickerSnowMaterial(true);
     // Lip dye as sprayed alpine blue food-colouring soaked into snow: feathered edges, mottled grain, and snow glints through it.
     const dye = new MeshStandardNodeMaterial({ roughness: 0.64, metalness: 0, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     const duv = uv(), sprayN = fract(sin(dot(floor(positionWorld.xz.mul(18)), vec2(12.9898, 78.233))).mul(43758.5453));
@@ -1570,7 +1581,9 @@ async function start() {
     dye.opacityNode = edgeV.mul(edgeU).mul(sprayN.mul(0.22).add(0.66));
     glinting(dye, snowGlints(float(0.24)));
     return {
-      pole, flag, snow, dye,
+      pole, flag, dye,
+      /** The snow it is built of: as the ground it stands on is lit. */
+      get snow() { return plainGround() ? plainSnow : detailedSnow; },
       wood: new MeshStandardMaterial({ color: 0x23262b, roughness: 0.55 }),
       cloth: flagCloth,
     };
@@ -1866,7 +1879,7 @@ async function start() {
   // the snow is, and shadowed with it (asked: "the skid marks dont seem to receive lighting or shadows"): unlit, they stayed as bright
   // in a tree's or the skier's shadow as in the sun. Shaded as a concave U-groove with raised outer snow berms in TSL so one wall
   // catches sunlight while the opposite wall and trough fall into cool shadow.
-  const makeTrackMaterial = (opacity: number) => {
+  const makeTrackMaterial = (opacity: number, plain = false) => {
     // (`vertexColors` omitted because `colorNode` reads `vertexColor()` directly.)
     const m = new MeshStandardNodeMaterial({ roughness: 0.72, metalness: 0, transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
     const tu = uv().x, tx = tu.mul(2).sub(1), ax = abs(tx);
@@ -1894,10 +1907,12 @@ async function start() {
     const crumbs = sin(uv().y.mul(23)).mul(0.5).add(sin(uv().y.mul(57).add(tx.mul(2))).mul(0.5)).mul(0.09);
     m.opacityNode = float(opacity).mul(smoothstep(0.98, 0.7, ax.add(crumbs)));
     const bermMask = smoothstep(0.52, 0.76, ax).mul(smoothstep(0.98, 0.78, ax));
-    snowLit(m, { snowSss: float(0.9), glint: snowGlints(bermMask.mul(0.48)), gleam: float(0.48) });
+    // (On the plain snow, lit as it is, by the scene's own lights: by the detailed snow's, they lay on it grey under cloud.)
+    if (plain) { m.roughnessNode = float(0.92); glinting(m, snowGlints(bermMask.mul(0.48))); }
+    else snowLit(m, { snowSss: float(0.9), glint: snowGlints(bermMask.mul(0.48)), gleam: float(0.48) });
     return m;
   };
-  const trackPaint = makeTrackMaterial(0.9);
+  const trackPaints = [makeTrackMaterial(0.9), makeTrackMaterial(0.9, true)], trackPaint = () => trackPaints[plainGround() ? 1 : 0];
   const groove = new Color(0xd2dce8), scraped = new Color(0xe2e8ef);
   const strip = (n: number, parent: Object3D = scene) => {
     const g = new BufferGeometry(), index: number[] = [], uvs = new Float32Array(n * 4);
@@ -1909,7 +1924,7 @@ async function start() {
     g.setAttribute('uv', new BufferAttribute(uvs, 2));
     g.setIndex(index);
     g.setDrawRange(0, 0);
-    const mesh = new Mesh(g, trackPaint);
+    const mesh = new Mesh(g, trackPaint());
     mesh.frustumCulled = false;
     mesh.receiveShadow = true;
     mesh.renderOrder = 1;
@@ -1952,7 +1967,7 @@ async function start() {
   rideTrackGroup.name = 'ride tracks';
   scene.add(rideTrackGroup);
   const rideChunks: TrackChunk[] = [], chunkPool: Mesh[] = [];
-  const runPaint = TRACKS.fade.map((o) => makeTrackMaterial(o));
+  const runPaints = [false, true].map((plain) => TRACKS.fade.map((o) => makeTrackMaterial(o, plain))), runPaint = () => runPaints[plainGround() ? 1 : 0];
   /** Which run is being ridden (counted on the slope), and whether the next step begins the tracks anew where it is: after the air, a fall, a throw. */
   let rideRun = 0, rideBreak = true;
   const lastLaid = new Vector3(), corner = new Vector3();
@@ -1983,7 +1998,7 @@ async function start() {
   /** A chunk begun, of so many skis' strips: going on from the last step of `from`, or anew. */
   const newChunk = (skis: number, from: TrackChunk | null) => {
     const c: TrackChunk = { meshes: Array.from({ length: skis }, chunkMesh), laid: 0, run: rideRun, box: new Box3() };
-    for (const m of c.meshes) m.material = runPaint[0];
+    for (const m of c.meshes) m.material = runPaint()[0];
     if (from) {
       c.meshes.forEach((m, k) => { for (const name of TRACK_ATTRS) (m.geometry.getAttribute(name) as BufferAttribute).set((from.meshes[k].geometry.getAttribute(name) as BufferAttribute).array.subarray((from.laid - 1) * 6, from.laid * 6), 0); });
       c.laid = 1;
@@ -2028,7 +2043,7 @@ async function start() {
     // (Nothing laid since the last one began: no run to count.)
     if (rideChunks[rideChunks.length - 1]?.run !== rideRun) return;
     rideRun++;
-    for (const c of rideChunks) for (const m of c.meshes) m.material = runPaint[Math.min(rideRun - c.run, runPaint.length - 1)];
+    for (const c of rideChunks) for (const m of c.meshes) m.material = runPaint()[Math.min(rideRun - c.run, TRACKS.fade.length - 1)];
     trimTracks();
   };
   /** Every ridden track let go of: the slope changed, or turned over. */
@@ -5205,7 +5220,7 @@ async function start() {
     // (The tracks are painted the blue a groove is in the sun's shadow under a clear sky: under cloud, or by a torch, where no such
     // blue light is, they are made nearer the snow's own white, or a skid's broad band lay across grey snow as blue as ink.)
     const pale = Math.max(wx.over, wx.night);
-    for (const m of [trackPaint, ...runPaint]) m.color.setRGB(1 + 0.18 * pale, 1 + 0.12 * pale, 1 + 0.05 * pale);
+    for (const m of [...trackPaints, ...runPaints.flat()]) m.color.setRGB(1 + 0.18 * pale, 1 + 0.12 * pale, 1 + 0.05 * pale);
     return wx;
   };
   let showWeather: () => void = () => {};
@@ -6872,6 +6887,7 @@ async function start() {
     land.group.removeFromParent();
     land = next;
     clearRideTracks();
+    for (const m of watchTracks) m.material = trackPaint();
     landShift = new Vector3(); landTop = topOf.get(next) ?? null;
     showLand();
     // Every run left behind let go of (asked: "can we add new runs without much performance impact"): its land, the demo runs flown on
