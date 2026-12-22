@@ -7,7 +7,7 @@
  * starting on high slopes at suitable location, no buildings or locations"), found in it and kept by `tools/skiRun.ts`
  * (`src/core/skiRun.ts`): the snow on the world's near land at a metre fifty metres either side of the run, the land about it at four
  * metres and the country round about at sixteen, in winter: snow on all of it but where the ground is too steep for snow to lie, the
- * lakes frozen, and snowy firs where the world has woods. Scene coordinates are the world's, less the run's top.
+ * lakes frozen, and trees where the world has woods. Scene coordinates are the world's, less the run's top.
  */
 import { Roads } from './slopeRoads';
 import {
@@ -16,7 +16,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
-import { abs, float, mix, positionWorld, smoothstep, texture } from 'three/tsl';
+import { abs, cameraPosition, distance, float, mix, normalLocal, positionLocal, positionWorld, smoothstep, texture, uv, vec2, vec3 } from 'three/tsl';
 import { FAR_WOODS, glinting, snowGlints } from '../src/render/siteMaterial';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import { fbm2, Rng } from '../src/core/rng';
@@ -24,7 +24,8 @@ import { type Grid, gridAt, gridGet, gridHasBox, type SkiSlice } from '../src/co
 import { fineLandWasm, fineRockWasm, initProcgen } from '../src/procgen/wasm';
 import { FIT_SMALL, FIT_TILE, fitSmall, fitTile } from './slopeMesh';
 import { streamTiles, type Tile, type TileMade, type Tiles } from './slopeTiles';
-import { sliceWoods, type Woods } from './slopeTrees';
+import { plainWoods, WOODS_PAINTED } from './slopePlainTrees';
+import { sliceWoods, type Woods, type WoodsGround } from './slopeTrees';
 import { boulderMaterial, sliceRocks } from './slopeRocks';
 
 /** Where a point lies against the run: how far along it (`s`), how far to its left (`left`), and which way the run goes there. */
@@ -398,7 +399,7 @@ export interface GameLook {
 
 /**
  * The land of a world's ski run (`SkiSlice`), its scene's origin at the run's top; drawn with the game's materials if they are given,
- * and then, if `woods` is given (its textures' size), with the game's own trees in place of the snowy firs (`slopeTrees.ts`).
+ * and then, if `woods` is given (its textures' size), with the game's own trees (`slopeTrees.ts`) in place of the same drawn simply (`slopePlainTrees.ts`).
  */
 /**
  * (`pause`, if given: called now and then as it goes, with how far it has got (0 to 1), and waited on, so that the page can be drawn
@@ -638,7 +639,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
    * triangle pair for each square of four, its normals from the heights about each point, and its colour from how steep it is and
    * what lies there; with a skirt hanging from its outer edges, so that no crack shows where it meets the grid under it.
    */
-  const gridMesh = (g: Grid, lift: (x: number, z: number) => number, uv: (x: number, z: number) => [number, number], skirt: number, coloured: boolean, off?: (x: number, z: number) => number, hole?: (x: number, z: number, cell: number) => boolean) => {
+  const gridMesh = (g: Grid, lift: (x: number, z: number) => number, uv: (x: number, z: number) => [number, number], skirt: number, coloured: boolean, off?: (x: number, z: number) => number, hole?: (x: number, z: number, cell: number) => boolean, fit?: { within: number; made: (geo: BufferGeometry) => void }) => {
     const idx = new Int32Array(g.nx * g.nz).fill(-1), pos: number[] = [], nor: number[] = [], col: number[] = [], uvs: number[] = [], index: number[] = [], other: number[] = [], kinds: boolean[] = [];
     const H = (i: number, j: number) => (i < 0 || j < 0 || i >= g.nx || j >= g.nz ? NaN : gridGet(g, i, j));
     const c = new Color();
@@ -683,6 +684,26 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       }
       index.push(a, base, b, b, base, base + 1, a, b, base, b, base + 1, base);
     };
+    // (In tiles, each with as few triangles as keep within so many metres of the land, and drawn only where it is in view: as one mesh of
+    // every square, the land about Lyngen's run and its country were two million triangles a frame on a phone.)
+    if (fit) {
+      const T = FIT_TILE;
+      for (let j0 = 0; j0 < g.nz - 1; j0 += T) for (let i0 = 0; i0 < g.nx - 1; i0 += T) {
+        index.length = 0;
+        if (!fitTile(i0, j0, fit.within, (i, j) => { const k = v(i, j); return k < 0 ? NaN : pos[k * 3 + 1]; }, (i, j) => i < g.nx - 1 && j < g.nz - 1 && whole(i, j) && !covered(g, i, j, hole),
+          (ai, aj, bi, bj, ci, cj) => index.push(v(ai, aj), v(bi, bj), v(ci, cj)), (ai, aj, bi, bj) => hang(v(ai, aj), v(bi, bj)))) continue;
+        const as = new Map<number, number>(), of: number[] = [], e = new Uint32Array(index.length);
+        index.forEach((k, q) => { let n = as.get(k); if (n === undefined) { as.set(k, (n = of.length)); of.push(k); } e[q] = n; });
+        const take = (from: number[], n: number) => { const a = new Float32Array(of.length * n); of.forEach((k, q) => { for (let c = 0; c < n; c++) a[q * n + c] = from[k * n + c]; }); return new BufferAttribute(a, n); };
+        const piece = new BufferGeometry();
+        piece.setAttribute('position', take(pos, 3)); piece.setAttribute('normal', take(nor, 3)); piece.setAttribute('uv', take(uvs, 2));
+        if (coloured) piece.setAttribute('color', take(col, 3));
+        piece.setIndex(new BufferAttribute(e, 1));
+        piece.computeBoundingSphere();
+        fit.made(piece);
+      }
+      return new BufferGeometry();
+    }
     for (let j = 0; j < g.nz - 1; j++) for (let i = 0; i < g.nx - 1; i++) {
       if (!whole(i, j) || covered(g, i, j, hole)) continue;
       const a = v(i, j), b = v(i + 1, j), c2 = v(i, j + 1), d = v(i + 1, j + 1);
@@ -996,6 +1017,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   function covered(g: Grid, i: number, j: number, hole?: (x: number, z: number, cell: number) => boolean) {
     return !!hole && hole(g.x0 + i * g.cell, g.z0 + j * g.cell, g.cell);
   }
+  // (Where the woods reach higher than the world's cover has them, `WOODS_UP`, the trees stand by the cover with those woods laid on.)
+  const woodsCover = woodsUp ? woodsReaching(far, slice.cover, woodsUp, worldHeight, worldSlope) : slice.cover;
   let runOf: (g: Grid) => Mesh, pisteMap: Texture | null = null;
   if (game?.riseAt) nearGround = risenUp(game.riseAt);
   // (And, on a land whose mountains have been sculpted, at two metres, its steep faces carved finer than its slice holds them:
@@ -1020,12 +1043,27 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       glintingSnow({ vertexColors: true, map: powderMap, roughness: 0.95 }),
     ];
     runOf = (g) => { const m = new Mesh(gridMesh(g, () => 0, pisteUv, 1.5, true, offPiste), pisteMats); m.receiveShadow = true; return m; };
-    const powder = (offset: number) => new MeshStandardMaterial({ color: 0xffffff, vertexColors: true, map: powderMap, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: offset, polygonOffsetUnits: offset });
-    const about = new Mesh(gridMesh(near, underSnow, plainUv, 3, true, undefined, inSlice), powder(1));
-    about.receiveShadow = true;
-    const country = new Mesh(gridMesh(far, underNear, (x, z) => [x / 61, z / 61], 0, true, undefined, inNear), powder(2));
-    about.name = 'about'; country.name = 'country';
-    group.add(about, country);
+    // The country's woods painted on it far off, where no trees are drawn (`slopePlainTrees.ts`): where they stand, on the country's lattice.
+    const wooded = new Uint8Array(far.nx * far.nz).map((_, k) => (woodsCover[k] === COVER.forest ? 255 : 0));
+    const woodsMap = new DataTexture(wooded, far.nx, far.nz, RedFormat);
+    woodsMap.magFilter = woodsMap.minFilter = LinearFilter; woodsMap.unpackAlignment = 1; woodsMap.needsUpdate = true;
+    const powder = (offset: number) => {
+      const m = new MeshStandardNodeMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: offset, polygonOffsetUnits: offset });
+      const snowed = texture(powderMap, uv()), p = positionLocal.xz, grain = texture(powderMap, p.div(37)).r;
+      const wood = texture(woodsMap, p.sub(vec2(far.x0, far.z0)).div(far.cell).add(0.5).div(vec2(far.nx, far.nz))).r;
+      const thick = smoothstep(0.25, 0.8, wood.add(grain.sub(0.85).mul(1.5))).mul(smoothstep(0.74, 0.86, normalLocal.y)).mul(smoothstep(WOODS_PAINTED[0], WOODS_PAINTED[1], distance(cameraPosition, positionWorld)));
+      const tone = BIRCH_WOODS.has(slice.world) ? vec3(0.36, 0.35, 0.36) : vec3(0.2, 0.26, 0.25);
+      m.colorNode = mix(snowed.rgb, tone, thick.mul(0.72));
+      return m;
+    };
+    const pieces = (name: string, g: Grid, lift: (x: number, z: number) => number, at: (x: number, z: number) => [number, number], skirt: number, hole: (x: number, z: number, cell: number) => boolean, within: number, paint: Material) => {
+      const all = new Group();
+      all.name = name;
+      gridMesh(g, lift, at, skirt, true, undefined, hole, { within, made: (geo) => { const m = new Mesh(geo, paint); m.receiveShadow = g !== far; m.matrixAutoUpdate = false; all.add(m); } });
+      group.add(all);
+    };
+    pieces('about', near, underSnow, plainUv, 3, inSlice, FIT_WITHIN, powder(1));
+    pieces('country', far, underNear, (x, z) => [x / 61, z / 61], 14, inNear, COUNTRY_WITHIN, powder(2));
   }
 
   await pause?.(0.25);
@@ -1573,10 +1611,9 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   poles.name = 'poles';
   group.add(poles);
 
-  // Snowy firs where the world has woods: only needed when the game's own 3D woods (`woods && game`) are not used.
-  const nearFirs: Matrix4[] = [], farFirs: Matrix4[] = [];
-  let woodsGrown: Woods | null = null;
-  if (woods && game) {
+  // The woods: the game's own, or, on a phone or with plain snow, drawn simply.
+  let woodsGrown: Woods;
+  {
     const onSnow = (x: number, z: number) => !Number.isNaN(gridAt(snow, x, z));
     /** How thick the trees stand on the run's own snow (`Glade`): none by its top and foot, nor where the cave's camp is. */
     const thin = glade && ((x: number, z: number) => {
@@ -1586,9 +1623,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       const line = glade.line(f.s), off = f.left - line, clear = glade.clear(f.s), room = Math.max(4, (off > 0 ? hi - line : line - lo) - clear);
       return Math.abs(off) < clear ? 0 : GLADE.few + (1 - GLADE.few) * smooth01((Math.abs(off) - clear) / room) ** 1.5;
     });
-    // (Where the woods reach higher than the world's cover has them, `WOODS_UP`, the trees stand by the cover with those woods laid on.)
-    const woodsCover = woodsUp ? woodsReaching(far, slice.cover, woodsUp, worldHeight, worldSlope) : slice.cover;
-    woodsGrown = sliceWoods({
+    const ground: WoodsGround = {
       buried: DEEPER * 0.8,
       box: [nearBox[0], nearBox[1], nearBox[2], nearBox[3]], heightAt: height, worldHeight,
       steepAt: (x, z) => (Math.hypot(height(x + 2, z) - height(x - 2, z), height(x, z + 2) - height(x, z - 2)) / 4) * worldSlope(height(x, z)),
@@ -1606,41 +1641,11 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         ready: (x, z, size) => [[x, z], [x + size, z], [x, z + size], [x + size, z + size]].every(([a, b]) => intoNear(a, b) > 0 || !!tiles?.ready(a, b)),
       } : undefined,
       keepOff: (x, z) => !!roads?.at(x, z, 2.2) || !tiles && intoNear(x, z) <= 0 || !thin && (onSnow(x, z) || onSnow(x + 3, z) || onSnow(x - 3, z) || onSnow(x, z + 3) || onSnow(x, z - 3)),
-      seed: [...slice.world].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) % 99991, sky: game.sky,
-    }, woods);
-    group.add(woodsGrown.group);
-  } else {
-    const fir = (x: number, z: number, list: Matrix4[], tall: number) => {
-      const y = height(x, z);
-      if (y < 0.5) return;
-      list.push(new Matrix4().compose(new Vector3(x, y - 0.2, z), new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rng.range(0, 6.3)), new Vector3(tall * rng.range(0.85, 1.15), tall, tall * rng.range(0.85, 1.15))));
+      seed: [...slice.world].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) % 99991, sky: game?.sky ?? [0.5, 0.6, 0.75],
     };
-    for (let j = 0; j < near.nz; j++) for (let i = 0; i < near.nx; i++) {
-      const x = near.x0 + i * near.cell + rng.range(-1.6, 1.6), z = near.z0 + j * near.cell + rng.range(-1.6, 1.6);
-      if (coverAt(x, z) !== COVER.forest || !rng.chance(0.32)) continue;
-      if (ways.some((w) => { const f = w.frame(x, z); return Math.abs(f.left) < slice.half + 2 && f.s > -20 && f.s < w.length + 20; })) continue;
-      fir(x, z, nearIn[j * near.nx + i] ? nearFirs : [], rng.range(6, 13));
-    }
-    // (Drawn with the game's materials, the country has its woods painted on it, as the game's far land does, and no firs stand there.)
-    for (let j = 0; j < far.nz && !game; j++) for (let i = 0; i < far.nx; i++) {
-      const x = far.x0 + i * far.cell + rng.range(-6, 6), z = far.z0 + j * far.cell + rng.range(-6, 6);
-      if (underNear(x, z) < 0 || coverAt(x, z) !== COVER.forest || !rng.chance(0.75)) continue;
-      fir(x, z, farFirs, rng.range(7, 14));
-    }
-    const firPaint = new MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
-    const near3 = new InstancedMesh(snowyFir(3, 6, true), firPaint, nearFirs.length);
-    nearFirs.forEach((m, k) => near3.setMatrixAt(k, m));
-    near3.castShadow = true;
-    near3.name = 'firs';
-    near3.computeBoundingSphere();
-    group.add(near3);
-    if (farFirs.length) {
-      const far1 = new InstancedMesh(snowyFir(1, 5, false), firPaint, farFirs.length);
-      farFirs.forEach((m, k) => far1.setMatrixAt(k, m));
-      far1.name = 'far firs';
-      far1.computeBoundingSphere();
-      group.add(far1);
-    }
+    // (Or drawn simply, the same trees in the same places: `slopePlainTrees.ts`.)
+    woodsGrown = woods && game ? sliceWoods(ground, woods) : plainWoods(ground, !game);
+    group.add(woodsGrown.group);
   }
 
   // Instanced 3D snow-capped boulders along steep rock/snow borders and off-piste flanks to break up the 2.5D heightfield silhouette.
@@ -1659,7 +1664,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   }
 
   await pause?.(0.92);
-  // Where the trees drawn stand, for what goes into them (`Land.treeNear`): the game's own, or the snowy firs; kept in squares of
+  // Where the trees drawn stand, for what goes into them (`Land.treeNear`): the game's own, or those drawn simply; kept in squares of
   // eight metres. How far out each one's trunk and lower boughs reach, from how tall it is.
   // Pack cell coordinates into a single integer key (supports +-32767 cells = +-262 km) to avoid 9 string allocations per `treeNear` call.
   const TREE_CELL = 8, treeCells = new Map<number, { x: number; z: number; r: number; tall: number }[]>();
@@ -1678,7 +1683,6 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   };
   const trunkOf = (tall: number) => Math.min(1.5, Math.max(0.5, 0.1 * tall));
   if (woodsGrown) for (const t of woodsGrown.group.userData.trees as { x: number; z: number; tall: number }[]) keepTree(t.x, t.z, trunkOf(t.tall), t.tall);
-  else for (const m of nearFirs) { const p = new Vector3(), q = new Quaternion(), sc = new Vector3(); m.decompose(p, q, sc); keepTree(p.x, p.z, 0.12 * sc.x, sc.y); }
   /** Every tree whose foot is within `r` metres. */
   const treesAbout = (x: number, z: number, r: number) => {
     const out: { x: number; z: number; r: number; tall: number }[] = [];
@@ -1754,7 +1758,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     // (And over the country, where its finer ground has come, some way past there too, and it is not the sea.)
     roam: (x, z) => intoNear(x, z) > 30 || come(x, z) && height(x, z) > 0.6,
     ...(tiles ? { lands: (x: number, z: number) => about(x, z, (a, b) => tiles!.has(a, b)), tilesCome: come } : {}),
-    ...(game ? { drawnAt } : {}),
+    drawnAt,
     ...(roads ? { onRoad: (x: number, z: number) => !Number.isNaN(roads.floor(x, z)) || !!roads.at(x, z, 0.4), trodden: (x: number, z: number) => (roads.at(x, z, 0.4)?.road.rank ?? 0) < 0, nearRoad: (x: number, z: number, reach: number, paved?: boolean) => roads.nearest(x, z, reach, paved), goIn: (x: number, z: number, y: number) => roads.goIn(x, z, y), eyeIn: (p: { x: number; y: number; z: number }) => roads.eyeIn(p) } : {}),
     ...(wide ? { bounds: [wide.x0, wide.z0, wide.x0 + (wide.nx - 1) * wide.cell, wide.z0 + (wide.nz - 1) * wide.cell] as [number, number, number, number] } : {}),
     keepAbout: (x, z) => {

@@ -1,0 +1,212 @@
+/**
+ * The woods drawn simply, for a phone or with *Plain* snow (asked, with a picture from one, of Lyngen: "here you can see the weird trees
+ * on my mobile. theres a stupid high amount of them visible and the performance is bad"). They had been cones in two heaps, two hundred
+ * thousand of them drawn every frame whichever way was looked, half of them casting shadows. The same trees now stand here as in the
+ * detailed woods (`treesIn` in `slopeTrees.ts`: Lyngen's birches and alders, conifers in stands), drawn three ways:
+ *
+ * - about the eye, `NEAR` metres: one of a few trees grown once (`growTreeWasm`), turned and scaled, the only ones casting shadows;
+ * - past that, one sheet to a tree with a tree painted on it, turned to the eye, in blocks drawn only where they are in view, and fewer
+ *   and a little larger the further off (`shareAt`);
+ * - and from `ENDS` on none, the woods being painted on the land there (`woodsPaint`).
+ *
+ * All of it with one picture and two materials. Browser only: the native game has no such look.
+ */
+import {
+  BufferAttribute, BufferGeometry, DataTexture, DoubleSide, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, LinearFilter,
+  LinearMipmapLinearFilter, Matrix4, Mesh, Quaternion, RGBAFormat, Sphere, SRGBColorSpace, type Texture, Vector3,
+} from 'three';
+import { MeshLambertNodeMaterial } from 'three/webgpu';
+import { attribute, float, Fn, fwidth, mix, normalize, positionGeometry, positionLocal, positionPrevious, smoothstep, step, texture, transformNormalToView, uniform, uv, varying, vec2, vec3 } from 'three/tsl';
+import { growTreeWasm, HM_PROC_CARD_FLOATS, HM_PROC_VERT_FLOATS } from '../src/procgen/wasm';
+import { paintCards } from '../src/render/vegetation';
+import { treesIn, woodDepth, type Woods, type WoodsGround, type WorldTree } from './slopeTrees';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type N = any;
+
+/** To where the trees grown stand, each its own way between the two; and how large the blocks of the painted ones are, metres. */
+const NEAR = [38, 58] as const, BLOCK = 128;
+/** From where to where fewer are drawn, and how many of them at the end of it; and, where the land has its woods painted on it, from where to where they go. */
+const THIN = [220, 900] as const, LEAST = 0.3, ENDS = [1300, 1700] as const;
+/** Where the painted woods come in on the land, metres off: under the last of the trees, so that none is seen to go. */
+export const WOODS_PAINTED = [450, 1300] as const;
+
+/** The one picture: four firs, three birches and a plain white patch (for the wood), a spray of twigs and one of needles. */
+const ATLAS = 1024, CELL = 256;
+let atlas: Texture | null = null;
+function atlasOf(): Texture {
+  if (atlas) return atlas;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = ATLAS;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  const put = (kind: 'fir' | 'birch' | 'twig' | 'needle', seed: number, x: number, y: number, size: number) => {
+    const t = paintCards(kind, seed);
+    ctx.drawImage(t.image as HTMLCanvasElement, x, y, size, size);
+    t.dispose();
+  };
+  for (let k = 0; k < 4; k++) put('fir', k + 1, k * CELL, 0, CELL);
+  for (let k = 0; k < 3; k++) put('birch', k + 1, k * CELL, CELL, CELL);
+  ctx.fillStyle = '#fff'; ctx.fillRect(3 * CELL, CELL, CELL, CELL);
+  put('twig', 1, 0, 2 * CELL, 2 * CELL); put('needle', 1, 2 * CELL, 2 * CELL, 2 * CELL);
+  const px = ctx.getImageData(0, 0, ATLAS, ATLAS).data, out = new Uint8Array(px.length), at = (i: number, j: number) => (j * ATLAS + i) * 4;
+  const soft = (a: number, b: number, v: number) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+  for (let j = 0; j < ATLAS; j++) for (let i = 0; i < ATLAS; i++) {
+    const k = at(i, j), g = px[k] / 255;
+    // (The conifers are painted light and dark only: dark is needles, light is snow.)
+    if (j < CELL || (j >= 2 * CELL && i >= 2 * CELL)) {
+      const snow = soft(0.6, 0.8, g), n = 0.55 + g * 1.1;
+      out[k] = (66 * n) * (1 - snow) + 236 * g * snow; out[k + 1] = (88 * n) * (1 - snow) + 242 * g * snow; out[k + 2] = (77 * n) * (1 - snow) + 250 * g * snow;
+    } else {
+      // (The birches are painted in the browns of their bark, for the detailed woods' own light; in this one they came out orange.)
+      const m = 0.3 * px[k] + 0.59 * px[k + 1] + 0.11 * px[k + 2];
+      out[k] = m + (px[k] - m) * 0.2; out[k + 1] = m + (px[k + 1] - m) * 0.2; out[k + 2] = Math.min(255, m * 1.02 + (px[k + 2] - m) * 0.2);
+    }
+    out[k + 3] = px[k + 3];
+  }
+  // (What is clear has the picture's own middling colour, not black: drawn small, the two are mixed, and the trees had dark edges.)
+  for (const [x, y, s] of [...[0, 1, 2, 3].flatMap((c) => [[c * CELL, 0, CELL], [c * CELL, CELL, CELL]]), [0, 512, 512], [512, 512, 512]]) {
+    const sum = [0, 0, 0]; let all = 0;
+    for (let j = y; j < y + s; j++) for (let i = x; i < x + s; i++) { const k = at(i, j); if (out[k + 3] > 128) { for (let c = 0; c < 3; c++) sum[c] += out[k + c]; all++; } }
+    for (let j = y; j < y + s; j++) for (let i = x; i < x + s; i++) { const k = at(i, j); if (out[k + 3] < 40) for (let c = 0; c < 3; c++) out[k + c] = sum[c] / Math.max(1, all); }
+  }
+  const t = new DataTexture(out, ATLAS, ATLAS, RGBAFormat);
+  t.colorSpace = SRGBColorSpace; t.generateMipmaps = true; t.minFilter = LinearMipmapLinearFilter; t.magFilter = LinearFilter; t.anisotropy = 2;
+  t.needsUpdate = true;
+  return (atlas = t);
+}
+
+/** The trees grown, once for every land: each kind's few, a metre tall, and which of them a tree is by its own number. */
+const GROWN: { kind: WorldTree['kind']; tall: number; seed: number }[] = [
+  { kind: 'birch', tall: 7, seed: 11 }, { kind: 'birch', tall: 8, seed: 23 }, { kind: 'birch', tall: 6, seed: 37 },
+  { kind: 'alder', tall: 8, seed: 41 }, { kind: 'spruce', tall: 11, seed: 53 }, { kind: 'spruce', tall: 12, seed: 67 }, { kind: 'pine', tall: 12, seed: 71 },
+];
+const grownAs = (t: WorldTree) => (t.kind === 'birch' ? Math.floor(t.own * 2.999) : t.kind === 'alder' ? 3 : t.kind === 'spruce' ? 4 + Math.floor(t.own * 1.999) : 6);
+let shapes: BufferGeometry[] | null = null;
+function shapesOf(): BufferGeometry[] {
+  return (shapes ??= GROWN.map((g) => {
+    const res = growTreeWasm(g.seed, g.kind, 0, 0, 0, g.tall, 0.18, 0.5, 0.25, true), bare = g.kind === 'birch' || g.kind === 'alder';
+    const pos: number[] = [], nor: number[] = [], col: number[] = [], uvs: number[] = [], k1 = 1 / g.tall;
+    const bark = bare ? (g.kind === 'alder' ? [0.2, 0.18, 0.17] : [0.4, 0.385, 0.38]) : [0.12, 0.085, 0.065];
+    for (let i = 0; i < res.woodCount; i++) {
+      const o = i * HM_PROC_VERT_FLOATS, w = res.wood, up = Math.max(0, w[o + 4]), snow = up > 0.45 ? 0.8 : 0;
+      pos.push(w[o] * k1, w[o + 1] * k1, w[o + 2] * k1); nor.push(w[o + 3], w[o + 4], w[o + 5]);
+      for (const c of bark) col.push(c + (0.82 - c) * snow);
+      uvs.push(3.5 * CELL / ATLAS, 1.5 * CELL / ATLAS);
+    }
+    const m = new Matrix4(), p = new Vector3(), n = new Vector3(), u0 = bare ? 0 : 0.5;
+    for (let i = 0; i < res.cardCount; i++) {
+      const o = i * HM_PROC_CARD_FLOATS, cv = res.cards;
+      m.fromArray(cv, o);
+      for (const [a, b] of [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]) {
+        p.set(a, b, 0).applyMatrix4(m);
+        // (Lit as parts of one crown, about its middle.)
+        n.set(p.x - cv[o + 16], (p.y - g.tall * 0.45) * 0.5 + 0.35 * g.tall, p.z - cv[o + 18]).normalize();
+        pos.push(p.x * k1, p.y * k1, p.z * k1); nor.push(n.x, n.y, n.z);
+        const t = bare ? (g.kind === 'alder' ? 0.72 : 0.95) : 0.85 + 0.3 * ((i * 0.618) % 1);
+        col.push(t, t, t);
+        uvs.push(u0 + (a + 0.5) * 0.5, 0.5 + (0.5 - b) * 0.5);
+      }
+    }
+    const geo = new BufferGeometry();
+    geo.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3)); geo.setAttribute('normal', new BufferAttribute(new Float32Array(nor), 3));
+    geo.setAttribute('color', new BufferAttribute(new Float32Array(col), 3)); geo.setAttribute('uv', new BufferAttribute(new Float32Array(uvs), 2));
+    geo.computeBoundingSphere();
+    return geo;
+  }));
+}
+
+/** The woods of the land about a run, drawn simply; `painted`, whether the land has its woods painted on it far off. */
+export function plainWoods(g: WoodsGround, painted: boolean): Woods {
+  const cv = g.cover, group = new Group(), [x0, z0, x1, z1] = g.box, buried = g.buried ?? 0;
+  group.name = 'woods';
+  const all = treesIn(x0, z0, Math.max(x1 - x0, z1 - z0) + 1, g, woodDepth(cv.data, cv.nx, cv.nz, cv.x0, cv.z0, cv.cell), g.box);
+  const map = atlasOf(), uEye: N = uniform(new Vector3()), uGrown: N = uniform(new Vector3(0, -1e5, 0));
+  const alpha = (small: N): { rgb: N; a: N; test: N } => { const t: N = texture(map, uv()); return { rgb: t.rgb, a: t.a, test: mix(float(0.42), small, smoothstep(0.8, 2.2, fwidth(uv().y).mul(ATLAS))) }; };
+
+  // The painted ones: where each stands and how tall, and which picture it has, its rank among its block's, and how light it is.
+  const sheet = new MeshLambertNodeMaterial({ side: DoubleSide }), at: N = attribute('aAt', 'vec4'), as: N = attribute('aAs', 'vec4');
+  const to: N = uEye.sub(at.xyz), off: N = to.length(), flat: N = normalize(vec3(to.x, 0.001, to.z)), side: N = vec3(flat.z, 0, flat.x.negate());
+  const shareN: N = mix(float(1), float(LEAST), smoothstep(THIN[0], THIN[1], off)), keep: N = painted ? shareN.mul(smoothstep(ENDS[0], ENDS[1], off).oneMinus()) : shareN;
+  // (Each goes as its rank is passed, shrinking; those left are the larger for it. And none where one grown stands: the same rule as `gather`.)
+  const stands: N = smoothstep(0, 0.06, keep.sub(as.z)).mul(step(mix(float(NEAR[0]), float(NEAR[1]), as.w), uGrown.sub(at.xyz).length()));
+  const size: N = at.w.mul(stands).mul(shareN.pow(-0.35)), wide: N = mix(float(0.62), float(0.8), as.y);
+  // (Said to have stood where it stands: else the picture's blur takes what the sheet is turned and moved by for its motion.)
+  const still = (p: N): N => (Fn as N)(() => { const q = p.toVar(); (positionPrevious as N).assign(q); return q; })();
+  sheet.positionNode = still(at.xyz.add(side.mul(positionGeometry.x.mul(size).mul(wide))).add((vec3 as N)(0, positionGeometry.y.mul(size), 0)));
+  sheet.normalNode = transformNormalToView(varying(normalize(flat.mul(0.55).add(side.mul(positionGeometry.x.mul(1.3))).add(vec3(0, 0.75, 0)))));
+  {
+    const cellUv: N = varying(vec2(as.x.add(positionGeometry.x).add(0.5).mul(CELL / ATLAS), as.y.add(1).sub(positionGeometry.y).mul(CELL / ATLAS)));
+    const t: N = texture(map, cellUv), small: N = smoothstep(0.8, 2.2, fwidth(cellUv.y).mul(ATLAS));
+    sheet.colorNode = t.rgb.mul(varying(as.w.mul(0.25).add(0.85)));
+    sheet.opacityNode = t.a; sheet.alphaTestNode = mix(float(0.42), mix(float(0.36), float(0.24), varying(as.y)), small);
+  }
+  const quad = new BufferAttribute(new Float32Array([-0.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, -0.5, 1, 0]), 3), corners = new BufferAttribute(new Uint16Array([0, 1, 2, 0, 2, 3]), 1);
+
+  const lots = new Map<number, WorldTree[]>(), lot = (x: number, z: number) => (Math.floor(x / BLOCK) + 4096) * 8192 + Math.floor(z / BLOCK) + 4096;
+  for (const t of all) { const k = lot(t.x, t.z), had = lots.get(k); if (had) had.push(t); else lots.set(k, [t]); }
+  const blocks: { mesh: Mesh; geo: InstancedBufferGeometry; n: number; c: Vector3; r: number }[] = [];
+  for (const trees of lots.values()) {
+    const n = trees.length, a = new Float32Array(n * 4), b = new Float32Array(n * 4), lo = new Vector3(Infinity, Infinity, Infinity), hi = new Vector3(-Infinity, -Infinity, -Infinity);
+    // (Ranked by a number of their own, so that those that go first are from all over the block.)
+    trees.map((t) => [(t.own * 97.31) % 1, t] as const).sort((p, q) => p[0] - q[0]).forEach(([, t], i) => {
+      const y = g.heightAt(t.x, t.z) - buried - 0.15, bare = t.kind === 'birch' || t.kind === 'alder';
+      a.set([t.x, y, t.z, t.tall * (bare ? 1.06 : 1)], i * 4);
+      b.set([Math.floor(((t.own * 31.7) % 1) * (bare ? 2.999 : 3.999)), bare ? 1 : 0, i / n, t.own], i * 4);
+      lo.min(new Vector3(t.x, y, t.z)); hi.max(new Vector3(t.x, y + t.tall, t.z));
+    });
+    const geo = new InstancedBufferGeometry();
+    geo.setAttribute('position', quad); geo.setIndex(corners);
+    geo.setAttribute('aAt', new InstancedBufferAttribute(a, 4)); geo.setAttribute('aAs', new InstancedBufferAttribute(b, 4));
+    geo.instanceCount = n;
+    const c = lo.clone().add(hi).multiplyScalar(0.5), r = hi.distanceTo(lo) / 2 + 8;
+    geo.boundingSphere = new Sphere(c, r);
+    const mesh = new Mesh(geo, sheet);
+    mesh.name = 'painted trees'; mesh.matrixAutoUpdate = false;
+    group.add(mesh); blocks.push({ mesh, geo, n, c, r });
+  }
+
+  // Those grown, gathered anew whenever the eye has gone a few metres.
+  const real = new MeshLambertNodeMaterial({ side: DoubleSide });
+  { const t = alpha(float(0.25)); real.colorNode = t.rgb.mul(attribute('color', 'vec3')); real.opacityNode = t.a; real.alphaTestNode = t.test; real.maskShadowNode = (texture(map, uv()) as N).a.greaterThan(0.4); real.positionNode = still(positionLocal); }
+  const MOST = 160, grown = shapesOf().map((geo) => {
+    const m = new InstancedMesh(geo, real, MOST);
+    m.instanceMatrix.setUsage(DynamicDrawUsage);
+    m.name = 'grown trees'; m.count = 0; m.castShadow = true; m.frustumCulled = false; m.matrixAutoUpdate = false;
+    group.add(m);
+    return m;
+  });
+  const last = new Vector3(0, -1e5, 0), M = new Matrix4(), Q = new Quaternion(), P = new Vector3(), S = new Vector3(), UP = new Vector3(0, 1, 0);
+  const gather = (eye: Vector3) => {
+    last.copy(eye); (uGrown.value as Vector3).copy(eye);
+    for (const m of grown) m.count = 0;
+    const seen = new Set<number>();
+    for (const dx of [-NEAR[1], 0, NEAR[1]]) for (const dz of [-NEAR[1], 0, NEAR[1]]) seen.add(lot(eye.x + dx, eye.z + dz));
+    for (const k of seen) for (const t of lots.get(k) ?? []) {
+      if (Math.abs(t.x - eye.x) > NEAR[1] || Math.abs(t.z - eye.z) > NEAR[1]) continue;
+      const y = g.heightAt(t.x, t.z) - buried - 0.15;
+      if (Math.hypot(t.x - eye.x, y - eye.y, t.z - eye.z) >= NEAR[0] + (NEAR[1] - NEAR[0]) * t.own) continue;
+      const m = grown[grownAs(t)];
+      if (m.count >= MOST) continue;
+      m.setMatrixAt(m.count++, M.compose(P.set(t.x, y, t.z), Q.setFromAxisAngle(UP, t.own * 47), S.setScalar(t.tall)));
+    }
+    for (const m of grown) { m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true; }
+  };
+  const shareAt = (d: number) => { const s = Math.min(1, Math.max(0, (d - THIN[0]) / (THIN[1] - THIN[0]))); return 1 - (1 - LEAST) * s * s * (3 - 2 * s); };
+
+  group.userData.trees = all;
+  return {
+    group,
+    update(eye) {
+      (uEye.value as Vector3).copy(eye);
+      if (eye.distanceToSquared(last) > 9) gather(eye);
+      for (const b of blocks) {
+        const d = Math.max(0, b.c.distanceTo(eye) - b.r);
+        b.mesh.visible = !painted || d < ENDS[1];
+        if (b.mesh.visible) b.geo.instanceCount = Math.min(b.n, Math.ceil(b.n * shareAt(d)) + 1);
+      }
+    },
+    dispose() { for (const b of blocks) b.geo.dispose(); for (const m of grown) m.dispose(); sheet.dispose(); real.dispose(); },
+    // (No finer tiles come where the woods are drawn simply.)
+    *plant() { return { trees: [], show: () => {}, dispose: () => {} }; },
+  };
+}

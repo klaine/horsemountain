@@ -97,13 +97,13 @@ export interface Woods {
 // ---------------------------------------------------------------- where they stand (`treesIn`, `woodDepth` in the game's `dress.ts`)
 
 /** A tree of the world: where it stands, what it is, how tall and stout, and a number of its own. */
-interface WorldTree { x: number; z: number; kind: 'spruce' | 'pine' | 'birch' | 'alder'; tall: number; girth: number; own: number }
+export interface WorldTree { x: number; z: number; kind: 'spruce' | 'pine' | 'birch' | 'alder'; tall: number; girth: number; own: number }
 
 /**
  * How far a point lies inside the world's woods, in metres: more than nothing in a wood (how far in from its edge), less than nothing
  * outside one (how far out), from the world's cover on its lattice, worked out once (two sweeps each way). Read between the lattice's points.
  */
-function woodDepth(cover: Uint8Array, nx: number, nz: number, x0: number, z0: number, cell: number): (x: number, z: number) => number {
+export function woodDepth(cover: Uint8Array, nx: number, nz: number, x0: number, z0: number, cell: number): (x: number, z: number) => number {
   const sweep = (inside: boolean): Float32Array => {
     const d = new Float32Array(nx * nz), c = cell, c2 = cell * Math.SQRT2;
     for (let k = 0; k < d.length; k++) d[k] = (cover[k] === COVER.forest) === inside ? 1e9 : 0;
@@ -140,7 +140,7 @@ function woodDepth(cover: Uint8Array, nx: number, nz: number, x0: number, z0: nu
  * (by the world's own heights, less `lift`); spruce too low down, where the game grows oaks and ashes. The same trees whoever asks, so that a tree
  * drawn far off as a card and near by whole is the same tree.
  */
-function treesIn(x0: number, z0: number, size: number, g: WoodsGround, depthAt: (x: number, z: number) => number, box = g.roams?.box ?? g.box): WorldTree[] {
+export function treesIn(x0: number, z0: number, size: number, g: WoodsGround, depthAt: (x: number, z: number) => number, box = g.roams?.box ?? g.box): WorldTree[] {
   const CELL = 7, out: WorldTree[] = [], seed = g.seed;
   const hash = (i: number, j: number, k: number) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(k + seed, 1274126177); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
   const [bx0, bz0, bx1, bz1] = box;

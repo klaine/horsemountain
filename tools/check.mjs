@@ -19,6 +19,7 @@
 //   npm run check -- --quick          (one skier for the demo, not four)
 //   npm run check -- --url http://localhost:5173/game.html     (a page already served, the dev server's)
 //   npm run check -- --lands g2-3,g2-6     (only those slopes)
+//   npm run check -- --plain     (drawn simply, as with *Plain* snow: its land and its woods are others' work)
 //   npm run check -- --say            (each pilot's ride said, not only the best)
 //   npm run check -- --show           (the browser with its window, to watch it)
 //
@@ -351,7 +352,7 @@ const checkGame = async (name, url, lands) => {
   let page;
   try {
     // (No tutorial: shown on a first ride in a browser that has seen none, as this one has not, it holds the ride while it is up.)
-    page = await open(`${url}${url.includes('?') ? '&' : '?'}nointro&tutorial=0`);
+    page = await open(`${url}${url.includes('?') ? '&' : '?'}nointro&tutorial=0${flag('plain') ? '&snow=plain' : ''}`);
     const opened = await page.evaluate(inPage(ready));
     // (What it holds, once what it has done with is let go of: asked as it opens, half of the figure was what laying the land had
     // thrown away and the browser had not yet swept up.)
