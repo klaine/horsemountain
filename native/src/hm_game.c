@@ -2477,8 +2477,8 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     float saving = (sk->save_left > 0.0f) ? smooth01(sk->save_left / fmaxf(sk->save_long, 0.1f)) * sk->save_big : 0.0f;
                     float turning = -carve_x * hm_clampf(sk->speed / 9.0f, 0.5f, 1.2f) * (1.0f - 0.45f * saving)
                                   * (1.0f - 0.35f * sk->tuck_amt) * (1.0f - sk->brake_amt) * (1.0f + 0.6f * sk->skid);
-                    float over_grip = (sk->speed * fabsf(turning)) / 34.0f;
-                    float gives = powf(1.0f + over_grip * over_grip * over_grip * over_grip, -0.25f);
+                    float pulls = sk->speed * fabsf(turning);
+                    float gives = (pulls <= 20.0f) ? 1.0f : (20.0f + 16.0f * tanhf((pulls - 20.0f) / 16.0f)) / pulls;
                     turning *= gives;
                     sk->slip += (hm_clampf((1.0f - gives) * 2.4f, 0.0f, 1.0f) - sk->slip) * ease_rate(sdt, 8.0f);
                     sk->coil = fmaxf(sk->tuck_amt, sk->coil - 1.2f * sdt);

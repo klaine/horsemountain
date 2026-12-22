@@ -5271,6 +5271,62 @@ static int run_snap_capture(const char *out_dir, const char *slope_path, const c
         game.cam_mode = HM_CAM_BEHIND;
     }
 
+    /* 1c. The tricks as they are held in the air off kicker #0 and one landing saved, the skier's and the horse and rider's, seen from
+     * beside (`native_trick_<n>.png`: a mute grab, a backflip, a daffy, a truck driver, a front flip, a misty 540, a sketchy landing) */
+    if (game.world.kicker_count > 0) {
+        static const hm_planned_trick SHOWN[7] = {
+            { .kind = HM_AIR_AIR, .style = HM_GRAB_MUTE, .side = 1.0f }, { .kind = HM_AIR_FLIP, .flips = 1, .side = 1.0f },
+            { .kind = HM_AIR_AIR, .style = HM_GRAB_DAFFY, .side = 1.0f }, { .kind = HM_AIR_AIR, .style = HM_GRAB_TRUCK, .side = 1.0f },
+            { .kind = HM_AIR_FLIP, .flips = 1, .front = true, .side = 1.0f }, { .kind = HM_AIR_FLIP, .halves = 3, .flips = 1, .front = true, .side = 1.0f },
+            { .kind = HM_AIR_AIR, .style = HM_GRAB_MUTE, .side = 1.0f },
+        };
+        const hm_kicker *k0 = &game.world.kickers[0];
+        const hm_rider_kind was = game.rider_kind;
+        const bool by_hand = game.tricks_by_hand, demo = game.demo_mode;
+        game.tricks_by_hand = false; game.demo_mode = false;
+        for (int n = 0; n < 14; n++) {
+            hm_skier *sk = &game.skier;
+            float back = k0->length * 0.5f + 30.0f;
+            game.rider_kind = n < 7 ? HM_RIDER_SKIER : HM_RIDER_MOUNTED;
+            memset(sk, 0, sizeof(*sk));
+            sk->x = k0->x - k0->dir_x * back; sk->z = k0->z - k0->dir_z * back;
+            sk->y = hm_slice_height(&game.slice, sk->x, sk->z);
+            sk->heading = sk->facing = sk->ski_yaw = atan2f(k0->dir_x, k0->dir_z);
+            /* (Falling as the snow does there, or it is thrown off it at once.) */
+            sk->vy = (hm_slice_height(&game.slice, sk->x + k0->dir_x, sk->z + k0->dir_z) - sk->y) * 18.0f;
+            sk->speed = 18.0f; sk->ground_n = hm_v3(0.0f, 1.0f, 0.0f); sk->checking_kicker = sk->told_kicker = -1;
+            sk->plan = SHOWN[n % 7]; sk->plan.active = true;
+            game.cam_mode = HM_CAM_BEHIND;
+            bool flew = false;
+            for (int f = 0; f < 2400; f++) {
+                /* (Held to the trick and the speed it is shown at, up to the lip.) */
+                if (!sk->airborne && !flew) { sk->plan = SHOWN[n % 7]; sk->plan.active = true; sk->speed = 18.0f; }
+                hm_game_step(&game, &zero_in, 1.0f / 120.0f, (float)W, (float)H);
+                flew = flew || (sk->airborne && sk->from_kicker);
+                if (n % 7 < 6 && flew && sk->air_time > (n % 7 == 5 ? 0.45f : 0.75f)) break;
+                if (n % 7 == 6 && flew && !sk->airborne) {
+                    /* (Said to have come down badly, as a turn short of round does: the saving of it is what is looked at.) */
+                    sk->save_long = sk->save_left = 1.2f; sk->save_big = 1.0f; sk->save_side = 1.0f; sk->save_sat = 0.4f;
+                    for (int q = 0; q < 14; q++) hm_game_step(&game, &zero_in, 1.0f / 120.0f, (float)W, (float)H);
+                    break;
+                }
+            }
+            printf("  trick %d: %s, %.2f s in the air at %.0f km/h, plan %d\n", n, sk->air_trick_name, sk->air_time, sk->speed * 3.6f, sk->plan.active);
+            float far_off = n < 7 ? 3.6f : 5.4f;
+            hm_vec3 tgt = hm_v3(sk->x, sk->y + (n < 7 ? 0.8f : 1.2f), sk->z);
+            hm_vec3 eye = hm_v3(tgt.x + k0->dir_z * far_off + k0->dir_x * far_off * 0.5f, tgt.y + 0.5f, tgt.z - k0->dir_x * far_off + k0->dir_z * far_off * 0.5f), to = hm_v3_sub(tgt, eye);
+            game.cam_mode = HM_CAM_FREE;
+            game.cam_pos = eye;
+            game.cam_yaw = atan2f(to.x, to.z);
+            game.cam_pitch = atan2f(to.y, fmaxf(hypotf(to.x, to.z), 0.1f));
+            game.fovy_deg = 44.0f;
+            for (int f = 0; f < 3; f++) hm_game_step(&game, &zero_in, 1e-5f, (float)W, (float)H);
+            game.cam_mode = HM_CAM_BEHIND;
+            renderSnap([NSString stringWithFormat:@"native_trick_%d.png", n]);
+        }
+        game.rider_kind = was; game.tricks_by_hand = by_hand; game.demo_mode = demo;
+    }
+
     /* 2. Real `treesIn` Valley Conifers + Close-Up of Spruce (3D boughSprig + barkFir) & Pine (recursive limbs + barkPine)! */
     if (game.world.total_trees > 0) {
         /* 2a. Valley overview near the first Pine/Spruce cluster at the foot of the run */

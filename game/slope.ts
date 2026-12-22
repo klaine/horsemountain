@@ -6459,12 +6459,12 @@ async function start() {
   const atRest = () => stillFor() > 0.6 || crash!.settled > FALL_BRAKE.settled;
 
   /**
-   * How hard a turn a skier's edges hold, metres a second each second across the way it goes (some three and a half times its weight):
-   * short of it a turn is as tight as it is asked, near it and past it the edges give, wash out and throw snow, and the turn comes round
-   * no tighter for being asked for more. (A turn had come round as quick at a hundred kilometres an hour as at forty, five times its
+   * How hard a turn a skier's edges hold, metres a second each second across the way it goes: up to `easy`, twice its weight, a turn is as
+   * tight as it is asked, to the hair (every carve short of a skid is, and the demo run's pilot steers by them); past it the edges give,
+   * wash out and throw snow, and the turn comes round no harder than `more` above that, however hard it is asked. (A turn had come round as quick at a hundred kilometres an hour as at forty, five times its
    * weight and more pushed out to the skid.)
    */
-  const GRIP = 34;
+  const GRIP = { easy: 20, more: 16 };
   const stepRide = (dt: number): Now => {
     easeAsk(dt);
     if (!air) rollShift.set(0, 0, 0);
@@ -6484,7 +6484,7 @@ async function start() {
     // (Saving a landing, its skis slow to answer; and past what its edges hold, `GRIP`, giving: the turn no tighter, however hard it is asked.)
     const saving = ride.save.left > 0 ? smooth(ride.save.left / ride.save.long) * ride.save.big : 0;
     const asked = -carveOf(ask.x) * clamp(ride.speed / 9, 0.5, 1.2) * (carting || sledding ? 12 / Math.max(12, ride.speed) : 1) * (1 - 0.35 * ride.tuck) * (1 - ride.brake) * (1 + 0.6 * ride.skid) * Math.max(0.5, 1 + g.turn) * (1 - LANDED.steer * saving);
-    const holds = GRIP * (1 + 0.5 * Math.max(0, g.turn)), gives = carting || sledding ? 1 : (1 + ((ride.speed * Math.abs(asked)) / holds) ** 4) ** -0.25, turning = asked * gives;
+    const pulls = ride.speed * Math.abs(asked), easy = GRIP.easy * (1 + Math.max(0, g.turn)), gives = carting || sledding || pulls <= easy ? 1 : (easy + GRIP.more * Math.tanh((pulls - easy) / GRIP.more)) / pulls, turning = asked * gives;
     ride.slip += (clamp((1 - gives) * 2.4, 0, 1) - ride.slip) * ease(dt, 8);
     ride.coil = Math.max(ride.tuck, ride.coil - SPRING.fades * dt);
     const pivot = Math.sign(turning) * SKID_TURN * ride.skid;

@@ -1250,7 +1250,7 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
             hips_dy  = hm_lerpf(hips_dy, -0.10f, d);
             hips_dz  = hm_lerpf(hips_dz, -0.10f, d);
             pelv_rx  = hm_lerpf(pelv_rx, -deg2rad(14.0f), d);
-            chest_rx = hm_lerpf(chest_rx, deg2rad(26.0f), d);
+            chest_rx = hm_lerpf(chest_rx, deg2rad(36.0f), d);
             head_rx  = hm_lerpf(head_rx, -deg2rad(6.0f), d);
             ski_l.z = hm_lerpf(ski_l.z, 0.66f, d); ski_l.up = hm_lerpf(ski_l.up, 0.54f, d); ski_l.pitch = hm_lerpf(ski_l.pitch, -deg2rad(66.0f), d);
             ski_r.z = hm_lerpf(ski_r.z, 0.66f, d); ski_r.up = hm_lerpf(ski_r.up, 0.54f, d); ski_r.pitch = hm_lerpf(ski_r.pitch, -deg2rad(66.0f), d);
@@ -1420,5 +1420,29 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         int b_cf = (side_i == 0) ? HM_BONE_CALF_L  : HM_BONE_CALF_R;
         a->bones[b_th] = mat_bone_align(hip_r,  knee_r, rest_x, hip_d,  knee_d, ski_sx);
         a->bones[b_cf] = mat_bone_align(knee_r, foot_r, rest_x, knee_d, foot_d, ski_sx);
+    }
+
+    /* A hand that has hold of a ski is on it, however the legs and the body are held (`grabsOf` in `alpine.ts`): the left on the other
+     * ski's edge ahead of the boots for a mute grab, the right on the tail for a tail grab, and one on each for a truck driver */
+    if (p->airborne) {
+        float held = 1.0f - p->air_open, mute = p->air_mute, tail = p->air_tail;
+        for (int side_i = 0; side_i < 2; side_i++) {
+            float sf = (side_i == 0) ? 1.0f : -1.0f;
+            float w = held * fmaxf(p->air_truck, side_i == 0 ? mute : tail);
+            if (w < 0.01f) continue;
+            bool  truck = p->air_truck > (side_i == 0 ? mute : tail);
+            hm_mat4 on = truck ? (side_i == 0 ? s_ski_l : s_ski_r) : s_ski_r;
+            hm_vec3 grip = truck ? hm_v3(0.19f * sf, 0.05f, 0.36f) : side_i == 0 ? hm_v3(-0.12f, 0.05f, 0.42f) : hm_v3(-0.20f, 0.05f, -0.55f);
+            int b_up = (side_i == 0) ? HM_BONE_UARM_L : HM_BONE_UARM_R, b_fo = (side_i == 0) ? HM_BONE_FARM_L : HM_BONE_FARM_R;
+            hm_vec3 sh_r = hm_v3(0.21f * sf, 1.38f, 0.08f), el_r = hm_v3(0.32f * sf, 1.08f, 0.18f), ha_r = hm_v3(0.44f * sf, 0.86f, 0.36f);
+            hm_vec3 sh_d = mat_mul_pt(torso, sh_r), el_was = mat_mul_pt(a->bones[b_up], el_r), ha_was = mat_mul_pt(a->bones[b_fo], ha_r);
+            hm_vec3 ha_d = hm_v3_add(ha_was, hm_v3_scale(hm_v3_sub(mat_mul_pt(on, grip), ha_was), w));
+            float L1 = hm_v3_len(hm_v3_sub(el_r, sh_r)), L2 = hm_v3_len(hm_v3_sub(ha_r, el_r));
+            hm_vec3 out = mat_mul_dir(torso, hm_v3(sf, 0.0f, -0.5f));
+            hm_vec3 el_d = solve_2bone_ik(sh_d, ha_d, L1, L2, hm_v3_add(hm_v3_scale(hm_v3_sub(el_was, sh_d), 1.0f - w), hm_v3_scale(out, w)));
+            hm_vec3 across = hm_v3(1.0f, 0.0f, 0.0f), across_d = mat_mul_dir(torso, across);
+            a->bones[b_up] = mat_bone_align(sh_r, el_r, across, sh_d, el_d, across_d);
+            a->bones[b_fo] = mat_bone_align(el_r, ha_r, across, el_d, ha_d, across_d);
+        }
     }
 }
