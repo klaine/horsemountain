@@ -79,7 +79,7 @@ rasteriser, WARP, stands in).
 - **`src/hm_scene.c`**: the scene's CPU-built geometry (village, lake, kickers, caves, dungeon, conifer prototypes),
   taken from the macOS host into plain C so a host can share it. The macOS host still keeps its own copy.
 - **`shaders/hlsl/`**: `terrain.metal` and `bake_textures.metal` translated to HLSL function for function, compiled by
-  the program when it starts (`d3dcompiler_47.dll`, part of Windows) and kept in `build/shadercache`; its
+  the program when it starts (`d3dcompiler_47.dll`, part of Windows) and kept for the next start; its
   [README](shaders/hlsl/README.md) gives the rules of the translation, so a change to the Metal can be carried over.
 
 It builds with [Zig](https://ziglang.org)'s C compiler (`winget install zig.zig`), clang with the MinGW headers; MSVC's
@@ -88,15 +88,18 @@ It builds with [Zig](https://ziglang.org)'s C compiler (`winget install zig.zig`
 ```powershell
 cd native
 .\build-windows.ps1          # builds .\horsemountain.exe
-.\build-windows.ps1 test     # headless Direct3D self-test on ..\slopes\g2.json
+.\build-windows.ps1 test     # headless Direct3D self-test
 .\build-windows.ps1 run      # opens the game on Grand Horse Mountain
 .\build-windows.ps1 snap     # renders the parity snapshots into build\snap
 ```
 
 From macOS or Linux with Zig installed, `make windows` cross-compiles the same `horsemountain.exe` (CI does this on
-every push). The program finds the repository's `slopes/`, `figures/` and `native/shaders/hlsl/` above itself or the
-working directory, so it runs from `native/` or the repository's top; the first start compiles the shaders (a few
-seconds), later ones load them from the cache.
+every push). Building needs [Node](https://nodejs.org) too: `tools/pack.mjs` deflates the land, the village, the rider's
+figure and the shaders, and they are built into the program (`platform/windows/hm_win_baked.c`, read by `src/hm_files.c`),
+so `horsemountain.exe` is the whole game and runs from anywhere by itself. The first start compiles the shaders (a few
+seconds), later ones load them from `%LOCALAPPDATA%\Grand Horse Mountain\shadercache`. `--loose` reads the repository's own
+`slopes/`, `figures/` and `native/shaders/hlsl/` instead (found above the program or the working directory), to try a change to
+them without building again; another land can be given by its path, as `horsemountain.exe ..\slopes\w2-8.json`.
 
 On Windows the keys are the macOS host's, plus F11 / Alt+Enter for full screen; the gamepad's left stick steers,
 the right trigger tucks, the left trigger brakes, A jumps, X or the right shoulder fires and Y interacts.
