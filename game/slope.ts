@@ -2568,7 +2568,7 @@ async function start() {
    * `grip` as hard, and catch an edge only after `catch` metres of them at more than `fast`; and the snow, never trodden, takes a
    * landing `landing` metres a second harder. The run's own snow is as it was, and so are its times.
    */
-  const OPEN = { heavy: 0.5, tree: 11, grip: 0.6, fast: 20, catch: 10, landing: 5 };
+  const OPEN = { heavy: 0.5, tree: 24, grip: 0.6, fast: 20, catch: 10, landing: 5 };
   /** Whether the skier is out there now: past the piste's edges, or over its top or past its foot, where the whole mountain may be gone about on. */
   const outOpen = () => {
     if (!roaming() || foot) return false;
@@ -2646,16 +2646,18 @@ async function start() {
   /**
    * The trees (asked: "also can there be collision check with the trees"; "all trees are off piste"): ridden into, the skier is kept
    * out of a tree's trunk and the dense lower boughs about it (`Land.treeNear`), its breadth `person` metres either side of its middle
-   * (a horse's, `horse`). Glancing off one, it goes on along it, as much slowed as it went into it; going into it faster than `hard`
-   * metres a second (some 18 km/h head on), it is thrown. Flown into one below its top, thrown. Riding only: the demo runs keep to the
+   * (a horse's, `horse`). It goes on round it, turned a little aside and slowed, by `slows` at the most, the straighter into it the
+   * more (asked: "can you make hitting trees a bit more forgiving, to not fall": it had been thrown at 18 km/h); only straight into one
+   * (`straight`) faster than `hard` metres a second, some 70 km/h, is it thrown. Flown into the lower part of one (`low`) as hard, thrown. Riding only: the demo runs keep to the
    * piste, where no tree stands.
    */
-  const TREE = { person: 0.35, horse: 0.6, hard: 5 };
+  const TREE = { person: 0.35, horse: 0.6, hard: 19, straight: 0.85, slows: 0.55, low: 0.45 };
   /** The tree being passed close by, and whether it has been touched: `shaveTrees`. */
   let shaving: { x: number; z: number; touched: boolean } | null = null;
   const treeBody = () => (who === 'person' ? TREE.person : TREE.horse);
   /** Into a tree, going along `go`: kept out of it, turned along it and slowed, or thrown (giving back whether it was thrown). */
-  const intoTree = (go: Vector3): boolean => {
+  let brushed: { x: number; z: number; until: number } | null = null, treeHits = 0;
+  const intoTree = (go: Vector3, dt: number): boolean => {
     if (mode !== 'ride' || flyingDemo || carting) return false;
     const t = land.treeNear?.(ride.x, ride.z, treeBody());
     if (!t) return false;
@@ -2667,10 +2669,22 @@ async function start() {
     ride.x = t.x + n.x * (t.r + treeBody()); ride.z = t.z + n.z * (t.r + treeBody());
     if (into <= 0) return false;
     // (On the sled, only ever turned aside.)
-    if (!sledding && ride.speed * into > (outOpen() ? OPEN.tree : TREE.hard)) { fall('ran into a tree'); return true; }
-    const slide = go.clone().setY(0).addScaledVector(n, into), share = slide.length();
-    ride.speed *= share;
-    if (share > 1e-3) ride.way = Math.atan2(slide.dot(runLeft(here)), slide.dot(runDir(here)));
+    if (!sledding && into > TREE.straight && ride.speed * into > (outOpen() ? OPEN.tree : TREE.hard)) { fall('ran into a tree'); return true; }
+    // (Slowed once for each tree, as it is run into, not for each moment against it.)
+    if (!brushed || brushed.x !== t.x || brushed.z !== t.z || ride.time > brushed.until || ride.time < brushed.until - 5) {
+      treeHits++;
+      ride.speed *= 1 - TREE.slows * into * into;
+      if (ride.speed > 3) for (let i = 0; i < 8; i++) throwPuff(new Vector3(t.x + n.x * t.r, ride.y + sprayRng.range(0.3, 2.2), t.z + n.z * t.r), new Vector3(sprayRng.range(-1.6, 1.6), sprayRng.range(0, 1.4), sprayRng.range(-1.6, 1.6)), sprayRng.range(0.6, 1.4), 0.9);
+    }
+    brushed = { x: t.x, z: t.z, until: ride.time + 0.6 };
+    // (And on round it: along its side as fast as it was going in, turned that way at some two radians a second; straight into the
+    // middle of it, to the side it is steered to.)
+    const side = go.clone().setY(0).addScaledVector(n, into);
+    if (side.length() < 0.05) side.set(-n.z, 0, n.x).multiplyScalar(side.dot(runLeft(here)) * (ask.x > 0 ? -1 : 1) >= 0 ? 1 : -1);
+    side.normalize();
+    ride.x += side.x * ride.speed * into * dt; ride.z += side.z * ride.speed * into * dt;
+    const short = wrapAngle(Math.atan2(side.dot(runLeft(here)), side.dot(runDir(here))) - ride.way);
+    ride.way = wrapAngle(ride.way + clamp(short, -2.2 * dt, 2.2 * dt));
     return false;
   };
   /** Into the cave's rock face, or what stands in its camp, as into a tree (`intoTree`): kept out of it, slowed, or thrown. */
@@ -3526,6 +3540,48 @@ async function start() {
     return { rot: smooth((p - 0.15) / 0.7), press, lift: 0, pitch: (kind === 'nose' ? -deg(17) : deg(15)) * Math.abs(press), sink: 0.15 * Math.abs(press), scrape: 0.5, slow: 2 };
   };
 
+  /**
+   * Steered between the trees by itself (asked: "add some kind of 0-5 parameter on how much the skier makes automatically tree avoiding
+   * moves, to give smoother tree skiing experience"; "default should be around 3"): `treeHelp`, 0 none of it, 5 the most. Ways a little to
+   * either side of the one it goes are looked along, further the more it helps and the faster it goes, and the clearest of them that is
+   * least out of the way is turned to, on top of what the rider asks, whose own steering says which side is liked. Not on the way to a
+   * kicker, whose trick has the skis; nor in the demo.
+   */
+  let treeHelp = 3, weave = 0, weaveTo = 0, weaveAt = 0, weaveTrees: { x: number; z: number; r: number }[] = [];
+  const WEAVE = { gives: [0, 0.45, 0.65, 0.85, 1.05, 1.3], from: 2.5, step: 5 * (Math.PI / 180), ways: 10 };
+  const weaveNow = (dt: number, asks: number): number => {
+    let to = 0;
+    if (treeHelp > 0 && mode === 'ride' && !quiet && !flyingDemo && !want.auto && !rideTrick && !air && !crash && !cat && !foot && !carting && !sledding && !inBore && !ride.ended && ride.speed > WEAVE.from && land.treesAbout) {
+      const L = clamp(ride.speed * (0.8 + 0.22 * treeHelp), 8, 48);
+      if (Math.abs(ride.time - weaveAt) > 0.1) { weaveAt = ride.time; weaveTrees = land.treesAbout(ride.x, ride.z, L + 4); }
+      if (weaveTrees.length) {
+        const on = along(ride.way, here).setY(0).normalize(), left = along(ride.way + Math.PI / 2, here).setY(0).normalize(), room = treeBody() + 0.25 + 0.17 * treeHelp;
+        const risk = (way: number) => {
+          const c = Math.cos(way), s = Math.sin(way);
+          let worst = 0;
+          for (const t of weaveTrees) {
+            const f = (t.x - ride.x) * on.x + (t.z - ride.z) * on.z, l = (t.x - ride.x) * left.x + (t.z - ride.z) * left.z, far = f * c + l * s, off = Math.abs(l * c - f * s), clear = t.r + room;
+            if (far > 0 && far < L && off < clear) worst = Math.max(worst, (1 - far / L) * (0.35 + 0.65 * (1 - off / clear)));
+          }
+          return worst;
+        };
+        const straight = risk(0);
+        if (straight > 0.02) {
+          let best = straight, way = 0;
+          for (let k = 1; k <= WEAVE.ways; k++) for (const s of [-1, 1]) {
+            const w = s * k * WEAVE.step, cost = risk(w) + 0.25 * Math.abs(w) + 0.12 * Math.abs(w - weaveTo) + 0.15 * asks * w;
+            if (cost < best) { best = cost; way = w; }
+          }
+          to = way;
+        }
+      }
+    }
+    weaveTo = to;
+    weave += (clamp(-to / 0.45, -1, 1) * WEAVE.gives[treeHelp] - weave) * ease(dt, 10);
+    if (Math.abs(weave) < 1e-3) weave = 0;
+    return weave;
+  };
+
   /** The rider's wishes eased in: across and up, the tuck and standing tall, braking. */
   const easeAsk = (dt: number) => {
     // (Whatever asked it, never no number: from the stick, the pointer or the tilt.)
@@ -3538,7 +3594,8 @@ async function start() {
     ride.held = keys.left !== keys.right ? ride.held + dt : 0;
     const pushed = 0.62 + 0.38 * smooth((ride.held - 0.35) / 0.9);
     const tx = keyed ? ((keys.right ? 1 : 0) - (keys.left ? 1 : 0)) * pushed : want.x, ty = keyed ? (keys.up ? 1 : 0) - (keys.down ? 1 : 0) : want.y;
-    ask.x += (tx - ask.x) * ease(dt, 8);
+    const help = weaveNow(dt, tx);
+    ask.x += ((help ? clamp(tx * (1 - 0.14 * treeHelp * Math.min(1, Math.abs(help))) + help, -1, 1) : tx) - ask.x) * ease(dt, 8);
     ask.y += (ty - ask.y) * ease(dt, 8);
     ride.tuck += (Math.max(0, ask.y) - ride.tuck) * ease(dt, 4);
     ride.tall += (Math.max(0, -ask.y) - ride.tall) * ease(dt, 4);
@@ -3840,6 +3897,7 @@ async function start() {
       ...(base.ways ? { ways: base.ways.map(shiftWay), wayAt: (x: number, z: number) => base.wayAt!(x - ox, z - oz) } : {}),
       height: (x, z) => base.height(x - ox, z - oz),
       snowAt: base.snowAt && ((x, z) => base.snowAt!(x - ox, z - oz)),
+      treesAbout: base.treesAbout && ((x, z, r) => base.treesAbout!(x - ox, z - oz, r).map((t) => ({ ...t, x: t.x + ox, z: t.z + oz }))),
       treeNear: base.treeNear && ((x, z, r) => { const t = base.treeNear!(x - ox, z - oz, r); return t && { ...t, x: t.x + ox, z: t.z + oz }; }),
       roam: base.roam && ((x, z) => base.roam!(x - ox, z - oz)),
       lands: base.lands && ((x, z) => base.lands!(x - ox, z - oz)),
@@ -4108,7 +4166,7 @@ async function start() {
   /**
    * The helicopter (asked: "also add a helicopter the player can use to fly around the world (and drop to ski from)"): out on the open
    * mountain, *Fly* (or `V`) has the skier brake to a stop, and it comes in and sets down beside it (`slopeHeli.ts`). Flown then as the
-   * skier is steered: on and back, turned to either side, and up and down (`W` and `S`, or *Up* and *Down*); let go of, it comes to a
+   * skier is steered: on and back, turned to either side, and up and down (`W` and `S`, *Up* and *Down*, or the mouse's buttons, `heliLift`); let go of, it comes to a
    * hover. It keeps itself off the ground, rising to what it is flown at, and goes only as fast as the ground ahead has come
    * (`HELI_FLY.waits`). Close over the snow it is stepped off; from higher, jumped out of, to come down under a parachute where the
    * jump goes, or the nearest snow there that can be stood on. A run it has been called on is not timed.
@@ -4120,7 +4178,12 @@ async function start() {
   }
   const HELI_T = { lands: 3.6, board: 4.4, up: 5.6 };
   const HELI_FLY = { fast: 64, waits: 26, back: 14, climb: 16, sink: 13, turn: 1.05, clear: 9, low: 4.5, ceiling: 2600, ahead: [0.6, 1.2, 2, 3], edge: 2500 };
-  const heliLift = { up: false, down: false };
+  /**
+   * Up and down as asked by the keys; and by the mouse alone (asked: "the helicopter should have also descent button, somehow throttle,
+   * ascent and descent usable from mouse alone also"): its left button held is up, its right down, `mouse`. And the throttle its wheel
+   * sets, 0 to 1, which stays as it is left, so that the pointer can be taken to a button, or the hand off the mouse, and it flies on.
+   */
+  const heliLift = { up: false, down: false, mouse: 0, throttle: 0 };
   /** It, left by the skier: flying off on its own for some seconds, and gone. */
   let heliGoing: { at: Vector3; v: Vector3; way: number; t: number } | null = null;
   const flyingHeli = () => cat?.by === 'heli' && !cat.fly && cat.t > HELI_T.board;
@@ -4146,7 +4209,7 @@ async function start() {
     const by = (k: number, out: number) => { const p = on.clone().addScaledVector(across, k * out); return p.setY(heliFloor(p.x, p.z)); };
     // (Beside the skier, on the side and as far off as there is no tree in the way of it.)
     const spot = [3.4, 6, 9].flatMap((o) => [by(side, o), by(-side, o)]).find((p) => !land.treeNear?.(p.x, p.z, 2.4)) ?? by(side, 3.4);
-    heliGoing = null; heliLift.up = heliLift.down = false;
+    heliGoing = null; heliLift.up = heliLift.down = false; heliLift.mouse = heliLift.throttle = 0;
     cat = { ...begun, by: 'heli', ...NONE, takes: HELI_T.lands, gather: [HELI_T.lands, HELI_T.board],
       heli: { on, spot, at: spot.clone().setY(spot.y + 60), v: new Vector3(), way: Math.atan2(up.x, up.z), tilt: 0, roll: 0, side, low: true, off: null, jump: false, eye: new Vector3(), look: new Vector3(), edge: 0 } };
   };
@@ -4154,7 +4217,8 @@ async function start() {
   const heliAsk = () => {
     const k = want.keys, by = aim.on ? aim : stickHeld === null && tilting() ? tilt : stick;
     const x = (k.right ? 1 : 0) - (k.left ? 1 : 0) || by.x, y = (k.up ? 1 : 0) - (k.down ? 1 : 0) || by.y;
-    return { x: clamp(x, -1, 1), y: clamp(y, -1, 1), rise: (heliLift.up || skateHeld ? 1 : 0) - (heliLift.down || want.brakeKey || want.brakeTouch ? 1 : 0) };
+    // (On top of the throttle left set: on faster, or held back, by the pointer or the keys.)
+    return { x: clamp(x, -1, 1), y: clamp(y + heliLift.throttle, -1, 1), rise: clamp((heliLift.up || skateHeld ? 1 : 0) - (heliLift.down || want.brakeKey || want.brakeTouch ? 1 : 0) + heliLift.mouse, -1, 1) };
   };
   /** It a step on: in out of the sky and down beside the skier; then, the skier on it, up off the snow, and flown. */
   const flyHeli = (c: Catapult, dt: number) => {
@@ -4184,8 +4248,10 @@ async function start() {
     const speed = Math.hypot(v.x, v.z), floor = heliFloor(h.at.x, h.at.z), clear = F.clear * smooth((speed - 3) / 12);
     let vy = t < HELI_T.up ? 5 : a.rise > 0 ? F.climb * Math.min(1, (F.ceiling - h.at.y) / 60) : a.rise * F.sink * Math.min(1, Math.max(0.08, (h.at.y - floor) / 14));
     // (What is ahead of it risen to in time; and where even that would not do, slowed, as before a wall.)
-    let need = 0;
-    for (const s of F.ahead) need = Math.max(need, (heliFloor(h.at.x + v.x * s, h.at.z + v.z * s) + clear - h.at.y) / s);
+    // (Below nothing where the ground is well under it: begun at nothing, it had let it no way down at all. All but still, only what is
+    // right under it, so that it can be set down.)
+    let need = -Infinity;
+    for (const s of F.ahead) if (s < 1 || speed > 4) need = Math.max(need, (heliFloor(h.at.x + v.x * s, h.at.z + v.z * s) + clear - h.at.y) / s);
     if (need > vy) vy = Math.min(need, 34);
     if (need > 22) { const slow = Math.exp(-Math.min(3, (need - 22) / 10) * dt); v.x *= slow; v.z *= slow; }
     v.y += (vy - v.y) * (1 - Math.exp(-(need > 0 ? 6 : 2.4) * dt));
@@ -4297,7 +4363,7 @@ async function start() {
     const g = ground(h.at.x, h.at.z);
     return h.at.y - g > 30 ? h.at.clone().setY(g) : h.at.clone();
   };
-  const heliNow = () => ({ asked: heliAsked, flying: flyingHeli(), going: !!heliGoing, ...(cat?.heli ? { t: +cat.t.toFixed(1), at: cat.heli.at.toArray().map(Math.round), over: +(cat.heli.at.y - ground(cat.heli.at.x, cat.heli.at.z)).toFixed(1), speed: +Math.hypot(cat.heli.v.x, cat.heli.v.z).toFixed(1), low: cat.heli.low, way: +cat.heli.way.toFixed(2), jump: cat.heli.jump } : {}) });
+  const heliNow = () => ({ throttle: +heliLift.throttle.toFixed(2), asked: heliAsked, flying: flyingHeli(), going: !!heliGoing, ...(cat?.heli ? { t: +cat.t.toFixed(1), at: cat.heli.at.toArray().map(Math.round), over: +(cat.heli.at.y - ground(cat.heli.at.x, cat.heli.at.z)).toFixed(1), speed: +Math.hypot(cat.heli.v.x, cat.heli.v.z).toFixed(1), low: cat.heli.low, way: +cat.heli.way.toFixed(2), jump: cat.heli.jump } : {}) });
 
   /**
    * A parachute drop to a point of the map (asked: "also player could decide either on marked run start or a parachute drop to a point
@@ -5923,7 +5989,8 @@ async function start() {
     const inBank = a.t < 0;
     // (Flown into a tree, below its top: thrown, `TREE`.)
     const tree = mode === 'ride' && !flyingDemo && !inBank ? land.treeNear?.(ride.x, ride.z, treeBody()) : null;
-    if (tree && ride.y < ground(tree.x, tree.z) + tree.tall * 0.9) { if (a.pipe?.open && !a.pipe.gone) chuteDown(); air = null; fall('flew into a tree'); return stepFallen(dt); }
+    // (Through its upper boughs, on it goes; and past a trunk only grazed.)
+    if (tree && ride.y < ground(tree.x, tree.z) + tree.tall * TREE.low && ride.speed > (outOpen() ? OPEN.tree : TREE.hard)) { if (a.pipe?.open && !a.pipe.gone) chuteDown(); air = null; fall('flew into a tree'); return stepFallen(dt); }
     // (And into a house of the village, below its roof's top.)
     const house = mode === 'ride' && !flyingDemo ? (land as VillageLand).village?.wall(ride.x - land.group.position.x, ride.z - land.group.position.z, ride.y - land.group.position.y, treeBody()) : null;
     if (house) { if (a.pipe?.open && !a.pipe.gone) chuteDown(); air = null; fall(`flew into ${house.what === 'ran into the church' ? 'the church' : 'a house'}`); return stepFallen(dt); }
@@ -6125,7 +6192,7 @@ async function start() {
     if (ride.speed < 0.4 && rise > 0.05 && inArena() && arenaRaise(ride.x, ride.z) > 0.05) ride.way = wrapAngle(ride.way + Math.PI);
     ride.x += go.x * ride.speed * level * dt; ride.z += go.z * ride.speed * level * dt;
     ride.time += dt;
-    if (!heldInBore(dt) && (intoTree(go) || intoRock(go) || intoHouse(go))) return stepFallen(dt);
+    if (!heldInBore(dt) && (intoTree(go, dt) || intoRock(go) || intoHouse(go))) return stepFallen(dt);
     // On the snow as high as the snow is where it went; unless the snow falls away faster than the skier's weight can bring it down
     // after it (by more than the snow gives underfoot), and the skier leaves it, rising as it was over its last step (up a kicker's
     // ramp, off its lip). (Judged where it went, before it is kept on the path: moved back in from an edge, onto snow higher or lower,
@@ -7025,6 +7092,12 @@ async function start() {
   // Off the piste allowed, or kept between the poles as the runs were (asked: "in menu there could be an option to toggle between out of
   // piste allowed or not"): kept in this browser; `?offpiste=0` or `1`.
   const pisteButtons = (['Allowed', 'Not allowed'] as const).map((label, k) => button('pisteSeg', label, () => setOffPiste(k === 0), k ? 'Kept between the poles, turned back at them' : lyngen ? 'Out past the poles, anywhere on the mountain' : `Out past the poles, as far as the run's snow goes: back between them within ${OFF_PISTE.most} seconds, or thrown back onto the piste`));
+  const treeButtons = [0, 1, 2, 3, 4, 5].map((n) => button('treesSeg', String(n), () => setTreeHelp(n), n ? `The skier steers clear of trees by itself, ${['', 'a little', 'some', 'well', 'strongly', 'as much as it can'][n]}` : 'Only you steer'));
+  const setTreeHelp = (n: number) => {
+    treeHelp = clamp(Math.round(n), 0, 5);
+    keep('treehelp', String(treeHelp));
+    treeButtons.forEach((b, k) => b.classList.toggle('on', k === treeHelp));
+  };
   const setOffPiste = (on: boolean) => {
     offPisteOn = on;
     keep('offpiste', on ? '1' : '0');
@@ -7456,6 +7529,7 @@ async function start() {
   sledButton.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') return; e.preventDefault(); callSled(); });
   sledButton.addEventListener('click', (e) => { if ((e as PointerEvent).pointerType === 'mouse' || e.detail === 0) { callSled(); sledButton.blur(); } });
   let sledSaid = '', heliSaid = '';
+  const flightEl = $('flight'), aimUp = $('aim').querySelector('.up') as HTMLElement, aimDown = $('aim').querySelector('.down') as HTMLElement;
   const heliButton = $('heli');
   heliButton.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') return; e.preventDefault(); callHeli(); });
   heliButton.addEventListener('click', (e) => { if ((e as PointerEvent).pointerType === 'mouse' || e.detail === 0) { callHeli(); heliButton.blur(); } });
@@ -7470,7 +7544,16 @@ async function start() {
     if (calls !== heliSaid) { heliSaid = calls; heliButton.hidden = !calls; if (calls) say(heliButton, calls); }
     if (heliButton.classList.contains('on') !== (heliAsked || flies)) heliButton.classList.toggle('on', heliAsked || flies);
     say(skateButton, flies ? 'Up' : 'Skate'); say(brakeButton, flies ? 'Down' : 'Brake');
-    if (document.body.classList.contains('flying') !== flies) document.body.classList.toggle('flying', flies);
+    if (document.body.classList.contains('flying') !== flies) {
+      document.body.classList.toggle('flying', flies);
+      heliLift.mouse = 0;
+      aimUp.textContent = flies ? 'Faster' : 'Tuck'; aimDown.textContent = flies ? 'Back' : 'Straight';
+      if (flies) tell('Flying', document.body.classList.contains('mouse') ? 'left button up · right button down · wheel for throttle' : 'Up and Down to climb and sink · the stick to fly', false, 5);
+    }
+    if (flies) {
+      const h = cat!.heli!, over = Math.max(0, h.at.y - Math.max(0, ground(h.at.x, h.at.z)));
+      say(flightEl, `${heliLift.throttle > 0 ? `Throttle ${Math.round(heliLift.throttle * 100)}% · ` : ''}${Math.round((Math.hypot(h.v.x, h.v.z) * 3.6) / 5) * 5} km/h · ${over < 20 ? Math.round(over) : Math.round(over / 10) * 10} m up`);
+    }
   };
   // (Braking, held, by touch (asked: on a phone there was no way to brake): as skating is held, by the finger kept on it.)
   const brakeButton = $('brake');
@@ -7878,7 +7961,7 @@ async function start() {
   // (The window left, as another is clicked or the page put aside: every key and button let go of, and the ride paused, said so, for
   // it went on alone, straight on down the run, with no one at it.)
   window.addEventListener('blur', () => {
-    holdSkate(false); holdBrake(false); heliLift.up = heliLift.down = false;
+    holdSkate(false); holdBrake(false); heliLift.up = heliLift.down = false; heliLift.mouse = 0;
     for (const k of Object.keys(want.keys) as (keyof typeof want.keys)[]) want.keys[k] = false;
     want.brakeKey = false; letGo(); letAimGo();
     // (And the trigger, held as the window was left: it had gone on firing when the game went on.)
@@ -8002,9 +8085,26 @@ async function start() {
   // (A right click turns the skier round; a finger held long, which an iPad may also call one, does not: it is firing.)
   let lastPointer = '';
   addEventListener('pointerdown', (e) => { lastPointer = e.pointerType; }, true);
-  canvas.addEventListener('contextmenu', (e) => { if (mode !== 'ride') return; e.preventDefault(); if (!menuOpen && lastPointer === 'mouse') start180(); });
+  canvas.addEventListener('contextmenu', (e) => { if (mode !== 'ride') return; e.preventDefault(); if (!menuOpen && lastPointer === 'mouse' && !flyingHeli()) start180(); });
+  // (The helicopter's up and down, by the mouse's two buttons. By which of them are down, on every word of it: the second pressed with
+  // the first held comes as a move, not a press. Ctrl with the left, a Mac's other right button, is down.)
+  const heliMouse = (e: PointerEvent) => {
+    if (e.pointerType !== 'mouse') return;
+    const left = (e.buttons & 1) > 0, right = (e.buttons & 2) > 0 || (left && e.ctrlKey);
+    heliLift.mouse = flyingHeli() && !menuOpen ? (right ? -1 : 0) + (left && !e.ctrlKey ? 1 : 0) : 0;
+  };
+  canvas.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse' && flyingHeli() && !menuOpen) { try { canvas.setPointerCapture(e.pointerId); } catch { /* (held without) */ } } heliMouse(e); });
+  for (const ev of ['pointermove', 'pointerup'] as const) canvas.addEventListener(ev, heliMouse);
+  for (const ev of ['pointercancel', 'lostpointercapture'] as const) canvas.addEventListener(ev, () => { heliLift.mouse = 0; });
   // (Not in the free view, whose own turning about the skier takes the wheel; nor the cinematic, which keeps its own distances.)
   canvas.addEventListener('wheel', (e) => {
+    // (Flying, the throttle: a notch of a wheel some eighth of it, up for more.)
+    if (flyingHeli() && !e.ctrlKey) {
+      e.preventDefault();
+      heliLift.throttle = clamp(heliLift.throttle - (e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1)) / 800, 0, 1);
+      if (heliLift.throttle < 0.02) heliLift.throttle = 0;
+      return;
+    }
     if ((view === 'free' || view === 'cinema') && !foot) return;
     e.preventDefault();
     const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1);
@@ -8022,7 +8122,8 @@ async function start() {
     // (Asking to be brought in, while the pointer is over the picture and has not taken the skier; put away while it lies fallen, and
     // while the arm has it.)
     aimEl.classList.toggle('lost', overPicture && !aim.on && !cat);
-    aimEl.classList.toggle('fallen', !!crash || !!cat);
+    // (But shown as the helicopter is flown, which the pointer steers.)
+    aimEl.classList.toggle('fallen', !!crash || (!!cat && !flyingHeli()));
     aimEl.classList.toggle('iso', isoRiding());
   };
 
@@ -11912,6 +12013,7 @@ async function start() {
     setBlur(query.has('blur') || keptBlur === null ? blurLevel : Number(keptBlur));
     setDistance(Number(kept('distance') ?? 1) || 1);
     setOffPiste(query.has('offpiste') ? query.get('offpiste') !== '0' : kept('offpiste') !== '0');
+    setTreeHelp(Number(query.get('treehelp') ?? kept('treehelp') ?? 3));
     setTricks((query.get('tricks') ?? kept('tricks')) === 'hand');
     setOrcs(query.has('orcs') ? query.get('orcs') !== '0' : kept('orcs') === '1');
     setSound((['arms', 'always', 'never'] as SoundMode[]).find((m) => m === kept('sound')) ?? 'always');
@@ -12732,6 +12834,7 @@ async function start() {
   // (For a script that drives the page: where it is, and to put it anywhere; riding, what the pointer would ask.)
   (window as unknown as Record<string, unknown>).__slope = {
     seek: (to: number) => { t = to; clearSpray(); placed = false; }, pause: (p: boolean) => { playing = !p; reflect(); }, setView, setMode,
+    treeHelp: (n?: number) => { if (n !== undefined) setTreeHelp(n); return { hits: treeHits, help: treeHelp, weave: +weave.toFixed(2), about: weaveTrees.length }; },
     steer: (x: number, y: number) => { stick.x = x; stick.y = y; }, brake: (on: boolean) => { want.brakeKey = on; }, ride: () => ({ ...ride }),
     // (Steering by tilting: whether it steers now, and what it asks, from how the device was held as the run began.)
     tilt: () => ({ on: tilting(), x: +tilt.x.toFixed(2), y: +tilt.y.toFixed(2), calm: +tilt.calm.toFixed(1), ask: { x: +ask.x.toFixed(2), y: +ask.y.toFixed(2) } }),

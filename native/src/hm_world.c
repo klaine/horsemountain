@@ -1746,7 +1746,7 @@ float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_share
 /* ---------------- Exact World Collisions (`intoTree`, `intoHouse`, Boulders) ---------------- */
 
 hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float body_r) {
-    hm_hit_info res = { false, 0, 0, 0, NULL };
+    hm_hit_info res = { 0 };
     for (int i = 0; i < w->total_trees; i++) {
         const hm_tree_instance *t = &w->all_trees[i];
         float dx = x - t->x;
@@ -1763,14 +1763,27 @@ hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float bod
             else { res.nx = 1.0f; res.nz = 0.0f; }
             res.into = lim - d;
             res.what = "ran into a tree";
+            res.tx = t->x; res.tz = t->z;
             return res;
         }
     }
     return res;
 }
 
+int hm_world_trees_about(const hm_world *w, float x, float z, float r, hm_vec3 *out, int most) {
+    int n = 0;
+    for (int i = 0; i < w->total_trees && n < most; i++) {
+        const hm_tree_instance *t = &w->all_trees[i];
+        float dx = t->x - x, dz = t->z - z;
+        if (fabsf(dx) > r || fabsf(dz) > r || dx * dx + dz * dz >= r * r) continue;
+        out[n].x = t->x; out[n].z = t->z; out[n].y = hm_clampf(t->scale * 0.048f, 0.28f, 0.75f);
+        n++;
+    }
+    return n;
+}
+
 hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float y, float body_r) {
-    hm_hit_info res = { false, 0, 0, 0, NULL };
+    hm_hit_info res = { 0 };
     for (int i = 0; i < w->total_boulders; i++) {
         const hm_boulder_instance *b = &w->all_boulders[i];
         float rad = fmaxf(b->sx, b->sz) * 0.78f;
@@ -1806,7 +1819,7 @@ float hm_world_floor(const hm_world *w, float x, float z, float land) {
 
 hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r, bool on_foot) {
     /* Exact port of `VillageLook.wall` + `walkWall` open doors for Inn/Shop/Lake Lodge! */
-    hm_hit_info res = { false, 0, 0, 0, NULL };
+    hm_hit_info res = { 0 };
     for (int i = 0; i < w->house_count; i++) {
         const hm_house *b = &w->houses[i];
         float reach = fmaxf(b->w, b->d) + 4.0f;

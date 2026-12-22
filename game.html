@@ -764,12 +764,22 @@
     body.hud #heli { bottom: calc(238px + env(safe-area-inset-bottom, 0px)); }
     body.hud.autoaim #heli { right: calc(var(--gutter-r) + 10px); bottom: calc(316px + env(safe-area-inset-bottom, 0px)); }
     body.flying #stance, body.flying #fight, body.flying #tricky .wild { display: none; }
+    body.flying #aim .skid, body.flying #aim .skids { display: none; }
+    /* (How it flies: its throttle, how fast, and how far over the ground.) */
+    #flight { display: none; position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 2; pointer-events: none; padding: 7px 14px; border-radius: 16px;
+      border: 1px solid var(--rule); background: var(--sheet); color: var(--ink); font: 600 12.5px/1.2 var(--sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    body.flying:not(.menu-open) #flight { display: block; }
     /* Braking by touch (asked: touch players could not brake: only Shift or a mouse button held did it): held, over the stick, where the
        thumb that steers reaches it; on a phone or a tablet only, the mouse brakes by its button. */
     #brake { display: none; }
     body:not(.mouse) #brake { display: block; touch-action: none; -webkit-touch-callout: none; user-select: none; font-weight: 700; background: var(--sheet); }
     body.hud:not(.mouse) #brake { position: fixed; left: var(--gutter-l); bottom: calc(176px + env(safe-area-inset-bottom, 0px)); width: 64px; height: 64px; min-height: 0; padding: 0;
       border-radius: 50%; border-color: var(--rule); font-size: 13.5px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); z-index: 2; }
+    /* (Flying, it is *Down*, and there for the mouse too, under *Up*: asked for, "the helicopter should have also descent button".) */
+    body.mouse.flying #brake { display: block; font-weight: 700; background: var(--sheet); }
+    body.hud.mouse.flying #brake { position: fixed; right: calc(var(--gutter-r) + 72px); bottom: calc(28px + env(safe-area-inset-bottom, 0px)); width: 64px; height: 64px; min-height: 0; padding: 0;
+      border-radius: 50%; border-color: var(--rule); font-size: 13.5px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); z-index: 2; }
+    body.hud.mouse.flying.autoaim #brake { right: calc(var(--gutter-r) + 10px); bottom: calc(118px + env(safe-area-inset-bottom, 0px)); width: 58px; height: 58px; }
     #brake.on { background: var(--brass); color: var(--on-brass); border-color: var(--brass); }
     body.onfoot #brake, body.menu-open #brake, body.asking #brake, body.ended #brake { display: none !important; }
     /* The dodge on foot, by touch: where the brake is riding, over the stick, where the thumb that steers reaches it (C on a keyboard). */
@@ -841,6 +851,7 @@
       body.hud #skate, body.hud #stance { width: 60px; height: 60px; }
       body.hud #stance { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); font-size: 16px; }
       body.hud #skate { right: calc(var(--gutter-r) + 66px); bottom: calc(90px + env(safe-area-inset-bottom, 0px)); font-size: 13px; }
+      body.hud.mouse.flying:not(.autoaim) #brake { right: calc(var(--gutter-r) + 66px); bottom: calc(22px + env(safe-area-inset-bottom, 0px)); width: 60px; height: 60px; font-size: 13px; }
       body.hud #told .text { font-size: 18px; }
     }
     /* (Held sideways: the strip at the top left, shorter; the rail shorter; the stick and the buttons smaller; the run's end a card at
@@ -866,6 +877,7 @@
       body.hud #skate, body.hud #stance { width: 52px; height: 52px; }
       body.hud #stance { bottom: calc(16px + env(safe-area-inset-bottom, 0px)); font-size: 15px; }
       body.hud #skate { right: calc(var(--gutter-r) + 58px); bottom: calc(74px + env(safe-area-inset-bottom, 0px)); font-size: 12px; }
+      body.hud.mouse.flying:not(.autoaim) #brake { right: calc(var(--gutter-r) + 58px); bottom: calc(14px + env(safe-area-inset-bottom, 0px)); width: 52px; height: 52px; font-size: 12px; }
       body.hud #sled { right: calc(var(--gutter-r) + 62px); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); width: 52px; height: 52px; font-size: 12px; }
       body.hud #heli { right: calc(var(--gutter-r) + 122px); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); width: 52px; height: 52px; font-size: 12px; }
       body.hud #runEnd:not([hidden]) { left: 50%; right: auto; width: min(620px, calc(100vw - 24px)); translate: -50% 0; bottom: calc(8px + env(safe-area-inset-bottom, 0px));
@@ -952,6 +964,7 @@
       body.hud #fight #prevFoe, body.hud #fight #nextFoe { width: 40px; height: 40px; }
       body.hud.autoaim #stance { right: calc(var(--gutter-r) + 76px + 92px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 14px; }
       body.hud.autoaim #skate { right: calc(var(--gutter-r) + 76px + 92px + 54px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
+      body.hud.mouse.flying.autoaim #brake { right: calc(var(--gutter-r) + 76px + 92px + 108px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
       body.hud.autoaim #sled { right: calc(var(--gutter-r) + 76px + 92px + 108px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
       body.hud.autoaim #heli { right: calc(var(--gutter-r) + 76px + 92px + 162px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
       /* (Held sideways and on a computer, nothing stands over the attack button: the foe's card runs across the whole group, wide enough
@@ -997,6 +1010,7 @@
   <button id="paused" type="button" hidden><b>Paused</b><span class="mouse-only">Click to go on</span><span class="touch-only">Tap to go on</span></button>
   <div id="flow" hidden role="status" aria-label="Flow: what each thing done is multiplied by"><span class="cap">Flow</span><b>×1.0</b><i class="left" aria-hidden="true"></i></div>
   <div id="offPiste" hidden role="status"><span class="say">Back to the marked slopes</span><b class="n" aria-hidden="true">5</b></div>
+  <div id="flight" aria-hidden="true"></div>
   <div id="stick" hidden role="group" aria-label="Steer: to either side to turn, up to tuck, down to stand straight"><div class="base"></div><div class="knob"></div><span class="say up">Tuck</span><span class="say down">Straight</span></div>
   <div id="aim" aria-hidden="true"><i class="skid l"></i><i class="skid r"></i><i class="rail l"></i><i class="rail r"></i><i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i><span class="say up">Tuck</span><span class="say down">Straight</span><span class="say skids l">Skid</span><span class="say skids r">Skid</span><span class="say here">Point in here to steer</span><i class="dot"></i></div>
   <div id="tricky" hidden>
@@ -1049,7 +1063,7 @@
         <li><b>Kickers</b>Line up on a jump and a trick is done for you, chosen to fit the air it gives: bigger jumps and more speed, wilder tricks. Come in far too fast and your skis check your speed first. A fall ends the run.</li>
         <li><b>Gates &amp; flow</b>Ride between the <b class="red">red</b> and <b class="blue">blue</b> poles for points. Gates, tricks, foes and trees passed close at speed, one soon after another, build your <i>flow</i>, which multiplies them all; a fall loses it.</li>
         <li><b>The end</b>Ride on to the <b class="blue">blue line and flags</b> at the foot of the run to finish. A quick time wins a bronze, silver or gold medal; your points, best time and medal are kept in this browser.</li>
-        <li id="roamTip" hidden><b>The open mountain</b>Ride off the run wherever you like: a fall out there only holds you up a moment. <span class="mouse-only"><kbd>G</kbd></span><span class="touch-only"><i>Sled</i></span> calls a rocket sled to drive back up, <span class="mouse-only"><kbd>V</kbd></span><span class="touch-only"><i>Fly</i></span> a helicopter to fly anywhere and jump out of (<span class="mouse-only"><kbd>W</kbd> up, <kbd>S</kbd> down</span><span class="touch-only"><i>Up</i> and <i>Down</i></span>); click the map to parachute in anywhere. Past half a minute off it, the run is not timed.</li>
+        <li id="roamTip" hidden><b>The open mountain</b>Ride off the run wherever you like: a fall out there only holds you up a moment. <span class="mouse-only"><kbd>G</kbd></span><span class="touch-only"><i>Sled</i></span> calls a rocket sled to drive back up, <span class="mouse-only"><kbd>V</kbd></span><span class="touch-only"><i>Fly</i></span> a helicopter to fly anywhere and jump out of (<span class="mouse-only">the pointer flies it, the left button held is up, the right down, the wheel its throttle; or <kbd>W</kbd> and <kbd>S</kbd></span><span class="touch-only"><i>Up</i> and <i>Down</i></span>); click the map to parachute in anywhere. Past half a minute off it, the run is not timed.</li>
         <li><b>More</b><span class="mouse-only"><kbd>H</kbd> or <kbd>Esc</kbd> opens the menu, <kbd>M</kbd> the map of the runs, <kbd>Enter</kbd> starts the run again.</span><span class="touch-only">The <i>Menu</i> button has the map of the runs, the skier and the settings.</span></li>
       </ul>
       <button id="tutorialGo" class="go" type="button">Let's ride</button>
@@ -1107,6 +1121,7 @@
         <div class="field" id="ghostField"><span class="label">Ghost</span><div class="seg" id="ghostSeg" role="group" aria-label="The ghost of your best run"></div></div>
         <div class="field" id="dailyField"><span class="label">Dungeons</span><div class="seg" id="dailySeg" role="group" aria-label="Which dungeons"></div><p class="note" id="dailySays"></p></div>
         <div class="field" id="pisteField"><span class="label">Off piste</span><div class="seg" id="pisteSeg" role="group" aria-label="Off piste"></div></div>
+        <div class="field" id="treesField"><span class="label">Tree avoidance</span><div class="seg" id="treesSeg" role="group" aria-label="How much the skier steers clear of trees by itself, 0 to 5"></div></div>
         <div class="field" id="tiltField" hidden><span class="label">Steering</span><div class="seg" id="tiltSeg" role="group" aria-label="Steering"></div></div>
         <div class="field" id="waysField"><span class="label">Back to the top</span><div class="seg rows" id="waysSeg" role="group" aria-label="How to get back to the top as a run ends"></div></div>
         <h2>Riding together</h2>

@@ -862,6 +862,9 @@ export interface CardOptions {
   block?: number;
 }
 
+/** How far a bare crown seen from afar hides what is behind it, for how much of its picture is wood. */
+const HAZE = 1.9;
+
 export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, options?: CardOptions): InstancedMesh[] {
   // Whole trees stand far off, are never dropped for distance, and are drawn in large lots.
   const whole = set.kind === 'fir' || set.kind === 'tree' || set.kind === 'birch';
@@ -912,9 +915,22 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
     // colour as well as of kind, and showed as an edge however gradually the two were mixed. Each is brought towards the other.
     if (split) material.color.setScalar(real ? 0.8 : 1.24);
     // (A bare crown is as much air as wood. Drawn smaller than it was painted, its picture is a haze, all of it over the bar or all under,
-    // and a birch wood was dark balls. So the bar there is each small piece's own, held to the tree and not to the picture, so that it
-    // does not swim as the eye moves: some pieces drawn, some not, and the crown let through as it is near by.)
-    if (set.kind === 'twig' || set.kind === 'birch') {
+    // and a birch wood was dark balls. With a bar of each small piece's own, some drawn and some not, it was let through, but those
+    // pieces are smaller than a point of the picture from a hundred metres off, and the wood glittered as the eye moved (asked:
+    // "forest flickers a lot", "in lyngen, mid to far forest"): a fifth of the picture changed for four centimetres. So a wood's
+    // trees are laid over what is behind them by as much as they cover, the haze they are; from the furthest
+    // block to the nearest (`cullCards`).)
+    const hazy = !!level && !sprig, isEvergreen = set.kind === 'needle' || set.kind === 'pine' || set.kind === 'fir';
+    if (hazy && (set.kind === 'twig' || set.kind === 'birch')) {
+      const card: N = tex(texture, uv()), shrunk: N = smoothstep(0.8, 2.2, fwidth(uv().y).mul(set.kind === 'birch' ? 256 : 512)).toVar();
+      // (Its colour the wood's alone: drawn small, the picture's is mixed with the nothing between the twigs, which is black.)
+      // (And darker than the hoar on it alone: seen through one another its twigs shade one another, and it was a pale mist on the snow.)
+      material.colorNode = vec4(card.rgb.div(mix(float(1), max(card.a, 0.12), shrunk)).min(1).mul(mix(float(1), float(0.42), shrunk)), 1);
+      material.opacityNode = mix(smoothstep(0.3, 0.55, card.a), card.a.mul(HAZE), shrunk).clamp();
+      material.transparent = true; material.depthWrite = true; material.alphaTest = 0.08; material.alphaToCoverage = false;
+      material.userData.hazy = true;
+      material.color.setRGB(1.42, 1.24, 0.98);
+    } else if (set.kind === 'twig' || set.kind === 'birch') {
       const cells: N = floor(uv().mul(set.kind === 'birch' ? vec2(46, 20) : vec2(44, 9))), deal: N = sin(dot(cells, vec2(127.1, 311.7)).add(attribute('aAt', 'vec4').x.mul(3.1))).mul(43758.5453).fract();
       const shrunk: N = smoothstep(1.2, 3.5, fwidth(uv().y).mul(set.kind === 'birch' ? 256 : 512));
       material.alphaTestNode = mix(float(0.42), set.kind === 'birch' ? mix(float(0.26), float(0.96), deal) : mix(float(0.12), float(0.7), deal), shrunk);
@@ -996,7 +1012,16 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
     // A painted spray seen edge on is a streak across the crown. As a card turns its edge to the eye it thins away instead.
     if (leafRelief && !sprig) material.opacityNode = smoothstep(0.05, 0.32, abs(dot(positionViewDirection, normalViewGeometry)));
     // (A painted bough the same, more gently: there are few of them to a tree, and a spruce must not go thin from one side.)
-    if ((set.kind === 'needle' || set.kind === 'twig') && !sprig) material.opacityNode = smoothstep(0.02, 0.16, abs(dot(positionViewDirection, normalFlat)));
+    if ((set.kind === 'needle' || set.kind === 'twig') && !sprig && !material.userData.hazy) material.opacityNode = smoothstep(0.02, 0.16, abs(dot(positionViewDirection, normalFlat)));
+    // (The conifers from mid distance on: their boughs' edges laid over what is behind by as much as they cover, too, where one bar let
+    // each point of the picture be all bough or all snow and change its mind with every step.)
+    if (hazy && isEvergreen) {
+      const a: N = (tex(texture, uv()) as N).a, small: N = smoothstep(0.8, 2.2, fwidth(uv().y).mul(set.kind === 'fir' ? 256 : 512));
+      const covers: N = mix(smoothstep(0.3, 0.5, a), smoothstep(0.12, 0.52, a), small).div(max(a, 0.02));
+      material.opacityNode = material.opacityNode ? (material.opacityNode as N).mul(covers) : covers;
+      material.transparent = true; material.depthWrite = true; material.alphaTest = 0.4; material.alphaToCoverage = false;
+      material.userData.hazy = true;
+    }
     // (A whole fir under snow, `snowed`: its needles tinted green and the snow on it not. Tinted alike, by the colour of the two together,
     // the snow on a wood across the valley was the green of a pale lichen, and yellow where the light came through it.)
     if (set.kind === 'fir' && set.snowed) {
@@ -1208,6 +1233,8 @@ export function cullCards(meshes: InstancedMesh[], eye: { x: number; y: number; 
     if (m.userData.layer === 'sprigs') { gatherSprigs(m, eye); m.visible = m.count > 0; continue; }
     const s = m.boundingSphere!;
     const d = Math.hypot(s.center.x - eye.x, s.center.y - eye.y, s.center.z - eye.z);
+    // (What is laid over what is behind it, `hazy`: the furthest first.)
+    if ((m.material as Material).userData.hazy) m.renderOrder = -1 - Math.round(d / 8);
     // (A block of leaves thinned with distance draws only as many of its cards as its nearest point keeps: the rest are shrunk away.)
     if (m.userData.thin) m.count = Math.min(m.userData.thin, Math.ceil(m.userData.thin * leafShare(Math.max(0, d - s.radius)) + 1));
     // Leaves: the sprigs gathered about the eye (above), and the painted sprays unless all of the block is within the sprigs' range.

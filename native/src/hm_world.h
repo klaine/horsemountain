@@ -192,6 +192,7 @@ typedef struct {
     float nx, nz;     /* outward push normal */
     float into;       /* penetration depth (m) */
     const char *what; /* "ran into a tree", "ran into a house", etc. */
+    float tx, tz;     /* Where the tree run into stands (trees only) */
 } hm_hit_info;
 
 #define HM_MAX_BIRDS      18
@@ -321,6 +322,8 @@ float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_share
 
 /* Exact collision queries (`intoTree`, `intoHouse` with open doors for Inn/Shop/Lodge, boulders). */
 hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float body_r);
+/* The trees whose feet are within `r` metres, for steering between them (`treesAbout`): x, z and reach of each; how many. */
+int hm_world_trees_about(const hm_world *w, float x, float z, float r, hm_vec3 *out, int most);
 hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float y, float body_r);
 hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r, bool on_foot);
 

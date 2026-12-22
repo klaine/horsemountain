@@ -704,6 +704,7 @@ static void on_menu_action(hm_ui *ui, int tag) {
         case 266: g->daily_dungeon = true;  break;                                         /* Daily dungeon */
         case 267: g->off_piste_on = true;   break;                                         /* Off piste Allowed */
         case 268: g->off_piste_on = false;  break;                                         /* Off piste Not allowed */
+        case 340: case 341: case 342: case 343: case 344: case 345: g->tree_help = tag - 340; break;  /* Tree avoidance 0..5 */
         case 269: hm_peers_stop(&g->peers); break;
         case 270: hm_peers_host(&g->peers, HM_PEER_PORT, "HostRider"); break;
         case 271: hm_peers_join(&g->peers, "127.0.0.1", HM_PEER_PORT, "GuestRider"); break;
@@ -902,6 +903,11 @@ static void draw_menu(hm_ui *ui) {
             const char *opts[2] = { "Allowed", "Not allowed" };
             static const int tags[2] = { 267, 268 };
             field_seg(ui, x, &y, cw, "Off piste", 2, opts, tags, g->off_piste_on ? 0 : 1, 12.0f);
+        }
+        {
+            const char *opts[6] = { "0", "1", "2", "3", "4", "5" };
+            static const int tags[6] = { 340, 341, 342, 343, 344, 345 };
+            field_seg(ui, x, &y, cw, "Tree avoidance", 6, opts, tags, g->tree_help, 12.0f);
         }
         {
             const char *opts[3] = { "Off", "Host", "Join" };

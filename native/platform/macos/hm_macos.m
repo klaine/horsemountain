@@ -4224,6 +4224,7 @@ static void addFieldSeg(NSView *parent, CGFloat x, CGFloat *y, CGFloat w, NSStri
         case 266: g->daily_dungeon = true;  [self rebuildMenuPanel]; break;
         case 267: g->off_piste_on = true;   [self rebuildMenuPanel]; break;
         case 268: g->off_piste_on = false;  [self rebuildMenuPanel]; break;
+        case 340: case 341: case 342: case 343: case 344: case 345: g->tree_help = (int)sender.tag - 340; [self rebuildMenuPanel]; break;
         case 269: hm_peers_stop(&g->peers); [self rebuildMenuPanel]; break;
         case 270: hm_peers_host(&g->peers, HM_PEER_PORT, "HostRider"); [self rebuildMenuPanel]; break;
         case 271: hm_peers_join(&g->peers, "127.0.0.1", HM_PEER_PORT, "GuestRider"); [self rebuildMenuPanel]; break;
@@ -4361,6 +4362,7 @@ static void addFieldSeg(NSView *parent, CGFloat x, CGFloat *y, CGFloat w, NSStri
         { static const int tg[5] = { 261, 262, 263, 264, 330 }; addFieldSeg(doc, x, &y, cw, @"Weather", @[ @"Clear", @"Snow", @"Whiteout", @"Night", @"Evening" ], tg, (int)g->weather, self, @selector(onMenuAction:), 11.5); }
         { static const int tg[2] = { 265, 266 }; addFieldSeg(doc, x, &y, cw, @"Dungeons", @[ @"Random", @"Daily" ], tg, g->daily_dungeon ? 1 : 0, self, @selector(onMenuAction:), 12.0); }
         { static const int tg[2] = { 267, 268 }; addFieldSeg(doc, x, &y, cw, @"Off piste", @[ @"Allowed", @"Not allowed" ], tg, g->off_piste_on ? 0 : 1, self, @selector(onMenuAction:), 12.0); }
+        { static const int tg[6] = { 340, 341, 342, 343, 344, 345 }; addFieldSeg(doc, x, &y, cw, @"Tree avoidance", @[ @"0", @"1", @"2", @"3", @"4", @"5" ], tg, g->tree_help, self, @selector(onMenuAction:), 12.0); }
         {
             static const int tg[3] = { 269, 270, 271 };
             int pi = (g->peers.role == HM_PEER_HOST) ? 1 : (g->peers.role == HM_PEER_GUEST ? 2 : 0);

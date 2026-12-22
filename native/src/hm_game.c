@@ -221,6 +221,7 @@ bool hm_game_init(hm_game *g, const char *slope_path, const char *village_path,
     g->tricks_by_hand = false;
     g->trick_wildness = 0.78f; /* Wild default: full 360/540/Cork 720/Backflip/Barrel Roll variety! */
     g->off_piste_on = true;
+    g->tree_help = 3;
     g->time_scale = 1.0f;
     g->phys_accum = 0.0f;
     g->rider_kind = HM_RIDER_MOUNTED;
@@ -1181,6 +1182,64 @@ static bool resolve_obstacle(hm_game *g, hm_hit_info h, hm_vec3 go) {
     return false;
 }
 
+/* `TREE` in `slope.ts`: thrown only going straight into one (`STRAIGHT`) faster than `HARD`; else on round it, slowed once by `SLOWS` at the most. */
+static const float TREE_HARD = 19.0f, TREE_STRAIGHT = 0.85f, TREE_SLOWS = 0.55f;
+static bool resolve_tree(hm_game *g, hm_hit_info h, hm_vec3 go, float dt) {
+    g->brushed_for = fmaxf(0.0f, g->brushed_for - dt);
+    if (!h.hit) return false;
+    hm_skier *sk = &g->skier;
+    sk->x += h.nx * h.into;
+    sk->z += h.nz * h.into;
+    float into = -(go.x * h.nx + go.z * h.nz);
+    if (into <= 0.0f) return false;
+    if (sk->grace_timer <= 0.0f && !g->demo_mode && into > TREE_STRAIGHT && sk->speed * into > TREE_HARD) {
+        trigger_crash(g, h.what);
+        return true;
+    }
+    if (g->brushed_for <= 0.0f || g->brushed_x != h.tx || g->brushed_z != h.tz) sk->speed *= 1.0f - TREE_SLOWS * into * into;
+    g->brushed_x = h.tx; g->brushed_z = h.tz; g->brushed_for = 0.6f;
+    float sx = go.x + h.nx * into, sz = go.z + h.nz * into, share = sqrtf(sx * sx + sz * sz);
+    if (share < 0.05f) {
+        /* Straight into the middle of it: to the side it is steered to (to the left is `cos h, -sin h`). */
+        float left = -h.nz * cosf(sk->heading) - h.nx * sinf(sk->heading), way = (left * (sk->ask_x > 0.0f ? -1.0f : 1.0f) >= 0.0f) ? 1.0f : -1.0f;
+        sx = -h.nz * way; sz = h.nx * way; share = 1.0f;
+    }
+    sx /= share; sz /= share;
+    sk->x += sx * sk->speed * into * dt;
+    sk->z += sz * sk->speed * into * dt;
+    sk->heading = wrap_angle(sk->heading + hm_clampf(wrap_angle(atan2f(sx, sz) - sk->heading), -2.2f * dt, 2.2f * dt));
+    return false;
+}
+
+/* Steered between the trees by itself (`weaveNow` in `slope.ts`), on top of what is asked: -1 left .. +1 right. */
+static float weave_now(hm_game *g, float asks, bool may, float body_r, float dt) {
+    static const float GIVES[6] = { 0.0f, 0.45f, 0.65f, 0.85f, 1.05f, 1.3f };
+    hm_skier *sk = &g->skier;
+    int help = g->tree_help < 0 ? 0 : (g->tree_help > 5 ? 5 : g->tree_help);
+    float to = 0.0f;
+    g->weave_wait -= dt;
+    if (may && help > 0 && sk->speed > 2.5f) {
+        float reach = hm_clampf(sk->speed * (0.8f + 0.22f * (float)help), 8.0f, 48.0f);
+        if (g->weave_wait <= 0.0f) { g->weave_wait = 0.1f; g->weave_count = hm_world_trees_about(&g->world, sk->x, sk->z, reach + 4.0f, g->weave_trees, 64); }
+        float room = body_r + 0.25f + 0.17f * (float)help, best = 0.0f, sh = sinf(sk->heading), ch = cosf(sk->heading);
+        for (int k = 0; k <= 20; k++) {
+            float w = (float)((k + 1) / 2) * ((k & 1) ? 1.0f : -1.0f) * (5.0f * (float)M_PI / 180.0f), c = cosf(w), s = sinf(w), worst = 0.0f;
+            for (int i = 0; i < g->weave_count; i++) {
+                float dx = g->weave_trees[i].x - sk->x, dz = g->weave_trees[i].z - sk->z;
+                float f = dx * sh + dz * ch, l = dx * ch - dz * sh, far = f * c + l * s, off = fabsf(l * c - f * s), clear = g->weave_trees[i].y + room;
+                if (far > 0.0f && far < reach && off < clear) worst = fmaxf(worst, (1.0f - far / reach) * (0.35f + 0.65f * (1.0f - off / clear)));
+            }
+            if (k == 0) { best = worst; if (worst <= 0.02f) break; continue; }
+            float cost = worst + 0.25f * fabsf(w) + 0.12f * fabsf(w - g->weave_to) + 0.15f * asks * w;
+            if (cost < best) { best = cost; to = w; }
+        }
+    }
+    g->weave_to = to;
+    g->weave += (hm_clampf(-to / 0.45f, -1.0f, 1.0f) * GIVES[help] - g->weave) * ease_rate(dt, 10.0f);
+    if (fabsf(g->weave) < 1e-3f) { g->weave = 0.0f; return asks; }
+    return hm_clampf(asks * (1.0f - 0.14f * (float)help * fminf(1.0f, fabsf(g->weave))) + g->weave, -1.0f, 1.0f);
+}
+
 /* Exact `chestTo(way)` (`slope.ts` L3376): human chest stays turned downhill (0.5), horse follows skis (0.95). */
 static float chest_to(float way, float f) {
     float a = fabsf(way), q = (float)M_PI * 0.5f;
@@ -1933,6 +1992,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     }
                 }
 
+                sub_tx = weave_now(g, sub_tx, !g->demo_mode && !sk->airborne && !sk->plan.active, (g->rider_kind == HM_RIDER_SKIER) ? 0.35f : 0.60f, sdt);
                 /* Exact `easeAsk` from `slope.ts` L3114-3117 */
                 sk->ask_x += (sub_tx - sk->ask_x) * ease_rate(sdt, 8.0f);
                 sk->ask_y += (sub_ty - sk->ask_y) * ease_rate(sdt, 8.0f);
@@ -1965,7 +2025,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     /* Mid-air tree / house crash check */
                     float body_r = (g->rider_kind == HM_RIDER_SKIER) ? 0.35f : 0.60f;
                     hm_hit_info th = hm_world_collide_tree(&g->world, sk->x, sk->z, body_r);
-                    if (th.hit && sk->y < hm_slice_height(&g->slice, sk->x, sk->z) + 10.0f && !g->demo_mode) {
+                    if (th.hit && sk->y < hm_slice_height(&g->slice, sk->x, sk->z) + 5.0f && sk->speed > TREE_HARD && !g->demo_mode) {
                         trigger_crash(g, "flew into a tree"); goto post_physics;
                     }
                     hm_hit_info hh = hm_world_collide_house(&g->world, sk->x, sk->z, sk->y, body_r, false);
@@ -2356,7 +2416,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
 
                     /* Obstacle collisions (trees, boulders, houses) */
                     float body_r = (g->rider_kind == HM_RIDER_SKIER) ? 0.35f : 0.60f;
-                    if (resolve_obstacle(g, hm_world_collide_tree(&g->world, sk->x, sk->z, body_r), go) ||
+                    if (resolve_tree(g, hm_world_collide_tree(&g->world, sk->x, sk->z, body_r), go, sdt) ||
                         resolve_obstacle(g, hm_world_collide_boulder(&g->world, sk->x, sk->z, sk->y, body_r), go) ||
                         resolve_obstacle(g, hm_world_collide_house(&g->world, sk->x, sk->z, sk->y, body_r, false), go)) {
                         goto post_physics;

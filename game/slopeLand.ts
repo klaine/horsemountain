@@ -58,6 +58,8 @@ export interface Land {
    * from it its trunk and the dense lower boughs about it reach, and how tall it is. (Only off the piste: none stands on the run.)
    */
   treeNear?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number } | null;
+  /** The trees standing within `r` metres of a point, for steering between them. */
+  treesAbout?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number }[];
   /** Whether a point can be ridden, off the piste: on the land drawn about the run (none given, anywhere). */
   roam?(x: number, z: number): boolean;
   /** Where a point lies against the run; `hint`, the `s` of a point near it, makes it quicker. */
@@ -1672,6 +1674,14 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   const trunkOf = (tall: number) => Math.min(1.5, Math.max(0.5, 0.1 * tall));
   if (woodsGrown) for (const t of woodsGrown.group.userData.trees as { x: number; z: number; tall: number }[]) keepTree(t.x, t.z, trunkOf(t.tall), t.tall);
   else for (const m of nearFirs) { const p = new Vector3(), q = new Quaternion(), sc = new Vector3(); m.decompose(p, q, sc); keepTree(p.x, p.z, 0.12 * sc.x, sc.y); }
+  /** Every tree whose foot is within `r` metres. */
+  const treesAbout = (x: number, z: number, r: number) => {
+    const out: { x: number; z: number; r: number; tall: number }[] = [];
+    for (let j = Math.floor((z - r) / TREE_CELL); j <= Math.floor((z + r) / TREE_CELL); j++) for (let i = Math.floor((x - r) / TREE_CELL); i <= Math.floor((x + r) / TREE_CELL); i++) {
+      for (const t of treeCells.get(treeKey(i, j)) ?? []) if ((t.x - x) ** 2 + (t.z - z) ** 2 < r * r) out.push(t);
+    }
+    return out;
+  };
   const treeNear = (x: number, z: number, r: number) => {
     const i0 = Math.floor(x / TREE_CELL), j0 = Math.floor(z / TREE_CELL);
     let best: { x: number; z: number; r: number; tall: number } | null = null, most = Infinity;
@@ -1711,7 +1721,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     drop: (y: number) => worldHeight(slice.run.heights[0]) - worldHeight(y),
     fall: worldHeight(slice.run.heights[0]) - worldHeight(slice.run.heights[slice.run.heights.length - 1]),
     get length() { return way.length; },
-    half: slice.half, loose: LOOSE[slice.world], edges, height: heightHere, snowAt, treeNear, frame, at, kickable, group,
+    half: slice.half, loose: LOOSE[slice.world], edges, height: heightHere, snowAt, treeNear, treesAbout, frame, at, kickable, group,
     // (Which way down is ridden, on a run that parts: kept to the one ridden on until another's path is two metres nearer, so that
     // where the two paths lie side by side, as they part, it does not go to and fro.)
     ...(ways.length > 1 ? {

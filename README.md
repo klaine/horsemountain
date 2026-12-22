@@ -45,7 +45,7 @@ kicker, and mountain birches, low and crooked toward the treeline, stand out ont
 The whole Lyngen peninsula about the run may be ridden, from its northern tip to south of Jiehkkevárri, its highest mountain, and down
 to the sea: its ground comes in tiles at four metres as you near it. Out there deep snow, trees, stones and landings are more forgiving
 than by the run, and a fall only holds you up a moment: you get up where you fell. *Sled* (`G`) calls a rocket sled down to you, to
-drive anywhere, up as well as down, and hop off again; *Fly* (`F`) a helicopter, to fly over all of it and step off or jump out of; and a
+drive anywhere, up as well as down, and hop off again; *Fly* (`V`) a helicopter, to fly over all of it (the pointer steers it, the mouse's left button climbs, the right sinks, the wheel sets the throttle; or *Up* and *Down*, `W` and `S`) and step off or jump out of; and a
 click anywhere on the map drops you there by parachute. A run left for more than half a minute, or begun or helped in any of those
 ways, is not timed. The real roads are there, asphalt or packed snow, with their tunnels, and the marked footpaths trodden in the snow.
 (On a phone the land is drawn simply, and only the run itself is ridden, unless *Snow* and the trees are asked for in full:
@@ -99,7 +99,7 @@ tones as it is wanted; there are no sound files.
   steep for it to lie: the skis grate over them, held back and jarred, and taken onto them fast, over 47 km/h, an edge is caught and
   you are thrown. Off the groomed piste the snow is deep and loose, unlined: you sink into it (less the faster), the tips of your
   skis planing up out of it (a horse carried a little nose up), throw powder up, leave a broad trench behind, and gather speed slowly, some 55 km/h at the most where the piste runs to 85. Off the piste stand trees too: glance
-  off one and you go on along it, slowed; run into one, or fly into one, and you are thrown; pass one close at speed, within a metre and a half of its boughs at 32 km/h and more, and not touch it, and it is worth 60 points, *close shave* (once for each tree in a run). You steer freely, all the way round, and
+  off one and you go on along it, slowed; run into one and you are slowed and turned round it, thrown only straight into one at some 70 km/h (or flying low into one as fast); the skier also steers clear of them by itself, as much as *Tree avoidance* in the menu says, 0 (not at all) to 5, 3 unless chosen; pass one close at speed, within a metre and a half of its boughs at 32 km/h and more, and not touch it, and it is worth 60 points, *close shave* (once for each tree in a run). You steer freely, all the way round, and
   can go back up the run the way you came. The skis are twin tips, their tails turned up as their tips are, and riding switch the
   ski on the outside of a turn goes a little ahead. Each run begins with a push off the poles, and slowed below 10 km/h on the snow (not braking)
   you skate, a stride with each leg in turn (the horse a side at a time), until you are going 25 km/h again; uphill too, or in deep

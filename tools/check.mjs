@@ -299,6 +299,9 @@ const finaleOf = async (land) => {
   let prev = __slope.ride();
   const pilot = setInterval(() => {
     const r = __slope.ride(), a = __slope.arena(), dd = r.down - prev.down;
+    // (Not until it has moved on: drawn by the processor, a frame takes longer than this comes round, and the steering was let go of
+    // between one and the next, so that the rider went off over the open mountain.)
+    if (r.time === prev.time) return;
     __slope.steer(a && dd > 0.05 ? Math.max(-1, Math.min(1, 0.15 * (r.left - a.mid) + (3 * (r.left - prev.left)) / dd)) : 0, 1);
     prev = r;
   }, 100);
