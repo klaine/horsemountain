@@ -179,7 +179,7 @@ static void emit_pine_brush(hm_proc_tree_out *out, hm_prng *rng,
     hm_vec3 rbx = hm_v3_add(hm_v3_scale(bx, ca), hm_v3_scale(bz, sa));
     hm_vec3 rbz = hm_v3_sub(hm_v3_scale(bz, ca), hm_v3_scale(bx, sa));
     hm_vec3 cpos = hm_v3_sub(at, hm_v3_scale(by, bsz * 0.12f));
-    emit_tree_card(out, cpos, rbx, by, rbz, bsz * 0.85f, bsz, bsz * 0.85f, cc, cr, cg, cb, face_up, 1, apply_winter_snow);
+    if (out) emit_tree_card(out, cpos, rbx, by, rbz, bsz * 0.85f, bsz, bsz * 0.85f, cc, cr, cg, cb, face_up, 1, apply_winter_snow);
 }
 
 static void grow_pine_limb(hm_proc_tree_out *out, hm_prng *rng,
@@ -209,11 +209,13 @@ static void grow_pine_limb(hm_proc_tree_out *out, hm_prng *rng,
         ways[s] = d;
     }
     int sides = (level == 0) ? (rich ? 6 : 4) : (level == 1 ? 4 : 3);
-    lay_limb_textured(&out->wood, pts, rads, steps + 1, sides, br, bg, bb,
-                      hm_prng_range(rng, 0.0f, 3.0f), inv_scale, false, 0.0f, 3, 0.0f,
+    float bark_at = hm_prng_range(rng, 0.0f, 3.0f);
+    if (!rich) sides = 3;
+    if (rich || level < 2) lay_limb_textured(&out->wood, pts, rads, steps + 1, sides, br, bg, bb,
+                      bark_at, inv_scale, false, 0.0f, 3, 0.0f,
                       0.70f, 0.85f, rng->s, HM_MAT_BARK_PINE);
 
-    bool last = (level >= (rich ? 2 : 1));
+    bool last = (level >= 2);
     if (!last) {
         int n = (level == 0) ? hm_prng_int(rng, 3, 5) : hm_prng_int(rng, 2, 3);
         for (int k = 0; k < n; k++) {
@@ -233,12 +235,13 @@ static void grow_pine_limb(hm_proc_tree_out *out, hm_prng *rng,
     }
 
     hm_vec3 end = pts[steps];
-    float bsz = 1.12f * inv_scale * hm_prng_range(rng, 0.85f, 1.20f) * (rich ? 1.0f : 1.45f);
+    float bsz = 1.12f * inv_scale * hm_prng_range(rng, 0.85f, 1.20f);
     float depth = fminf(1.0f, hm_v3_len(hm_v3_sub(end, heart)) / fmaxf(R * 1.1f, 0.05f));
     float light = (0.55f + 0.50f * depth) * (end.y < heart.y ? 0.85f : 1.0f) * (0.90f + 0.20f * f);
-    emit_pine_brush(out, rng, end, ways[steps], bsz, light, heart, inv_scale, nr, ng, nb, apply_winter_snow);
+    /* (Grown simply, one brush to a last twig, large enough for its four, and none along the way.) */
+    emit_pine_brush(rich || last ? out : NULL, rng, end, ways[steps], rich ? bsz : bsz * 1.6f, light, heart, inv_scale, nr, ng, nb, apply_winter_snow);
     if (last) {
-        int extra = rich ? 3 : 2;
+        int extra = 3;
         for (int k = 0; k < extra; k++) {
             float t = hm_prng_range(rng, 0.30f, 0.90f);
             float g = fminf((float)steps - 1e-4f, t * (float)steps);
@@ -246,7 +249,7 @@ static void grow_pine_limb(hm_proc_tree_out *out, hm_prng *rng,
             hm_vec3 bp = hm_v3_add(hm_v3_scale(pts[idx], 1.0f - (g - (float)idx)), hm_v3_scale(pts[idx + 1], g - (float)idx));
             hm_vec3 rv = hm_v3_norm(hm_v3(hm_prng_range(rng, -1, 1), hm_prng_range(rng, 0, 0.8f), hm_prng_range(rng, -1, 1)));
             hm_vec3 any = hm_v3_norm(hm_v3_add(hm_v3_scale(rv, 0.8f), ways[idx + 1]));
-            emit_pine_brush(out, rng, hm_v3_add(bp, hm_v3_scale(any, bsz * 0.2f)), any, bsz * hm_prng_range(rng, 0.75f, 1.0f),
+            emit_pine_brush(rich ? out : NULL, rng, hm_v3_add(bp, hm_v3_scale(any, bsz * 0.2f)), any, bsz * hm_prng_range(rng, 0.75f, 1.0f),
                             light * 0.9f, heart, inv_scale, nr, ng, nb, apply_winter_snow);
         }
     }
@@ -280,7 +283,6 @@ static void grow_bare_tree(uint32_t seed, const bare_habit *is, float ox, float 
     hm_prng rng = { seed ? seed : 0x51A7u };
     const float br = is->bark[0], bg = is->bark[1], bb = is->bark[2], tr = is->twig[0], tg = is->twig[1], tb = is->twig[2];
     int stems = hm_prng_int(&rng, is->stems[0], is->stems[1]);
-    if (!whole && stems > 3) stems = 3;
     hm_vec3 heart = hm_v3(ox, oy + H * 0.5f * inv_s, oz);
     float az0 = hm_prng_range(&rng, 0.0f, 6.2831853f);
     for (int s = 0; s < stems; s++) {
@@ -290,7 +292,7 @@ static void grow_bare_tree(uint32_t seed, const bare_habit *is, float ox, float 
         float thick = girth * is->thick * (s == 0 ? 1.0f : 0.78f) * inv_s;
         enum { N = 7 };
         hm_vec3 pts[N]; float rads[N];
-        int count = whole ? N : 5;
+        const int count = N;
         hm_vec3 p = hm_v3(ox + cosf(az) * 0.10f * inv_s, oy - 0.4f * inv_s, oz + sinf(az) * 0.10f * inv_s);
         /* Out first and then up, as snow that has lain on a birch when young leaves it bent, and crooked from joint to joint. */
         hm_vec3 d = hm_v3_norm(hm_v3(cosf(az) * lean * 1.6f, 1.0f, sinf(az) * lean * 1.6f));
@@ -302,10 +304,14 @@ static void grow_bare_tree(uint32_t seed, const bare_habit *is, float ox, float 
             d = hm_v3_norm(hm_v3(d.x * 0.86f + hm_prng_range(&rng, -wob, wob), d.y, d.z * 0.86f + hm_prng_range(&rng, -wob, wob)));
             p = hm_v3_add(p, hm_v3_scale(d, step));
         }
-        lay_limb_textured(&out->wood, pts, rads, count, whole ? 7 : 4, br, bg, bb, hm_prng_range(&rng, 0.0f, 3.0f), inv_s,
+        /* (Grown simply, every other joint of the same stem.) */
+        hm_vec3 sp[N]; float sr[N];
+        int sn = 0;
+        for (int k = 0; k < count; k += whole ? 1 : 2) { sp[sn] = pts[k]; sr[sn++] = rads[k]; }
+        lay_limb_textured(&out->wood, sp, sr, sn, whole ? 7 : 4, br, bg, bb, hm_prng_range(&rng, 0.0f, 3.0f), inv_s,
                           false, 0.0f, 3, 0.0f, 0.9f, 0.7f, rng.s, HM_MAT_BARK_BIRCH);
 
-        int limbs = (int)((whole ? 9.0f : 5.0f) * (s == 0 ? 1.0f : 0.72f) * (0.75f + 0.35f * own) * is->many + 0.5f);
+        int limbs = (int)(9.0f * (s == 0 ? 1.0f : 0.72f) * (0.75f + 0.35f * own) * is->many + 0.5f);
         for (int b = 0; b < limbs; b++) {
             float t = is->first + (0.96f - is->first) * (((float)b + hm_prng_range(&rng, 0.1f, 0.9f)) / (float)limbs);
             float g = fminf((float)count - 1.0001f, t * (float)(count - 1));
@@ -316,7 +322,7 @@ static void grow_bare_tree(uint32_t seed, const bare_habit *is, float ox, float 
             float len = H * inv_s * hm_prng_range(&rng, 0.17f, 0.30f) * (1.15f - 0.7f * t) * is->reach;
             hm_vec3 w = hm_v3(cosf(a) * cosf(rise), sinf(rise), sinf(a) * cosf(rise));
             hm_vec3 lp[4]; float lr[4];
-            int ln = whole ? 4 : 3;
+            const int ln = 4;
             for (int k = 0; k < ln; k++) {
                 float u = (float)k / (float)(ln - 1);
                 /* A birch's limbs arch over and hang at their ends; an alder's go on up. */
@@ -325,12 +331,13 @@ static void grow_bare_tree(uint32_t seed, const bare_habit *is, float ox, float 
             }
             /* (The limbs darker than the stems: young birch wood is brown before it is white.) */
             float dark = is->dark;
-            lay_limb_textured(&out->wood, lp, lr, ln, whole ? 4 : 3, br * dark, bg * dark * 0.92f, bb * dark * 0.86f, 0.0f, inv_s,
+            hm_vec3 ends[2] = { lp[0], lp[3] }; float endr[2] = { lr[0], lr[3] };
+            lay_limb_textured(&out->wood, whole ? lp : ends, whole ? lr : endr, whole ? ln : 2, whole ? 4 : 3, br * dark, bg * dark * 0.92f, bb * dark * 0.86f, 0.0f, inv_s,
                               false, 0.0f, 3, 0.0f, 0.8f, 0.85f, rng.s, HM_MAT_BARK_BIRCH);
             /* (Two to a limb, not three, and smaller: asked, "the leaved trees are a tad too thick bushy".) */
-            int sprays = whole ? 2 : 1;
-            for (int q = 0; q < sprays; q++) {
-                float u = whole ? 0.56f + 0.40f * (float)q : 0.7f;
+            hm_vec3 at0 = from, by0 = w; float sz0 = 0.0f;
+            for (int q = 0; q < 2; q++) {
+                float u = 0.56f + 0.40f * (float)q;
                 float gg = fminf((float)ln - 1.0001f, u * (float)(ln - 1));
                 int k = (int)gg;
                 hm_vec3 at = hm_v3_add(hm_v3_scale(lp[k], 1.0f - (gg - (float)k)), hm_v3_scale(lp[k + 1], gg - (float)k));
@@ -338,8 +345,16 @@ static void grow_bare_tree(uint32_t seed, const bare_habit *is, float ox, float 
                 hm_vec3 by = hm_v3_norm(hm_v3(cosf(turn) * cosf(up), sinf(up), sinf(turn) * cosf(up)));
                 hm_vec3 any = hm_v3_norm(hm_v3(hm_prng_range(&rng, -1, 1), hm_prng_range(&rng, -0.4f, 0.4f), hm_prng_range(&rng, -1, 1)));
                 hm_vec3 bx = hm_v3_norm(hm_v3_cross(by, any)), bz = hm_v3_cross(bx, by);
-                float sz = H * inv_s * hm_prng_range(&rng, 0.17f, 0.25f) * (whole ? 1.0f : 1.6f), tone = hm_prng_range(&rng, 0.82f, 1.12f);
+                float sz = H * inv_s * hm_prng_range(&rng, 0.17f, 0.25f), tone = hm_prng_range(&rng, 0.82f, 1.12f);
                 at = hm_v3_add(at, hm_v3_scale(by, sz * 0.36f));
+                if (!whole) {
+                    /* The limb's two sprays as one, midway and as large as both. */
+                    if (q == 0) { at0 = at; by0 = by; sz0 = sz; continue; }
+                    at = hm_v3_scale(hm_v3_add(at0, at), 0.5f);
+                    by = hm_v3_norm(hm_v3_add(by0, by));
+                    bx = hm_v3_norm(hm_v3_cross(by, any)); bz = hm_v3_cross(bx, by);
+                    sz = 0.5f * (sz0 + sz) * 1.4f;
+                }
                 /* (Never whitened by its points: the frost on the twigs is in the picture, which a tint would only make pale all over.) */
                 emit_tree_card(out, at, bx, by, bz, sz, sz, sz, heart, tr * tone, tg * tone, tb * tone, fabsf(bz.y), 3, false);
             }
@@ -362,6 +377,12 @@ void hm_proc_grow_tree(uint32_t seed,
     float H = fmaxf(tall, 2.0f);
     float inv_s = unit_normalize ? (1.0f / H) : 1.0f;
     bool whole = detail > 0.5f;
+    /*
+     * A tree grown simply is the tree grown whole with much of it left out: the same numbers are drawn, in the same order, whatever is laid.
+     * (Asked: "the tree models pop in annoyingly close and in radically changing the shape currently when detail increases": the simple one
+     * drew fewer numbers, so that from its first limb on it was another tree.)
+     */
+    const float built = whole ? detail : 0.75f;
     if (is_pine >= HM_TREE_BIRCH && is_pine <= HM_TREE_WILLOW) {
         grow_bare_tree(seed, &BARE[is_pine - HM_TREE_BIRCH], ox, oy, oz, H, girth, own, whole, inv_s, apply_winter_snow, out);
         return;
@@ -396,13 +417,13 @@ void hm_proc_grow_tree(uint32_t seed,
             rads[k + 1] = pine_thick_at(&ap, tk);
         }
         lay_limb_textured(&out->wood, stem, rads, 10, whole ? 12 : 5, br, bg, bb,
-                          hm_prng_range(&rng, 0.0f, 3.0f), inv_s, whole, whole ? hm_prng_range(&rng, 0.05f, 0.14f) : 0.0f,
+                          hm_prng_range(&rng, 0.0f, 3.0f), inv_s, whole, hm_prng_range(&rng, 0.05f, 0.14f) * (whole ? 1.0f : 0.0f),
                           hm_prng_int(&rng, 3, 5), hm_prng_range(&rng, 0.0f, 6.0f), 0.92f, 0.52f, rng.s, HM_MAT_BARK_PINE);
 
         float crownFrom = hm_prng_range(&rng, 0.30f, 0.40f);
         hm_vec3 heart = eval_tree_axis(&ap, crownFrom + (0.97f - crownFrom) * 0.45f);
         float lbr = br * 0.92f, lbg = bg * 0.90f, lbb = bb * 0.90f;
-        float spacing = 1.05f / fmaxf(0.5f, detail);
+        float spacing = 1.05f / fmaxf(0.5f, built);
         int whorls = (int)floorf((H * (0.96f - crownFrom)) / spacing + 0.5f);
         if (whorls < 3) whorls = 3;
         float turn = hm_prng_range(&rng, 0.0f, 6.2831853f);
@@ -476,14 +497,14 @@ void hm_proc_grow_tree(uint32_t seed,
                       3, hm_prng_range(&rng, 0.0f, 6.0f), 0.90f, 0.45f, rng.s, HM_MAT_BARK_FIR);
 
     float crownFrom = hm_prng_range(&rng, 0.08f, 0.20f);
-    float spacing = (0.42f + H * 0.012f) / fmaxf(0.45f, detail);
+    float spacing = (0.42f + H * 0.012f) / fmaxf(0.45f, built);
     int whorls = (int)floorf((H * (0.97f - crownFrom)) / spacing + 0.5f);
     if (whorls < 4) whorls = 4;
     float turn = hm_prng_range(&rng, 0.0f, 6.2831853f);
     for (int w = 0; w < whorls; w++) {
         float f = ((float)w + 0.5f) / (float)whorls;
         hm_vec3 from = eval_tree_axis(&ap, crownFrom + (0.97f - crownFrom) * f);
-        int around = whole ? 5 : 4;
+        int around = 5;
         turn += 0.63f;
         for (int k = 0; k < around; k++) {
             if (hm_prng_chance(&rng, 0.08f)) continue;
@@ -505,9 +526,9 @@ void hm_proc_grow_tree(uint32_t seed,
             }
 
             float length_m = length / fmaxf(inv_s, 1e-4f);
-            int sprays = (int)floorf((length_m / 0.55f) * fminf(1.0f, 0.45f + detail * 0.6f) + 0.5f);
+            int sprays = (int)floorf((length_m / 0.55f) * fminf(1.0f, 0.45f + built * 0.6f) + 0.5f);
             if (sprays < 2) sprays = 2;
-            if (whole && sprays > 6) sprays = 6;
+            if (sprays > 6) sprays = 6;
             hm_vec3 crown_c = hm_v3(ox, from.y - 0.8f * inv_s - length * 0.5f, oz);
             for (int si = 0; si < sprays; si++) {
                 float t = ((float)si + 0.35f + 0.50f * hm_prng_next(&rng)) / (float)sprays;
@@ -526,7 +547,7 @@ void hm_proc_grow_tree(uint32_t seed,
                 hm_vec3 rbx = hm_v3_add(hm_v3_scale(bx, cr_r), hm_v3_scale(bz, sr_r));
                 hm_vec3 rbz = hm_v3_sub(hm_v3_scale(bz, cr_r), hm_v3_scale(bx, sr_r));
                 float sz = (0.50f + 0.65f * sinf((float)M_PI * fminf(1.0f, t * 0.9f + 0.1f)))
-                         * fminf(1.5f, 0.55f + length_m * 0.42f) * (whole ? 1.0f : 1.5f) * inv_s;
+                         * fminf(1.5f, 0.55f + length_m * 0.42f) * (whole ? 1.0f : 1.6f) * inv_s;
                 if (fabsf(roll) > 0.8f) at.y -= sz * 0.22f;
 
                 float tvar = hm_prng_range(&rng, 0.75f, 1.22f);
@@ -535,11 +556,13 @@ void hm_proc_grow_tree(uint32_t seed,
                 float cg = ng * tvar * hm_prng_range(&rng, 0.93f, 1.07f) * light;
                 float cb = nb * tvar * light;
                 float face_up = hm_clampf(fmaxf(fabsf(by.y), fabsf(rbz.y)), 0.0f, 1.0f);
+                /* (Grown simply, one in three, counted from the tip, which gives the tree its outline.) */
+                if (!whole && (sprays - 1 - si) % 3) continue;
                 emit_tree_card(out, at, rbx, by, rbz, sz * 0.95f, sz * 1.15f, sz, crown_c, cr, cg, cb, face_up, 0, apply_winter_snow);
             }
         }
     }
-    if (whole) {
+    {
         for (int k = 0; k < 3; k++) {
             float t = hm_prng_range(&rng, 0.04f, crownFrom + 0.03f);
             hm_vec3 from = eval_tree_axis(&ap, t);
@@ -547,7 +570,7 @@ void hm_proc_grow_tree(uint32_t seed,
             float len = hm_prng_range(&rng, 0.3f, 1.4f) * inv_s;
             hm_vec3 sp[2] = { from, hm_v3_add(from, hm_v3(cosf(az) * len, hm_prng_range(&rng, -0.15f, 0.1f) * len, sinf(az) * len)) };
             float sr[2] = { ap.girth * 0.14f, ap.girth * 0.05f };
-            lay_limb_textured(&out->wood, sp, sr, 2, 3, br * 0.6f, bg * 0.6f, bb * 0.6f, (float)k, inv_s,
+            if (whole) lay_limb_textured(&out->wood, sp, sr, 2, 3, br * 0.6f, bg * 0.6f, bb * 0.6f, (float)k, inv_s,
                               false, 0.0f, 3, 0.0f, 0.85f, 0.85f, rng.s, HM_MAT_BARK_FIR);
         }
     }

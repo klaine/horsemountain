@@ -72,6 +72,7 @@ import { unpackWoods } from '../src/core/realWoods';
 import { unpackGround, unpackHouses } from '../src/core/realGround';
 import { housesDusk } from './slopeHouses';
 import { paintNearer } from './slopeTrees';
+import { paintTreesWith } from './slopePlainTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
 import { Air } from './slopeAir';
@@ -644,6 +645,7 @@ async function start() {
   await renderer.init();
   makeShaderRoom(renderer);
   letBuildersGo(renderer);
+  paintTreesWith(renderer);
   /** When the page was opened, to the moment: what fails while it opens, or in the seconds after, is the device's; later, it is let be. */
   let openedAt = Infinity, fallingBack = false;
   /**

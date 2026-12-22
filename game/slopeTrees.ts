@@ -397,7 +397,9 @@ function woodMesh(builder: MeshBuilder, material: Material, sky: Colour): Mesh {
  * 360): the eye here follows the skier, the trees stand fifty metres and more off the run, and a wood drawn out to the walk's
  * distances, a thousand and more trees grown simply about the eye and some three hundred whole, doubled what a frame cost.
  */
-treeLevels.uNear.value.set(75, 105);
+treeLevels.uNear.value.set(75, 105); treeLevels.uSoft.value = 7;
+// (`?whole=20`: from where on they are grown simply, metres, to look at the same tree both ways.)
+{ const w = typeof location === 'undefined' ? 0 : Number(new URLSearchParams(location.search).get('whole')); if (w > 0) treeLevels.uNear.value.set(w, w * 1.4); }
 /** From where to where the trees grown simply give way to the painted ones: as the walk has it, and nearer (`paintNearer`). */
 const PAINTED_FROM = { full: [230, 290], near: [150, 185] } as const;
 treeLevels.uFar.value.set(...PAINTED_FROM.full);

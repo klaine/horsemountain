@@ -18,7 +18,7 @@ import { CardSet } from './scene';
 // (The pieces of shader program used below, taken untyped: see the note in `siteMaterial.ts`.)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
-const { Fn, abs, attribute, cameraPosition, clamp, cos, diffuseColor, distance, dot, faceDirection, float, floor, fwidth, length, max, mix, normalFlat, normalMap, normalView, normalViewGeometry, normalize, positionLocal, positionViewDirection, positionWorld, pow, sin, smoothstep, texture: tex, transformNormalToView, uniform, uv, vec2, vec3, vec4 } = TSL as N;
+const { Fn, abs, attribute, cameraPosition, clamp, cos, diffuseColor, distance, dot, faceDirection, float, floor, fwidth, length, max, min, mix, normalFlat, normalMap, normalView, normalViewGeometry, normalize, positionLocal, positionViewDirection, positionWorld, pow, sin, smoothstep, texture: tex, transformNormalToView, uniform, uv, vec2, vec3, vec4 } = TSL as N;
 
 /**
  * `uGrassTall` multiplies how tall grass stands, and `uGrassVary` (0 to 1) makes it more unequal: at 0 it is as it was planted, at 1 some
@@ -816,7 +816,10 @@ export function treeShare(level: TreeLevel, tree: N): N {
   // What is not grown yet goes to the next way out: whole to simple, simple to painted. (The three still add up to one tree.)
   const g = grown, at: N = vec2(floor(tree.x.div(g.cell)).add(g.ox + 0.5).div(g.w), floor(tree.z.div(g.cell)).add(g.oz + 0.5).div(g.h));
   const has: N = (tex(g.map, at) as N).level(0), wholeNow: N = whole.mul(has.r), simpleNow: N = has.g.mul(simple.add(whole.mul(float(1).sub(has.r))));
-  return level === 'whole' ? wholeNow : level === 'simple' ? simpleNow : float(1).sub(wholeNow).sub(simpleNow);
+  // (Each there whole by the middle of the change, the next come before the last has begun to go: both at half their size, a tree thinned out
+  // and filled again as it was come to. Asked: "the tree models pop in annoyingly close and in radically changing the shape".)
+  const full = (share: N): N => min(share.mul(2), 1);
+  return full(level === 'whole' ? wholeNow : level === 'simple' ? simpleNow : float(1).sub(wholeNow).sub(simpleNow));
 }
 
 /**

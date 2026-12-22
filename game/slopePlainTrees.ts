@@ -5,7 +5,7 @@
  * detailed woods (`treesIn` in `slopeTrees.ts`: Lyngen's birches and alders, conifers in stands), drawn three ways:
  *
  * - about the eye, `NEAR` metres: one of a few trees grown once (`growTreeWasm`), turned and scaled, the only ones casting shadows;
- * - past that, one sheet to a tree with a tree painted on it, turned to the eye, in blocks drawn only where they are in view, and fewer
+ * - past that, one sheet to a tree with that same tree pictured on it, from the side it is seen from (`picturesOf`), turned to the eye, in blocks drawn only where they are in view, and fewer
  *   and a little larger the further off (`shareAt`);
  * - and from `ENDS` on none, the woods being painted on the land there (`woodsPaint`).
  *
@@ -13,10 +13,10 @@
  */
 import {
   BufferAttribute, BufferGeometry, CanvasTexture, DataTexture, DoubleSide, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, LinearFilter,
-  LinearMipmapLinearFilter, Matrix4, Mesh, Quaternion, RepeatWrapping, RGBAFormat, Sphere, SRGBColorSpace, type Texture, Vector3,
+  Color, LinearMipmapLinearFilter, Matrix4, Mesh, NoColorSpace, OrthographicCamera, Quaternion, RepeatWrapping, RGBAFormat, Scene, Sphere, SRGBColorSpace, type Texture, Vector3,
 } from 'three';
-import { MeshLambertNodeMaterial } from 'three/webgpu';
-import { attribute, float, Fn, fwidth, mix, normalize, positionGeometry, positionLocal, positionPrevious, smoothstep, step, texture, transformNormalToView, uniform, uv, varying, vec2, vec3 } from 'three/tsl';
+import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, RenderTarget, type WebGPURenderer } from 'three/webgpu';
+import { atan, attribute, dot, float, floor, Fn, fract, fwidth, max, mix, mod, normalize, positionGeometry, positionLocal, positionPrevious, sin, smoothstep, step, texture, transformNormalToView, uniform, uniformArray, uv, varying, vec2, vec3 } from 'three/tsl';
 import { Rng } from '../src/core/rng';
 import { growTreeWasm, HM_PROC_CARD_FLOATS, HM_PROC_VERT_FLOATS } from '../src/procgen/wasm';
 import { paintCards } from '../src/render/vegetation';
@@ -26,7 +26,9 @@ import { bareOf, treesIn, woodDepth, type Woods, type WoodsGround, type WorldTre
 type N = any;
 
 /** To where the trees grown stand, each its own way between the two; and how large the blocks of the painted ones are, metres. */
-const NEAR = [38, 58] as const, BLOCK = 128;
+const NEAR = [38, 58], BLOCK = 128;
+// (`?whole=20`: from where on they are pictured, metres, to look at the same tree both ways, as in the detailed woods.)
+{ const w = typeof location === 'undefined' ? 0 : Number(new URLSearchParams(location.search).get('whole')); if (w > 0) { NEAR[0] = w; NEAR[1] = w * 1.4; } }
 /** From where to where fewer are drawn, and how many of them at the end of it; and, where the land has its woods painted on it, from where to where they go. */
 const THIN = [220, 900] as const, LEAST = 0.3, ENDS = [2000, 2600] as const;
 /**
@@ -105,6 +107,10 @@ const GROWN: { kind: WorldTree['kind']; tall: number; seed: number }[] = [
   { kind: 'aspen', tall: 12, seed: 83 }, { kind: 'rowan', tall: 7, seed: 97 }, { kind: 'willow', tall: 4, seed: 101 },
 ];
 const grownAs = (t: WorldTree) => (t.kind === 'birch' ? Math.floor(t.own * 2.999) : t.kind === 'alder' ? 3 : t.kind === 'spruce' ? 4 + Math.floor(t.own * 1.999) : t.kind === 'pine' ? 6 : t.kind === 'aspen' ? 7 : t.kind === 'rowan' ? 8 : 9);
+/** How light one tree is beside the next, by its own number: the same grown and pictured. */
+function tone(own: number): number;
+function tone(own: N): N;
+function tone(own: N): N { return typeof own === 'number' ? own * 0.25 + 0.85 : own.mul(0.25).add(0.85); }
 /** The bark of those that are not birch, white in the light. */
 const BARKS: Partial<Record<WorldTree['kind'], number[]>> = { alder: [0.2, 0.18, 0.17], aspen: [0.3, 0.33, 0.26], rowan: [0.24, 0.21, 0.19], willow: [0.24, 0.21, 0.16] };
 let shapes: BufferGeometry[] | null = null;
@@ -141,6 +147,44 @@ function shapesOf(): BufferGeometry[] {
   }));
 }
 
+/**
+ * Pictures of the grown trees themselves, each from `VIEWS` sides over half a turn (from behind, a tree's outline is the same the other way
+ * about), for the sheets further off: taken once, by the graphics card, as the woods are first laid. (Asked: "the tree models pop in
+ * annoyingly close and in radically changing the shape currently when detail increases": the sheets had had painted trees of their own on
+ * them, whichever tree was to stand there.) Their colours are kept as square roots, eight bits being few for dark bark.
+ */
+const VIEWS = 8, PICTURE = [128, 224] as const;
+let pictures: { map: Texture; wide: number[]; high: number[] } | null = null, painter: WebGPURenderer | null = null;
+/** What the pictures are taken with: told once, as the game opens. */
+export const paintTreesWith = (r: WebGPURenderer): void => { painter = r; };
+function picturesOf(): NonNullable<typeof pictures> {
+  if (pictures) return pictures;
+  const all = shapesOf(), rows = all.length, scene = new Scene(), wide: number[] = [], high: number[] = [], map = atlasOf();
+  const m = new MeshBasicNodeMaterial({ side: DoubleSide }), t: N = texture(map, uv());
+  m.colorNode = t.rgb.mul(attribute('color', 'vec3')).max(0).sqrt(); m.opacityNode = t.a.mul(step(0, positionGeometry.y)); m.alphaTestNode = float(0.3);
+  all.forEach((geo, k) => {
+    const p = geo.getAttribute('position'); let r = 0, top = 0;
+    for (let i = 0; i < p.count; i++) { r = Math.max(r, Math.hypot(p.getX(i), p.getZ(i))); top = Math.max(top, p.getY(i)); }
+    // (A little air about each, that none runs into its neighbour when it is drawn small.)
+    wide.push(r * 2.1); high.push(top * 1.04);
+    for (let v = 0; v < VIEWS; v++) {
+      const one = new Mesh(geo, m), stand = new Group();
+      one.rotation.y = -(v / VIEWS) * Math.PI; one.frustumCulled = false;
+      stand.add(one); stand.scale.set(1 / wide[k], 1 / high[k], 1 / wide[k]); stand.position.set(v + 0.5, rows - 1 - k, 0);
+      scene.add(stand);
+    }
+  });
+  const rt = new RenderTarget(VIEWS * PICTURE[0], rows * PICTURE[1], { format: RGBAFormat, colorSpace: NoColorSpace, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter, depthBuffer: true });
+  rt.texture.anisotropy = 2;
+  const r = painter!, was = r.getRenderTarget(), mrt = r.getMRT(), clear = r.getClearColor(new Color() as never) as unknown as Color, had = clear.clone(), a = r.getClearAlpha();
+  const cam = new OrthographicCamera(0, VIEWS, rows, 0, 0.1, 10); cam.position.z = 5;
+  // (What is clear has a middling colour of theirs: drawn small, the two are mixed.)
+  r.setMRT(null); r.setRenderTarget(rt); r.setClearColor(new Color(0.5, 0.49, 0.48), 0); r.clear(); r.render(scene, cam);
+  r.setRenderTarget(was); r.setMRT(mrt); r.setClearColor(had, a);
+  m.dispose();
+  return (pictures = { map: rt.texture, wide, high });
+}
+
 /** The woods of the land about a run, drawn simply; `painted`, whether the land has its woods painted on it far off. */
 export function plainWoods(g: WoodsGround, painted: boolean): Woods {
   const cv = g.cover, group = new Group(), [x0, z0, x1, z1] = g.box, buried = g.buried ?? 0;
@@ -155,7 +199,7 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
     const keepOff = (x: number, z: number) => (x >= x0 && x <= x1 && z >= z0 && z <= z1) || chance(x, z) > ON_SHARE;
     return treesIn(box[0], box[1], Math.max(box[2] - box[0], box[3] - box[1]) + 1, { ...g, box, keepOff, thin: undefined }, depth, box);
   })();
-  const map = atlasOf(), uEye: N = uniform(new Vector3()), uGrown: N = uniform(new Vector3(0, -1e5, 0));
+  const map = atlasOf(), shown = picturesOf(), uEye: N = uniform(new Vector3()), uGrown: N = uniform(new Vector3(0, -1e5, 0));
   const alpha = (small: N): { rgb: N; a: N; test: N } => { const t: N = texture(map, uv()); return { rgb: t.rgb, a: t.a, test: mix(float(0.42), small, smoothstep(0.8, 2.2, fwidth(uv().y).mul(ATLAS))) }; };
 
   // The painted ones: where each stands and how tall, and which picture it has, its rank among its block's, and how light it is.
@@ -164,16 +208,28 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
   const shareN: N = mix(float(1), float(LEAST), smoothstep(THIN[0], THIN[1], off)), keep: N = painted ? shareN.mul(smoothstep(ENDS[0], ENDS[1], off).oneMinus()) : shareN;
   // (Each goes as its rank is passed, shrinking; those left are the larger for it. And none where one grown stands: the same rule as `gather`.)
   const stands: N = smoothstep(0, 0.06, keep.sub(as.z)).mul(step(mix(float(NEAR[0]), float(NEAR[1]), as.w), uGrown.sub(at.xyz).length()));
-  const size: N = at.w.mul(stands).mul(shareN.pow(-0.35)), wide: N = mix(float(0.62), float(0.8), as.y);
+  const size: N = at.w.mul(stands).mul(shareN.pow(-0.35)), wide: N = as.y;
   // (Said to have stood where it stands: else the picture's blur takes what the sheet is turned and moved by for its motion.)
   const still = (p: N): N => (Fn as N)(() => { const q = p.toVar(); (positionPrevious as N).assign(q); return q; })();
-  sheet.positionNode = still(at.xyz.add(side.mul(positionGeometry.x.mul(size).mul(wide))).add((vec3 as N)(0, positionGeometry.y.mul(size), 0)));
-  sheet.normalNode = transformNormalToView(varying(normalize(flat.mul(0.55).add(side.mul(positionGeometry.x.mul(1.3))).add(vec3(0, 0.75, 0)))));
+  const tops: N = uniformArray(shown.high, 'float');
+  sheet.positionNode = still(at.xyz.add(side.mul(positionGeometry.x.mul(size).mul(wide))).add((vec3 as N)(0, positionGeometry.y.mul(size).mul(tops.element(as.x.add(0.5).toInt())), 0)));
+  // (Turned to the eye by little: of a grown tree's sprays half have their lit side to the eye wherever the sun is, and a sheet turned from it was near black.)
+  sheet.normalNode = transformNormalToView(varying(normalize(flat.mul(0.2).add(side.mul(positionGeometry.x.mul(1.1))).add(vec3(0, 0.9, 0)))));
   {
-    const cellUv: N = varying(vec2(as.x.add(positionGeometry.x).add(0.5).mul(CELL / ATLAS), as.y.add(1).sub(positionGeometry.y).mul(CELL / ATLAS)));
-    const t: N = texture(map, cellUv), small: N = smoothstep(0.8, 2.2, fwidth(cellUv.y).mul(ATLAS));
-    sheet.colorNode = t.rgb.mul(varying(as.w.mul(0.25).add(0.85)));
-    sheet.opacityNode = t.a; sheet.alphaTestNode = mix(float(0.42), mix(float(0.36), float(0.24), varying(as.y)), small);
+    // Which side of it is seen: the way to the eye, less how far the tree itself is turned (as `gather` turns those grown); and the picture on
+    // either side of that, one going over into the other between them.
+    const turn: N = fract(atan(to.x, to.z).sub(as.w.mul(47)).div(Math.PI * 2)).mul(VIEWS * 2), first: N = floor(turn);
+    const picture = (v: N): N => {
+      const n: N = mod(v, VIEWS * 2), back: N = step(VIEWS - 0.5, n), across: N = positionGeometry.x.mul(back.mul(-2).add(1)).add(0.5);
+      return varying((vec2 as N)(n.sub(back.mul(VIEWS)).add(across).div(VIEWS), as.x.add(1).sub(positionGeometry.y).div(shown.high.length)));
+    };
+    const a: N = picture(first), b: N = picture(first.add(1)), t: N = mix(texture(shown.map, a), texture(shown.map, b), varying(smoothstep(0.3, 0.7, fract(turn))));
+    const small: N = smoothstep(0.8, 2.2, fwidth(a.y).mul(shown.high.length * PICTURE[1]));
+    sheet.colorNode = t.rgb.mul(t.rgb).mul(varying(tone(as.w)));
+    // (Drawn small, a crown of twigs is half air: cut at one bar it came out solid and dark, or not at all. Each point is let through as often
+    // as there is tree in it, by a grain that lies still on the picture.)
+    const grain: N = fract(sin((dot as N)((floor as N)(a.mul(vec2(VIEWS * PICTURE[0], shown.high.length * PICTURE[1])).div((max as N)(fwidth(a.y).mul(shown.high.length * PICTURE[1]), 1))), vec2(12.9898, 78.233))).mul(43758.5453));
+    sheet.opacityNode = t.a; sheet.alphaTestNode = mix(float(0.42), grain.mul(0.84).add(0.08), small);
   }
   const quad = new BufferAttribute(new Float32Array([-0.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, -0.5, 1, 0]), 3), corners = new BufferAttribute(new Uint16Array([0, 1, 2, 0, 2, 3]), 1);
 
@@ -185,9 +241,9 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
     const n = trees.length, a = new Float32Array(n * 4), b = new Float32Array(n * 4), lo = new Vector3(Infinity, Infinity, Infinity), hi = new Vector3(-Infinity, -Infinity, -Infinity);
     // (Ranked by a number of their own, so that those that go first are from all over the block.)
     trees.map((t) => [(t.own * 97.31) % 1, t] as const).sort((p, q) => p[0] - q[0]).forEach(([, t], i) => {
-      const y = g.heightAt(t.x, t.z) - buried - (share < 1 ? 1 : 0.15), bare = bareOf(t.kind);
-      a.set([t.x, y, t.z, t.tall * (bare ? 1.06 : 1)], i * 4);
-      b.set([Math.floor(((t.own * 31.7) % 1) * (bare ? 2.999 : 3.999)), bare ? 1 : 0, (i / n) * share, t.own], i * 4);
+      const y = g.heightAt(t.x, t.z) - buried - (share < 1 ? 1 : 0.15), k = grownAs(t);
+      a.set([t.x, y, t.z, t.tall], i * 4);
+      b.set([k, shown.wide[k], (i / n) * share, t.own], i * 4);
       lo.min(new Vector3(t.x, y, t.z)); hi.max(new Vector3(t.x, y + t.tall, t.z));
     });
     const geo = new InstancedBufferGeometry();
@@ -207,19 +263,22 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
   // Those grown, gathered anew whenever the eye has gone a few metres.
   const real = new MeshLambertNodeMaterial({ side: DoubleSide });
   { const t = alpha(float(0.25)); real.colorNode = t.rgb.mul(attribute('color', 'vec3')); real.opacityNode = t.a; real.alphaTestNode = t.test; real.maskShadowNode = (texture(map, uv()) as N).a.greaterThan(0.4); real.positionNode = still(positionLocal); }
-  const MOST = 160, grown = shapesOf().map((geo) => {
+  // (Room for as many of one kind as can stand so near: where there was none, a tree was neither grown nor pictured, but missing.)
+  const MOST = 400, grown = shapesOf().map((geo) => {
     const m = new InstancedMesh(geo, real, MOST);
     m.instanceMatrix.setUsage(DynamicDrawUsage);
+    m.setColorAt(0, new Color(1, 1, 1));
     m.name = 'grown trees'; m.count = 0; m.castShadow = true; m.frustumCulled = false; m.matrixAutoUpdate = false;
     group.add(m);
     return m;
   });
-  const last = new Vector3(0, -1e5, 0), M = new Matrix4(), Q = new Quaternion(), P = new Vector3(), S = new Vector3(), UP = new Vector3(0, 1, 0);
+  const last = new Vector3(0, -1e5, 0), M = new Matrix4(), Q = new Quaternion(), P = new Vector3(), S = new Vector3(), C = new Color(), UP = new Vector3(0, 1, 0);
   const gather = (eye: Vector3) => {
     last.copy(eye); (uGrown.value as Vector3).copy(eye);
     for (const m of grown) m.count = 0;
     const seen = new Set<number>();
-    for (const dx of [-NEAR[1], 0, NEAR[1]]) for (const dz of [-NEAR[1], 0, NEAR[1]]) seen.add(lot(eye.x + dx, eye.z + dz));
+    const steps = Math.ceil((2 * NEAR[1]) / BLOCK) + 1;
+    for (let i = 0; i < steps; i++) for (let j = 0; j < steps; j++) seen.add(lot(eye.x + NEAR[1] * ((2 * i) / (steps - 1) - 1), eye.z + NEAR[1] * ((2 * j) / (steps - 1) - 1)));
     for (const k of seen) for (const of of near) for (const t of of.get(k) ?? []) {
       if (Math.abs(t.x - eye.x) > NEAR[1] || Math.abs(t.z - eye.z) > NEAR[1]) continue;
       const y = g.heightAt(t.x, t.z) - buried - 0.15;
@@ -227,8 +286,9 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
       const m = grown[grownAs(t)];
       if (m.count >= MOST) continue;
       m.setMatrixAt(m.count++, M.compose(P.set(t.x, y, t.z), Q.setFromAxisAngle(UP, t.own * 47), S.setScalar(t.tall)));
+      m.setColorAt(m.count - 1, C.setScalar(tone(t.own)));
     }
-    for (const m of grown) { m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true; }
+    for (const m of grown) { m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
   };
   const shareAt = (d: number) => { const s = Math.min(1, Math.max(0, (d - THIN[0]) / (THIN[1] - THIN[0]))); return 1 - (1 - LEAST) * s * s * (3 - 2 * s); };
 
