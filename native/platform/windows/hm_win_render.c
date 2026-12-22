@@ -14,6 +14,7 @@
  */
 
 #include "hm_win_render.h"
+#include "hm_files.h"
 
 #include <d3dcompiler.h>
 #include <math.h>
@@ -47,19 +48,7 @@ static bool load_compiler(void) {
 }
 
 static char *read_text_file(const char *path, size_t *out_len) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n < 0) { fclose(f); return NULL; }
-    char *buf = (char *)malloc((size_t)n + 1);
-    if (!buf) { fclose(f); return NULL; }
-    size_t got = fread(buf, 1, (size_t)n, f);
-    fclose(f);
-    buf[got] = 0;
-    if (out_len) *out_len = got;
-    return buf;
+    return (char *)hm_file_read(path, out_len);
 }
 
 static uint64_t fnv1a(uint64_t h, const void *data, size_t n) {

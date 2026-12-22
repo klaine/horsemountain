@@ -1,4 +1,5 @@
 #include "hm_world.h"
+#include "hm_files.h"
 #include "hm_proc_fine.h"
 
 #include <math.h>
@@ -80,17 +81,10 @@ static const char *skip_braced(const char *p, const char *end, char open_c, char
 
 static void load_village(hm_world *w, const hm_slice *slice, const char *path) {
     if (!path || !path[0]) return;
-    FILE *f = fopen(path, "rb");
-    if (!f) return;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > 4 * 1024 * 1024) { fclose(f); return; }
-    char *buf = (char *)malloc((size_t)sz + 1);
-    if (!buf) { fclose(f); return; }
-    size_t n = fread(buf, 1, (size_t)sz, f);
-    fclose(f);
-    buf[n] = '\0';
+    size_t n = 0;
+    char *buf = (char *)hm_file_read(path, &n);
+    if (!buf) return;
+    if (n == 0 || n > 4 * 1024 * 1024) { free(buf); return; }
     const char *end = buf + n;
 
     /* 1. Parse `"houses":[ { ... }, ... ]` */
