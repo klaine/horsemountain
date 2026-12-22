@@ -90,4 +90,10 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
 - Every browser on an iPad runs on Safari's engine, which holds a shader to WebGPU's bounds where Chrome lets it by: 8192 bytes of variables
   for the module, and as many in one function. `src/render/shaderRoom.ts` declares what is past the first in `main`; a shader past both
   (some 16 kB, the ground's largest is at 12) is refused there, and what it draws is missing. The checks run in Chrome and do not see it.
+- What a shader is given that differs from one thing to the next (a colour, a roughness, a cave's size) goes in as a uniform (`given` in `game/slopeDungeon.ts`), not written into
+  it as a number: written in, each is a shader of its own to be made as the page opens, a quarter of a second apiece in Safari's engine, and none is found in the browser's cache at the
+  next visit, the caves being dug anew. `letBuildersGo` in `src/render/shaderRoom.ts` lets go of what three.js keeps of each shader's making (over a thousand megabytes there), and
+  `tools/build.mjs` has three.js work longer between pictures while the page opens (`__compileSlice`).
+- Safari's engine says nothing when its graphics process is stopped (for want of memory, on an iPad): frames only fail one after another. `frameGone` in `game/slope.ts` takes that for the
+  graphics gone, and opens the page again. The resort needs far more memory than the old runs: watch what is added to it.
 - Comments say why, in plain prose; random choices go through `Rng.fork(label)`.

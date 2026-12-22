@@ -24,7 +24,7 @@ import {
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { attribute, clamp as clampNode, cos, dot, float, frontFacing, lights, mix, mx_fractal_noise_float, normalMap, normalWorld, normalize, positionWorld, select, sin, smoothstep as smoothNode, texture, time, transformNormalToView, uniform, uv, vec3 } from 'three/tsl';
 import { Rng, valueNoise2 } from '../src/core/rng';
-import { DARK, formed, Key, paintsOf, Shape, STUFF_LOOK, STUFF_PAINT, thingLight, TORCH_LIGHT, TORCH_REACH, webTexture } from './slopeDungeon';
+import { DARK, formed, given, Key, paintsOf, Shape, STUFF_LOOK, STUFF_PAINT, thingLight, TORCH_LIGHT, TORCH_REACH, webTexture } from './slopeDungeon';
 import { type PropKind, Props, type Stuff } from './slopeProps';
 
 /** A door of a dungeon the deeps go from or to: where its doorway is (its floor), and which way it looks out into the rock. */
@@ -1189,7 +1189,7 @@ export class Deeps {
       const albedo = baseAlbedo.mul(float(1).sub(lowWall.mul(0.22))).mul(float(1).sub(puddle.mul(0.32))).mul(float(1).sub(soot));
       const dark = vec3(0.035, 0.031, 0.028);
       m.colorNode = (inRock ? dark : backed ? select(frontFacing, albedo, dark) : albedo) as N;
-      m.roughnessNode = mix(mix(float(roughness), float(0.42), dampFloor), float(0.11), puddle);
+      m.roughnessNode = mix(mix(uniform(roughness), float(0.42), dampFloor), float(0.11), puddle);
       const nTex = mix(texture(a.normal, uv()) as N, texture(b.normal, uv()) as N, k);
       m.normalNode = normalMap(nTex);
       const bumpContrast = clampNode(dot((nTex as N).xyz.mul(2).sub(1), vec3(0.36, 0.56, 0.74)), 0.54, 1.38);
@@ -1972,7 +1972,7 @@ export class Deeps {
     });
     thingLight(shape, both);
     shape.setAttribute('aBase', new InstancedBufferAttribute(base, 1));
-    const plain = paint ? (texture(paint, uv()).rgb as N).mul(m.color) : vec3(m.color.r, m.color.g, m.color.b), albedo = tinted ? (plain as N).mul(attribute('color', 'vec3')) : plain;
+    const own = given(m.color), plain = paint ? (texture(paint, uv()).rgb as N).mul(own) : own, albedo = tinted ? (plain as N).mul(attribute('color', 'vec3')) : plain;
     m.emissiveNode = this.hazed((albedo as N).mul(attribute('aThing', 'vec3')).mul(formed()).mul(this.flicker).add(glow ?? vec3(0, 0, 0)));
     m.lightsNode = lights([this.shared.lantern, this.shared.fire]);
     const floor = attribute('aBase', 'float') as N;
@@ -2002,7 +2002,7 @@ export class Deeps {
     // (The mushrooms, a set of each colour: pale stalks with a little of their light in them, dark caps lit at the rim, and gills shining
     // under them, brighter and dimmer slowly.)
     for (const hue of GLOWS) {
-      const mine = (k: string) => of(k).filter((d) => d.tint === hue), c = vec3(hue.r, hue.g, hue.b);
+      const mine = (k: string) => of(k).filter((d) => d.tint === hue), c = given(hue);
       if (!mine('stalk').length) continue;
       this.many(new CylinderGeometry(0.6, 1, 1, 9, 1).translate(0, 0.5, 0), new MeshStandardNodeMaterial({ color: 0x8c857c, roughness: 0.8 }), mine('stalk'), undefined, false, c.mul(0.1), false);
       this.many(new SphereGeometry(1, 16, 6, 0, Math.PI * 2, 0, Math.PI / 2), new MeshStandardNodeMaterial({ color: 0x1c1622, roughness: 0.6 }), mine('cap'), undefined, false, c.mul(sin(time.mul(0.5)).mul(0.12).add(0.62)), false);
@@ -2011,7 +2011,7 @@ export class Deeps {
     // (The crystals glowing of themselves, as each's colour; brighter, slowly, and back.)
     const crystals = of('crystal');
     if (crystals.length) {
-      const c = crystals[0].tint ?? new Color(0.3, 0.85, 1), glow = vec3(c.r, c.g, c.b).mul(sin(time.mul(0.7)).mul(0.35).add(2.2));
+      const c = crystals[0].tint ?? new Color(0.3, 0.85, 1), glow = given(c).mul(sin(time.mul(0.7)).mul(0.35).add(2.2));
       this.many(new ConeGeometry(1, 1, 6, 1).translate(0, 0.5, 0), new MeshStandardNodeMaterial({ color: 0x9fdfff, roughness: 0.15, metalness: 0.1, transparent: false }), crystals, undefined, false, glow, false);
     }
   }

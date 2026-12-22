@@ -52,3 +52,25 @@ export function makeShaderRoom(renderer: { backend: unknown }): void {
     return b;
   };
 }
+
+interface Built { cache: { nodesData: WeakMap<object, unknown> }; globalCache: { nodesData: WeakMap<object, unknown> }; nodes: Set<unknown>; sequentialNodes: Set<unknown>; hashNodes: Record<string, unknown> }
+
+/**
+ * What a shader was worked out with let go of once it is written.
+ *
+ * three.js keeps, for each thing drawn, all it noted about every part of its shader while writing it: the types, the names, the pieces of
+ * code. None of it is asked for again, but it was held for as long as the thing was, and with the thousand materials there are at the
+ * resort it was most of what the page held: three hundred and fifty megabytes in Chrome, and over a thousand in Safari's engine, where
+ * an iPad lets a page have far less than a Mac does (asked: "The garway mountains shows btw just black on ipad").
+ */
+export function letBuildersGo(renderer: unknown): void {
+  const nodes = (renderer as { _nodes?: { _createNodeBuilderState(b: Built): unknown } })._nodes;
+  if (!nodes?._createNodeBuilderState) return;
+  const keep = nodes._createNodeBuilderState.bind(nodes);
+  nodes._createNodeBuilderState = (b) => {
+    const state = keep(b);
+    for (const c of [b.cache, b.globalCache]) if (c) c.nodesData = new WeakMap();
+    b.nodes = new Set(); b.sequentialNodes = new Set(); b.hashNodes = {};
+    return state;
+  };
+}

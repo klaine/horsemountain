@@ -9,13 +9,13 @@
  *
  * Everything here is in the land's frame (the world's, less the run's top), as the village's own houses are (`VillageLook`).
  */
-import { AdditiveBlending, type BufferAttribute, BufferGeometry, BoxGeometry, CircleGeometry, CylinderGeometry, DoubleSide, Group, InstancedMesh, type Light, type Material, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, TorusGeometry, Vector3, CanvasTexture, SRGBColorSpace } from 'three';
+import { AdditiveBlending, type BufferAttribute, BufferGeometry, BoxGeometry, CircleGeometry, Color, CylinderGeometry, DoubleSide, Group, InstancedMesh, type Light, type Material, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, TorusGeometry, Vector3, CanvasTexture, SRGBColorSpace } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { attribute, float, lights as tslLights, positionWorld, select, sin, texture, time, uv, vec3 } from 'three/tsl';
 import { Rng } from '../src/core/rng';
 import { Folk } from './slopeFolk';
 import { type PropKind, Props } from './slopeProps';
-import { paintsOf, STUFF_LOOK, STUFF_PAINT, themePaints, webTexture } from './slopeDungeon';
+import { given, paintsOf, STUFF_LOOK, STUFF_PAINT, themePaints, webTexture } from './slopeDungeon';
 import { makeRoofSnowMaterial } from '../src/render/siteMaterial';
 
 type V3 = ReturnType<typeof vec3>;
@@ -684,8 +684,8 @@ export class Interior {
     // (Lit by the lights given, the lantern, the fire and those that move; and a little of itself, warm, that its corners are not black.)
     const litOf = (m: MeshStandardNodeMaterial, warmth: number) => {
       m.lightsNode = lights.length ? tslLights(lights) : m.lightsNode;
-      const base = (m.map ? (texture(m.map, uv()).rgb as unknown as V3).mul(vec3(m.color.r, m.color.g, m.color.b)) : vec3(m.color.r, m.color.g, m.color.b)) as unknown as V3;
-      m.emissiveNode = base.mul(vec3(warmth, warmth * 0.8, warmth * 0.62));
+      const base = (m.map ? (texture(m.map, uv()).rgb as unknown as V3).mul(given(m.color)) : given(m.color)) as unknown as V3;
+      m.emissiveNode = base.mul(given(new Color(warmth, warmth * 0.8, warmth * 0.62)));
       return m;
     };
     const T = paintsOf(), stone = themePaints('temple');

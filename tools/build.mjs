@@ -23,16 +23,34 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // Rebuild shared C11 -> WebAssembly procedural generator before bundling JS.
 execFileSync(process.execPath, [join(root, 'tools', 'buildWasm.mjs')], { stdio: 'inherit' });
 const out = resolve(process.argv[2] ?? root);
+let patient = false;
+/**
+ * three.js makes shaders ready eight milliseconds at a time, waiting after each for the next picture on the screen: right while riding,
+ * but behind the loading screen a third and more of the time went in waiting. How long it works for is a constant of its own; here it
+ * is asked of the page instead (`__compileSlice`, set by `readied` in `game/slope.ts`), and is eight unless the page says. (`npm run dev`
+ * has three.js as it is, and opens a little slower.)
+ */
+const patience = {
+  name: 'compile-slice',
+  transform(code, id) {
+    if (!/three\/(build\/three\.webgpu\.js|src\/renderers\/common\/Renderer\.js)/.test(id)) return null;
+    const was = '>= _compileYieldInterval';
+    if (code.split(was).length !== 2) throw new Error('three.js no longer waits as it did between shaders: see `patience` in tools/build.mjs');
+    patient = true;
+    return { code: code.replace(was, '>= ( globalThis.__compileSlice ?? _compileYieldInterval )'), map: null };
+  },
+};
 const tmp = mkdtempSync(join(tmpdir(), 'horsemountain-'));
 try {
   await build({
-    root, configFile: false, base: './', logLevel: 'warn',
+    root, configFile: false, base: './', logLevel: 'warn', plugins: [patience],
     build: {
       outDir: tmp, emptyOutDir: true, target: 'es2022', modulePreload: false, assetsInlineLimit: 1e9, cssCodeSplit: false,
       // (One input and its imports in one chunk.)
       rollupOptions: { input: { game: join(root, 'game.html') }, output: { codeSplitting: false } },
     },
   });
+  if (!patient) throw new Error('three.js was not found to be patched: see `patience` in tools/build.mjs');
   let html = readFileSync(join(tmp, 'game.html'), 'utf8');
   html = html.replace(/<link rel="modulepreload"[^>]*>\s*/g, '');
   // (The manifest and the icons are files at the repository's top, written by hand and served as they are: named so again, where

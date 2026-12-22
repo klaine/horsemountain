@@ -99,7 +99,7 @@ import { Deeps, planDeeps } from './slopeDeeps';
 import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
 import { doneGenerating, generateTextureSet } from '../src/render/textures';
-import { makeShaderRoom } from '../src/render/shaderRoom';
+import { letBuildersGo, makeShaderRoom } from '../src/render/shaderRoom';
 import { FAR_WOODS, farUniforms, glinting, makeFarMaterial, makeKickerSnowMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowLit, snowUniforms } from '../src/render/siteMaterial';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -591,6 +591,7 @@ async function start() {
   const renderer = new WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance', forceWebGL: query.has('webgl') || safe.level >= 2, reversedDepthBuffer: true });
   await renderer.init();
   makeShaderRoom(renderer);
+  letBuildersGo(renderer);
   /** When the page was opened, to the moment: what fails while it opens, or in the seconds after, is the device's; later, it is let be. */
   let openedAt = Infinity, fallingBack = false;
   /**
@@ -642,6 +643,29 @@ async function start() {
     lateErrors.push(now);
     if (lateErrors.length >= 5) fallBack(`the graphics kept failing: ${why}`, true);
   });
+  /**
+   * The graphics gone with no word of it (asked: "The garway mountains shows btw just black on ipad"). Safari's engine, which every
+   * browser on an iPad runs on, stops the process that draws when it takes more memory than it is let, and tells the page nothing: the
+   * device is not said to be lost and no error is raised, only every frame after it fails as it begins, and the game went on under a
+   * black picture. So frames failing one after another for want of the graphics are taken for that. Opened again as it was, the first
+   * time; drawn more simply, if it had happened a little before too, since it would only happen again.
+   */
+  const GONE = { frames: 8, again: 10 * 60e3 };
+  let framesGone = 0;
+  const frameGone = (e: unknown) => {
+    const name = String((e as Error)?.name ?? ''), message = String((e as Error)?.message ?? e);
+    if (fallingBack || !(name === 'OperationError' || /GPU(Device|Command|Queue|Canvas)/.test(message)) || ++framesGone < GONE.frames) return;
+    const why = `the graphics stopped: ${message}`.slice(0, 160);
+    let before = 0;
+    try { before = Date.parse(JSON.parse(localStorage.getItem('slope.gone') ?? 'null') ?? '') || 0; localStorage.setItem('slope.gone', JSON.stringify(new Date().toISOString())); } catch { /* (not kept) */ }
+    const lately = Date.now() - before < GONE.again;
+    // (As simple as it is drawn already, and gone again: opened again it would only go once more, and so on for good.)
+    if (lately && safe.level >= SAFE.most) { fallingBack = true; noteLost(why); loading.fail('The graphics stopped again: this device has not the memory for it. The old runs, on the first page, need less.'); return; }
+    if (lately || performance.now() <= openedAt + SAFE.within) { fallBack(why, true); return; }
+    fallingBack = true; noteLost(why);
+    loading.fail('The graphics stopped: opening again…');
+    setTimeout(() => location.reload(), 1200);
+  };
   const lost = renderer.onDeviceLost.bind(renderer);
   renderer.onDeviceLost = (info) => {
     lost(info);
@@ -11613,8 +11637,9 @@ async function start() {
    */
   let frameFailed = false;
   const frame = async () => {
-    try { await frameOnce(); } catch (e) {
+    try { await frameOnce(); framesGone = 0; } catch (e) {
       console.error(e);
+      frameGone(e);
       if (!frameFailed) { frameFailed = true; tell('Something went wrong', String((e as Error)?.message ?? e).slice(0, 140), true, 8); }
     }
     requestAnimationFrame(frame);
@@ -11646,6 +11671,8 @@ async function start() {
     if (++heldFrames <= 2 || now - heldDrawn > 250) { heldDrawn = now; return false; }
     return true;
   };
+  /** How long the shaders are worked at between two pictures of the loading screen, ms: its bar still moves, and little is spent waiting. */
+  const OPENING_SLICE = 40;
   // (Longer as the page opens, behind its loading screen, where a phone was seen to take four seconds over them all.)
   const WARM_WAIT = 3000, WARM_WAIT_OPENING = 12000;
   /**
@@ -12034,11 +12061,15 @@ async function start() {
         // is given up on, so that the frame draws to the picture.)
         const target = renderer.getRenderTarget(), mrt = renderer.getMRT(), context = renderer.contextNode;
         if (opening) loading.detail(0.1, 'Making the shaders');
-        const counted = opening ? (e: ProgressEvent) => loading.detail(0.1 + (0.8 * e.loaded) / Math.max(1, e.total), `Made ${e.loaded} of ${e.total} shaders`) : undefined;
+        const counted = opening ? (e: ProgressEvent) => loading.detail(0.1 + (0.8 * e.loaded) / Math.max(1, e.total), `Made ${e.loaded} of ${e.total} things ready`) : undefined;
+        // (See `patience` in `tools/build.mjs`. Once riding, eight milliseconds at a time again, so that no frame is held up by it.)
+        const page = globalThis as { __compileSlice?: number };
+        if (opening) page.__compileSlice = OPENING_SLICE;
         const heard = { n: 0 }, made = readied(blurNow() > 0 ? scenePass : sharpPass, heard, counted).catch((e) => console.warn(e));
         const done = made.then(() => { if (warming === done) warming = null; });
         warming = done;
         const inTime = await Promise.race([made.then(() => true), idleFor(opening ? WARM_WAIT_OPENING : WARM_WAIT, heard)]);
+        delete page.__compileSlice;
         // (Given up on, no longer waited on at all: what was taken out of the scene let go of as ever, and what is wanted made ready next
         // time. Waited on until it came, which on an iPad it might never, nothing let go of was let go of, and the land turned inside out,
         // which is the whole land made again, piled up behind it each time.)

@@ -1185,6 +1185,12 @@ export const CUT = 3, CAP = 0.7;
 const LIP = 0.09;
 const addScaled = (into: Color, c: Color, k: number) => { into.r += c.r * k; into.g += c.g * k; into.b += c.b * k; };
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+/**
+ * A colour as a shader is given it, and not written into it. (Asked: "Can we make this any faster without quality drop?", of the shaders
+ * made as the page opens. Written in, every door, chest and stone of every cave had a shader of its own, the same as the next but for
+ * three numbers, and each was made from nothing: a quarter of a second apiece in Safari's engine, fifteen of its thirty seconds.)
+ */
+export const given = (c: Color): N => uniform(new Vector3(c.r, c.g, c.b));
 
 /**
  * The cave, made: its mound and rock face, the camp, the tunnel and the dungeon (`group`, to go in the land's own), and what the
@@ -1531,7 +1537,7 @@ export class Cave {
     // the light carried in and the campfire.
     // (Weathered as it lies: frost where the cold comes in, on the gate's level, on floors and at the feet of walls, in patches; below,
     // the stone dark with damp toward the floor, and moss on it. `aFloor` is the floor each point stands over: the gate's, a level down.)
-    const noise = weatherNoise(), deepAt = float(this.site.deep);
+    const noise = weatherNoise(), deepAt = uniform(this.site.deep);
     const weathered = (paint: Paint): { look: N; puddle: N; dampFloor: N } => {
       const base = texture(paint.map, uv()).rgb as N, floorY = attribute('aFloor', 'float') as N, up = (positionWorld.y as N).sub(floorY);
       const n = (texture(noise, (positionWorld as N).xz.mul(0.21)) as N).r, n2 = (texture(noise, (positionWorld as N).xz.mul(0.37).add(0.5)) as N).r;
@@ -1557,7 +1563,7 @@ export class Cave {
       // (The tunnel's rough rock in more relief than dressed stone: its grain read as flat at the strength the walls have.)
       if (paint === P.rock) m.normalScale.set(1.8, 1.8);
       m.colorNode = w.look;
-      m.roughnessNode = mix(mix(float(roughness), float(0.42), w.dampFloor), float(0.11), w.puddle);
+      m.roughnessNode = mix(mix(uniform(roughness), float(0.42), w.dampFloor), float(0.11), w.puddle);
       // Modulate baked torchlight by stone normal-map relief so mortar joints and chiseled rock catch directional torch contrast
       // instead of washing out as flat emissive lighting.
       const nMap: N = (texture(paint.normal, uv()) as N).xyz.mul(2).sub(1);
@@ -2079,7 +2085,7 @@ export class Cave {
       both.set([c.r * k, c.g * k, c.b * k, k3.x, k3.y, k3.z], i * 6);
     });
     thingLight(shape, both);
-    const plain = paint ? (texture(paint, uv()).rgb as N).mul(m.color) : vec3(m.color.r, m.color.g, m.color.b), albedo = tinted ? (plain as N).mul(attribute('color', 'vec3')) : plain;
+    const own = given(m.color), plain = paint ? (texture(paint, uv()).rgb as N).mul(own) : own, albedo = tinted ? (plain as N).mul(attribute('color', 'vec3')) : plain;
     m.emissiveNode = (albedo as N).mul(attribute('aThing', 'vec3')).mul(formed()).mul(this.flicker).add(m.userData.glow ?? vec3(0, 0, 0));
     m.lightsNode = lights([this.lantern, ...this.glows]);
     this.cutAway(m);
@@ -2639,8 +2645,8 @@ export class Cave {
   }
   /** A material lit as the dungeon's stone is, by the light `c` where its one thing stands. */
   private glowing(m: MeshStandardNodeMaterial, c: Color, paint?: Texture): MeshStandardNodeMaterial {
-    const albedo = paint ? (texture(paint, uv()).rgb as N).mul(m.color) : vec3(m.color.r, m.color.g, m.color.b);
-    m.emissiveNode = (albedo as N).mul(vec3(c.r, c.g, c.b)).mul(0.8).mul(this.flicker);
+    const own = given(m.color), albedo = paint ? (texture(paint, uv()).rgb as N).mul(own) : own;
+    m.emissiveNode = (albedo as N).mul(given(c)).mul(0.8).mul(this.flicker);
     m.lightsNode = lights([this.lantern, ...this.glows]);
     this.cutAway(m);
     return m;
@@ -3091,7 +3097,7 @@ export class Cave {
   /** A material for one thing standing in the dungeon (of vertex colours), lit as its stone is by the light `c` where it stands. */
   private litByVertex(c: Color, roughness = 0.9): MeshStandardNodeMaterial {
     const m = new MeshStandardNodeMaterial({ vertexColors: true, roughness });
-    m.emissiveNode = (attribute('color', 'vec3') as N).mul(vec3(c.r, c.g, c.b)).mul(0.8).mul(this.flicker);
+    m.emissiveNode = (attribute('color', 'vec3') as N).mul(given(c)).mul(0.8).mul(this.flicker);
     m.lightsNode = lights([this.lantern, ...this.glows]);
     this.cutAway(m);
     return m;
@@ -3170,7 +3176,7 @@ export class Cave {
     // Runes over the locked way, glowing with the cold fire; and, in a temple or a tomb, bands of them high on its halls' and shrines' walls.
     const runes = (color: Color, at: Vector3, facing: Vector3, w: number, seed: string, k: number) => {
       const paint = new MeshBasicNodeMaterial({ map: this.keepTex(runePicture(seed)), transparent: true, depthWrite: false, blending: AdditiveBlending });
-      paint.colorNode = vec3(color.r, color.g, color.b).mul((texture(paint.map!, uv()) as N).a).mul(sin(time.mul(1.3).add(k)).mul(0.2).add(0.8)).mul(0.6);
+      paint.colorNode = given(color).mul((texture(paint.map!, uv()) as N).a).mul(sin(time.mul(1.3).add(uniform(k))).mul(0.2).add(0.8)).mul(0.6);
       paint.opacityNode = this.fog();
       const m = new Mesh(new PlaneGeometry(w, w * 0.19), paint);
       m.position.copy(at);
@@ -3319,7 +3325,7 @@ export class Cave {
       pool.normalNode = transformNormalToView(waterN);
       const ripple = w1.mul(0.5).add(0.5);
       pool.colorNode = vec4(0.015, 0.042, 0.052, 1);
-      pool.emissiveNode = vec3(c.r, c.g, c.b).mul(0.24).mul((ripple as N).pow(3).mul(1.6).add(0.18));
+      pool.emissiveNode = given(c).mul(0.24).mul((ripple as N).pow(3).mul(1.6).add(0.18));
       pool.lightsNode = lights([this.lantern, this.fireLight, ...this.glows]);
       pool.opacityNode = float(0.88).mul(this.fog());
       const surface = new Mesh(new PlaneGeometry(x1 - x0, t1 - t0).rotateX(-Math.PI / 2), pool);
@@ -3370,7 +3376,7 @@ export class Cave {
       const room = this.layout.rooms[plot.puzzle], cx = this.latOf(room.c0) - half + (room.w * CAVE.cell) / 2, ct = this.tOf(room.r0) - half + (room.h * CAVE.cell) / 2;
       for (const b of this.braziers) {
         const mark = new MeshBasicNodeMaterial({ map: this.keepTex(numeralPicture(b.order)), transparent: true, depthWrite: false, blending: AdditiveBlending });
-        mark.colorNode = vec3(1, 0.6, 0.25).mul((texture(mark.map!, uv()) as N).a).mul(sin(time.mul(1.7).add(b.order)).mul(0.15).add(0.55));
+        mark.colorNode = vec3(1, 0.6, 0.25).mul((texture(mark.map!, uv()) as N).a).mul(sin(time.mul(1.7).add(uniform(b.order))).mul(0.15).add(0.55));
         mark.opacityNode = this.fog();
         const m = new Mesh(new PlaneGeometry(0.62, 0.62).rotateX(-Math.PI / 2), mark), dx = cx - b.at.x, dz = ct - b.at.z, l = Math.hypot(dx, dz) || 1;
         m.position.set(b.at.x + (dx / l) * 0.78, b.at.y + 0.015, b.at.z + (dz / l) * 0.78);
@@ -4088,6 +4094,8 @@ export class Cave {
     if (best < 0) return toLand(tt - pt, tl - pl);
     return toLand(this.tOf((best / cols) | 0) - pt, this.latOf(best % cols) - pl);
   }
+  /** The lattice as the fog's shaders are given it: its columns, its rows, and how far in it begins. */
+  private lattice?: N;
   /** What stands about cut away, seen from above, over the height of the floor the one on foot is on (`overhead`). */
   private cutAway(m: MeshStandardNodeMaterial) {
     m.opacityNode = select(positionWorld.y.greaterThan(this.cutAt), float(0), float(1)).mul(this.fog());
@@ -4100,8 +4108,9 @@ export class Cave {
    */
   private fog(): N {
     const L = this.layout, p = (this.toFrame as N).mul(vec4((positionWorld as N).add((normalWorld as N).mul(0.35)), 1)).xyz;
-    const cu = p.x.div(CAVE.cell).add(L.cols / 2).div(L.cols), rv = p.z.sub(this.site.length).div(CAVE.cell);
-    const seen = smoothstep(0.14, 0.78, (texture(this.fogMap, vec2(cu, rv.div(L.rows))) as N).r);
+    const g = (this.lattice ??= uniform(new Vector3(L.cols, L.rows, this.site.length))) as N;
+    const cu = p.x.div(CAVE.cell).add(g.x.div(2)).div(g.x), rv = p.z.sub(g.z).div(CAVE.cell);
+    const seen = smoothstep(0.14, 0.78, (texture(this.fogMap, vec2(cu, rv.div(g.y))) as N).r);
     return select(rv.lessThan(0), float(1), mix(float(1), seen, this.fogOn));
   }
   /** A square seen, and the rock about it with it (its walls' tops, its caps), the picture of what is seen made again. */
