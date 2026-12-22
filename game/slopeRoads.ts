@@ -90,6 +90,16 @@ export class Roads {
     }
     return best && this.clear(x, z) ? best : null;
   }
+  /** The nearest road for driving on, no footpath, within `reach` of a point: where on it, and which way it goes. */
+  nearest(x: number, z: number, reach: number, paved = false): { x: number; z: number; way: number; paved: boolean } | null {
+    let best: { x: number; z: number; way: number; paved: boolean } | null = null, least = reach;
+    for (const r of this.within ? [...this.roads, this.within.road] : this.roads) if (r.rank >= 0 && (r.paved || !paved)) for (let i = 1; i < r.x.length; i++) {
+      if (Math.abs(r.x[i] - x) > least + 200 || Math.abs(r.z[i] - z) > least + 200) continue;
+      const d = this.from(r, i, x, z);
+      if (d < least) { least = d; best = { x: r.x[i - 1] + (r.x[i] - r.x[i - 1]) * this.t, z: r.z[i - 1] + (r.z[i] - r.z[i - 1]) * this.t, way: Math.atan2(r.x[i] - r.x[i - 1], r.z[i] - r.z[i - 1]), paved: r.paved }; }
+    }
+    return best;
+  }
   /** The height of a road's strip and its banks at a point; `NaN` off them. */
   surface(x: number, z: number): number {
     const r = this.at(x, z, BANK + 1);

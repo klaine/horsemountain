@@ -328,13 +328,15 @@ typedef struct {
     bool    slow_active;
     hm_cam_mode slow_prev_cam;
     float   slow_after;       /* holds 0.45s AFTER landing (`SLOWMO.hold`) */
-    int     cinema_shot_kind; /* 0=chase, 1=side, 2=track, 3=orbit, 4=aerial, 5=ahead */
+    int     cinema_shot_kind; /* `hm_shot_kind` in hm_game.c, the kinds of `game/slopeCinema.ts` */
     float   cinema_shot_t0;
     float   cinema_shot_t1;
     float   cinema_shot_side;
-    float   cinema_shot_far;
-    float   cinema_shot_high;
-    float   cinema_shot_fov;
+    float   cinema_shot_a;    /* what was made up for it: how it begins, and how it ends */
+    float   cinema_shot_b;
+    float   cinema_lost;      /* how long its skier has been lost to it */
+    float   cam_roll;         /* the picture tipped to a side */
+    int     cinema_lately[4]; /* the last few kinds, plus one: not come back to at once */
     hm_vec3 cinema_shot_eye;
     int     cinema_shot_seq;
     bool    cinema_air_shot_set;

@@ -69,6 +69,55 @@
     button:focus-visible, #line:focus-visible, input:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
     button.on { background: var(--brass); color: var(--on-brass); border-color: var(--brass); }
 
+    /* The replay (`slopeReplayBar.ts`): its line and controls along the foot of the picture, everything of the ride's own put away. */
+    body.replaying > *:not(#view):not(#replay) { display: none !important; }
+    #replay { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
+    #replay .rp-look { position: absolute; inset: 0; pointer-events: auto; touch-action: none; cursor: grab; }
+    #replay .rp-look:active { cursor: grabbing; }
+    #replay .rp-top { position: relative; display: flex; align-items: center; gap: 12px; padding: calc(12px + env(safe-area-inset-top, 0px)) var(--gutter-r) 0 var(--gutter-l); text-shadow: 0 1px 4px rgba(0, 0, 0, .6); }
+    #replay .rp-top b { font: 600 12px/1.3 var(--serif); letter-spacing: .14em; text-transform: uppercase; color: var(--brass); }
+    #replay .rp-hint { flex: 1; color: #fff; font-size: 12.5px; opacity: .85; }
+    #replay .rp-hint.told { opacity: 1; font-weight: 600; }
+    #replay .rp-exit { pointer-events: auto; min-height: 38px; background: var(--sheet); font-weight: 600; }
+    #replay .rp-dock { position: relative; pointer-events: auto; display: grid; gap: 10px; padding: 12px 14px; margin: 0 var(--gutter-r) calc(12px + env(safe-area-inset-bottom, 0px)) var(--gutter-l); background: var(--sheet); border: 1px solid var(--rule); border-radius: 14px;
+      -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+    #replay .rp-line { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 18px; font-variant-numeric: tabular-nums; color: var(--ink-dim); }
+    #replay .rp-now { color: var(--ink); font-weight: 600; min-width: 3.6em; }
+    #replay .rp-cut { min-width: 5.4em; text-align: right; }
+    #replay .rp-track { position: relative; height: 40px; touch-action: none; cursor: pointer; }
+    #replay .rp-bar { position: absolute; inset: 9px 0; border-radius: 5px; background: var(--band); }
+    #replay .rp-kept { position: absolute; top: 5px; bottom: 5px; background: var(--brass-wash); border-block: 2px solid var(--brass); box-sizing: border-box; }
+    #replay .rp-marks i { position: absolute; top: 14px; bottom: 14px; width: 2px; margin-left: -1px; background: var(--ink); opacity: .55; }
+    #replay .rp-ear { position: absolute; top: 2px; bottom: 2px; width: 14px; background: var(--brass); display: grid; place-items: center; cursor: ew-resize; }
+    #replay .rp-ear i { width: 2px; height: 14px; border-radius: 1px; background: var(--on-brass); opacity: .7; }
+    #replay .rp-ear.in { margin-left: -14px; border-radius: 6px 0 0 6px; }
+    #replay .rp-ear.out { border-radius: 0 6px 6px 0; }
+    #replay .rp-head { position: absolute; top: -2px; bottom: -2px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .35); }
+    #replay .rp-ear:focus-visible, #replay .rp-head:focus-visible, #replay textarea:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+    #replay .rp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    #replay .rp-seg { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: rgba(232, 226, 214, .06); border: 1px solid var(--rule); }
+    #replay .rp-seg button { min-height: 34px; padding: 0 11px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-dim); font-weight: 600; white-space: nowrap; }
+    #replay .rp-seg button:hover:not(.on) { color: var(--ink); background: var(--band); }
+    #replay .rp-seg button.on { background: var(--brass); color: var(--on-brass); }
+    #replay .rp-play { min-width: 4.6em; color: var(--ink) !important; }
+    #replay .rp-out { margin-left: auto; }
+    #replay .rp-small, #replay .rp-large { color: var(--brass) !important; }
+    #replay .rp-making { display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; }
+    #replay .rp-fill { flex: 1; height: 6px; border-radius: 3px; background: var(--band-strong); overflow: hidden; }
+    #replay .rp-fill i { display: block; height: 100%; width: 0; background: var(--brass); }
+    #replay.filming .rp-line, #replay.filming .rp-dock > .rp-row, #replay.filming .rp-report { opacity: .35; pointer-events: none; }
+    #replay .rp-report { display: grid; gap: 8px; border-top: 1px solid var(--rule); padding-top: 10px; }
+    #replay textarea { font: 14px/1.4 var(--sans); color: var(--ink); background: rgba(0, 0, 0, .35); border: 1px solid var(--edge); border-radius: 8px; padding: 8px 10px; resize: none; -webkit-user-select: text; user-select: text; }
+    #replay .rp-said { flex: 1; min-width: 200px; color: var(--ink-dim); font-size: 12px; }
+    @media (max-width: 760px) {
+      #replay .rp-dock { gap: 7px; padding: 9px 10px; }
+      #replay .rp-line { grid-template-columns: 1fr auto; gap: 4px 12px; } #replay .rp-track { grid-column: 1 / -1; grid-row: 2; margin: 0 14px; }
+      #replay .rp-row { gap: 6px; } #replay .rp-seg { flex: 1 1 auto; } #replay .rp-seg button { flex: 1; min-height: 38px; padding: 0 7px; font-size: 12.5px; }
+      #replay .rp-out { margin-left: 0; } #replay .rp-hint:not(.told) { display: none; } #replay .rp-top { justify-content: space-between; }
+      #replay textarea { font-size: 16px; }
+    }
+    @media (max-height: 500px) and (orientation: landscape) { #replay .rp-dock { gap: 5px; padding: 6px 10px; } #replay .rp-track { height: 32px; } #replay .rp-seg button { min-height: 30px; padding: 0 8px; font-size: 12px; } #replay .rp-hint:not(.told) { display: none; } #replay .rp-top { justify-content: space-between; } }
+
     /* The menu (asked: "The menu need big time rework to make it usable and nice"): one button at the top right, and behind it a panel
        of everything that can be chosen, in sections, each control named: beside the picture where there is room (a computer, a phone
        held sideways), a sheet from the foot of the screen on a phone held upright. */
@@ -257,9 +306,9 @@
     #stance.switch { border-color: var(--brass); color: var(--brass); }
     /* (Skating, held: over the 180, as round, lit while held.) */
     #skate { touch-action: none; width: 58px; min-height: 40px; padding: 0; border-radius: 20px; font-weight: 700; font-size: 12.5px; letter-spacing: .02em; background: var(--sheet); -webkit-touch-callout: none; }
-    #sled, #heli { touch-action: none; width: 58px; min-height: 40px; padding: 0; border-radius: 20px; font-weight: 700; font-size: 12.5px; background: var(--sheet); -webkit-touch-callout: none; }
-    #sled[hidden], #heli[hidden] { display: none; }
-    #sled.on, #heli.on, #skate.on { background: var(--brass); color: var(--on-brass); border-color: var(--brass); }
+    #sled, #heli, #buggy { touch-action: none; width: 58px; min-height: 40px; padding: 0; border-radius: 20px; font-weight: 700; font-size: 12.5px; background: var(--sheet); -webkit-touch-callout: none; }
+    #sled[hidden], #heli[hidden], #buggy[hidden] { display: none; }
+    #sled.on, #heli.on, #buggy.on, #skate.on { background: var(--brass); color: var(--on-brass); border-color: var(--brass); }
     /* Riding by mouse or touchpad (asked: "make better controls for desktop/laptop users"): no stick, the pointer steering from where it
        is over the picture; and about the skier, faint over the snow, a guide to it: its reach (the corners), where a turn skids (out at
        either side), what the pointer's height asks, and its mark. While the pointer has not yet taken the skier, it asks to be brought in. */
@@ -292,7 +341,7 @@
     #aim .say.skids.l { left: 1%; }
     #aim .say.skids.r { left: auto; right: 1%; }
     /* (On foot at the cave, nothing skids, skates or turns round on the snow.) */
-    body.onfoot #aim, body.onfoot #skate, body.onfoot #sled, body.onfoot #heli, body.onfoot #stance { display: none !important; }
+    body.onfoot #aim, body.onfoot #skate, body.onfoot #sled, body.onfoot #heli, body.onfoot #buggy, body.onfoot #stance { display: none !important; }
     #aim .here { display: none; bottom: 18%; padding: 6px 12px 7px; border-radius: 6px; background: var(--sheet); border: 1px solid var(--brass);
       font: 600 12px/1.2 var(--sans); letter-spacing: .02em; text-transform: none; color: var(--ink); text-shadow: none; }
     #aim.lost { --line: rgba(18, 22, 30, .45); }
@@ -757,18 +806,26 @@
     body.hud #stance { right: var(--gutter-r); bottom: calc(28px + env(safe-area-inset-bottom, 0px)); font-size: 17px; }
     body.hud #skate { right: calc(var(--gutter-r) + 72px); bottom: calc(100px + env(safe-area-inset-bottom, 0px)); font-size: 13.5px; }
     /* (The sled, where the mountain is open: over the 180, beside *Skate*.) */
-    body.hud #sled, body.hud #heli { position: fixed; width: 58px; height: 58px; min-height: 0; border-radius: 50%; border-color: var(--rule); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); z-index: 2;
+    body.hud #sled, body.hud #heli, body.hud #buggy { position: fixed; width: 58px; height: 58px; min-height: 0; border-radius: 50%; border-color: var(--rule); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); z-index: 2;
       right: var(--gutter-r); bottom: calc(172px + env(safe-area-inset-bottom, 0px)); font-size: 13px; }
     body.hud.autoaim #sled { right: calc(var(--gutter-r) + 10px); bottom: calc(250px + env(safe-area-inset-bottom, 0px)); }
     /* (The helicopter's, over the sled's; and as it is flown, what is no use up there put away.) */
     body.hud #heli { bottom: calc(238px + env(safe-area-inset-bottom, 0px)); }
     body.hud.autoaim #heli { right: calc(var(--gutter-r) + 10px); bottom: calc(316px + env(safe-area-inset-bottom, 0px)); }
+    /* (The buggy's, over that; and driven, its gas and brake the two held buttons.) */
+    body.hud #buggy { bottom: calc(304px + env(safe-area-inset-bottom, 0px)); }
+    body.hud.autoaim #buggy { right: calc(var(--gutter-r) + 10px); bottom: calc(382px + env(safe-area-inset-bottom, 0px)); }
+    body.driving #stance, body.driving #fight, body.driving #tricky .wild, body.driving #aim .skid, body.driving #aim .skids, body.driving #aim .say { display: none; }
     body.flying #stance, body.flying #fight, body.flying #tricky .wild { display: none; }
     body.flying #aim .skid, body.flying #aim .skids { display: none; }
     /* (How it flies: its throttle, how fast, and how far over the ground.) */
     #flight { display: none; position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 2; pointer-events: none; padding: 7px 14px; border-radius: 16px;
       border: 1px solid var(--rule); background: var(--sheet); color: var(--ink); font: 600 12.5px/1.2 var(--sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
-    body.flying:not(.menu-open) #flight { display: block; }
+    body.flying:not(.menu-open) #flight, body.driving:not(.menu-open) #flight { display: block; }
+    body.driving #flight { min-width: 250px; text-align: center; font-variant-numeric: tabular-nums; background-image: linear-gradient(#e2b36b, #e2b36b); background-repeat: no-repeat; background-position: left bottom; background-size: calc(var(--revs, 0) * 100%) 3px; }
+    /* (On a phone upright, clear of the stick: up under what is told.) */
+    @media (max-width: 640px) and (orientation: portrait) { body.driving #flight { left: 16px; bottom: auto; top: calc(132px + env(safe-area-inset-top, 0px)); transform: none; } }
+    body.driving #flight.red { background-image: linear-gradient(#ff5a3c, #ff5a3c); }
     /* Braking by touch (asked: touch players could not brake: only Shift or a mouse button held did it): held, over the stick, where the
        thumb that steers reaches it; on a phone or a tablet only, the mouse brakes by its button. */
     #brake { display: none; }
@@ -776,10 +833,10 @@
     body.hud:not(.mouse) #brake { position: fixed; left: var(--gutter-l); bottom: calc(176px + env(safe-area-inset-bottom, 0px)); width: 64px; height: 64px; min-height: 0; padding: 0;
       border-radius: 50%; border-color: var(--rule); font-size: 13.5px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); z-index: 2; }
     /* (Flying, it is *Down*, and there for the mouse too, under *Up*: asked for, "the helicopter should have also descent button".) */
-    body.mouse.flying #brake { display: block; font-weight: 700; background: var(--sheet); }
-    body.hud.mouse.flying #brake { position: fixed; right: calc(var(--gutter-r) + 72px); bottom: calc(28px + env(safe-area-inset-bottom, 0px)); width: 64px; height: 64px; min-height: 0; padding: 0;
+    body.mouse.driving #brake, body.mouse.flying #brake { display: block; font-weight: 700; background: var(--sheet); }
+    body.hud.mouse.driving #brake, body.hud.mouse.flying #brake { position: fixed; right: calc(var(--gutter-r) + 72px); bottom: calc(28px + env(safe-area-inset-bottom, 0px)); width: 64px; height: 64px; min-height: 0; padding: 0;
       border-radius: 50%; border-color: var(--rule); font-size: 13.5px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); z-index: 2; }
-    body.hud.mouse.flying.autoaim #brake { right: calc(var(--gutter-r) + 10px); bottom: calc(118px + env(safe-area-inset-bottom, 0px)); width: 58px; height: 58px; }
+    body.hud.mouse.driving.autoaim #brake, body.hud.mouse.flying.autoaim #brake { right: calc(var(--gutter-r) + 10px); bottom: calc(118px + env(safe-area-inset-bottom, 0px)); width: 58px; height: 58px; }
     #brake.on { background: var(--brass); color: var(--on-brass); border-color: var(--brass); }
     body.onfoot #brake, body.menu-open #brake, body.asking #brake, body.ended #brake { display: none !important; }
     /* The dodge on foot, by touch: where the brake is riding, over the stick, where the thumb that steers reaches it (C on a keyboard). */
@@ -839,7 +896,7 @@
     #runEnd .acts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     #runEnd .acts button { min-height: 48px; border-radius: 12px; font-weight: 650; font-size: 15px; background: transparent; border-color: var(--edge); }
     #runEnd .acts button.go { background: var(--brass); color: var(--on-brass); border-color: var(--brass); font-weight: 700; }
-    body.hud.ended #told, body.hud.ended #stick, body.hud.ended #skate, body.hud.ended #sled, body.hud.ended #heli, body.hud.ended #stance { display: none; }
+    body.hud.ended #told, body.hud.ended #stick, body.hud.ended #skate, body.hud.ended #sled, body.hud.ended #heli, body.hud.ended #buggy, body.hud.ended #stance { display: none; }
     body.asking #runEnd, body.menu-open #runEnd, body.choosing #runEnd { display: none !important; }
     /* (On a computer too (asked: "renew the desktop gui as well"): the same strip, what has just happened, the great ones' bars and what
        is found, and the run's end as a card; the minimap kept whole at the right, there being room, and no stick. A screen of a good
@@ -851,7 +908,7 @@
       body.hud #skate, body.hud #stance { width: 60px; height: 60px; }
       body.hud #stance { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); font-size: 16px; }
       body.hud #skate { right: calc(var(--gutter-r) + 66px); bottom: calc(90px + env(safe-area-inset-bottom, 0px)); font-size: 13px; }
-      body.hud.mouse.flying:not(.autoaim) #brake { right: calc(var(--gutter-r) + 66px); bottom: calc(22px + env(safe-area-inset-bottom, 0px)); width: 60px; height: 60px; font-size: 13px; }
+      body.hud.mouse.driving:not(.autoaim) #brake, body.hud.mouse.flying:not(.autoaim) #brake { right: calc(var(--gutter-r) + 66px); bottom: calc(22px + env(safe-area-inset-bottom, 0px)); width: 60px; height: 60px; font-size: 13px; }
       body.hud #told .text { font-size: 18px; }
     }
     /* (Held sideways: the strip at the top left, shorter; the rail shorter; the stick and the buttons smaller; the run's end a card at
@@ -877,9 +934,10 @@
       body.hud #skate, body.hud #stance { width: 52px; height: 52px; }
       body.hud #stance { bottom: calc(16px + env(safe-area-inset-bottom, 0px)); font-size: 15px; }
       body.hud #skate { right: calc(var(--gutter-r) + 58px); bottom: calc(74px + env(safe-area-inset-bottom, 0px)); font-size: 12px; }
-      body.hud.mouse.flying:not(.autoaim) #brake { right: calc(var(--gutter-r) + 58px); bottom: calc(14px + env(safe-area-inset-bottom, 0px)); width: 52px; height: 52px; font-size: 12px; }
+      body.hud.mouse.driving:not(.autoaim) #brake, body.hud.mouse.flying:not(.autoaim) #brake { right: calc(var(--gutter-r) + 58px); bottom: calc(14px + env(safe-area-inset-bottom, 0px)); width: 52px; height: 52px; font-size: 12px; }
       body.hud #sled { right: calc(var(--gutter-r) + 62px); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); width: 52px; height: 52px; font-size: 12px; }
       body.hud #heli { right: calc(var(--gutter-r) + 122px); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); width: 52px; height: 52px; font-size: 12px; }
+      body.hud #buggy { right: calc(var(--gutter-r) + 182px); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); width: 52px; height: 52px; font-size: 12px; }
       body.hud #runEnd:not([hidden]) { left: 50%; right: auto; width: min(620px, calc(100vw - 24px)); translate: -50% 0; bottom: calc(8px + env(safe-area-inset-bottom, 0px));
         grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 14px; padding: 12px 14px; border-radius: 16px; }
       body.hud #runEnd .head { grid-column: 1 / -1; grid-template-columns: auto auto 1fr; align-items: baseline; justify-items: start; gap: 10px; }
@@ -964,9 +1022,10 @@
       body.hud #fight #prevFoe, body.hud #fight #nextFoe { width: 40px; height: 40px; }
       body.hud.autoaim #stance { right: calc(var(--gutter-r) + 76px + 92px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 14px; }
       body.hud.autoaim #skate { right: calc(var(--gutter-r) + 76px + 92px + 54px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
-      body.hud.mouse.flying.autoaim #brake { right: calc(var(--gutter-r) + 76px + 92px + 108px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
+      body.hud.mouse.driving.autoaim #brake, body.hud.mouse.flying.autoaim #brake { right: calc(var(--gutter-r) + 76px + 92px + 108px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
       body.hud.autoaim #sled { right: calc(var(--gutter-r) + 76px + 92px + 108px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
       body.hud.autoaim #heli { right: calc(var(--gutter-r) + 76px + 92px + 162px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
+      body.hud.autoaim #buggy { right: calc(var(--gutter-r) + 76px + 92px + 216px); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); width: 48px; height: 48px; font-size: 11px; }
       /* (Held sideways and on a computer, nothing stands over the attack button: the foe's card runs across the whole group, wide enough
          for its name beside its hit points. It had been as narrow as the two small buttons, and said "G…" for a goblin.) */
       body.hud #fight { grid-template-areas: "foe foe foe" "prev next attack"; }
@@ -999,6 +1058,7 @@
   </div>
   <button id="menuButton" type="button" aria-expanded="false" aria-controls="menu" title="Menu (H)"><span class="bars" aria-hidden="true"></span>Menu</button>
   <canvas id="mini" hidden aria-hidden="true"></canvas>
+  <div id="replay" hidden></div>
   <button id="rail" type="button" hidden aria-label="How far down the run: tap for the minimap"><i class="track"></i><i class="done"></i><span class="ticks"></span><i class="me"></i></button>
   <div id="peerCard" role="dialog" aria-modal="true" aria-labelledby="peerCardTitle" hidden>
     <h2 id="peerCardTitle">Invited to ride</h2>
@@ -1017,6 +1077,7 @@
     <button id="skate" type="button" aria-label="Skate: hold for skating strides, a little more speed" title="Hold to skate, a stride with each leg in turn, for a little more speed (hold Z)">Skate</button>
     <button id="sled" type="button" hidden aria-label="Rocket sled: call it, or hop off it" title="Call the rocket sled, to drive anywhere on the mountain; again to hop off (G)">Sled</button>
     <button id="heli" type="button" hidden aria-label="Helicopter: call it, step off it or jump out of it" title="Call the helicopter, to fly anywhere; again to jump out and ski (V)">Fly</button>
+    <button id="buggy" type="button" hidden aria-label="Snow buggy: call it, or get off it" title="Call the snow buggy, to drive the roads; again to get off (J)">Buggy</button>
     <button id="brake" type="button" aria-label="Brake: hold to slow down" title="Hold to brake (Shift, or the mouse button held)">Brake</button>
     <button id="stance" type="button" aria-label="180 to switch" title="Turn round on the snow, to riding backwards (switch) or back: a pop, a nose butter, a smooth 180 or a tail butter, in turn (X, or a right click on the picture)">180</button>
     <div class="wild"><span class="cap">Tricks</span><span>Wild</span><input id="wild" type="range" min="0" max="1" step="0.01" value="0.5" aria-orientation="vertical" aria-label="How wild the tricks off the kickers are, from mild to wild"><div id="wildMeter" role="meter" aria-valuemin="0" aria-valuemax="8" aria-valuenow="0" aria-label="How wild the tricks off the kickers are, earned by tricks landed and foes brought down" title="Filled by tricks landed and foes brought down, emptied by falls and blows taken; full, the guidebooks' tricks come up"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span>Mild</span><b id="wildLvl">0/8</b></div>
@@ -1063,7 +1124,7 @@
         <li><b>Kickers</b>Line up on a jump and a trick is done for you, chosen to fit the air it gives: bigger jumps and more speed, wilder tricks. Come in far too fast and your skis check your speed first. A fall ends the run.</li>
         <li><b>Gates &amp; flow</b>Ride between the <b class="red">red</b> and <b class="blue">blue</b> poles for points. Gates, tricks, foes and trees passed close at speed, one soon after another, build your <i>flow</i>, which multiplies them all; a fall loses it.</li>
         <li><b>The end</b>Ride on to the <b class="blue">blue line and flags</b> at the foot of the run to finish. A quick time wins a bronze, silver or gold medal; your points, best time and medal are kept in this browser.</li>
-        <li id="roamTip" hidden><b>The open mountain</b>Ride off the run wherever you like: a fall out there only holds you up a moment. <span class="mouse-only"><kbd>G</kbd></span><span class="touch-only"><i>Sled</i></span> calls a rocket sled to drive back up, <span class="mouse-only"><kbd>V</kbd></span><span class="touch-only"><i>Fly</i></span> a helicopter to fly anywhere and jump out of (<span class="mouse-only">the pointer flies it, the left button held is up, the right down, the wheel its throttle; or <kbd>W</kbd> and <kbd>S</kbd></span><span class="touch-only"><i>Up</i> and <i>Down</i></span>); click the map to parachute in anywhere. Past half a minute off it, the run is not timed.</li>
+        <li id="roamTip" hidden><b>The open mountain</b>Ride off the run wherever you like: a fall out there only holds you up a moment. <span class="mouse-only"><kbd>G</kbd></span><span class="touch-only"><i>Sled</i></span> calls a rocket sled to drive back up, <span class="mouse-only"><kbd>V</kbd></span><span class="touch-only"><i>Fly</i></span> a helicopter to fly anywhere and jump out of (<span class="mouse-only">the pointer flies it, the left button held is up, the right down, the wheel its throttle; or <kbd>W</kbd> and <kbd>S</kbd></span><span class="touch-only"><i>Up</i> and <i>Down</i></span>), <span class="mouse-only"><kbd>J</kbd></span><span class="touch-only"><i>Buggy</i></span> a snow buggy, quick on the roads and slow in deep snow (<span class="mouse-only">the left button is its gas, the right its brake, <kbd>Space</kbd> its handbrake; or the arrows</span><span class="touch-only"><i>Gas</i> and <i>Brake</i></span>); click the map to parachute in anywhere. Past half a minute off it, the run is not timed.</li>
         <li><b>More</b><span class="mouse-only"><kbd>H</kbd> or <kbd>Esc</kbd> opens the menu, <kbd>M</kbd> the map of the runs, <kbd>Enter</kbd> starts the run again.</span><span class="touch-only">The <i>Menu</i> button has the map of the runs, the skier and the settings.</span></li>
       </ul>
       <button id="tutorialGo" class="go" type="button">Let's ride</button>
@@ -1160,6 +1221,9 @@
         <div class="seg" id="views" role="group" aria-label="View"></div>
         <label class="row slider"><span class="label">Distance</span><input id="distance" type="range" min="0.5" max="3" step="0.05" value="1" aria-label="How far the view is from the skier"><output id="distanceOut">1.0×</output></label>
         <div class="field" id="slowmoField"><span class="label">Jumps in slow motion</span><div class="seg" id="slowmoSeg" role="group" aria-label="Jumps off the kickers in slow motion, in the cinematic view"></div></div>
+        <h2>Replay</h2>
+        <p class="note" id="replaySays" style="margin-top: 0">The last minute of your ride: look at it again from any side, cut it, save it as a video, or report a problem in it.</p>
+        <button id="replayGo" class="wide" type="button">Watch the replay</button>
       </section>
       <section class="tab" id="tabSettings" data-tab="settings" role="tabpanel" aria-label="Settings" hidden>
         <h2>On the screen</h2>
@@ -1173,10 +1237,10 @@
         <p class="note" id="safeNote" hidden><span></span> <button type="button">Try full detail</button></p>
         <p class="note" id="problemNote" hidden></p>
         <label class="row slider"><span class="label">Blur</span><input id="blur" type="range" min="0" max="2" step="0.05" value="0.5" aria-label="How much the far background and what moves are blurred"><output id="blurOut">1.0×</output></label>
-        <p class="keys"><kbd>H</kbd> or <kbd>Esc</kbd> menu · <kbd>M</kbd> map · <kbd>R</kbd> watch or ride · <kbd>Space</kbd> pause (carrying arms, attack) · <kbd>O</kbd> orc hunt · <kbd>N</kbd> minimap · <kbd>I</kbd> info</p>
+        <p class="keys"><kbd>H</kbd> or <kbd>Esc</kbd> menu · <kbd>M</kbd> map · <kbd>R</kbd> watch or ride · <kbd>Space</kbd> pause (carrying arms, attack) · <kbd>O</kbd> orc hunt · <kbd>N</kbd> minimap · <kbd>I</kbd> info · <kbd>L</kbd> replay of the last minute</p>
         <p class="keys more"><b>Views</b> <kbd>C</kbd> cinema · <kbd>B</kbd> behind · <kbd>S</kbd> beside · <kbd>A</kbd> from above · <kbd>F</kbd> free</p>
         <p class="keys more"><b>Mouse</b> point to steer · hold to brake · right-click for a 180 · scroll to zoom · click to skip to the next run</p>
-        <p class="keys more"><b>Keys</b> arrows steer · <kbd>Shift</kbd> brake · <kbd>X</kbd> 180 · <kbd>Z</kbd> (held) skate · <kbd>G</kbd> rocket sled, <kbd>V</kbd> helicopter (Lyngen) · <kbd>Enter</kbd> next run (twice, mid-run) · <kbd>1</kbd>–<kbd>0</kbd> the way back</p>
+        <p class="keys more"><b>Keys</b> arrows steer · <kbd>Shift</kbd> brake · <kbd>X</kbd> 180 · <kbd>Z</kbd> (held) skate · <kbd>G</kbd> rocket sled, <kbd>V</kbd> helicopter, <kbd>J</kbd> snow buggy (Lyngen) · <kbd>Enter</kbd> next run (twice, mid-run) · <kbd>1</kbd>–<kbd>0</kbd> the way back</p>
         <p class="keys more"><b>On foot</b> <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrows walk · click to strike</p>
         <p class="keys more"><b>Arms</b> <span id="armKeys">with Orcs &amp; weapons on</span> · <kbd>Space</kbd> or the mouse button attacks (held, fires on) · <kbd>Q</kbd> <kbd>E</kbd> or <kbd>Tab</kbd> lock on another foe, or click on one · <kbd>Shift</kbd> brakes · <i>Aiming: Free</i> fires at the mark</p>
       </section>

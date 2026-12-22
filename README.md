@@ -45,7 +45,9 @@ kicker, and mountain birches, low and crooked toward the treeline, stand out ont
 The whole Lyngen peninsula about the run may be ridden, from its northern tip to south of Jiehkkevárri, its highest mountain, and down
 to the sea: its ground comes in tiles at four metres as you near it. Out there deep snow, trees, stones and landings are more forgiving
 than by the run, and a fall only holds you up a moment: you get up where you fell. *Sled* (`G`) calls a rocket sled down to you, to
-drive anywhere, up as well as down, and hop off again; *Fly* (`V`) a helicopter, to fly over all of it (the pointer steers it, the mouse's left button climbs, the right sinks, the wheel sets the throttle; or *Up* and *Down*, `W` and `S`) and step off or jump out of; and a
+drive anywhere, up as well as down, and hop off again; *Fly* (`V`) a helicopter, to fly over all of it (the pointer steers it, the mouse's left button climbs, the right sinks, the wheel sets the throttle; or *Up* and *Down*, `W` and `S`) and step off or jump out of; *Buggy* (`J`) a snow buggy, made for the roads: 160 horsepower from a turbo, an
+automatic with five gears, near 150 km/h on asphalt, 110 on packed snow, some 40 in deep snow, its horse left behind meanwhile (the left button or the up arrow is its gas, the right or the down arrow its brake, `Space`
+its handbrake, for sliding); and a
 click anywhere on the map drops you there by parachute. A run left for more than half a minute, or begun or helped in any of those
 ways, is not timed. The real roads are there, asphalt or packed snow, with their tunnels, and the marked footpaths trodden in the snow.
 (On a phone the land is drawn simply, and only the run itself is ridden, unless *Snow* and the trees are asked for in full:
@@ -54,6 +56,11 @@ ways, is not timed. The real roads are there, asphalt or packed snow, with their
 Terrain and footpaths: contains data from [Kartverket](https://www.kartverket.no),
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), smoothed and cut for the piste. Roads: contains data under
 [NLOD](https://data.norge.no/nlod/en/2.0) made available by Statens vegvesen. How it is made: [`lyngen/README.md`](lyngen/README.md).
+
+The last minute ridden can be seen again at any time (`L`, or *Replay* in the menu): from the cinematic view, as it was played, from
+behind, beside or freely about it, slowed down or not. Pull the handles at the ends of the bar to cut it, and save what is between them as
+a video, 720p (4 Mbit/s) or 1080p (20 Mbit/s), without sound. *Report a problem* copies where you were and what happened in that stretch, with
+what you write about it, as text to paste to whoever works on the game (`npm run report` reads it).
 
 ## Watching and riding
 

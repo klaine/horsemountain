@@ -60,6 +60,8 @@ export interface Land {
   treeNear?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number } | null;
   /** The trees standing within `r` metres of a point, for steering between them. */
   treesAbout?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number }[];
+  /** Where this land's own scene begins in the world it is cut from, metres east and south (for saying where in the world a place is). */
+  origin?: [number, number];
   /** Whether a point can be ridden, off the piste: on the land drawn about the run (none given, anywhere). */
   roam?(x: number, z: number): boolean;
   /** Where a point lies against the run; `hint`, the `s` of a point near it, makes it quicker. */
@@ -80,6 +82,9 @@ export interface Land {
   /** On open land: whether there is, or will be, ground to go about on at a point; and whether it has come. */
   lands?(x: number, z: number): boolean;
   tilesCome?(x: number, z: number): boolean;
+  /** Whether the road at a point is no more than a footpath; and the nearest road (no footpath) to a point: where on it, and which way it goes. */
+  trodden?(x: number, z: number): boolean;
+  nearRoad?(x: number, z: number, reach: number, paved?: boolean): { x: number; z: number; way: number; paved: boolean } | null;
   /** Whether a point is on a road: ploughed, so no loose snow to sink into. */
   onRoad?(x: number, z: number): boolean;
   /** How high the snow is drawn at a point off the run's own snow (its triangles stand off the land by up to `FIT_WITHIN`); nothing where that is not known. */
@@ -1721,7 +1726,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     drop: (y: number) => worldHeight(slice.run.heights[0]) - worldHeight(y),
     fall: worldHeight(slice.run.heights[0]) - worldHeight(slice.run.heights[slice.run.heights.length - 1]),
     get length() { return way.length; },
-    half: slice.half, loose: LOOSE[slice.world], edges, height: heightHere, snowAt, treeNear, treesAbout, frame, at, kickable, group,
+    half: slice.half, origin: [ox, oz], loose: LOOSE[slice.world], edges, height: heightHere, snowAt, treeNear, treesAbout, frame, at, kickable, group,
     // (Which way down is ridden, on a run that parts: kept to the one ridden on until another's path is two metres nearer, so that
     // where the two paths lie side by side, as they part, it does not go to and fro.)
     ...(ways.length > 1 ? {
@@ -1750,7 +1755,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     roam: (x, z) => intoNear(x, z) > 30 || come(x, z) && height(x, z) > 0.6,
     ...(tiles ? { lands: (x: number, z: number) => about(x, z, (a, b) => tiles!.has(a, b)), tilesCome: come } : {}),
     ...(game ? { drawnAt } : {}),
-    ...(roads ? { onRoad: (x: number, z: number) => !Number.isNaN(roads.floor(x, z)) || !!roads.at(x, z, 0.4), goIn: (x: number, z: number, y: number) => roads.goIn(x, z, y), eyeIn: (p: { x: number; y: number; z: number }) => roads.eyeIn(p) } : {}),
+    ...(roads ? { onRoad: (x: number, z: number) => !Number.isNaN(roads.floor(x, z)) || !!roads.at(x, z, 0.4), trodden: (x: number, z: number) => (roads.at(x, z, 0.4)?.road.rank ?? 0) < 0, nearRoad: (x: number, z: number, reach: number, paved?: boolean) => roads.nearest(x, z, reach, paved), goIn: (x: number, z: number, y: number) => roads.goIn(x, z, y), eyeIn: (p: { x: number; y: number; z: number }) => roads.eyeIn(p) } : {}),
     ...(wide ? { bounds: [wide.x0, wide.z0, wide.x0 + (wide.nx - 1) * wide.cell, wide.z0 + (wide.nz - 1) * wide.cell] as [number, number, number, number] } : {}),
     keepAbout: (x, z) => {
       const now = performance.now(), share = lastLod.within < TERRAIN_LOD.normal.within ? 0.6 : 1;

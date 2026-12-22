@@ -11,13 +11,14 @@
     "skirun": "tsx tools/skiRun.ts",
     "lyngen": "tsx lyngen/tools/lyngen.ts",
     "village": "tsx tools/village.ts",
-    "sculpt": "tsx tools/sculpt.ts"
+    "sculpt": "tsx tools/sculpt.ts",
+    "report": "node tools/report.mjs"
   },
   "repository": { "type": "git", "url": "git+https://github.com/klaine/horsemountain.git" },
   "homepage": "https://horsemountain.klaine.net",
   "license": "UNLICENSED",
   "private": true,
   "type": "module",
-  "dependencies": { "three": "^0.187.0" },
+  "dependencies": { "mp4-muxer": "^5.2.2", "three": "^0.187.0" },
   "devDependencies": { "@types/three": "^0.187.0", "tsx": "^4.23.15", "typescript": "^7.0.2", "vite": "^8.3.8" }
 }

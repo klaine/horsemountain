@@ -52,7 +52,7 @@ import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BODIES, FigureLibrary, figureBytes } from '../src/figures/library';
 import { putOn, skiMaterial } from '../src/figures/gear';
-import { type AirControls, type RideControls, Rider, SLASH_MARKS } from '../src/figures/alpine';
+import { type AirControls, type RideControls, Rider, seatedPose, SLASH_MARKS } from '../src/figures/alpine';
 import { type BodySpec, type Ground, HUMAN, humanSpec, JOINTS, Ragdoll } from '../src/figures/ragdoll';
 import { Horse, horseAirPose, horseRidePose, loosely, type HorseSkis, saddlePose } from '../src/figures/horse';
 import { horseCoatMaterial } from '../src/figures/horseCoat';
@@ -73,6 +73,11 @@ import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
 import { Air } from './slopeAir';
 import { Ghost, ghostOf, ghostText } from './slopeGhost';
+import { type Eye, moodsOf, Replay } from './slopeReplay';
+import { ReplayBar } from './slopeReplayBar';
+import { makeFilm, saveAs, type Size, SIZES } from './slopeFilm';
+import { gzipped, readReport, REPORT, type Report, reportText } from './slopeReport';
+import { Director, type Moment, type Shot, standsStill, type Subject, subjectOf, type Track } from './slopeCinema';
 import { codeIn, PeerFigures, Peers } from './slopePeers';
 import { type Boss, type Den, type FoeKind, Horde, type HordeWay } from './slopeOrcs';
 import { FOES } from './slopeFoes';
@@ -81,6 +86,7 @@ import { Boosters, PIPE, Pipe, Spires } from './slopeArena';
 import { Splatter } from './slopeSplatter';
 import { ARM, type ArmPose, Parachute, reachFor, RobotArm, Drop, type Flight, Throw, Jump } from './slopeArm';
 import { Helicopter } from './slopeHeli';
+import { Buggy, Drive, FRAME, UNDER, type Under } from './slopeBuggy';
 import { Tornado } from './slopeStorm';
 import { Blast } from './slopeBlast';
 import { SAUCER, Saucer } from './slopeSaucer';
@@ -1934,7 +1940,7 @@ async function start() {
   const reinsNow = () => {
     if (who !== 'mounted' || foot) return;
     rider.updateMatrixWorld(true);
-    if (crash || (cat && cat.t < cat.gather[1])) { horse.setReins(null); return; }
+    if (crash || atWheel || (cat && cat.t < cat.gather[1])) { horse.setReins(null); return; }
     jockeyHands[0].getWorldPosition(reinHands[0]);
     jockeyHands[1].getWorldPosition(reinHands[1]);
     horse.setReins(reinHands);
@@ -2118,6 +2124,25 @@ async function start() {
     }
     rideBreak = false;
     at.forEach((p, k) => lay(c.meshes[k], c.laid, p, now.way, halfOf(now.skid), here, ride.deep));
+    c.laid++;
+    sendSteps(c, from, c.laid);
+    showChunk(c);
+  };
+  /** The buggy's: two broad ruts behind its back wheels, as deep as the snow it goes through; none on asphalt, in a tunnel or in the air. */
+  const layTyres = (d: Drive) => {
+    const rear = d.wheels.filter((k) => !k.front);
+    if (inBore || rear.some((k) => !k.down) || rear[0].under === UNDER.asphalt) { rideBreak = true; return; }
+    const at = rear.map((k) => onSnow(k.at)), dir = d.dir(), left = runLeft(here), ahead = runDir(here), way = Math.atan2(dir.dot(left), dir.dot(ahead)), half = d.frame.wheel * 0.42;
+    let c = rideChunks[rideChunks.length - 1];
+    const fresh = !c || c.run !== rideRun || c.meshes.length !== at.length, far = at[0].distanceTo(lastLaid);
+    if (!fresh && !rideBreak && far < 0.4) return;
+    if (fresh || far > TRACKS.gap) rideBreak = true;
+    lastLaid.copy(at[0]);
+    if (fresh) c = newChunk(at.length, null); else if (c.laid + (rideBreak ? 3 : 1) > TRACKS.chunk) c = newChunk(at.length, rideBreak ? null : c);
+    const from = c.laid;
+    if (rideBreak && c.laid) { c.meshes.forEach((m, k) => { pinch(m, c.laid); lay(m, c.laid + 1, at[k], way, 0, here, 0); }); c.laid += 2; }
+    rideBreak = false;
+    at.forEach((p, k) => lay(c.meshes[k], c.laid, p, way, half * (1 + Math.min(1, rear[k].slip / 6)), here, Math.min(1, rear[k].under.deep * 1.8)));
     c.laid++;
     sendSteps(c, from, c.laid);
     showChunk(c);
@@ -2491,6 +2516,7 @@ async function start() {
    */
   const noteProblem = (what: string) => {
     console.warn(`Grand Horse Mountain: ${what}`);
+    happened?.(`problem: ${what.slice(0, 300)}`);
     // (The last six kept, oldest first: the first of a run of them is where it began, which the last alone had hidden.)
     try {
       const was = JSON.parse(localStorage.getItem('slope.problems') ?? '[]') as { what: string; at: string }[];
@@ -2500,6 +2526,8 @@ async function start() {
     showProblem?.();
   };
   let showProblem: (() => void) | null = null;
+  /** What happens told to the replay as it is kept, with where it was: for its line, and for a report of a problem (`replay`). */
+  let happened: ((what: string, more?: unknown) => void) | null = null;
   /** The pose's numbers made sane before they pose a body: each gone to no number set to nothing, and the first said (`noteProblem`), once a while. */
   let poseSaidAt = -1e9;
   const sanePose = (c: Record<string, unknown>, where: string) => {
@@ -3042,7 +3070,7 @@ async function start() {
   const trickName = (a: Air) => nameOf(a.kind, halvesOf(a), !!a.cork, styleOf(a), a.fromSwitch, a.kind === 'roll' ? rollsOf(a) : flipsOf(a));
   // What has just happened, said over the picture for a while: a landing, or a fall.
   let told = { text: '', small: '', bad: false, until: 0 };
-  const tell = (text: string, small: string, bad: boolean, seconds: number) => { told = { text, small, bad, until: ride.time + seconds }; };
+  const tell = (text: string, small: string, bad: boolean, seconds: number) => { happened?.(`told: ${text}${small ? `, ${small}` : ''}`); told = { text, small, bad, until: ride.time + seconds }; };
 
   // Points (asked: "add some kind of splashy hit markers / "score points" to show when hitting the orcs with the submachine; and also
   // scores for the jumps and tricks based on the trick complexity, air time and jump length"): won riding, counted at the top left, and
@@ -3805,7 +3833,7 @@ async function start() {
   const resetRide = () => {
     if (sledding) hopOff();
     if (land.open && !carting) cart.group.visible = false;
-    runOver = null; fromTop = true; toldFor = null; risesHere = false; sledAsked = false; heliAsked = false;
+    runOver = null; fromTop = true; toldFor = null; risesHere = false; sledAsked = false; heliAsked = false; buggyAsked = false;
     // (Down the run's own way, on a run that parts: the demo run flown down it, and each run begun at its top. Or the piste chosen's.)
     land.setWay?.(startWay());
     leaveFoot();
@@ -4118,13 +4146,13 @@ async function start() {
    * under its parachute; driven then wherever the skier steers, up the mountain as readily as down, trees and stones only turning it
    * aside, until it is hopped off again. A run it has been called on is not timed.
    */
-  let sledding = false, sledAsked = false, heliAsked = false;
+  let sledding = false, sledAsked = false, heliAsked = false, buggyAsked = false;
   const SLED = { push: 11, tuck: 5, from: 17, to: 31 };
   const canSled = () => roaming() && !foot && !cat && !crash && !quiet && !trip;
   const callSled = () => {
     if (sledding) { hopOff(); tell('Off the sled', 'call it again whenever you like', false, 2.5); return; }
-    if (cat?.by === 'heli') return;
-    heliAsked = false;
+    if (cat?.by === 'heli' || cat?.by === 'buggy') return;
+    heliAsked = buggyAsked = false;
     if (sledAsked) { sledAsked = false; tell('The sled sent away', '', false, 1.5); return; }
     if (!canSled()) { if (land.open && mode === 'ride' && !offPisteOn) tell('No sled', 'allow Off piste in the menu first', true, 2.5); return; }
     sledAsked = true;
@@ -4193,10 +4221,11 @@ async function start() {
   const heliFloor = (x: number, z: number) => Math.max(0, ground(x, z), ground(x + 1.6, z), ground(x - 1.6, z), ground(x, z + 1.6), ground(x, z - 1.6));
   const callHeli = () => {
     if (cat?.by === 'heli') { if (flyingHeli()) leaveHeli(cat); return; }
+    if (cat?.by === 'buggy') return;
     if (heliAsked) { heliAsked = false; tell('The helicopter sent away', '', false, 1.5); return; }
     if (!canSled()) { if (land.open && mode === 'ride' && !offPisteOn) tell('No helicopter', 'allow Off piste in the menu first', true, 2.5); return; }
     if (sledding) hopOff();
-    sledAsked = false; heliAsked = true;
+    sledAsked = buggyAsked = false; heliAsked = true;
     tell('The helicopter is on its way', 'coming to a stop for it', false, 4);
   };
   const stepHeliAsked = () => {
@@ -4223,6 +4252,8 @@ async function start() {
   /** It a step on: in out of the sky and down beside the skier; then, the skier on it, up off the snow, and flown. */
   const flyHeli = (c: Catapult, dt: number) => {
     const h = c.heli!, F = HELI_FLY, t = c.t;
+    // (What is told goes by the ride's own clock, which stands still while one is carried: it had stayed up for the whole flight.)
+    if (!c.fly) told.until -= dt;
     if (c.fly || dt <= 0) return;
     if (t < HELI_T.board) {
       const k = 1 - smooth(t / HELI_T.lands), dir = heliDir(h.way);
@@ -4363,6 +4394,224 @@ async function start() {
     const g = ground(h.at.x, h.at.z);
     return h.at.y - g > 30 ? h.at.clone().setY(g) : h.at.clone();
   };
+  /**
+   * The snow buggy (asked: "add a quad / snow buggy vehicle that the player can drive on the roads, it can traverse also snow but not
+   * superfast. this should have fun to play and drive physics to explore the roads"): out on the open mountain, *Buggy* (or `J`) has the
+   * skier brake to a stop, and it is let down beside it, bouncing on its springs. How it goes is `Drive`, in `slopeBuggy.ts`; here, what
+   * lies under each wheel (asphalt, packed snow, a footpath, the piste, the mountain's loose snow), what it runs into, and what is asked of
+   * it: steered as the skier is, its gas and its brake (then back) by the arrows or `W` and `S`, by the mouse's two buttons, or by the
+   * stick and the two held buttons; `Space` its handbrake, which a hard brake in a bend is too, for one with no such key.
+   */
+  interface BuggyTake { on: Vector3; side: number; drive: Drive; off: Vector3 | null; eye: Vector3; way: number; look: Vector3; dry: Vector3; told: number; braking: boolean; jolt: number; road: string; gone: number; gas: number }
+  const BUGGY_T = { lands: 1.5, board: 2.2 };
+  const buggy = new Buggy();
+  scene.add(buggy.group);
+  const buggyAsk = { gas: 0, mouse: 0, slide: false };
+  /** The buggy left standing where it was stepped off: seen until it is far behind, and driven again by asking for it beside it. */
+  let buggyLeft: Drive | null = null;
+  const drivingBuggy = () => cat?.by === 'buggy' && cat.t > BUGGY_T.board;
+  const callBuggy = () => {
+    if (cat?.by === 'buggy') { if (drivingBuggy()) leaveBuggy(cat); return; }
+    if (cat?.by === 'heli') return;
+    if (buggyAsked) { buggyAsked = false; tell('The buggy sent away', '', false, 1.5); return; }
+    if (!canSled()) { if (land.open && mode === 'ride' && !offPisteOn) tell('No buggy', 'allow Off piste in the menu first', true, 2.5); return; }
+    if (sledding) hopOff();
+    sledAsked = heliAsked = false; buggyAsked = true;
+    tell('The buggy is on its way', 'coming to a stop for it', false, 4);
+  };
+  const stepBuggyAsked = () => {
+    if (!buggyAsked) return;
+    if (!canSled()) { buggyAsked = false; return; }
+    if (!air && ride.speed < 0.8) { buggyAsked = false; WAYS.buggy.begin(); }
+  };
+  const roadUnder = (x: number, z: number): Under => {
+    const road = land.onRoad?.(x, z);
+    if (road) return inBore || (land.snowAt?.(x, z) ?? 1) < 0.6 ? UNDER.asphalt : land.trodden?.(x, z) ? UNDER.path : UNDER.packed;
+    return ride.out < 0.01 && Math.abs(land.frame(x, z, ride.down).left) < land.half && !land.loose ? UNDER.groomed : UNDER.snow;
+  };
+  const buggyWorld = { height: (x: number, z: number) => ground(x, z), under: roadUnder };
+  const beginBuggy = () => {
+    const { on, begun, side } = takenFor(), up = along(ride.way, here).setY(0).normalize(), across = up.clone().cross(UP), frame = FRAME;
+    const by = (o: number) => on.clone().addScaledVector(across, o), clear = (p: Vector3) => !land.treeNear?.(p.x, p.z, frame.base + 0.3) && (!land.lands || land.lands(p.x, p.z)) && ground(p.x, p.z) > 0.6;
+    const kept = buggyLeft && buggyLeft.at.distanceTo(on) < 14 ? buggyLeft : null, spot = [2.6, 4, 6.5].flatMap((o) => [by(side * o), by(-side * o)]).find(clear) ?? by(side * 2.6);
+    const drive = kept ?? new Drive(frame);
+    // (On a road, or just beside one, on the road, headed along it the way the skier faces the more.)
+    const road = kept ? null : land.nearRoad?.(on.x, on.z, 9) ?? null;
+    let way = Math.atan2(up.x, up.z);
+    if (road) {
+      way = Math.cos(road.way - way) < 0 ? road.way + Math.PI : road.way;
+      const to = [5, 8, -5].map((k) => new Vector3(road.x + Math.sin(way) * k, 0, road.z + Math.cos(way) * k)).map((p) => land.nearRoad!(p.x, p.z, 6)).find((q) => q && Math.hypot(q.x - on.x, q.z - on.z) > 2.6 && !land.treeNear?.(q.x, q.z, 1));
+      if (to) { spot.set(to.x, ground(to.x, to.z), to.z); way = Math.cos(to.way - way) < 0 ? to.way + Math.PI : to.way; }
+    }
+    if (!kept) drive.put(spot.x, spot.z, way, buggyWorld, 7);
+    buggyLeft = null;
+    Object.assign(buggyAsk, { gas: 0, mouse: 0, slide: false });
+    cat = { ...begun, by: 'buggy', ...NONE, takes: BUGGY_T.lands, gather: [BUGGY_T.lands, BUGGY_T.board],
+      buggy: { on, side, drive, off: null, eye: new Vector3(), way, look: new Vector3(), dry: spot.clone(), told: 0, braking: false, jolt: 0, road: '', gone: 0, gas: 0 } };
+  };
+  /** Driven by a script (`__slope.buggyDrive`), for trying it. */
+  let driveBy: { gas: number; steer: number; slide: boolean } | null = null;
+  const buggyWants = (b: BuggyTake) => {
+    if (driveBy) return { ...driveBy };
+    const k = want.keys, by = aim.on ? aim : stickHeld === null && tilting() ? tilt : stick, d = b.drive;
+    const x = (k.right ? 1 : 0) - (k.left ? 1 : 0) || by.x, held = (k.up || buggyAsk.gas || skateHeld ? 1 : 0) - (k.down || want.brakeKey || want.brakeTouch ? 1 : 0) + buggyAsk.mouse;
+    // (The pointer only steers: up and down with it is no more than where it lies. A thumb's stick is pushed on, and pulled back.)
+    const gas = clamp(held || (aim.on ? 0 : by.y), -1, 1), steer = clamp(x, -1, 1);
+    return { gas, steer, slide: buggyAsk.slide || (gas < -0.5 && Math.abs(steer) > 0.75 && d.speed > 6 && !want.keys.down) };
+  };
+  const driveBuggy = (c: Catapult, dt: number) => {
+    const b = c.buggy!, d = b.drive;
+    if (dt <= 0) return;
+    told.until -= dt;
+    const driven = c.t > BUGGY_T.board, a = driven ? buggyWants(b) : { gas: 0, steer: 0, slide: false };
+    // (Waiting for the ground ahead to come, as the helicopter does; and turned back short of the end of all the land there is.)
+    const s = d.speed, ax = d.at.x + d.v.x * 4, az = d.at.z + d.v.z * 4, wait = land.tilesCome && land.lands?.(ax, az) && !land.tilesCome(ax, az);
+    const edge = land.bounds && (ax < land.bounds[0] + 60 || az < land.bounds[1] + 60 || ax > land.bounds[2] - 60 || az > land.bounds[3] - 60) || (land.lands && !land.lands(ax, az) && !land.onRoad?.(d.at.x, d.at.z));
+    if ((wait || edge) && s > 9) a.gas = Math.min(a.gas, -0.6);
+    if (edge && c.t > b.told) { b.told = c.t + 6; tell('The edge of the map', 'turn back', false, 2.5); }
+    d.step(dt, a, buggyWorld);
+    b.gas = Math.max(0, a.gas);
+    b.braking = a.gas < -0.05 && d.v.dot(d.dir()) > 0.5;
+    b.gone += s * dt;
+    // In a tunnel, kept between its walls: scraped along them, and what was going into them turned along.
+    const m = d.foot(), hold = land.goIn?.(d.at.x, d.at.z, m.y);
+    inBore = !!hold;
+    if (hold) {
+      const wide = d.frame.track, across = new Vector3(-hold.dz, 0, hold.dx), deep = land.goIn!(d.at.x + across.x * wide, d.at.z + across.z * wide, m.y), other = land.goIn!(d.at.x - across.x * wide, d.at.z - across.z * wide, m.y);
+      const hit = [deep && { h: deep, k: 1 }, other && { h: other, k: -1 }].find((q) => q && q.h.touched);
+      if (hit) {
+        d.at.x = hit.h.x - across.x * wide * hit.k; d.at.z = hit.h.z - across.z * wide * hit.k;
+        const into = d.v.dot(across) * hit.k;
+        if (into > 0) { d.v.addScaledVector(across, -into * hit.k * 1.25); d.v.multiplyScalar(1 - 0.6 * dt); if (into > 3) { b.jolt = Math.min(1, into / 9); gunSound.hear('chop'); } }
+      }
+      land.goIn!(d.at.x, d.at.z, m.y);
+    } else {
+      // Trees, by its nose and by its tail: put off them, and turned about them.
+      const dir = d.dir();
+      for (const k of [1, -1]) {
+        const x = d.at.x + dir.x * d.frame.base * 0.8 * k, z = d.at.z + dir.z * d.frame.base * 0.8 * k, t = land.treeNear?.(x, z, d.frame.track);
+        if (!t) continue;
+        const hard = d.bump(t.x - dir.x * d.frame.base * 0.8 * k, t.z - dir.z * d.frame.base * 0.8 * k, Math.min(t.r, 0.7));
+        if (hard > 3) { b.jolt = Math.min(1, hard / 12); gunSound.hear('chop'); snowBurst(new Vector3(t.x, d.at.y + 1.2, t.z), 1, 24, 3); }
+      }
+      // The sea: no going in. Back where it was last dry.
+      if (ground(d.at.x, d.at.z) < 0.35 && !land.onRoad?.(d.at.x, d.at.z)) {
+        const back = b.dry.clone().sub(d.at).setY(0).normalize();
+        d.at.x += back.x * 0.6; d.at.z += back.z * 0.6; d.v.set(back.x * 2.5, 0, back.z * 2.5);
+        if (c.t > b.told) { b.told = c.t + 4; tell('Too deep', 'it does not swim', false, 2); }
+      } else if (d.air === 0) b.dry.copy(d.at);
+    }
+    if (d.landed > 2.5) { b.jolt = Math.max(b.jolt, Math.min(1, d.landed / 13)); if (d.landed > 5) { snowBurst(d.foot(), 1.2, 30, 3); if (roadUnder(d.at.x, d.at.z).deep < 0.1) gunSound.hear('chop'); } }
+    d.landed = 0;
+    b.jolt *= Math.exp(-5 * dt);
+    if (driven) layTyres(d);
+    // Snow thrown up behind its wheels: much of it in the loose snow, a haze off a snowed road, a little off the asphalt.
+    if (!inBore) for (const k of d.wheels) {
+      if (!k.down || k.front) continue;
+      const much = (k.under.deep * 2.2 * Math.min(1, s / 7) + (k.under.top < UNDER.asphalt.top ? 0.25 : 0.05) * smooth((s - 6) / 16) + (k.under.top < UNDER.asphalt.top ? 0.35 : 0) * Math.min(1, k.slip / 5)) * 42 * dt;
+      for (let i = Math.floor(much + sprayRng.next()); i > 0; i--) throwPuff(k.at.clone().add(new Vector3(sprayRng.range(-0.2, 0.2), 0.12, sprayRng.range(-0.2, 0.2))), d.v.clone().multiplyScalar(0.25).add(new Vector3(sprayRng.range(-1, 1), sprayRng.range(0.8, 2.2) + k.under.deep * 3, sprayRng.range(-1, 1))), 0.8 + 1.6 * k.under.deep + 0.5 * Math.min(1, s / 20), 1.1);
+      if (k.under.deep > 0.2 && s > 4) for (let i = Math.floor(much * 0.7 + sprayRng.next()); i > 0; i--) throwGrain(k.at.clone().setY(k.at.y + 0.15), d.v.clone().multiplyScalar(0.15).add(new Vector3(sprayRng.range(-1.6, 1.6), sprayRng.range(1.5, 4), sprayRng.range(-1.6, 1.6))));
+    }
+    // (What it is on, said as that changes.)
+    const u = d.wheels[2].under, says = inBore ? 'Tunnel' : u === UNDER.asphalt ? 'Asphalt' : u === UNDER.packed ? 'Snow road' : u === UNDER.path ? 'Footpath' : u === UNDER.groomed ? 'Piste' : 'Loose snow';
+    b.road = d.air > 0.3 ? 'In the air' : says;
+  };
+  /**
+   * Its driver, sat at the wheel (asked: "you can change the buggy into a traditional style, the horse can be hidden when driving it"):
+   * the skier, its skis and poles put away, or the horse's rider, the horse not seen meanwhile, in a puff of snow as it goes and comes
+   * back. (A horse out alone is driven for by its rider too.) Asked of what is going on every frame (`stepBuggy`), and not only as it is
+   * got off, so that no way out of it, a run begun again or another skier chosen, leaves the horse unseen.
+   */
+  let atWheel = false;
+  const inBuggy = () => cat?.by === 'buggy' && cat.t > BUGGY_T.lands;
+  const atWheelNow = (on: boolean) => {
+    if (on === atWheel) return;
+    atWheel = on;
+    horse.model.visible = !on;
+    for (const s of personSkis) s.visible = !on;
+    if (!on) seat();
+  };
+  const rideBuggy = (c: Catapult, dt: number) => {
+    const b = c.buggy!, d = b.drive, u = smooth((c.t - BUGGY_T.lands) / (BUGGY_T.board - BUGGY_T.lands)), mid = middleOf(), dir = d.dir();
+    buggy.place(d, dt, b.braking);
+    if (inBuggy() && !atWheel && who !== 'person') snowBurst(b.on.clone().addScaledVector(UP, 0.8), 1.4, 40, 3);
+    atWheelNow(inBuggy());
+    const to = buggy.stand(), feet = b.on.clone().lerp(to, u).addScaledVector(UP, 0.8 * Math.sin(Math.PI * u));
+    rider.quaternion.copy(uprightTo(dir.clone().setY(0).normalize())).slerp(d.q, u);
+    rider.position.copy(feet);
+    rider.updateMatrixWorld(true);
+    const speed = Math.min(1, d.speed / 25);
+    if (atWheel) {
+      const driver = who === 'person' ? live : jockey;
+      if (driver === jockey) { jockey.model.position.set(0, 0, 0); jockey.model.quaternion.identity(); rider.add(jockey.model); }
+      driver.poseAtWheel(seatedPose({ s: clamp(d.steer * 2.2, -1, 1), jolt: Math.min(1, b.jolt), brake: b.braking ? speed : 0 }), buggy.grips());
+      return feet.addScaledVector(UP, mid);
+    }
+    skier.ride({ s: 0, ski: 0, tuck: clamp(0.18 + 0.35 * speed + 0.4 * b.jolt, 0, 1), brake: 0, tall: clamp(0.25 - speed * 0.2 - b.jolt, 0, 1), flickL: 0, flickR: 0 });
+    return feet.addScaledVector(UP, mid);
+  };
+  const leaveBuggy = (c: Catapult) => {
+    const b = c.buggy!, d = b.drive;
+    if (b.off) return;
+    if (inBore) { tell('Not in the tunnel', 'drive out of it first', true, 2.2); return; }
+    if (d.speed > 8.5 || d.air > 0.1) { tell('Too fast to step off', 'brake to a stop first', true, 2); return; }
+    const across = d.dir().cross(UP).normalize(), out = d.frame.track + 1.4;
+    for (const k of [1, -1]) {
+      const p = d.at.clone().addScaledVector(across, out * k), spot = land.treeNear?.(p.x, p.z, 1) || ground(p.x, p.z) < 0.6 || (land.roam && !land.roam(p.x, p.z)) ? null : p.setY(ground(p.x, p.z));
+      if (spot) { b.off = spot; return; }
+    }
+    b.off = spotNear(d.at.x, d.at.z, 12);
+    if (!b.off) tell('Not here', 'nowhere to stand: drive on a little', true, 2.2);
+  };
+  const finishBuggy = (c: Catapult): Now => {
+    const b = c.buggy!, eye = camera.position.clone(), look = c.eye.look.clone(), dir = b.drive.dir().setY(0).normalize();
+    buggyLeft = b.drive;
+    atWheelNow(false);
+    if (who !== 'person') snowBurst(b.off!.clone().addScaledVector(UP, 0.8), 1.4, 40, 3);
+    standIn(b.off!.x, b.off!.z, dir, 0.5);
+    fromTop = false; cat = null; inBore = false;
+    rideBreak = true;
+    levelTilt(); clearSpray();
+    tell('Off the buggy', `ski on, or ${document.body.classList.contains('mouse') ? 'J' : 'Buggy'} to drive again`, false, 3);
+    handOver(eye, look, dir);
+    return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski: ride.way, skid: 0, tuck: 0, brake: 0 };
+  };
+  /** Every frame: heard as it is driven; and, left, standing on its springs until it is far behind. */
+  const stepBuggy = (dt: number) => {
+    const b = cat?.by === 'buggy' ? cat.buggy! : null;
+    if (atWheel && !inBuggy()) atWheelNow(false);
+    if (b) buggyLeft = null;
+    else if (buggyLeft) {
+      if (dt > 0) buggyLeft.step(dt, { gas: 0, steer: 0, slide: buggyLeft.speed > 0.2 }, buggyWorld);
+      if (buggyLeft.at.distanceTo(focus()) > 400) { buggyLeft = null; buggy.hide(); } else buggy.place(buggyLeft, dt, false);
+    } else if (buggy.group.visible) buggy.hide();
+    buggy.hear(b && dt > 0 && soundHeard() ? smooth((cat!.t - 0.6) / 1.2) : 0, b ? b.drive : null, b ? b.gas : 0);
+  };
+  /** The view after it: low and close behind, swung round with where it goes more than where it points, so that a slide is seen; drawn back as it goes faster. */
+  const buggyShot = (c: Catapult, dt: number) => {
+    const b = c.buggy!, d = b.drive, e = c.eye, big = 1.04 * Math.max(0.7, distance), dir = d.dir().setY(0).normalize();
+    if (c.t < BUGGY_T.board) {
+      const across = dir.clone().cross(UP).multiplyScalar(-b.side), to = b.on.clone().addScaledVector(across, 5.5 * big).addScaledVector(dir, -7.5 * big).addScaledVector(UP, 3 * big);
+      standCamera(to, 1.2, b.on.clone().addScaledVector(UP, 1));
+      e.at.copy(e.start).lerp(to, smooth(c.t / 1.2));
+      e.look.lerp(b.on.clone().lerp(d.at, 0.4).addScaledVector(UP, 1.2), ease(dt, 5) * turnIn(c));
+      camera.position.copy(e.at);
+      b.eye.copy(camera.position).sub(d.at); b.look.copy(e.look).sub(d.at);
+      return b.on.clone();
+    }
+    const flat = d.v.clone().setY(0), s = flat.length(), goes = flat.dot(dir) < -1 ? dir : dir.clone().lerp(flat.multiplyScalar(1 / Math.max(s, 0.1)), 0.55 * smooth((s - 2) / 5)).normalize(), fast = Math.min(1, s / 30);
+    const now = Math.atan2(b.eye.x, b.eye.z), swung = turnTo(now, Math.atan2(-goes.x, -goes.z), ease(dt, 2.6 + 2.4 * fast)), far = Math.hypot(b.eye.x, b.eye.z), out = far + ((6.4 + 2.2 * fast) * big - far) * ease(dt, 2.5);
+    b.eye.set(Math.sin(swung) * out, b.eye.y + ((2.9 + 0.3 * fast) * big - b.eye.y) * ease(dt, 3), Math.cos(swung) * out);
+    b.look.lerp(goes.clone().multiplyScalar(5 + 7 * fast).setY(1.15 * big + clamp(d.v.y * 0.12, -1.2, 0.8)), ease(dt, 6));
+    camera.position.copy(d.at).add(b.eye);
+    // (Over the snow behind it; and in a tunnel under its roof, which `eyeIn` sees to.)
+    if (!inBore) camera.position.y = Math.max(camera.position.y, ground(camera.position.x, camera.position.z) + 1.1 * big);
+    if (b.jolt > 0.02) camera.position.y -= 0.25 * b.jolt * Math.sin(c.t * 40);
+    e.look.copy(d.at).add(b.look);
+    e.at.copy(camera.position);
+    return d.at.clone();
+  };
+  const buggyNow = () => ({ asked: buggyAsked, driving: drivingBuggy(), left: !!buggyLeft, ...(cat?.buggy ? { at: cat.buggy.drive.at.toArray().map((v) => +v.toFixed(1)), speed: +(cat.buggy.drive.speed * 3.6).toFixed(0), gear: cat.buggy.drive.gear, rpm: Math.round(cat.buggy.drive.rpm), boost: +cat.buggy.drive.boost.toFixed(2), slide: +cat.buggy.drive.slide.toFixed(1), air: +cat.buggy.drive.air.toFixed(2), on: cat.buggy.road, up: +new Vector3(0, 1, 0).applyQuaternion(cat.buggy.drive.q).y.toFixed(2), way: +Math.atan2(cat.buggy.drive.dir().x, cat.buggy.drive.dir().z).toFixed(2), gone: Math.round(cat.buggy.gone), over: +(cat.buggy.drive.foot().y - ground(cat.buggy.drive.at.x, cat.buggy.drive.at.z)).toFixed(2) } : {}) });
   const heliNow = () => ({ throttle: +heliLift.throttle.toFixed(2), asked: heliAsked, flying: flyingHeli(), going: !!heliGoing, ...(cat?.heli ? { t: +cat.t.toFixed(1), at: cat.heli.at.toArray().map(Math.round), over: +(cat.heli.at.y - ground(cat.heli.at.x, cat.heli.at.z)).toFixed(1), speed: +Math.hypot(cat.heli.v.x, cat.heli.v.z).toFixed(1), low: cat.heli.low, way: +cat.heli.way.toFixed(2), jump: cat.heli.jump } : {}) });
 
   /**
@@ -4444,7 +4693,7 @@ async function start() {
   const endRng = new Rng('run end');
   scene.add(robot.group, chute.group, whirl.group, blast.group, saucer.group, snowman.group, folding.group, cart.group, plane.group, iceJump.group, heli.group);
   /** The ways a run may end; and, not dealt, the land turned back the right way up once the run is ridden back to its top. */
-  type Ending = 'arm' | 'whirlwind' | 'blast' | 'saucer' | 'snowman' | 'invert' | 'cart' | 'plane' | 'ice' | 'revert' | 'sled' | 'drop' | 'heli';
+  type Ending = 'arm' | 'whirlwind' | 'blast' | 'saucer' | 'snowman' | 'invert' | 'cart' | 'plane' | 'ice' | 'revert' | 'sled' | 'drop' | 'heli' | 'buggy';
   const ENDINGS: Ending[] = ['arm', 'whirlwind', 'blast', 'saucer', 'snowman', 'invert', 'cart', 'plane', 'ice'];
   /** Whether a way back is ridden back up the run to its top: not on the groomed slope, which has no top to come back to. */
   const needsTop = (e: Ending | 'random' | null) => e === 'invert' || e === 'cart';
@@ -4625,6 +4874,7 @@ async function start() {
     t: number; by: Ending;
     arm: ArmTake | null; whirl: WhirlTake | null; blast: BlastTake | null; saucer: SaucerTake | null; snowman: SnowmanTake | null; plane: PlaneTake | null; ice: IceTake | null; flip: FlipTake | null; cart: CartTake | null;
     heli: HeliTake | null;
+    buggy: BuggyTake | null;
     drop: { fly: Drop | Jump; from: Vector3; wait: number; next: number; set: boolean } | null;
     takes: number; gather: [number, number];
     from: Record<string, Vector3>[] | null; held: boolean;
@@ -4635,7 +4885,7 @@ async function start() {
     /** How long since it was let go. */
     loose: number;
   }
-  const NONE = { arm: null, whirl: null, blast: null, saucer: null, snowman: null, flip: null, cart: null, plane: null, ice: null, drop: null, heli: null };
+  const NONE = { arm: null, whirl: null, blast: null, saucer: null, snowman: null, flip: null, cart: null, plane: null, ice: null, drop: null, heli: null, buggy: null };
   let cat: Catapult | null = null;
   /** The parachute left on the snow at the top as the run begins, spent, for a while: where it came down, how long since, how big. */
   let spent: { riser: Vector3; up: Vector3; t: number; radius: number; reach: number; behind: Vector3 } | null = null;
@@ -4660,7 +4910,7 @@ async function start() {
   /** What it takes, where it lies or stands: a fallen horse and its rider both, from between them. */
   const takenAt = () => (crash ? crash.dolls.reduce((p, d) => p.add(d.doll.middle()), new Vector3()).divideScalar(crash.dolls.length) : rider.position.clone());
   /** What every run's end begins with, `down` the run with its middle at `at`: where the run begins and the way down it; the view as it is. */
-  const endingFrom = (down: number, at: Vector3): Omit<Catapult, 'by' | 'arm' | 'whirl' | 'blast' | 'saucer' | 'snowman' | 'plane' | 'ice' | 'flip' | 'cart' | 'drop' | 'heli' | 'takes' | 'gather'> => {
+  const endingFrom = (down: number, at: Vector3): Omit<Catapult, 'by' | 'arm' | 'whirl' | 'blast' | 'saucer' | 'snowman' | 'plane' | 'ice' | 'flip' | 'cart' | 'drop' | 'heli' | 'buggy' | 'takes' | 'gather'> => {
     // (Out of bounds, the nearest snow of the marked piste instead of the top, `backOnto`.)
     const top = backOnto ? wayOf(backOnto.way).at(backOnto.s, backOnto.left) : land.at(0, 0);
     // (Riding off to another run, its top, where it lies: `trip`.)
@@ -5453,6 +5703,10 @@ async function start() {
       begin: () => beginHeli(), step: (c, dt) => flyHeli(c, dt), hold: (c) => rideHeli(c), lets: (c) => !!c.heli!.jump, ends: (c) => (c.heli!.off ? finishHeli(c) : null),
       shot: (c, dt) => heliShot(c, dt), fov: 60, tumbling: true, coming: 'The helicopter coming in', holding: 'Flying', launch: 1,
     },
+    buggy: {
+      begin: () => beginBuggy(), step: (c, dt) => driveBuggy(c, dt), hold: (c, dt) => rideBuggy(c, dt), lets: () => false, ends: (c) => (c.buggy!.off ? finishBuggy(c) : null),
+      shot: (c, dt) => buggyShot(c, dt), fov: 62, tumbling: false, coming: 'The buggy coming down', holding: 'Driving', launch: 1,
+    },
     drop: {
       begin: () => {}, step: () => {}, lets: () => true, tumbling: true, coming: 'Out of the plane', holding: 'Falling', launch: 1, fov: 60,
       hold: (c) => { rider.quaternion.copy(uprightTo(c.downhill)); rider.position.copy(c.drop!.from).addScaledVector(UP, -middleOf()); rider.updateMatrixWorld(true); skier.air(kicking(c.t)); return c.drop!.from.clone(); },
@@ -5616,7 +5870,8 @@ async function start() {
       middle = way.hold(c, dt);
       speed = dt > 0 ? middle.distanceTo(c.at) / dt : 0;
       const k = smooth((t - c.gather[0]) / (c.gather[1] - c.gather[0]));
-      if (k < 1 && c.from) {
+      // (Not a horse alone, whose rider, come to drive for it, was nowhere before.)
+      if (k < 1 && c.from && !(atWheel && who === 'horse')) {
         // (Gathered from the joints it had, to the joints it is to have held, through the world's frame, as a body gone limp is posed.)
         rider.updateMatrixWorld(true);
         const to = skier.bodies().map((b) => b.joints());
@@ -7014,7 +7269,7 @@ async function start() {
     // (Too fast for the kicker ahead: braked down to it, and no trick chosen off it until it is slow enough.)
     const checking = !quiet && tooFast();
     if (checking && checkingFor && checkingFor !== toldFor) { toldFor = checkingFor; tell('Speed check', 'too fast for the kicker ahead', false, 1.2); }
-    if (checking || stopping || sledAsked || heliAsked) want.brake = true;
+    if (checking || stopping || sledAsked || heliAsked || buggyAsked) want.brake = true;
     if (crash) { rideTrick = null; return; }
     if (air) {
       if (rideTrick && !rideTrick.air) rideTrick.air = air;
@@ -7528,22 +7783,42 @@ async function start() {
   const sledButton = $('sled');
   sledButton.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') return; e.preventDefault(); callSled(); });
   sledButton.addEventListener('click', (e) => { if ((e as PointerEvent).pointerType === 'mouse' || e.detail === 0) { callSled(); sledButton.blur(); } });
-  let sledSaid = '', heliSaid = '';
+  let sledSaid = '', heliSaid = '', buggySaid = '';
+  const buggyButton = $('buggy');
+  buggyButton.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') return; e.preventDefault(); callBuggy(); });
+  buggyButton.addEventListener('click', (e) => { if ((e as PointerEvent).pointerType === 'mouse' || e.detail === 0) { callBuggy(); buggyButton.blur(); } });
   const flightEl = $('flight'), aimUp = $('aim').querySelector('.up') as HTMLElement, aimDown = $('aim').querySelector('.down') as HTMLElement;
   const heliButton = $('heli');
   heliButton.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') return; e.preventDefault(); callHeli(); });
   heliButton.addEventListener('click', (e) => { if ((e as PointerEvent).pointerType === 'mouse' || e.detail === 0) { callHeli(); heliButton.blur(); } });
   const showSled = () => {
-    const says = !land.open || mode !== 'ride' || !offPisteOn ? '' : cat?.by === 'heli' || heliAsked ? '' : sledding ? 'Hop off' : 'Sled';
+    const says = !land.open || mode !== 'ride' || !offPisteOn ? '' : cat?.by === 'heli' || cat?.by === 'buggy' || heliAsked || buggyAsked ? '' : sledding ? 'Hop off' : 'Sled';
     if (says !== sledSaid) { sledSaid = says; sledButton.hidden = !says; if (says) say(sledButton, says); }
     const on = sledAsked || sledding;
     if (sledButton.classList.contains('on') !== on) sledButton.classList.toggle('on', on);
     // (The helicopter's: called; sent away again while it comes; and, flown, stepped off or jumped out of. Up and down are the two held
     // buttons there are, the skating's and the brake's, named so while it is flown.)
-    const flies = flyingHeli(), calls = !land.open || mode !== 'ride' || !offPisteOn || sledAsked ? '' : flies ? (cat!.heli!.low ? 'Step off' : 'Jump') : cat?.by === 'heli' ? '' : 'Fly';
+    const flies = flyingHeli(), calls = !land.open || mode !== 'ride' || !offPisteOn || sledAsked || buggyAsked || cat?.by === 'buggy' ? '' : flies ? (cat!.heli!.low ? 'Step off' : 'Jump') : cat?.by === 'heli' ? '' : 'Fly';
     if (calls !== heliSaid) { heliSaid = calls; heliButton.hidden = !calls; if (calls) say(heliButton, calls); }
     if (heliButton.classList.contains('on') !== (heliAsked || flies)) heliButton.classList.toggle('on', heliAsked || flies);
-    say(skateButton, flies ? 'Up' : 'Skate'); say(brakeButton, flies ? 'Down' : 'Brake');
+    // (And the buggy's: its gas and brake the same two held buttons.)
+    const drives = drivingBuggy(), rolls = !land.open || mode !== 'ride' || !offPisteOn || sledAsked || heliAsked || cat?.by === 'heli' ? '' : drives ? 'Get off' : cat?.by === 'buggy' ? '' : 'Buggy';
+    if (rolls !== buggySaid) { buggySaid = rolls; buggyButton.hidden = !rolls; if (rolls) say(buggyButton, rolls); }
+    if (buggyButton.classList.contains('on') !== (buggyAsked || drives)) buggyButton.classList.toggle('on', buggyAsked || drives);
+    say(skateButton, flies ? 'Up' : drives ? 'Gas' : 'Skate'); say(brakeButton, flies ? 'Down' : 'Brake');
+    if (document.body.classList.contains('driving') !== drives) {
+      document.body.classList.toggle('driving', drives);
+      stickEl.querySelector('.up')!.textContent = drives ? 'Gas' : 'Tuck'; stickEl.querySelector('.down')!.textContent = drives ? 'Brake' : 'Straight';
+      // (A button held as it was being got onto is its gas at once.)
+      if (!drives) { buggyAsk.mouse = 0; buggyAsk.slide = false; }
+      if (drives) tell('Snow buggy', document.body.classList.contains('mouse') ? 'left button gas · right button brake · Space to slide' : 'brake hard in a bend to slide', false, 6);
+    }
+    // (Its speed, its gear, its revs, also as a line filling along the readout's foot, and what it is on.)
+    if (drives) {
+      const d = cat!.buggy!.drive;
+      say(flightEl, `${Math.round(d.speed * 3.6)} km/h · ${d.gear < 0 ? 'R' : d.gear} · ${(Math.round(d.rpm / 100) * 100).toLocaleString('en')} rpm · ${cat!.buggy!.road}`);
+      flightEl.style.setProperty('--revs', d.revs.toFixed(2)); flightEl.classList.toggle('red', d.revs > 0.87);
+    }
     if (document.body.classList.contains('flying') !== flies) {
       document.body.classList.toggle('flying', flies);
       heliLift.mouse = 0;
@@ -7893,7 +8168,7 @@ async function start() {
    */
   let restartAsked = 0;
   /** Whether a click is to be let be, not taken for beginning again: up again in a moment, the sled coming down, or under the parachute. */
-  const onOuting = () => (crash ? risesHere : cat?.by === 'sled' || cat?.by === 'drop' || cat?.by === 'heli');
+  const onOuting = () => (crash ? risesHere : cat?.by === 'sled' || cat?.by === 'drop' || cat?.by === 'heli' || cat?.by === 'buggy');
   const askRestart = () => {
     // (Over, too, once the way back has the skier, which is no longer a fall: Enter then had asked to be pressed again, as mid-run.)
     if (crash || ride.ended || cat || performance.now() < restartAsked) { restartAsked = 0; restart(); return; }
@@ -7936,6 +8211,12 @@ async function start() {
     if (mode === 'ride' && e.key.toLowerCase() === 'x' && !(e.target instanceof HTMLInputElement)) { if (!menuOpen && playing) start180(); e.preventDefault(); return; }
     if (mode === 'ride' && land.open && e.key.toLowerCase() === 'g' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat && !menuOpen && playing) callSled(); e.preventDefault(); return; }
     if (mode === 'ride' && land.open && e.key.toLowerCase() === 'v' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat && !menuOpen && playing) callHeli(); e.preventDefault(); return; }
+    if (mode === 'ride' && land.open && e.key.toLowerCase() === 'j' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat && !menuOpen && playing) callBuggy(); e.preventDefault(); return; }
+    // (Driving, W, A, S and D as the arrows, and Space the handbrake, not the pause: Esc stops for that.)
+    if (cat?.by === 'buggy' && !menuOpen && !(e.target instanceof HTMLInputElement)) {
+      if (WASD[e.code]) { want.keys[WASD[e.code]] = true; e.preventDefault(); return; }
+      if (e.key === ' ') { buggyAsk.slide = true; e.preventDefault(); return; }
+    }
     // (Flying, W and S are up and down, and not the views they are riding.)
     if (flyingHeli() && (e.code === 'KeyW' || e.code === 'KeyS')) { heliLift[e.code === 'KeyW' ? 'up' : 'down'] = true; e.preventDefault(); return; }
     if (mode === 'ride' && e.key.toLowerCase() === 'z' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat) holdSkate(true); e.preventDefault(); return; }
@@ -7954,14 +8235,14 @@ async function start() {
     // longer the walker's, their repeats chose the view from above, or beside, as it rode on.)
     const k = e.key.toLowerCase(), v = views.find((x) => x[2].toLowerCase() === k);
     if (e.target instanceof HTMLInputElement) return;
-    if (k === ' ') { togglePause(); e.preventDefault(); } else if (k === 'r') setMode(mode === 'ride' ? 'watch' : 'ride'); else if (k === 'h') setMenu(!menuOpen); else if (k === 'm') $('openMap').click(); else if (k === 'n') setMini(!miniOn); else if (k === 'i') setInfo(!infoOn); else if (v && !e.repeat) setView(v[1]);
+    if (k === ' ') { togglePause(); e.preventDefault(); } else if (k === 'r') setMode(mode === 'ride' ? 'watch' : 'ride'); else if (k === 'h') setMenu(!menuOpen); else if (k === 'm') $('openMap').click(); else if (k === 'n') setMini(!miniOn); else if (k === 'l') { if (!e.repeat) openReplay(); } else if (k === 'i') setInfo(!infoOn); else if (v && !e.repeat) setView(v[1]);
     else if (k === 'o' && orcsOn) { wakeSound(); setDemoKind('orcs'); setMode('watch'); }
   });
-  window.addEventListener('keyup', (e) => { if (e.code === 'KeyW') heliLift.up = false; if (e.code === 'KeyS') heliLift.down = false; if (e.key === ' ') attackUp(); if (ARROWS[e.key]) want.keys[ARROWS[e.key]] = false; if (WASD[e.code]) want.keys[WASD[e.code]] = false; if (e.key === 'Shift') want.brakeKey = false; if (e.key.toLowerCase() === 'z') holdSkate(false); });
+  window.addEventListener('keyup', (e) => { if (e.key === ' ') buggyAsk.slide = false; if (e.code === 'KeyW') heliLift.up = false; if (e.code === 'KeyS') heliLift.down = false; if (e.key === ' ') attackUp(); if (ARROWS[e.key]) want.keys[ARROWS[e.key]] = false; if (WASD[e.code]) want.keys[WASD[e.code]] = false; if (e.key === 'Shift') want.brakeKey = false; if (e.key.toLowerCase() === 'z') holdSkate(false); });
   // (The window left, as another is clicked or the page put aside: every key and button let go of, and the ride paused, said so, for
   // it went on alone, straight on down the run, with no one at it.)
   window.addEventListener('blur', () => {
-    holdSkate(false); holdBrake(false); heliLift.up = heliLift.down = false; heliLift.mouse = 0;
+    holdSkate(false); holdBrake(false); heliLift.up = heliLift.down = false; heliLift.mouse = 0; buggyAsk.mouse = 0; buggyAsk.slide = false;
     for (const k of Object.keys(want.keys) as (keyof typeof want.keys)[]) want.keys[k] = false;
     want.brakeKey = false; letGo(); letAimGo();
     // (And the trigger, held as the window was left: it had gone on firing when the game went on.)
@@ -8085,17 +8366,19 @@ async function start() {
   // (A right click turns the skier round; a finger held long, which an iPad may also call one, does not: it is firing.)
   let lastPointer = '';
   addEventListener('pointerdown', (e) => { lastPointer = e.pointerType; }, true);
-  canvas.addEventListener('contextmenu', (e) => { if (mode !== 'ride') return; e.preventDefault(); if (!menuOpen && lastPointer === 'mouse' && !flyingHeli()) start180(); });
+  canvas.addEventListener('contextmenu', (e) => { if (mode !== 'ride') return; e.preventDefault(); if (!menuOpen && lastPointer === 'mouse' && !flyingHeli() && cat?.by !== 'buggy') start180(); });
   // (The helicopter's up and down, by the mouse's two buttons. By which of them are down, on every word of it: the second pressed with
   // the first held comes as a move, not a press. Ctrl with the left, a Mac's other right button, is down.)
   const heliMouse = (e: PointerEvent) => {
     if (e.pointerType !== 'mouse') return;
     const left = (e.buttons & 1) > 0, right = (e.buttons & 2) > 0 || (left && e.ctrlKey);
     heliLift.mouse = flyingHeli() && !menuOpen ? (right ? -1 : 0) + (left && !e.ctrlKey ? 1 : 0) : 0;
+    // (The buggy's: gas, and brake.)
+    buggyAsk.mouse = cat?.by === 'buggy' && !menuOpen ? (right ? -1 : 0) + (left && !e.ctrlKey ? 1 : 0) : 0;
   };
-  canvas.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse' && flyingHeli() && !menuOpen) { try { canvas.setPointerCapture(e.pointerId); } catch { /* (held without) */ } } heliMouse(e); });
+  canvas.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse' && (flyingHeli() || cat?.by === 'buggy') && !menuOpen) { try { canvas.setPointerCapture(e.pointerId); } catch { /* (held without) */ } } heliMouse(e); });
   for (const ev of ['pointermove', 'pointerup'] as const) canvas.addEventListener(ev, heliMouse);
-  for (const ev of ['pointercancel', 'lostpointercapture'] as const) canvas.addEventListener(ev, () => { heliLift.mouse = 0; });
+  for (const ev of ['pointercancel', 'lostpointercapture'] as const) canvas.addEventListener(ev, () => { heliLift.mouse = buggyAsk.mouse = 0; });
   // (Not in the free view, whose own turning about the skier takes the wheel; nor the cinematic, which keeps its own distances.)
   canvas.addEventListener('wheel', (e) => {
     // (Flying, the throttle: a notch of a wheel some eighth of it, up for more.)
@@ -8123,7 +8406,7 @@ async function start() {
     // while the arm has it.)
     aimEl.classList.toggle('lost', overPicture && !aim.on && !cat);
     // (But shown as the helicopter is flown, which the pointer steers.)
-    aimEl.classList.toggle('fallen', !!crash || (!!cat && !flyingHeli()));
+    aimEl.classList.toggle('fallen', !!crash || (!!cat && !flyingHeli() && !drivingBuggy()));
     aimEl.classList.toggle('iso', isoRiding());
   };
 
@@ -8209,7 +8492,7 @@ async function start() {
    * The showcase's arm at the moment watched: each in turn, the sword to the bazooka, for two of the cinematic view's shots each, and
    * round again (asked: "the weapons can change between camera cuts, its fine").
    */
-  const showArm = (): Arm => { if (showArmAs) return LADDER.find((a) => a.kind === showArmAs)!; const shots = shotsOf(demo), i = Math.max(0, shots.findIndex((x) => t >= x.t0 && t < x.t1)); return LADDER[Math.floor(i / 2) % LADDER.length]; };
+  const showArm = (): Arm => { if (showArmAs) return LADDER.find((a) => a.kind === showArmAs)!; const { shots } = shotsOf(demo, t), i = Math.max(0, shots.findIndex((x) => t >= x.t0 && t < x.t1)); return LADDER[Math.floor(i / 2) % LADDER.length]; };
   /** The showcase's arm held to one, for a script making a video of it (`__slope.showArm`); none, each in turn again. */
   let showArmAs: ArmKind | null = null;
   /** Watching, how near and how far off an orc each arm is fired at, in metres: the sword at either side, all else ahead. */
@@ -9507,7 +9790,7 @@ async function start() {
       armSaid = arm.kind;
       tell(arm.kind === 'sword' ? 'Sword' : `${arm.name}!`, rolling() ? autoHint(arm, touch) : touch ? arm.hint.replace('click or tap', 'tap').replace('a click', 'a tap').replace('hold to', 'hold a finger on the picture to') : arm.hint, false, 3.5);
     }
-    for (const [w, poles] of poleSets) for (const p of poles) p.visible = !((on || foot) && w === who);
+    for (const [w, poles] of poleSets) for (const p of poles) p.visible = !(((on || foot) && w === who) || atWheel);
     $('tally').hidden = !on;
     armBarUp(on && !!human && !watching);
     for (const [k, g] of arms) if (g.visible && (k !== arm.kind || !on || !human)) g.visible = false;
@@ -10292,12 +10575,12 @@ async function start() {
     // the rider's few metres, the arch and the shards before it filled it.)
     const left = leftOf(dir), mouthAt = (side: number) => b.from.clone().addScaledVector(dir, 13).addScaledVector(left, side * 6);
     const side = ground(mouthAt(1).x, mouthAt(1).z) <= ground(mouthAt(-1).x, mouthAt(-1).z) ? 1 : -1, T0 = ride.time;
-    rideShot = { kind: 'lip', t0: T0, t1: T0 + BURST.mouth, side, fov: shotFov.lip, keep: 6.5, eye: standCamera(mouthAt(side).setY(-Infinity), 1.2, mouth.clone().addScaledVector(UP, 1.5)) };
+    rideShot = { kind: 'lip', t0: T0, t1: T0 + BURST.mouth, side, a: 0.5, b: 0.5, keep: 6.5, eye: standCamera(mouthAt(side).setY(-Infinity), 1.2, mouth.clone().addScaledVector(UP, 1.5)) };
     rideShotFor = air;
     // (The flight's middle, as high as it rises there, and the camera beside it as high, raised over the snow if it must be.)
     const h = b.T * 0.55, mid = b.from.clone().addScaledVector(b.v, h).setY(b.from.y + b.v.y * h - 0.5 * G * h * h), eye = mid.clone().addScaledVector(left, side * BURST.wide);
     eye.y = Math.max(eye.y, ground(eye.x, eye.z) + 1.5);
-    burstNext = { kind: 'side', t0: T0 + BURST.mouth, t1: T0 + b.T + 1.5, side, fov: shotFov.side, eye: standCamera(eye, 1.5, mid) };
+    burstNext = { kind: 'side', t0: T0 + BURST.mouth, t1: T0 + b.T + 1.5, side, a: 0.5, b: 0.5, eye: standCamera(eye, 1.5, mid) };
   };
   /** The shot the burst cuts to once the rider is out of the mouth (`burstOut`). */
   let burstNext: Shot | null = null;
@@ -11170,23 +11453,16 @@ async function start() {
 
   // ---------------------------------------------------------------- the cinematic camera
   /**
-   * The cinematic view (asked: "add a cinematic camera mode"; and that it be the view the page opens in): shots cut one to the next,
-   * as a film of a run is cut. Watching, the demo run is cut into shots once (`shotsOf`), so that it is the same each time and wherever
-   * it is moved to: around each jump a shot of it from a camera set down by the kicker (beside the flight, looking up at it; low on the
-   * snow past the landing, the skier flying at it; just behind the lip, the skier going away from it; or going round the skier in the
-   * air), from a second and a half before the lip to a second after the landing; between them, shots of three and a half to six seconds:
-   * following close behind, alongside, ahead looking back as the camera draws in, from a drone high and ahead, or from a camera beside
-   * the way that the skier comes past. Riding, the shots are those the rider can steer by (following at several heights and distances),
-   * and a jump taken from beside the flight.
+   * The cinematic view (asked: "add a cinematic camera mode"; and that it be the view the page opens in; and then "a better cinematic
+   * camera that varies the angles and overall is "more cinematic" in it's framings etc"): shots cut one to the next, as a film of a run
+   * is cut, chosen and framed by its director (`slopeCinema.ts`). Watching, the demo run is cut once (`shotsOf`), so that it is the same
+   * each time and wherever it is moved to. Riding, a shot the rider can steer by, and between two of those a short look from elsewhere
+   * where the way ahead is clear; and a jump from beside its flight, round it or where it lands.
    */
-  type ShotKind = 'chase' | 'track' | 'ahead' | 'pass' | 'aerial' | 'orbit' | 'side' | 'low' | 'lip';
-  /** A shot: what kind, from when to when, to which side, how wide, and where its camera stands if it stands still. */
-  // (`keep`: how many metres about the skier a camera standing still keeps in the picture, if not some three and a half.)
-  interface Shot { kind: ShotKind; t0: number; t1: number; side: number; fov: number; eye?: Vector3; high?: number; far?: number; keep?: number }
   const FOV = 50;
   /** Whether there is a mouse or a touchpad to point with: a computer, not a phone or a tablet. */
   const finePointer = matchMedia('(hover: hover) and (pointer: fine)').matches;
-  const shotFov: Record<ShotKind, number> = { chase: 50, track: 40, ahead: 34, pass: 42, aerial: 46, orbit: 46, side: 36, low: 30, lip: 50 };
+  const director = new Director({ ground: (x, z) => ground(x, z), trees: (x, z, r) => land.treesAbout?.(x, z, r) ?? [] }, calm.matches);
   /** A camera set down at `p` as high over the snow as asked, and raised until nothing of the land stands between it and `to`. */
   const standCamera = (p: Vector3, up: number, to: Vector3) => {
     p.y = Math.max(p.y, ground(p.x, p.z) + up);
@@ -11199,16 +11475,11 @@ async function start() {
     return p;
   };
   const leftOf = (dir: Vector3) => new Vector3(dir.z, 0, -dir.x);
-  const shotCache = new WeakMap<Demo, Shot[]>();
-  /** The demo run's shots, worked out once. */
-  const shotsOf = (d: Demo): Shot[] => {
-    const known = shotCache.get(d);
-    if (known) return known;
-    const fs = d.frames, last = fs.length - 1, rng = new Rng(`shots ${d.length.toFixed(2)} ${fs.length}`);
-    const posAt = (tt: number) => fs[clamp(Math.round(tt / STEP), 0, last)].p.clone();
-    const dirAt = (tt: number) => { const v = posAt(tt + 0.4).sub(posAt(tt - 0.4)).setY(0); return v.lengthSq() > 1e-6 ? v.normalize() : new Vector3(0, 0, 1); };
+  const shotCache = new WeakMap<Demo, { track: Track; shots: Shot[]; more: Generator<Shot, void> }>();
+  /** The demo run as the director films it. */
+  const demoTrack = (d: Demo): Track => {
+    const fs = d.frames, last = fs.length - 1, airs: [number, number][] = [];
     // The jumps: each time in the air for half a second and more.
-    const airs: [number, number][] = [];
     for (let i = 0; i <= last; i++) {
       if (!fs[i].air) continue;
       let j = i;
@@ -11216,62 +11487,66 @@ async function start() {
       if ((j - i) * STEP > 0.5) airs.push([i * STEP, j * STEP]);
       i = j;
     }
-    const shots: Shot[] = [];
-    const between = ['chase', 'track', 'aerial', 'pass', 'ahead', 'chase', 'pass', 'track'] as const;
-    let n = rng.int(0, between.length - 1);
-    const fill = (t0: number, t1: number) => {
-      while (t1 - t0 > 0.05) {
-        let len = rng.range(3.5, 6);
-        if (t1 - (t0 + len) < 2.2) len = t1 - t0;
-        const kind = between[n++ % between.length], side = rng.chance(0.5) ? 1 : -1, shot: Shot = { kind, t0, t1: t0 + len, side, fov: shotFov[kind] };
-        if (kind === 'pass') {
-          // (Set down beside the way the skier is to come, so that it comes past near the end of the shot.)
-          const tt = t0 + len - 0.7, p = posAt(tt);
-          shot.eye = standCamera(p.clone().addScaledVector(leftOf(dirAt(tt)), side * 6.5), 1.1, p.clone().setY(p.y + 0.9));
-        }
-        if (kind === 'chase') { shot.high = rng.range(1.4, 2.8); shot.far = rng.range(5.5, 8.5); }
-        shots.push(shot);
-        t0 += len;
-      }
+    const pos = (t: number, out: Vector3) => { const x = clamp(t / STEP, 0, last), i = Math.floor(x); return out.copy(fs[i].p).lerp(fs[Math.min(last, i + 1)].p, x - i); }, a = new Vector3(), b = new Vector3();
+    return {
+      from: 0, to: d.length, airs,
+      at: (t, out) => { pos(t, out.p); out.way.copy(pos(t + 0.3, a)).sub(pos(t - 0.3, b)); out.speed = out.way.length() / 0.6; out.way.y = 0; if (out.way.lengthSq() > 1e-6) out.way.normalize(); else out.way.set(0, 0, 1); return out; },
     };
-    // (Beside the flight and round it in the air show a trick best: they come round most often.)
-    const jumps = ['side', 'orbit', 'low', 'side', 'lip', 'orbit'] as const;
-    let cursor = 0;
-    airs.forEach(([a0, a1], k) => {
-      const t0 = Math.max(cursor, a0 - 1.5), t1 = Math.min(d.length, a1 + 1.1);
-      fill(cursor, t0);
-      const kind = jumps[k % jumps.length], side = rng.chance(0.5) ? 1 : -1, shot: Shot = { kind, t0, t1, side, fov: shotFov[kind] };
-      const lip = posAt(a0), down = posAt(a1), mid = posAt((a0 + a1) / 2), dir = down.clone().sub(lip).setY(0).normalize(), left = leftOf(dir);
-      if (kind === 'side') shot.eye = standCamera(mid.clone().addScaledVector(left, side * 12).setY(-Infinity), 1.4, mid);
-      // (Past the landing and off to the side, high enough to see over the crest the skier comes down past; beside the lip and a little
-      // behind it, high enough to see the landing beyond the kicker: from lower, both lost the skier behind the snow.)
-      if (kind === 'low') shot.eye = standCamera(down.clone().addScaledVector(dir, 14).addScaledVector(left, side * 6).setY(-Infinity), 1.6, mid);
-      if (kind === 'lip') shot.eye = standCamera(lip.clone().addScaledVector(dir, -3).addScaledVector(left, side * 4.5).setY(-Infinity), 2.8, down.clone().setY(down.y + 0.9));
-      shots.push(shot);
-      cursor = t1;
-    });
-    fill(cursor, d.length + 1);
-    shotCache.set(d, shots);
-    return shots;
+  };
+  /** The demo run's shots, as far as `until`: each worked out once. */
+  const shotsOf = (d: Demo, until = 0) => {
+    let known = shotCache.get(d);
+    if (!known) {
+      const track = demoTrack(d);
+      shotCache.set(d, known = { track, shots: [], more: director.cut(track, new Rng(`shots ${d.length.toFixed(2)} ${d.frames.length}`)) });
+    }
+    while (!known.shots.length || known.shots[known.shots.length - 1].t1 <= until) { const next = known.more.next(); if (next.done) break; known.shots.push(next.value); }
+    return known;
+  };
+  /**
+   * The ride as the director films it, from now: where it will be guessed at, going on as it goes, down the run if it is on it, straight
+   * on elsewhere, and flying as it flies.
+   */
+  const rideTrack = (): Track => {
+    const T = ride.time, from = focus(), v = ride.speed, way = along(ride.way, here).setY(0).normalize(), flight = air, off = { ...ride }, onRun = !offPisteNow() && Math.cos(ride.way) > 0.4;
+    return {
+      from: T, to: T + 12, airs: flight ? [[T, T + Math.max(0.1, flight.T - flight.t)]] : [],
+      at: (t, out) => {
+        const h = Math.max(0, t - T);
+        out.speed = v; out.way.copy(way);
+        if (flight && h < flight.T - flight.t) { out.p.set(from.x + flight.v.x * h, from.y + flight.v.y * h - 0.5 * G * h * h, from.z + flight.v.z * h); return out; }
+        if (onRun) { const p = land.at(Math.min(land.length, off.down + v * Math.cos(off.way) * h), off.left); out.p.set(p.x + from.x - offAt.x, 0, p.z + from.z - offAt.z); out.way.lerp(runDir(p), smooth(h / 2)).setY(0).normalize(); } else out.p.copy(from).addScaledVector(way, v * h);
+        out.p.y = ground(out.p.x, out.p.z);
+        return out;
+      },
+    };
+  };
+  const offAt = new Vector3(), offPisteNow = () => { const p = land.at(ride.down, ride.left), at = focus(); offAt.set(p.x, 0, p.z); return Math.hypot(p.x - at.x, p.z - at.z) > 3 || !Number.isFinite(land.length); };
+  /** Whether the rider can do without seeing the way on for a moment: going well, nothing standing in it, and no foe about. */
+  const openAhead = (track: Track): boolean => {
+    if (under || foot || crash || air || inBore || ride.speed < 7 || rideTrick) return false;
+    if (orcsOn && horde.near(focus(), 60)) return false;
+    const m: Moment = { p: new Vector3(), way: new Vector3(), speed: 0 };
+    for (const h of [0.6, 1.4, 2.2, 3]) { track.at(track.from + h, m); if (land.treesAbout?.(m.p.x, m.p.z, 3 + 1.4 * h).length) return false; }
+    return true;
   };
   /** Riding: the shot now, chosen as it goes. */
-  let rideShot: Shot | null = null, rideShotFor: Air | null = null, rideShotsMade = 0;
+  let rideShot: Shot | null = null, rideShotFor: Air | null = null, rideShotsMade = 0, lostFor = 0;
   const rideShotRng = new Rng('ride shots');
-  const rideShots = (): Shot => {
-    const T = ride.time, shotRng = rideShotRng.fork(`shot ${rideShotsMade++} ${T.toFixed(2)}`), rng = () => shotRng.next();
+  const rideShots = (at: Vector3, dt: number): Shot => {
+    const T = ride.time, fresh = () => rideShotRng.fork(`shot ${rideShotsMade++} ${T.toFixed(2)}`);
     // (Out of the ice tunnel's mouth, the second shot of its flight, as it comes due: `burstOut`.)
     if (burstNext && (!air || air !== burstAir)) burstNext = null;
     if (burstNext && T >= burstNext.t0) { rideShot = burstNext; burstNext = null; }
-    // (A jump, from a camera set down beside its flight as it leaves the lip, where it will be halfway through it.)
-    if (air && air.kind !== 'hop' && air.T > 0.6 && rideShotFor !== air) {
-      rideShotFor = air;
-      const h = air.T / 2, v = air.v, mid = new Vector3(ride.x + v.x * h, ride.y + v.y * h - 0.5 * G * h * h, ride.z + v.z * h);
-      const side = rng() < 0.5 ? 1 : -1, dir = v.clone().setY(0).normalize();
-      rideShot = { kind: 'side', t0: T, t1: T + air.T + 1.1, side, fov: shotFov.side, eye: standCamera(mid.clone().addScaledVector(leftOf(dir), side * 11).setY(-Infinity), 1.4, mid) };
+    // (A jump, from a camera set down about its flight as it leaves the lip.)
+    if (air && air.kind !== 'hop' && air.T > 0.6 && rideShotFor !== air) { rideShotFor = air; rideShot = director.jump(rideTrack(), air.T, rideShot, fresh()); }
+    // (Its skier lost to it behind the land or the trees, or gone far from where it was set down, or into the way of something: cut from.)
+    if (rideShot && !air && rideShot.kind !== 'chase') {
+      const lost = director.hidden(camera.position, at.clone().addScaledVector(UP, 0.9)) > 0.8 || (standsStill(rideShot.kind) && camera.position.distanceTo(at) > 130);
+      lostFor = lost ? lostFor + dt : 0;
+      if (lostFor > 0.35) { lostFor = 0; rideShot = { ...rideShot, t1: T - 1 }; }
     }
-    if (!rideShot || (T > rideShot.t1 && !air) || T < rideShot.t0) {
-      rideShot = { kind: 'chase', t0: T, t1: T + 5 + 3 * rng(), side: rng() < 0.5 ? 1 : -1, fov: shotFov.chase, high: 1.4 + 1.8 * rng(), far: 5.5 + 3.5 * rng() };
-    }
+    if (!rideShot || (T > rideShot.t1 && !air) || T < rideShot.t0) { const track = rideTrack(); rideShot = director.next(track, rideShot, openAhead(track), fresh()); }
     return rideShot;
   };
   /**
@@ -11319,35 +11594,27 @@ async function start() {
     if (Math.abs(timeScale - want) < 0.005 || !(on || slowJump) || mode !== 'ride') timeScale = want;
   };
   let shotNow: Shot | null = null, fovNow = FOV;
-  /** The cinematic view, now: which shot, and where its camera is and what it looks at. */
-  const placeCinema = (at: Vector3, dt: number) => {
-    const shot = mode === 'watch' ? shotsOf(demo).find((x) => t >= x.t0 && t < x.t1) ?? shotsOf(demo)[0] : rideShots();
-    const cut = shot !== shotNow;
-    if (cut) { shotNow = shot; placed = false; }
-    const tt = mode === 'watch' ? t : ride.time, k = clamp((tt - shot.t0) / Math.max(0.1, shot.t1 - shot.t0), 0, 1);
-    const dir = travel.clone(), left = leftOf(dir), look = at.clone().addScaledVector(UP, 0.9), eye = new Vector3();
-    let moving = true;
-    switch (shot.kind) {
-      case 'chase': eye.copy(at).addScaledVector(dir, -(shot.far ?? 7)).addScaledVector(left, shot.side * 1.6).addScaledVector(UP, shot.high ?? 2); look.addScaledVector(dir, 5).addScaledVector(UP, -0.3); break;
-      case 'track': eye.copy(at).addScaledVector(left, shot.side * 9).addScaledVector(dir, 2).addScaledVector(UP, 1.4); look.addScaledVector(dir, 3.5); break;
-      case 'ahead': eye.copy(at).addScaledVector(dir, 17 - 7 * k).addScaledVector(left, shot.side * 2.5).addScaledVector(UP, 1.1); break;
-      case 'aerial': { const a = shot.side * (0.5 + 0.35 * k); eye.copy(at).addScaledVector(dir.clone().applyAxisAngle(UP, a), 15).addScaledVector(UP, 10); look.copy(at).addScaledVector(dir, 4); break; }
-      case 'orbit': { const a = shot.side * (0.4 + 1.1 * (tt - shot.t0)); eye.copy(at).addScaledVector(left.clone().applyAxisAngle(UP, a), 8.5).addScaledVector(UP, 1.6); break; }
-      default: eye.copy(shot.eye!); moving = false;
-    }
-    if (moving) {
-      standCamera(eye, 0.5, look);
-      eyeOff.lerp(eye.sub(at), placed ? ease(dt, 4) : 1);
-      camera.position.copy(at).add(eyeOff);
-    } else camera.position.copy(eye);
-    camera.position.y = Math.max(camera.position.y, ground(camera.position.x, camera.position.z) + 0.4);
-    lookOff.lerp(look.sub(at), placed ? ease(dt, moving ? 6 : 9) : 1);
-    camera.lookAt(at.clone().add(lookOff));
-    // (Each its own width; a camera standing still draws in on the skier while it is far off, keeping some seven metres of the
-    // picture about it, as a cameraman follows focus and zoom; a cut takes it at once, within a shot it eases.)
-    const fov = moving ? shot.fov : clamp((2 * Math.atan((shot.keep ?? 3.5) / Math.max(1, camera.position.distanceTo(at))) * 180) / Math.PI, 14, shot.fov);
-    fovNow += (fov - fovNow) * (placed ? ease(dt, 2.5) : 1);
+  /** The eye put where a shot has it: at once as it is cut to, else eased a little, over what the land's bumps do to it. */
+  const film = (shot: Shot, tt: number, s: Subject, dt: number, pace: number) => {
+    if (shot !== shotNow) { shotNow = shot; placed = false; }
+    const f = director.frame(shot, tt, s, camera.aspect), still = standsStill(shot.kind);
+    eyeOff.lerp(f.eye.sub(s.p), placed && !still ? ease(dt, pace) : 1);
+    camera.position.copy(s.p).add(eyeOff);
+    camera.position.y = Math.max(camera.position.y, ground(camera.position.x, camera.position.z) + 0.35);
+    lookOff.lerp(f.look.sub(s.p), placed ? ease(dt, still ? 9 : pace * 1.5) : 1);
+    if (f.up) camera.up.copy(f.up);
+    camera.lookAt(s.p.clone().add(lookOff));
+    camera.up.copy(UP);
+    if (f.roll) camera.rotateZ(f.roll);
+    fovNow += (f.fov - fovNow) * (placed ? ease(dt, 4) : 1);
     if (Math.abs(camera.fov - fovNow) > 0.01) { camera.fov = fovNow; camera.updateProjectionMatrix(); }
+  };
+  /** The cinematic view, now. */
+  const placeCinema = (at: Vector3, dt: number) => {
+    if (mode === 'watch') {
+      const { track, shots } = shotsOf(demo, t);
+      film(shots.find((x) => t >= x.t0 && t < x.t1) ?? shots[shots.length - 1], t, subjectOf(track, t), dt, 9);
+    } else film(rideShots(at, dt), ride.time, { p: at, m: at, way: travel, speed: ride.speed }, dt, 4);
   };
 
   /**
@@ -11763,7 +12030,9 @@ async function start() {
     if (on) { toldText.textContent = told.text; toldSmall.textContent = told.small; }
   };
 
-  const fit = () => { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); };
+  /** A film being made of the replay, the picture drawn at the film's size, not the window's. */
+  let filming = false;
+  const fit = () => { if (filming) return; const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); };
   // (While the menu is open, the picture drawn as through a window slid over, so that the skier, whom the views keep in the middle of
   // the picture, stands in the middle of what the menu leaves to be seen: above its sheet on a phone held upright, to the left of its
   // panel beside the picture. Eased, so that the picture glides aside and back.)
@@ -12262,6 +12531,215 @@ async function start() {
     if (shown > 3.8 && drawn > 26) { introFrames = -1; if (!intro.hidden) { intro.hidden = true; if (mode === 'watch') showMap(); } }
   };
 
+  // ---------------------------------------------------------------- the replay
+  /**
+   * The last minute seen again (asked: "also add a replay functionality, for last minute, with earhandles that the user can use to trim
+   * the playback and export it as either 720p 4mbps video or 1080p 20mbps"): kept as it is ridden (`slopeReplay.ts`), and played over the
+   * land as it stands with the ride held, seen by the cinematic view's director, who here knows what is coming, or as it was seen, or
+   * from where one likes; and all put back after.
+   */
+  interface Kept { p: [number, number, number]; way: [number, number]; speed: number; air: boolean; plain: boolean; down: number; left: number; doing: string; shot: string }
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  // (What is turned to the eye as it is drawn, each frame: turned to the replay's own eye.)
+  const partsOf = (o: unknown, ...names: string[]) => names.map((n) => (o as Record<string, Object3D>)[n]);
+  for (const m of [puffs, grains, breathMesh, ...partsOf(gunfire, 'flash'), ...partsOf(flames, 'fire', 'smoke'), ...partsOf(bolts, 'halo'), ...partsOf(rockets, 'flame'), ...[blast, ...booms.map((b) => b.blast)].flatMap((b) => partsOf(b, 'fire', 'smoke', 'flashMesh'))]) if (m) m.userData.faces = true;
+  const envLight = { get value() { return scene.environmentIntensity; }, set value(v: number) { scene.environmentIntensity = v; } };
+  const replay = new Replay<Kept>(
+    scene,
+    // (Not what is turned to the eye and made anew every frame, the ice in the air; nor the land, but for what of it is shown.)
+    () => new Set<Object3D>([land.group, ...(aloft ? [aloft.group] : []), sun, sun.target]), () => [land.group, ...land.group.children], new Set<Object3D>([rideTrackGroup, ...watchTracks]),
+    [uUnder, uRidge, uHaze, uFogNear, uFogFar, uVignette, uShadowTint, uSat, uHighTint, uGlare, uFade, uExposure, uCurve, uGloom, uOver, uNight, uSunLight, siteUniforms.uFallback, snowUniforms.uSnow, snowUniforms.uBounce, heroWindUniforms.uSwing, heroWindUniforms.uSpeed, heroWindUniforms.uSnowDust, villageDusk, envLight,
+      ...moodsOf(blast, ...booms.map((b) => b.blast), whirl, saucer, cart, sun)] as unknown as import('./slopeReplay').Mood[],
+    60, coarse ? 20 : 30, coarse ? 32e6 : 110e6,
+  );
+  const plainNow = () => !!foot || !!cat || under || !!inside || inBore || carting !== null;
+  const wasSo = { air: false, crash: false, foot: false, cat: '', trees: 0, slain: 0, weather: '' as string, view: '' as string };
+  let replayOf: Land | null = null;
+  happened = (what, more) => { if (mode === 'ride' && replayOf === land && !replay.playing) replay.note(what, focus(), more); };
+  /** A frame of the ride kept, and what has begun or ended since the last. */
+  const keepReplay = (dt: number, at: Now) => {
+    if (mode !== 'ride' || !playing || menuOpen || countIn) return;
+    if (replayOf !== land) { replay.clear(); replayOf = land; }
+    const noted = happened!;
+    if (!!air !== wasSo.air) { wasSo.air = !!air; if (air) { if (air.kind !== 'hop') noted(`took off (${air.kind})`, { seconds: +air.T.toFixed(2), speed: +ride.speed.toFixed(1) }); } else if (!crash) noted('came down', { speed: +ride.speed.toFixed(1) }); }
+    if (!!crash !== wasSo.crash) { wasSo.crash = !!crash; noted(crash ? `fell: ${crash.why}` : 'up again'); }
+    if (!!foot !== wasSo.foot) { wasSo.foot = !!foot; noted(foot ? 'on foot' : 'on skis'); }
+    const by = cat?.by ?? ''; if (by !== wasSo.cat) { wasSo.cat = by; if (by) noted(`carried: ${by}`); }
+    if (treeHits !== wasSo.trees) { if (treeHits > wasSo.trees) noted('ran into a tree', { speed: +ride.speed.toFixed(1) }); wasSo.trees = treeHits; }
+    if (slain !== wasSo.slain) { if (slain > wasSo.slain) noted('a foe down', { all: slain }); wasSo.slain = slain; }
+    if (weather !== wasSo.weather) { wasSo.weather = weather; noted(`weather: ${weather}`); }
+    if (view !== wasSo.view) { wasSo.view = view; noted(`view: ${view}`); }
+    replay.step(dt, { p: camera.position, q: camera.quaternion, fov: camera.fov }, () => {
+      const p = cat ? cat.at : focus(), w = along(at.way, land.frame(p.x, p.z, at.down));
+      return { p: [p.x, p.y, p.z], way: [w.x, w.z], speed: at.speed, air: !!air && air.kind !== 'hop', plain: plainNow(), down: at.down, left: at.left, doing: doingNow(), shot: view === 'cinema' && shotNow ? shotNow.kind : view };
+    });
+  };
+  let replayTrack: Track | null = null, replayShots: Shot[] = [], replayFrom = 0, replayEye: Eye | null = null, stopFilm: AbortController | null = null;
+  const orbit = { yaw: 0.6, pitch: 0.24, far: 11 }, playedEye: Eye = { p: new Vector3(), q: new Quaternion(), fov: FOV };
+  /** What is kept, as the director films it: known to its end. */
+  const trackOfReplay = (): Track => {
+    const s = replay.states(), airs: [number, number][] = [], a = new Vector3(), b = new Vector3(), last = s.length - 1;
+    for (let i = 0; i <= last; i++) { if (!s[i].state.air) continue; let j = i; while (j < last && s[j + 1].state.air) j++; if (s[j].t - s[i].t > 0.5) airs.push([s[i].t, s[j].t]); i = j; }
+    return {
+      from: replay.from, to: replay.to, airs,
+      at: (tt, out) => {
+        let lo = 0, hi = last;
+        while (lo < hi) { const m = (lo + hi + 1) >> 1; if (s[m].t <= tt) lo = m; else hi = m - 1; }
+        const x = s[lo], y = s[Math.min(last, lo + 1)], k = y.t > x.t ? clamp((tt - x.t) / (y.t - x.t), 0, 1) : 0, far = Math.hypot(y.state.p[0] - x.state.p[0], y.state.p[2] - x.state.p[2]) > 6;
+        out.p.copy(a.fromArray(x.state.p)); if (!far) out.p.lerp(b.fromArray(y.state.p), k);
+        out.way.set(x.state.way[0], 0, x.state.way[1]); if (!far) out.way.lerp(b.set(y.state.way[0], 0, y.state.way[1]), k);
+        out.speed = x.state.speed + (y.state.speed - x.state.speed) * k;
+        return out;
+      },
+    };
+  };
+  /** The replay's picture at `at` seconds along it, `dt` after the last. */
+  const drawReplay = (at: number, dt: number, jumped: boolean) => {
+    const T = replayFrom + at;
+    replay.show(T);
+    const s = subjectOf(replayTrack!, T), now = replay.stateAt(T), cam = now.plain && replayBar.camera !== 'free' ? 'played' : replayBar.camera;
+    if (jumped) placed = false;
+    if (cam === 'cinema') film(replayShots.find((x) => T >= x.t0 && T < x.t1) ?? replayShots[replayShots.length - 1], T, s, dt, 9);
+    else if (cam === 'played') { replay.eyeAt(T, playedEye); camera.position.copy(playedEye.p); camera.quaternion.copy(playedEye.q); fovNow = camera.fov = playedEye.fov; camera.updateProjectionMatrix(); shotNow = null; }
+    else if (cam === 'free') {
+      const c = Math.cos(orbit.pitch), see = s.p.clone().addScaledVector(UP, 0.9);
+      camera.position.set(see.x + Math.sin(orbit.yaw) * c * orbit.far, see.y + Math.sin(orbit.pitch) * orbit.far, see.z + Math.cos(orbit.yaw) * c * orbit.far);
+      camera.position.y = Math.max(camera.position.y, ground(camera.position.x, camera.position.z) + 0.4);
+      camera.lookAt(see); shotNow = null;
+      if (camera.fov !== FOV) { fovNow = camera.fov = FOV; camera.updateProjectionMatrix(); }
+    } else film(cam === 'behind' ? plainShots.behind : plainShots.beside, T, s, dt, 5);
+    placed = true;
+    // (Looked at over the controls, not under them.)
+    const covers = Math.min(replayBar.covers, innerHeight * 0.6);
+    if (covers) camera.setViewOffset(innerWidth, innerHeight, 0, covers / 2, innerWidth, innerHeight); else if (camera.view?.enabled) camera.clearViewOffset();
+    camera.updateMatrixWorld();
+    replay.face(T, camera.quaternion);
+    const seconds = performance.now() / 1000;
+    land.keepAbout(s.p.x, s.p.z);
+    land.lod?.(camera.position.x, camera.position.z, terrainLod);
+    land.trees?.(camera.position, seconds);
+    stepAloft(dt);
+    placeSunShadow(s.p.clone().addScaledVector(camera.getWorldDirection(new Vector3()).setY(0).normalize(), 14));
+    if (blurNow() > 0) {
+      uShutter.value = clamp(1 / 60 / Math.max(dt, 1e-3), 0.005, 3) * blurLevel;
+      backdropSoft(0);
+      uFocus.value = Math.max(3, camera.position.distanceTo(s.p));
+      pipeline.render();
+    } else sharpNow().render();
+  };
+  const plainShots: Record<'behind' | 'beside', Shot> = { behind: { kind: 'behind', t0: 0, t1: 1, side: 1, a: 0, b: 0 }, beside: { kind: 'beside', t0: 0, t1: 1, side: 1, a: 0, b: 0 } };
+  /** What a frame is while the replay is up. */
+  let replayThen = 0, replayDrawn = '';
+  const replayFrame = (now: number) => {
+    const dt = clamp((now - replayThen) / 1000, 0, 0.1);
+    replayThen = then = now;
+    snowSound.step(0, null); snowSound.tread(0, null);
+    if (filming) return;
+    replayBar.step(dt);
+    // (Held still, nothing changed, the last picture is left.)
+    const key = `${replayBar.t} ${replayBar.camera} ${orbit.yaw} ${orbit.pitch} ${orbit.far} ${canvas.width}x${canvas.height} ${Math.floor(now / 500)}`;
+    if (!replayBar.playing && key === replayDrawn) return;
+    replayDrawn = key;
+    drawReplay(replayBar.t, replayBar.playing ? Math.max(dt, 1e-3) : 1 / 60, replayBar.jumped);
+    replayBar.jumped = false;
+  };
+  const openReplay = () => {
+    if (replayBar.open) return;
+    if (replay.length < 2 || replayOf !== land) { tell('Nothing to replay yet', 'ride a little first', false, 2.5); $('replaySays').textContent = 'Nothing to replay yet: ride a little first.'; return; }
+    setMenu(false);
+    if (mode === 'ride' && playing) { playing = false; pausedByPlayer = true; reflect(); }
+    replayEye = { p: camera.position.clone(), q: camera.quaternion.clone(), fov: camera.fov };
+    camera.clearViewOffset();
+    replay.enter();
+    replayFrom = replay.from; replayTrack = trackOfReplay();
+    replayShots = [...director.cut(replayTrack, new Rng(`replay ${replay.from.toFixed(2)}`))];
+    const w = replayTrack.at(replay.to, { p: new Vector3(), way: new Vector3(), speed: 0 }).way;
+    Object.assign(orbit, { yaw: Math.atan2(-w.x, -w.z) + 0.7, pitch: 0.24, far: 11 });
+    replayThen = performance.now(); replayDrawn = '';
+    document.body.classList.add('replaying');
+    replayBar.begin(replay.length, replay.events.filter((e) => !/^(told|view|weather|came down)/.test(e.what)).map((e) => ({ t: Math.max(0, e.t - replayFrom), what: e.what })));
+  };
+  const closeReplay = () => {
+    if (!replayBar.open) return;
+    stopFilm?.abort();
+    replay.leave();
+    camera.clearViewOffset();
+    replayBar.end(); document.body.classList.remove('replaying');
+    camera.position.copy(replayEye!.p); camera.quaternion.copy(replayEye!.q); fovNow = camera.fov = replayEye!.fov; camera.updateProjectionMatrix();
+    placed = false; shotNow = null; rideShot = null;
+    heldFrames = 0; then = performance.now();
+    canvas.focus({ preventScroll: true });
+  };
+  /** Whose land it is, written in a film's corner: Lyngen's heights are Kartverket's, to be named wherever they are shown. */
+  const creditOf = () => (land.open ? 'Terrain © Kartverket (CC BY 4.0) · Roads: Statens vegvesen (NLOD)' : '');
+  const filmReplay = async (id: Size['id']) => {
+    if (filming || !replayBar.open) return null;
+    const size = SIZES.find((x) => x.id === id)!, a = replayBar.a, length = replayBar.b - replayBar.a;
+    stopFilm = new AbortController();
+    filming = true;
+    replayBar.making(`Making the ${id} video`, 0);
+    const from = performance.now();
+    try {
+      renderer.setPixelRatio(1); renderer.setSize(size.w, size.h, false); camera.aspect = size.w / size.h; camera.updateProjectionMatrix();
+      // (The woods and the near snow about where it begins given a moment to come, so that they do not in the film's first second.)
+      for (let i = 0; i < 20; i++) { drawReplay(a, 1 / 30, i === 0); await new Promise((r) => setTimeout(r, 15)); }
+      const made = await makeFilm(size, {
+        length, credit: creditOf(), stop: stopFilm.signal,
+        draw: (at, dt) => { drawReplay(Math.min(a + at, replayBar.b), dt, at === 0); return canvas; },
+        progress: (k) => { const gone = (performance.now() - from) / 1000; replayBar.making(`Making the ${id} video: ${Math.round(k * 100)}%${k > 0.05 ? `, ${Math.max(1, Math.round((gone / k) * (1 - k)))} s left` : ''}`, k); },
+      });
+      const name = `grand-horse-mountain-${runKind}-${id}-${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')}.${made.ext}`;
+      saveAs(made.blob, name);
+      replayBar.told(`Saved, ${(made.blob.size / 1e6).toFixed(1)} MB (no sound)`);
+      return made;
+    } catch (e) {
+      const stop = (e as Error)?.name === 'AbortError';
+      replayBar.told(stop ? 'Stopped: no video saved' : `The video could not be made: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
+      if (!stop) console.warn(e);
+      return null;
+    } finally { filming = false; stopFilm = null; applyRatio(); replayBar.making(null); replayBar.jumped = true; replayDrawn = ''; }
+  };
+  /** What is between the handles as a report of a problem: where, how it went, what happened, and what it was played with. */
+  const reportOf = (said: string): Report => {
+    const a = replayFrom + replayBar.a, b = replayFrom + replayBar.b, T = replayFrom + replayBar.t, o = land.group.position, r2 = (v: number, n = 2) => +v.toFixed(n);
+    const states = replay.states().filter((s) => s.t >= a - 0.02 && s.t <= b + 0.02), at = replay.stateAt(T), [ox, oz] = land.origin ?? [0, 0], x = at.p[0] - o.x + ox, z = at.p[2] - o.z + oz;
+    const track: Report['track'] = [];
+    let due = -Infinity;
+    for (const { t: tt, state: s } of states) { if (tt < due) continue; due = tt + 0.12; track.push([r2(tt - a), r2(s.p[0]), r2(s.p[1]), r2(s.p[2]), r2(s.down, 1), r2(s.left, 1), r2(s.speed * 3.6, 1), r2((Math.atan2(s.way[0], s.way[1]) * 180) / Math.PI, 0), s.air ? 1 : 0, s.doing, s.shot]); }
+    let problems: unknown = [];
+    try { problems = JSON.parse(localStorage.getItem('slope.problems') ?? '[]'); } catch { /* (none) */ }
+    replay.eyeAt(T, playedEye);
+    const eye = camera.position, look = camera.getWorldDirection(new Vector3());
+    return {
+      kind: REPORT, said, made: new Date().toISOString(), length: r2(b - a),
+      game: {
+        page: `${location.origin}${location.pathname}`, asked: location.search, build: document.querySelector<HTMLScriptElement>('script[src*="play.js"]')?.src.split('?')[1] ?? 'dev', skier: who, skis: horse.skis, orcs: orcsOn, weather, snow: snowLook, treeHelp, trickView: view, resolution: res, scale: r2(autoScale), blur: blurLevel, detail: terrainLod,
+        graphics: webgpu ? 'WebGPU' : 'WebGL 2', simplified: safe.level, window: [innerWidth, innerHeight, devicePixelRatio], device: navigator.userAgent,
+      },
+      place: {
+        land: land.name, run: runKind, words: `${at.down.toFixed(0)} m down the run, ${Math.abs(at.left).toFixed(0)} m ${at.left >= 0 ? 'left' : 'right'} of its middle, ${at.doing}`,
+        at: r2(replayBar.t - replayBar.a), scene: at.p.map((v) => r2(v)), down: r2(at.down), left: r2(at.left), world: [r2(x), r2(z)], ...(land.open ? { utm33: { east: r2(700896 + x, 1), north: r2(7726696 - z, 1) } } : {}),
+        groundThere: r2(ground(at.p[0], at.p[2])), seenFrom: [r2(eye.x), r2(eye.y), r2(eye.z)], looking: [r2(look.x, 3), r2(look.y, 3), r2(look.z, 3)], seenThen: [r2(playedEye.p.x), r2(playedEye.p.y), r2(playedEye.p.z)],
+      },
+      fields: ['seconds', 'x', 'y', 'z', 'down m', 'left m', 'km/h', 'heading deg', 'in the air', 'doing', 'view'], track,
+      events: replay.events.filter((e) => e.t >= a - 0.05 && e.t <= b + 0.05).map((e) => ({ t: r2(e.t - a), what: e.what, at: e.at.map((v) => r2(v, 1)), ...(e.more === undefined ? {} : { more: e.more }) })), problems,
+    };
+  };
+  const replayBar: ReplayBar = new ReplayBar($('replay'), {
+    film: (id) => { void filmReplay(id); }, stopFilm: () => stopFilm?.abort(), exit: () => closeReplay(),
+    turn: (dx, dy) => { orbit.yaw -= dx * 0.006; orbit.pitch = clamp(orbit.pitch + dy * 0.005, -0.15, 1.45); },
+    zoom: (by) => { orbit.far = clamp(orbit.far * by, 3, 120); },
+    report: async (said, how) => {
+      try {
+        const r = reportOf(said), packed = await gzipped(r), text = reportText(r, packed);
+        if (how === 'save') { saveAs(new Blob([packed as BlobPart], { type: 'application/gzip' }), `ghm-report-${r.made.slice(0, 19).replace(/[T:]/g, '-')}.json.gz`); return `Saved, ${(packed.length / 1024).toFixed(1)} kB.`; }
+        await navigator.clipboard.writeText(text);
+        return `Copied: ${r.events.length} events over ${r.length.toFixed(1)} s, ${(text.length / 1024).toFixed(1)} kB of text. Paste it to the developer.`;
+      } catch (e) { return `Not copied (${String((e as Error)?.message ?? e).slice(0, 80)}): save it as a file instead.`; }
+    },
+  });
+  $('replayGo').onclick = () => openReplay();
+
   let then = performance.now(), benching = false, drawnFrames = 0;
   const fixedDt = Number(query.get('dt')) || 0;
   let afterFrame: (() => void) | null = null;
@@ -12539,6 +13017,7 @@ async function start() {
   };
   const frameOnce = async () => {
     if (benching) return;
+    if (replayBar.open) { replayFrame(performance.now()); return; }
     stepPad();
     // (What was taken out of the scene since the last frame let go of, now that no frame is making shaders ready: `toLetGo`.)
     if (!warming) for (const f of toLetGo.splice(0)) f();
@@ -12613,8 +13092,9 @@ async function start() {
       // (Or, the run to end in the whirlwind, ridden into it.)
       if (playing && !cat && !trip && ((crash && atRest()) || (ride.ended && ride.speed < 0.5) || riddenInto())) beginEnding();
       if (playing && !menuOpen) stepTravel();
-      if (playing && !menuOpen) { stepLift(); stepSled(); stepHeliAsked(); }
+      if (playing && !menuOpen) { stepLift(); stepSled(); stepHeliAsked(); stepBuggyAsked(); }
       stepHeli(playing && !menuOpen ? dt : 0);
+      stepBuggy(playing && !menuOpen ? dt : 0);
       showSled();
       if (cat) at = stepCatapult(playing && !menuOpen ? dt : 0, at);
       stepSpent(playing && !menuOpen ? dt : 0);
@@ -12626,8 +13106,10 @@ async function start() {
       stepFlow(playing && !menuOpen ? dt : 0);
       const onSnow = !air && !crash && !cat && !foot;
       // (No tracks on a tunnel's floor.)
-      if (playing && onSnow && !inBore) layRide(at);
-      else if (!onSnow || inBore) rideBreak = true;
+      // (Nor on bare asphalt: they were white scratches down the road.)
+      const bare = onSnow && !!land.onRoad?.(ride.x, ride.z) && (land.snowAt?.(ride.x, ride.z) ?? 1) < 0.6;
+      if (playing && onSnow && !inBore && !bare) layRide(at);
+      else if ((!onSnow || inBore || bare) && !drivingBuggy()) rideBreak = true;
       stepSpray(playing && !menuOpen ? dt : 0, playing && onSnow ? at : null, !!air);
       // (Heard: the skis, the wind, a jump's end and a fall; on foot, the steps. Nothing of a skier carried off, or one stood on foot.)
       const heardDt = playing && !menuOpen ? dt : 0;
@@ -12682,6 +13164,7 @@ async function start() {
     if (look) { villageDusk.value = Math.max(dusk, wx.night); look.update(realDt, now / 1000, villageEye.subVectors(camera.position, land.group.position), land.group.position); }
     if (mode === 'ride' && cat) placeCatapultView(dt); else if (mode === 'ride' && foot) (arrival ? placeArrivalView : placeIsoView)(dt); else placeView(at, dt);
     shiftView(dt);
+    keepReplay(realDt, at);
     // (After the view is placed: the ice is turned to the eye where it now is.)
     stepAloft((mode === 'watch' ? playing && !scrubbing : playing && !menuOpen) ? dt : 0);
     reinsNow();
@@ -13196,6 +13679,7 @@ async function start() {
     carting: () => !!carting,
     // (The sled called, or hopped off; and a drop to a point of the scene, or why not.)
     heli: () => { callHeli(); return heliNow(); }, heliNow: () => heliNow(), lift: (up: number) => { heliLift.up = up > 0; heliLift.down = up < 0; },
+    buggy: () => { callBuggy(); return buggyNow(); }, buggyNow, buggyDrive: (gas: number | null, steer = 0, slide = false) => { driveBy = gas === null ? null : { gas, steer, slide }; }, nearRoad: (reach = 60) => { const p = cat?.buggy ? cat.buggy.drive.at : focus(); return land.nearRoad?.(p.x, p.z, reach) ?? null; }, toRoad: (reach = 4000, x = focus().x, z = focus().z, paved = false, way?: number) => { const r = land.nearRoad?.(x, z, reach, paved); if (r) { const to = way === undefined || Math.cos(r.way - way) > 0 ? r.way : r.way + Math.PI; standIn(r.x, r.z, new Vector3(Math.sin(to), 0, Math.cos(to)), 0.5); fromTop = false; } return r ?? null; },
     sled: () => { callSled(); return { on: sledding, asked: sledAsked }; }, sledding: () => sledding, timed: () => fromTop, fallen: () => crash && { why: crash.why, rises: risesHere },
     drop: (x: number, z: number) => { const no = noDrop(x, z); if (!no) dropAt(x, z); return no || 'dropping'; }, tumble: (why = 'made to') => fall(why),
     inside: () => inside && { pivot: +inside.pivot.toFixed(1), reversed: inside.reversed, front: fold && (fold.front === Infinity ? 'all' : +fold.front.toFixed(0)) },
@@ -13214,6 +13698,23 @@ async function start() {
     heard: (fn: ((kind: Heard) => void) | null) => { gunSound.heard = fn; },
     soundOf: (events: { kind: Heard; at: number }[], seconds: number) => gunSound.render(events, seconds),
     everyFrame: (fn: (() => void) | null) => { afterFrame = fn; },
+    // (The replay of the last minute: opened (`replay()`), where it is and what it holds; gone to a moment (`to`), seen another way
+    // (`camera`), cut (`cut`), closed (`close`); a film made of what is between its handles, its bytes given back too; and a report.)
+    replay: {
+      open: () => { openReplay(); return replayBar.open; }, close: () => closeReplay(), to: (at: number) => { replayBar.playing = false; replayBar.go(at, true); }, camera: (c: typeof replayBar.camera) => replayBar.see(c), cut: (a: number, b: number) => { replayBar.cut(a, b, 'in'); replayBar.cut(a, b, 'out'); },
+      now: () => ({ open: replayBar.open, t: replayBar.t, cut: [replayBar.a, replayBar.b], length: replay.length, shot: shotNow?.kind ?? '', shots: replayShots.map((x) => `${x.kind} ${(x.t0 - replayFrom).toFixed(1)}`), ...replay.weight }), heaviest: (n?: number) => replay.heaviest(n),
+      film: async (id: Size['id']) => { const f = await filmReplay(id); return f && new Uint8Array(await f.blob.arrayBuffer()); }, report: async (said = '') => { const r = reportOf(said); return reportText(r, await gzipped(r)); }, state: () => replay.stateAt(replayFrom + replayBar.t),
+    },
+    // (A player's report gone to: its run, and the skier put where it was, as it went. What was said is the player's words, only shown.)
+    report: async (text: string) => {
+      const rep = await readReport(text), pl = rep.place as { run: string; down: number; left: number; scene: number[]; at: number };
+      if (pl.run !== runKind) await setLand(pl.run as LandKind);
+      setMode('ride');
+      const row = rep.track.find((q) => (q[0] as number) >= pl.at) ?? rep.track[rep.track.length - 1];
+      if (land.open && noDrop(pl.scene[0], pl.scene[2]) === '' && Math.abs(pl.left) > 40) dropAt(pl.scene[0], pl.scene[2]);
+      else { Object.assign(ride, { down: pl.down, left: pl.left, speed: (row[6] as number) / 3.6 }); putAt(ride.down, ride.left); placeKickers(ride.down); ride.y = ground(ride.x, ride.z); ride.vy = risingHere(); placed = false; }
+      return { said: rep.said, place: rep.place, events: rep.events };
+    },
     // (As if the graphics had failed as the page opened: to try the falling back to a simpler picture, `fallBack`.)
     failGraphics: (why = 'tried') => fallBack(why),
     // (The ridden tracks kept: the run being ridden, and of each chunk its run, its steps, and how faint it is drawn.)

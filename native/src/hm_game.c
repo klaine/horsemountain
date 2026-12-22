@@ -1281,6 +1281,148 @@ static float cam_rng_01(uint32_t s) {
     return (float)(cam_rng_u32(s) & 0xFFFFu) / 65536.0f;
 }
 
+/* ---- The cinematic view's director (`Director` in `game/slopeCinema.ts`; asked: "add a better cinematic camera that varies the angles
+ * and overall is more cinematic in its framings"): several shots tried, and the one taken from which the skier is seen all through it,
+ * not of the size of the one before nor from nearly the same side. Change the two together. ---- */
+typedef enum { SHOT_CHASE, SHOT_LOW, SHOT_CRANE, SHOT_DOLLY, SHOT_LEAD, SHOT_ARC, SHOT_TOP, SHOT_PASS, SHOT_TELE, SHOT_WIDE, SHOT_SIDE, SHOT_LANDING, SHOT_ORBIT } hm_shot_kind;
+typedef struct { int kind; float t0, t1, side, a, b; hm_vec3 eye; } cine_shot;
+typedef struct { hm_vec3 p, way; float speed; } cine_subject;
+typedef struct { hm_vec3 eye, look; float fov, roll; } cine_frame;
+
+static bool shot_stands(int kind) { return kind == SHOT_PASS || kind == SHOT_TELE || kind == SHOT_WIDE || kind == SHOT_SIDE || kind == SHOT_LANDING; }
+/* How large the skier is in each: 0 small in the land, 1 whole, 2 close; -1, a jump's, any. */
+static int shot_size(int kind) {
+    static const int SIZE[13] = { 1, 2, 1, 2, 2, 1, 0, 2, 1, 0, -1, -1, -1 };
+    return SIZE[kind];
+}
+/* Where the skier will be `ahead` seconds on, guessed at: on as it goes, over the snow, or through the air it is in and down. */
+static cine_subject cine_ahead(const hm_game *g, float ahead) {
+    const hm_skier *sk = &g->skier;
+    cine_subject s;
+    float sp = hypotf(sk->vx, sk->vz);
+    bool flying = sk->airborne && sp > 1.0f;
+    s.way = flying ? hm_v3(sk->vx / sp, 0.0f, sk->vz / sp) : hm_v3(sinf(sk->heading), 0.0f, cosf(sk->heading));
+    s.speed = flying ? sp : sk->speed;
+    s.p = hm_v3(sk->x + s.way.x * s.speed * ahead, sk->y, sk->z + s.way.z * s.speed * ahead);
+    float gy = ground_with_kickers(g, s.p.x, s.p.z);
+    s.p.y = flying ? fmaxf(gy, sk->y + sk->vy * ahead - 0.5f * 9.81f * ahead * ahead) : (ahead > 0.0f ? gy : sk->y);
+    return s;
+}
+static hm_vec3 cine_by(const hm_game *g, hm_vec3 p, hm_vec3 way, float ahead, float aside, float up) {
+    p.x += way.x * ahead + way.z * aside; p.z += way.z * ahead - way.x * aside;
+    p.y = ground_with_kickers(g, p.x, p.z) + up;
+    return p;
+}
+static cine_frame cine_view(const hm_game *g, const cine_shot *q, float t, const cine_subject *s, float aspect) {
+    cine_frame f;
+    float k = hm_clampf((t - q->t0) / fmaxf(0.1f, q->t1 - q->t0), 0.0f, 1.0f), e = smooth01(k), eb = q->b > 0.5f ? e : 1.0f - e;
+    float deg = 180.0f, away = 8.0f, high = 2.0f, third = 0.26f, sky = 0.1f, over = 0.5f, shake = 0.0f, on = 0.0f;
+    f.fov = 45.0f; f.roll = 0.0f; f.eye = q->eye;
+    f.look = hm_v3(s->p.x, s->p.y + 0.95f, s->p.z);
+    switch (q->kind) {
+        case SHOT_CHASE: deg = hm_lerpf(163, 176, q->a); away = hm_lerpf(6.5f, 9.0f, e); high = hm_lerpf(1.7f, 2.9f, q->b); on = 4.5f; f.fov = 50; third = 0.12f; shake = 0.5f; break;
+        case SHOT_LOW:   deg = hm_lerpf(158, 170, q->a); away = hm_lerpf(5.0f, 3.9f, e); high = 0.75f; on = 2.2f; f.look.y += 0.25f; f.fov = 63; third = 0.14f; f.roll = 0.035f * q->side; shake = 1.0f; over = 0.45f; break;
+        case SHOT_CRANE: deg = hm_lerpf(168, 176, q->a); away = hm_lerpf(5.5f, 17.0f, eb); high = hm_lerpf(1.2f, 12.5f, eb); on = 5.0f; f.fov = 44; third = 0.1f; break;
+        case SHOT_DOLLY: deg = q->b > 0.5f ? hm_lerpf(128, 72, e) : hm_lerpf(74, 122, e); away = hm_lerpf(7.5f, 9.0f, q->a); high = 1.15f; f.fov = 36; third = 0.32f; break;
+        case SHOT_LEAD:  deg = hm_lerpf(16, 30, q->a); away = hm_lerpf(14.0f, 8.5f, e); high = 0.95f; f.fov = 29; third = 0.2f; sky = 0.05f; shake = 0.4f; break;
+        case SHOT_ARC:   deg = hm_lerpf(60, 150, eb); away = hm_lerpf(15, 19, q->a); high = hm_lerpf(6.5f, 9.5f, e); f.fov = 38; sky = 0.02f; break;
+        case SHOT_TOP:   deg = 182; away = 4; high = hm_lerpf(20, 28, e); on = 3.5f; f.fov = 40; third = 0; sky = 0; break;
+        case SHOT_ORBIT: deg = q->b > 0.5f ? hm_lerpf(150, 35, e) : hm_lerpf(35, 150, e); away = 7.6f; high = 0.9f; f.fov = 46; third = 0.08f; f.roll = 0.05f * q->side * (1.0f - 2.0f * e); break;
+        default: {
+            /* Set down, it follows with its lens: so many metres of the picture kept about the skier, between so narrow and so wide. */
+            float keep = 3.8f, narrow = 15, wide = 42;
+            if (q->kind == SHOT_PASS) { keep = 3.1f; narrow = 20; wide = 56; shake = 0.6f; third = 0.18f; }
+            else if (q->kind == SHOT_TELE) { keep = 5.2f; narrow = 7; wide = 34; shake = 0.25f; third = 0.12f; }
+            else if (q->kind == SHOT_WIDE) { keep = 17; narrow = 24; sky = 0.42f; third = 0.34f; }
+            else if (q->kind == SHOT_LANDING) { narrow = 12; wide = 48; }
+            float far_ = fmaxf(1.0f, hm_v3_len(hm_v3_sub(f.eye, s->p)));
+            f.fov = hm_clampf(2.0f * atanf(keep / far_) * (180.0f / (float)M_PI), narrow, wide);
+        }
+    }
+    f.look = hm_v3_add(f.look, hm_v3_scale(s->way, on));
+    if (!shot_stands(q->kind)) {
+        /* Degrees from ahead of the skier: 180 is from behind it. */
+        float r = deg * (float)M_PI / 180.0f, c = cosf(r) * away, d = q->side * sinf(r) * away;
+        f.eye = hm_v3(s->p.x + s->way.x * c + s->way.z * d, s->p.y + high, s->p.z + s->way.z * c - s->way.x * d);
+        f.eye = stand_camera(g, f.eye, over, f.look);
+    }
+    /* Off the middle, the room on the side it is going to; and a little sky over it. */
+    hm_vec3 see = hm_v3_sub(f.look, f.eye);
+    float far_ = fmaxf(0.5f, hm_v3_len(see)), half = far_ * tanf(f.fov * (float)M_PI / 360.0f);
+    see = hm_v3_scale(see, 1.0f / far_);
+    hm_vec3 across = hm_v3_sub(s->way, hm_v3_scale(see, hm_v3_dot(s->way, see)));
+    f.look = hm_v3_add(f.look, hm_v3_scale(across, third * half * fminf(aspect, 1.9f)));
+    f.look.y += sky * half;
+    if (shake > 0.0f) {
+        float w = 0.006f * shake * far_ * hm_clampf(s->speed / 16.0f, 0.3f, 1.3f);
+        f.look.x += w * (sinf(t * 2.3f) + 0.6f * sinf(t * 5.1f + 1.0f));
+        f.look.y += w * (sinf(t * 2.9f + 2.0f) + 0.5f * sinf(t * 6.3f));
+        f.look.z += w * sinf(t * 2.6f + 4.0f);
+    }
+    return f;
+}
+/* How badly the skier is seen: 1, the land before it; somewhat, a tree in the way. */
+static float cine_hidden(const hm_game *g, hm_vec3 eye, hm_vec3 to, const hm_vec3 *trees, int n_trees) {
+    for (int i = 0; i < 15; i++) {
+        float k = (float)i / 16.0f;
+        if (ground_with_kickers(g, hm_lerpf(eye.x, to.x, k), hm_lerpf(eye.z, to.z, k)) > hm_lerpf(eye.y, to.y, k) + (i ? 0.05f : -0.15f)) return 1.0f;
+    }
+    float worst = 0.0f, dx = to.x - eye.x, dz = to.z - eye.z, ll = dx * dx + dz * dz + 1e-3f;
+    for (int i = 0; i < n_trees; i++) {
+        float u = ((trees[i].x - eye.x) * dx + (trees[i].z - eye.z) * dz) / ll;
+        if (u < -0.05f || u > 0.97f) continue;
+        if (hypotf(trees[i].x - eye.x - dx * u, trees[i].z - eye.z - dz * u) < 1.5f) worst = fmaxf(worst, u < 0.35f ? 0.9f : 0.55f);
+    }
+    return worst;
+}
+/* The best of several shots of these kinds, from now for `len` seconds; `air`, the flight they are of, or nothing. */
+static void cine_choose(hm_game *g, const int *kinds, int n_kinds, float len, float air, int tries, bool first) {
+    uint32_t seed = (uint32_t)(++g->cinema_shot_seq * 2654435761u) ^ (uint32_t)(g->time_sec * 100.0f);
+    cine_shot last = { g->cinema_shot_kind, g->cinema_shot_t0, g->cinema_shot_t1, g->cinema_shot_side, g->cinema_shot_a, g->cinema_shot_b, g->cinema_shot_eye }, best = last;
+    cine_subject now = cine_ahead(g, 0.0f);
+    float keep = first || last.side == 0.0f ? (cam_rng_01(seed + 91u) < 0.5f ? 1.0f : -1.0f) : last.side, least = 1e9f;
+    hm_vec3 trees[96];
+    int n_trees = hm_world_trees_about(&g->world, now.p.x + now.way.x * now.speed * len * 0.5f, now.p.z + now.way.z * now.speed * len * 0.5f, 45.0f + now.speed * len * 0.5f, trees, 96);
+    int from = (int)(cam_rng_01(seed + 7u) * (float)n_kinds);
+    for (int i = 0; i < tries; i++) {
+        uint32_t sd = seed + 131u * (uint32_t)(i + 1);
+        cine_shot q = { kinds[(from + i) % n_kinds], g->time_sec, g->time_sec + len, (i & 1) ? -keep : keep, cam_rng_01(sd), cam_rng_01(sd + 17u), { 0 } };
+        if (q.kind == SHOT_PASS) { cine_subject s = cine_ahead(g, len * 0.62f); q.eye = cine_by(g, s.p, s.way, 0, q.side * hm_lerpf(2.8f, 4.4f, q.a), hm_lerpf(0.45f, 0.9f, q.b)); }
+        else if (q.kind == SHOT_TELE) { cine_subject s = cine_ahead(g, len); q.eye = cine_by(g, s.p, s.way, hm_lerpf(26, 48, q.a), q.side * hm_lerpf(3, 9, q.b), 1.6f); }
+        else if (q.kind == SHOT_WIDE) { cine_subject s = cine_ahead(g, len * 0.5f); q.eye = cine_by(g, s.p, s.way, hm_lerpf(10, 34, q.a), q.side * hm_lerpf(38, 62, q.b), 9.0f); q.eye.y = fmaxf(q.eye.y, s.p.y + 7.0f); }
+        else if (q.kind == SHOT_SIDE) { cine_subject s = cine_ahead(g, air * 0.5f); q.eye = stand_camera(g, cine_by(g, s.p, s.way, 0, q.side * hm_lerpf(10, 14, q.a), 1.3f), 1.3f, s.p); }
+        else if (q.kind == SHOT_LANDING) { cine_subject s = cine_ahead(g, air), m = cine_ahead(g, air * 0.5f); q.eye = stand_camera(g, cine_by(g, s.p, s.way, hm_lerpf(11, 17, q.a), q.side * hm_lerpf(4, 6.5f, q.b), 1.2f), 1.2f, m.p); }
+        float hid = 0.0f, far_ = 0.0f, cost;
+        for (int j = 0; j <= 4; j++) {
+            float ahead = len * (float)j / 4.0f;
+            cine_subject s = cine_ahead(g, ahead);
+            cine_frame f = cine_view(g, &q, g->time_sec + ahead, &s, 1.7f);
+            hm_vec3 see = hm_v3(s.p.x, s.p.y + 0.9f, s.p.z);
+            float d = hm_v3_len(hm_v3_sub(f.eye, see));
+            hid += cine_hidden(g, f.eye, see, trees, n_trees) / 5.0f + (shot_stands(q.kind) && d < 1.6f ? 0.4f : 0.0f);
+            far_ = fmaxf(far_, d);
+        }
+        cost = 3.0f * hid + (far_ > 140.0f ? 2.0f : 0.0f) + (q.kind == SHOT_TOP ? 0.9f : 0.0f) + 0.25f * cam_rng_01(sd + 53u);
+        for (int j = 0; j < 4; j++) if (g->cinema_lately[j] == q.kind + 1) { cost += 0.5f; break; }
+        if (!first) {
+            if (last.kind == q.kind) cost += 1.2f;
+            if (shot_size(q.kind) >= 0 && shot_size(q.kind) == shot_size(last.kind)) cost += 0.35f;
+            if (last.side != q.side && q.kind != SHOT_TOP && last.kind != SHOT_TOP) cost += 0.22f;
+            /* Less than some thirty degrees round from the last, a cut looks like a slip. */
+            hm_vec3 was = hm_v3_norm(hm_v3_sub(cine_view(g, &last, g->time_sec, &now, 1.7f).eye, now.p)), is = hm_v3_norm(hm_v3_sub(cine_view(g, &q, g->time_sec, &now, 1.7f).eye, now.p));
+            cost += 0.9f * smooth01((hm_v3_dot(was, is) - 0.75f) / 0.2f);
+        }
+        if (cost < least) { least = cost; best = q; }
+    }
+    if (least > 2.7f && air <= 0.0f) best.kind = SHOT_CHASE; /* seen from nowhere among them: from behind, close */
+    for (int j = 0; j < 3; j++) g->cinema_lately[j] = g->cinema_lately[j + 1];
+    g->cinema_lately[3] = best.kind + 1;
+    g->cinema_shot_kind = best.kind; g->cinema_shot_t0 = best.t0; g->cinema_shot_t1 = best.t1; g->cinema_shot_side = best.side;
+    g->cinema_shot_a = best.a; g->cinema_shot_b = best.b; g->cinema_shot_eye = best.eye;
+    g->cinema_lost = 0.0f;
+    g->cam_placed = false;
+}
+
 void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, float viewport_h) {
     if (dt > 0.05f) dt = 0.05f;
     if (dt < 1e-4f) dt = 1.0f / 60.0f;
@@ -2778,6 +2920,7 @@ post_physics:;
     if (g->sfx.hit) g->blade_jolt = fmaxf(g->blade_jolt, 0.75f);
     g->blade_jolt *= expf(-14.0f * dt);
 
+    g->cam_roll = 0.0f;
     if (g->cam_mode == HM_CAM_FREE) {
         if (in->mouse_look) {
             g->cam_yaw   -= in->mouse_dx * 0.0045f;
@@ -2869,102 +3012,55 @@ post_physics:;
         float d = hm_clampf(g->cam_dist_mult, 0.5f, 3.0f);
 
         if (g->cam_mode == HM_CAM_CINEMA) {
-            /* Exact browser `placeCinema` + `rideShots` (`slope.ts` L10538-10629)! */
+            /* The browser's `placeCinema` and `rideShots` (`game/slope.ts`), by its director above. */
+            static const int STEERED[5] = { SHOT_CHASE, SHOT_LOW, SHOT_CRANE, SHOT_CHASE, SHOT_TOP };
+            static const int LOOKS[6] = { SHOT_DOLLY, SHOT_LEAD, SHOT_ARC, SHOT_PASS, SHOT_TELE, SHOT_WIDE };
+            static const int JUMPS[4] = { SHOT_SIDE, SHOT_ORBIT, SHOT_LANDING, SHOT_SIDE };
+            static const int SMALL[2] = { SHOT_WIDE, SHOT_TOP }, WHOLE[4] = { SHOT_ARC, SHOT_CRANE, SHOT_CHASE, SHOT_TELE }, CLOSE[4] = { SHOT_LOW, SHOT_DOLLY, SHOT_LEAD, SHOT_PASS };
+            hm_vec3 see = hm_v3(at.x, at.y + 0.9f, at.z);
+            float r0 = cam_rng_01((uint32_t)g->cinema_shot_seq * 7919u + 3u);
+            bool first = !g->cam_placed;
             if (!sk->airborne) g->cinema_air_shot_set = false;
+            if (g->cam_placed && !sk->airborne && g->cinema_shot_kind != SHOT_CHASE) {
+                /* Its skier lost to it behind the land or the trees, or gone far from where it was set down: cut from. */
+                hm_vec3 near_trees[48];
+                int n = hm_world_trees_about(&g->world, (g->cam_pos.x + at.x) * 0.5f, (g->cam_pos.z + at.z) * 0.5f, 24.0f, near_trees, 48);
+                bool lost = cine_hidden(g, g->cam_pos, see, near_trees, n) > 0.8f || (shot_stands(g->cinema_shot_kind) && hm_v3_len(hm_v3_sub(g->cam_pos, at)) > 130.0f);
+                g->cinema_lost = lost ? g->cinema_lost + dt : 0.0f;
+            }
             if (sk->airborne && sk->air_kind != HM_AIR_HOP && sk->air_T > 0.6f && !g->cinema_air_shot_set) {
                 g->cinema_air_shot_set = true;
-                uint32_t seed = (uint32_t)(++g->cinema_shot_seq * 2654435761u) ^ (uint32_t)(g->time_sec * 100.0f);
-                float side = (cam_rng_01(seed) < 0.5f) ? 1.0f : -1.0f;
-                float h = sk->air_T * 0.5f;
-                hm_vec3 mid = hm_v3(sk->x + sk->vx * h, sk->y + sk->vy * h - 0.5f * 9.81f * h * h, sk->z + sk->vz * h);
-                hm_vec3 vdir = hm_v3_norm(hm_v3(sk->vx, 0.0f, sk->vz));
-                hm_vec3 vleft = hm_v3(vdir.z, 0.0f, -vdir.x);
-                hm_vec3 raw_eye = hm_v3(mid.x + vleft.x * side * 11.0f, -1e5f, mid.z + vleft.z * side * 11.0f);
-                g->cinema_shot_kind = 1; /* stationary side-of-flight shot */
-                g->cinema_shot_t0   = g->time_sec;
-                g->cinema_shot_t1   = g->time_sec + sk->air_T + 1.1f;
-                g->cinema_shot_side = side;
-                g->cinema_shot_fov  = 36.0f;
-                g->cinema_shot_eye  = stand_camera(g, raw_eye, 1.4f, mid);
-                g->cam_placed = false;
-            } else if (!g->cam_placed || (g->time_sec > g->cinema_shot_t1 && !sk->airborne) || g->time_sec < g->cinema_shot_t0) {
-                uint32_t seed = (uint32_t)(++g->cinema_shot_seq * 2654435761u) ^ (uint32_t)(g->time_sec * 100.0f);
-                float r0 = cam_rng_01(seed), r1 = cam_rng_01(seed + 17u), r2 = cam_rng_01(seed + 53u);
-                int kind = 0; /* chase by default when riding so player can steer cleanly */
+                cine_choose(g, JUMPS, 4, sk->air_T + 0.9f, sk->air_T, 5, first);
+            } else if (first || (g->time_sec > g->cinema_shot_t1 && !sk->airborne) || g->time_sec < g->cinema_shot_t0 || g->cinema_lost > 0.35f) {
                 if (g->demo_mode) {
-                    static const int demo_kinds[6] = { 0, 2, 4, 0, 5, 2 };
-                    kind = demo_kinds[g->cinema_shot_seq % 6];
+                    /* Sizes in turn, as a film goes from the place to the one in it and back. */
+                    static const int SIZES[8] = { 0, 1, 2, 1, 2, 0, 2, 1 };
+                    int size = SIZES[g->cinema_shot_seq & 7];
+                    if (size == 0) cine_choose(g, SMALL, 2, 4.2f + 1.8f * r0, 0.0f, 6, first);
+                    else if (size == 1) cine_choose(g, WHOLE, 4, 3.4f + 1.8f * r0, 0.0f, 6, first);
+                    else cine_choose(g, CLOSE, 4, 2.4f + 1.4f * r0, 0.0f, 6, first);
+                } else {
+                    /* Riding: one to steer by, and between two of those a short look from elsewhere, if the way ahead is open. */
+                    cine_subject on = cine_ahead(g, 1.5f);
+                    hm_vec3 one[1];
+                    bool open = (g->cinema_shot_seq & 1) && sk->speed > 7.0f && !sk->airborne && hm_world_trees_about(&g->world, on.p.x, on.p.z, 4.0f + 1.5f * sk->speed, one, 1) == 0;
+                    if (open) cine_choose(g, LOOKS, 6, 2.0f + 0.7f * r0, 0.0f, 6, first);
+                    else cine_choose(g, STEERED, 5, 3.6f + 2.0f * r0, 0.0f, 4, first);
                 }
-                g->cinema_shot_kind = kind;
-                g->cinema_shot_t0   = g->time_sec;
-                g->cinema_shot_t1   = g->time_sec + 5.0f + 3.0f * r0;
-                g->cinema_shot_side = (r0 < 0.5f) ? 1.0f : -1.0f;
-                g->cinema_shot_high = 1.4f + 1.8f * r1;
-                g->cinema_shot_far  = 5.5f + 3.5f * r2;
-                g->cinema_shot_fov  = (kind == 2) ? 40.0f : (kind == 4 ? 46.0f : (kind == 5 ? 34.0f : 50.0f));
-                g->cam_placed = false;
             }
-
-            hm_vec3 cdir  = g->cam_travel;
-            hm_vec3 cleft = hm_v3(cdir.z, 0.0f, -cdir.x);
-            hm_vec3 look  = hm_v3(at.x, at.y + 0.9f, at.z);
-            hm_vec3 eye   = at;
-            float ck = hm_clampf((g->time_sec - g->cinema_shot_t0) / fmaxf(0.1f, g->cinema_shot_t1 - g->cinema_shot_t0), 0.0f, 1.0f);
-            bool moving = true;
-
-            if (g->cinema_shot_kind == 1) {
-                eye = g->cinema_shot_eye;
-                moving = false;
-            } else if (g->cinema_shot_kind == 2) {
-                /* track alongside */
-                eye = hm_v3(at.x + cleft.x * g->cinema_shot_side * 9.0f + cdir.x * 2.0f,
-                            at.y + 1.4f,
-                            at.z + cleft.z * g->cinema_shot_side * 9.0f + cdir.z * 2.0f);
-                look = hm_v3_add(look, hm_v3_scale(cdir, 3.5f));
-            } else if (g->cinema_shot_kind == 4) {
-                /* aerial drone */
-                float ang = g->cinema_shot_side * (0.5f + 0.35f * ck);
-                float ca = cosf(ang), sa = sinf(ang);
-                hm_vec3 ad = hm_v3(cdir.x * ca + cdir.z * sa, 0.0f, -cdir.x * sa + cdir.z * ca);
-                eye = hm_v3(at.x + ad.x * 15.0f, at.y + 10.0f, at.z + ad.z * 15.0f);
-                look = hm_v3(at.x + cdir.x * 4.0f, at.y, at.z + cdir.z * 4.0f);
-            } else if (g->cinema_shot_kind == 5) {
-                /* ahead looking back */
-                float fd = 17.0f - 7.0f * ck;
-                eye = hm_v3(at.x + cdir.x * fd + cleft.x * g->cinema_shot_side * 2.5f,
-                            at.y + 1.1f,
-                            at.z + cdir.z * fd + cleft.z * g->cinema_shot_side * 2.5f);
-            } else {
-                /* chase */
-                eye = hm_v3(at.x - cdir.x * g->cinema_shot_far + cleft.x * g->cinema_shot_side * 1.6f,
-                            at.y + g->cinema_shot_high,
-                            at.z - cdir.z * g->cinema_shot_far + cleft.z * g->cinema_shot_side * 1.6f);
-                look = hm_v3(look.x + cdir.x * 5.0f, look.y - 0.3f, look.z + cdir.z * 5.0f);
-            }
-
-            if (moving) {
-                eye = stand_camera(g, eye, 0.5f, look);
-                hm_vec3 want_eo = hm_v3_sub(eye, at);
-                float ke = g->cam_placed ? ease_rate(dt, 4.0f) : 1.0f;
-                g->cam_eye_off = hm_v3_add(g->cam_eye_off, hm_v3_scale(hm_v3_sub(want_eo, g->cam_eye_off), ke));
-                g->cam_pos = hm_v3_add(at, g->cam_eye_off);
-            } else {
-                g->cam_pos = eye;
-                g->cam_eye_off = hm_v3_sub(eye, at);
-            }
-            float min_y = ground_with_kickers(g, g->cam_pos.x, g->cam_pos.z) + 0.4f;
+            cine_shot shot = { g->cinema_shot_kind, g->cinema_shot_t0, g->cinema_shot_t1, g->cinema_shot_side, g->cinema_shot_a, g->cinema_shot_b, g->cinema_shot_eye };
+            cine_subject s = { at, g->cam_travel, sk->speed };
+            cine_frame f = cine_view(g, &shot, g->time_sec, &s, aspect);
+            bool still = shot_stands(shot.kind);
+            float ke = g->cam_placed && !still ? ease_rate(dt, 4.0f) : 1.0f, kl = g->cam_placed ? ease_rate(dt, still ? 9.0f : 6.0f) : 1.0f;
+            g->cam_eye_off = hm_v3_add(g->cam_eye_off, hm_v3_scale(hm_v3_sub(hm_v3_sub(f.eye, at), g->cam_eye_off), ke));
+            g->cam_pos = hm_v3_add(at, g->cam_eye_off);
+            float min_y = ground_with_kickers(g, g->cam_pos.x, g->cam_pos.z) + 0.35f;
             if (g->cam_pos.y < min_y) g->cam_pos.y = min_y;
-
-            hm_vec3 want_lo = hm_v3_sub(look, at);
-            float kl = g->cam_placed ? ease_rate(dt, moving ? 6.0f : 9.0f) : 1.0f;
-            g->cam_look_off = hm_v3_add(g->cam_look_off, hm_v3_scale(hm_v3_sub(want_lo, g->cam_look_off), kl));
+            g->cam_look_off = hm_v3_add(g->cam_look_off, hm_v3_scale(hm_v3_sub(hm_v3_sub(f.look, at), g->cam_look_off), kl));
             g->cam_target = hm_v3_add(at, g->cam_look_off);
-
-            /* Stationary jump cam zooms dynamically to keep ~7m framing (`keep = 3.5`, `slope.ts` L10626) */
-            float dist_at = fmaxf(1.0f, hm_v3_len(hm_v3_sub(g->cam_pos, at)));
-            float want_fov = moving ? g->cinema_shot_fov
-                                    : hm_clampf(2.0f * atanf(3.5f / dist_at) * (180.0f / (float)M_PI), 14.0f, g->cinema_shot_fov);
-            g->fovy_deg = g->cam_placed ? hm_lerpf(g->fovy_deg, want_fov, ease_rate(dt, 2.5f)) : want_fov;
+            g->fovy_deg = g->cam_placed ? hm_lerpf(g->fovy_deg, f.fov, ease_rate(dt, 4.0f)) : f.fov;
+            g->cam_roll = f.roll;
             hm_vec3 to_tgt = hm_v3_sub(g->cam_target, g->cam_pos);
             g->cam_yaw = atan2f(to_tgt.x, to_tgt.z);
         } else {
@@ -3054,7 +3150,12 @@ post_physics:;
     hm_mat4 proj_unjit = hm_mat4_perspective_metal(cur_fovy, aspect, 0.5f, 9500.0f);
     hm_mat4 proj = proj_unjit;
     apply_taa_jitter(g, &proj, viewport_w, viewport_h);
-    hm_mat4 view = hm_mat4_look_at(g->cam_pos, g->cam_target, hm_v3(0.0f, 1.0f, 0.0f));
+    hm_vec3 view_up = hm_v3(0.0f, 1.0f, 0.0f);
+    if (g->cam_roll != 0.0f) {
+        hm_vec3 fwd = hm_v3_sub(g->cam_target, g->cam_pos);
+        view_up = hm_v3_add(view_up, hm_v3_scale(hm_v3_norm(hm_v3(fwd.z, 0.0f, -fwd.x)), g->cam_roll));
+    }
+    hm_mat4 view = hm_mat4_look_at(g->cam_pos, g->cam_target, view_up);
     hm_mat4 cur_unjit = hm_mat4_mul(proj_unjit, view);
     g->prev_unjittered_vp = (g->prev_vp_valid && !g->paused) ? g->unjittered_vp : cur_unjit;
     g->unjittered_vp = cur_unjit;
