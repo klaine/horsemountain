@@ -562,7 +562,18 @@ export function horseRidePose(c: RideControls): HorsePose {
   a.pitch -= rad(6) * sit; a.height -= 0.24 * sit; a.bodyZ -= 0.06 * sit; a.arch += rad(6) * sit; a.neck -= rad(12) * sit; a.head += rad(10) * sit; a.tail += 0.3 * sit;
   a.ears += 0.3 * sit;
   // Sunk into a landing.
-  a.height -= 0.2 * absorb; a.neck += rad(10) * absorb; a.head += rad(6) * absorb;
+  a.height -= 0.2 * absorb + 0.16 * Math.max(0, absorb - 0.75); a.neck += rad(10) * absorb; a.head += rad(6) * absorb;
+  // Pressed down by a fast carve, and light between two; saving a landing, thrown to one side and up again, its head flung up, one side's
+  // skis off the snow.
+  const load = c.load ?? 0, save = c.save ?? 0;
+  if (load) { a.height -= 0.06 * load; a.neck += rad(5) * load; }
+  if (save > 0.005) {
+    const sway = (c.sway ?? 0) * save, sat = (c.sat ?? 0) * save, high = sway > 0 ? a.skis.r : a.skis.l;
+    a.height -= 0.08 * save; a.roll -= rad(13) * sway; a.bodyX += 0.09 * sway; a.pitch -= rad(6) * sat; a.neck -= rad(24) * save; a.head += rad(16) * save;
+    a.neckYaw -= 0.3 * sway; a.ears += 0.7 * save; a.tail += 0.5 * save; a.tailYaw -= 0.5 * sway;
+    high.up += 0.13 * Math.abs(sway); high.pitch -= rad(6) * Math.abs(sway);
+    a.skis.l.x += 0.06 * save; a.skis.r.x -= 0.06 * save;
+  }
   // Its back at work: rounded as it sinks and let hollow as it comes up, bent into a turn, the chest round before the hips.
   a.arch += rad(7) * absorb; a.twist += 0.14 * s * (1 - tuck);
   // Its life: breathing in the neck and the head's carriage, looking about, the ears turning to what it hears, the tail swishing; its
@@ -625,6 +636,10 @@ export function horseAirPose(c: AirControls, four: boolean): HorsePose {
   tucked.height -= 0.02;
   for (const k of ['l', 'r'] as const) { tucked.skis[k].up += draw; tucked.skis[k].pitch -= rad(6); }
   if (four) { tucked.front += 0.14; tucked.hind -= 0.04; }
+  // Going round a flip, drawn up smaller, the chin in to the chest; the front flip's throw, the neck and head thrown down.
+  const ball = c.ball ?? 0, dive = c.dive ?? 0;
+  for (const k of ['l', 'r'] as const) tucked.skis[k].up += 0.1 * ball;
+  tucked.neck += rad(16) * ball + rad(34) * dive; tucked.head += rad(16) * ball + rad(12) * dive; tucked.arch += rad(5) * ball;
   tucked.arch += rad(8); tucked.neck += rad(22) + rad(10) * c.wrap; tucked.head += rad(14); tucked.tail = 0.55; tucked.ears = 0.2;
   // The backflip's throw.
   if (c.throw) { tucked.neck -= rad(40) * c.throw; tucked.head -= rad(30) * c.throw; tucked.tail += 0.3 * c.throw; tucked.arch -= rad(6) * c.throw; }
@@ -660,6 +675,22 @@ export function horseAirPose(c: AirControls, four: boolean): HorsePose {
       Object.assign(wide.skis[k], { x: 0.34 * sign, up: 0.22, yaw: rad(6) * sign, edge: rad(-34) * sign, pitch: 0 });
     }
     a = mixHorse(a, wide, spread);
+  }
+  // A flying gallop, for a skier's daffy: as the old painters had a horse run, stretched out off the ground, one side's skis reaching far
+  // ahead and the other's far behind, the neck long. A levade, for its truck driver: reared up on its haunches in the air, the skis' tips
+  // up, the neck arched and the chin in.
+  const daffy = c.daffy ?? 0, truck = c.truck ?? 0;
+  if (daffy) {
+    const gallop = horseRidePose({ s: 0, ski: 0, tuck: 0, brake: 0, tall: 0, flickL: 0, flickR: 0 });
+    Object.assign(gallop, { height: -0.02, neck: rad(12), head: rad(-20), ears: 0.5, tail: 1, arch: rad(-7), pitch: rad(-4), spread: four ? 0.2 : 0 });
+    Object.assign(gallop.skis.l, { z: 0.48, up: 0.3, pitch: rad(-24) }); Object.assign(gallop.skis.r, { z: -0.48, up: 0.3, pitch: rad(24) });
+    a = mixHorse(a, gallop, daffy);
+  }
+  if (truck) {
+    const levade = horseRidePose({ s: 0, ski: 0, tuck: 0, brake: 0, tall: 0, flickL: 0, flickR: 0 });
+    Object.assign(levade, { height: 0.06, bodyZ: -0.16, pitch: rad(-42), neck: rad(20), head: rad(26), ears: 0, tail: 0.7, arch: rad(6), front: four ? 0.46 : 0 });
+    for (const k of ['l', 'r'] as const) Object.assign(levade.skis[k], { up: four ? 0.12 : 0.4, pitch: rad(four ? -14 : -40) });
+    a = mixHorse(a, levade, truck);
   }
   // Round a spin, its legs flung out wide from under it (as a body thrown round spreads), the skis apart and on their outer edges;
   // on four short skis the fore and the hind apart along it too.
@@ -750,7 +781,7 @@ export function saddlePose(c: RideControls & Partial<AirControls> & { reins?: nu
   };
   const both = (f: (k: Side, arm: AlpineArm, foot: AlpineFoot) => void) => { for (const k of ['l', 'r'] as const) f(k, a.arms[k], a.feet[k]); };
   // The jockey's crouch.
-  const crouch = Math.max(tuck, fl);
+  const crouch = Math.max(tuck, fl, 0.7 * (c.ball ?? 0), 0.8 * (c.dive ?? 0));
   a.hips += 0.1 * crouch; a.hipsZ -= 0.06 * crouch; a.pelvisPitch += rad(34) * crouch; a.lean += rad(48) * crouch; a.neck -= rad(18) * crouch; a.head -= rad(38) * crouch;
   both((k, arm, f) => { arm.swing += rad(40) * crouch; arm.bend += (rad(95) - arm.bend) * crouch; arm.hang += (86 - arm.hang) * crouch; arm.wrist += (rad(85) - arm.wrist) * crouch; arm.inward += (rad(20) * (k === 'l' ? -1 : 1) - arm.inward) * crouch; f.z -= 0.1 * crouch; });
   // Sat up tall; sat back braced.
@@ -767,6 +798,22 @@ export function saddlePose(c: RideControls & Partial<AirControls> & { reins?: nu
   if (spread) {
     a.lean -= rad(8) * spread; a.head -= rad(12) * spread;
     both((k, arm, f) => { arm.swing += (rad(26) - arm.swing) * spread; arm.bend += (rad(8) - arm.bend) * spread; arm.hang += (-16 - arm.hang) * spread; arm.inward *= 1 - spread; f.x += 0.24 * (k === 'l' ? 1 : -1) * spread; f.up += 0.16 * spread; });
+  }
+  // The horse at a flying gallop, or reared in a levade: one arm flung up high to salute, the other hand kept low on the reins; stood
+  // up in the stirrups over the gallop, leant on into the levade.
+  const salute = Math.max(c.daffy ?? 0, c.truck ?? 0);
+  if (salute) {
+    a.hips += 0.09 * (c.daffy ?? 0); a.lean += (rad(16) * (c.truck ?? 0) + rad(8) * (c.daffy ?? 0)); a.head -= rad(8) * salute; a.chestYaw -= rad(10) * salute;
+    const up = a.arms.r, low = a.arms.l;
+    up.swing += (rad(174) - up.swing) * salute; up.bend += (rad(6) - up.bend) * salute; up.hang += (80 - up.hang) * salute; up.wrist += (rad(20) - up.wrist) * salute;
+    low.swing += (rad(26) - low.swing) * salute; low.bend += (rad(56) - low.bend) * salute; low.hang += (74 - low.hang) * salute;
+  }
+  // Saving a landing with its horse: thrown the other way, an arm flung up.
+  const save = c.save ?? 0;
+  if (save > 0.005) {
+    const sway = (c.sway ?? 0) * save;
+    a.chestRoll += rad(20) * sway; a.hipsX -= 0.05 * sway; a.lean += rad(10) * save - rad(14) * (c.sat ?? 0) * save;
+    both((k, arm) => { const high = Math.max(0, (k === 'l' ? 1 : -1) * sway); arm.hang -= 70 * high + 14 * save; arm.bend -= (arm.bend - rad(12)) * high; });
   }
   if (superman) {
     a.hips += 0.24 * superman; a.hipsZ -= 0.3 * superman; a.pelvisPitch += rad(72) * superman; a.lean += rad(12) * superman; a.neck -= rad(22) * superman; a.head -= rad(36) * superman;

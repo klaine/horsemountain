@@ -291,6 +291,10 @@ const finaleOf = async (land) => {
   // stood at the top, out of the season's last's reach, for as long as the check waited.)
   __slope.rideTo(land);
   await wait(1500);
+  // (Kept to the run, as on every other land: where the whole mountain is open this pilot, which steers only going down, rode out of
+  // the arena and off over it, half a kilometre from a foe a blow from beaten, about every other time.)
+  const piste = document.querySelectorAll('#pisteSeg button'), off = !__slope.offPiste().allowed;
+  piste[1].click();
   __slope.season({ won: false });
   __slope.slain(100);
   __slope.finale(80);
@@ -323,6 +327,7 @@ const finaleOf = async (land) => {
   __slope.trigger(false);
   clearInterval(pilot);
   __slope.steer(0, 0);
+  if (!off) piste[0].click();
   const secs = Math.round((performance.now() - t0) / 1000), r = __slope.ride();
   // (Said where it did not end in the season won: where the rider was, and the one it fought.)
   const rider = { down: Math.round(r.down), left: Math.round(r.left), speed: +r.speed.toFixed(1), body: document.body.className, focus: document.hasFocus(), hidden: document.hidden, fight: seen && { hp: seen.hp, at: seen.at, state: seen.state } };

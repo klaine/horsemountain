@@ -28,6 +28,11 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
   first: it opens `resort.html` and `light.html` (`--game resort` or `light` for one of them). It runs on every push (`.github/workflows/check.yml`), some ten minutes.
 - After any change to the ride, the kickers, the tricks or the poses, check that the demo run still lands every trick for every skier
   on both slopes: `__slope.demo()` says what it landed and how each kicker went (`landed`, `tries`, `fell`).
+- How a jump is landed is graded (`LANDED` in `game/slope.ts`; the landing in `native/src/hm_game.c`): stomped, landed, sketchy and saved (`ride.save`, a second of wobble, `save`, `sway` and `sat` of the poses), or
+  fallen; `__slope.blow()` says the last one's. The demo's pilot has none of that leeway (`flyingDemo`), so that its run still lands cleanly. A ski's edges hold a turn as asked up to `GRIP.easy` and give past it: below that a turn is to
+  stay exactly as asked, the demo's pilot steers by it. `SPRING` is the pop off a lip out of a tuck, by hand only. A flip made forwards has `front` and turns the other way (`flipTo` above nothing); the daffy and the truck driver are styles
+  held as the grabs are (the horse's flying gallop and levade). Poses, the pool of tricks and these numbers are the same in the native game (`hm_anim.c`, `HM_TRICK_POOL`): change both together; `./horsemountain --snap <dir>` there draws
+  the tricks as held in the air (`native_trick_<n>.png`).
 - The gates are laid in the stretches the kickers leave free (`gateSpots` in `game/slope.ts`), and the medals' times come from a run's
   length and fall (`MEDAL` there): after a change to a run's kickers or its slice, ride its gates to see that each can still be taken on
   the way to the next kicker, and that gold can still be had tucked straight down it.

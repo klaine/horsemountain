@@ -124,16 +124,21 @@ tones as it is wanted; there are no sound files.
   stood straight, a backflip; none of them, a straight air), said over the picture as you come up to the kicker; in the air a spin
   goes on by another half turn for as long as the turn is held, and a backflip by another turn while you hold a tuck (two at the
   most, three once a guidebook has taught them); a cork kept tucked a third of a second off the lip is a double cork, if the air
-  has the time for it; a grab is held with up and a side, a spread or a layout with down; a straight air leaned hard to a side,
+  has the time for it; a flight pulled down hard as it straightens off the lip is thrown over forwards, a front flip, and with a side
+  as well a misty 540; a grab is held with up and a side (held on, it is pulled into shape), a spread or a layout with down, a daffy
+  with down and left, a truck driver with down and right (the horse's a flying gallop and a levade, its rider saluting); stood up out
+  of a tuck over the last of the ramp, you spring off its lip and fly a little higher; a straight air leaned hard to a side,
   neither up nor down, is rolled over that way, a barrel roll, if there is time to come round; and let go
-  in time it comes round to land. Held too long, or let go too late, it lands short and you
-  fall. Done for you: line up on a kicker
+  in time it comes round to land. Held too long, or let go too late, it lands short, and well short you
+  fall. Between the two are how well it was landed: *stomped*, softly and all the way round, it pays 15% more; *sketchy*, short of round or
+  too hard, it is saved, just: thrown to one side, an arm flung up, the skis slow to answer for a second, with some speed gone, 60% of
+  the points and nothing added to the flow. Done for you: line up on a kicker
   and one is chosen at random among those that should come round in the time that jump will keep you in the air at your
-  speed (from a straight air or a grab, through 180s to 1080s, corks, backflips and barrel rolls, rolled over sideways, to double
+  speed (from a straight air, a grab or a daffy, through 180s to 1080s, corks, backflips, front flips, misties and barrel rolls, rolled over sideways, to double
   backflips and double corks at the wildest), milder or wilder as the upright slider at the lower right says, *Wild* at its top and *Mild* at its foot. Each trick's turns are paced
   to the time the jump gives it, to come round about a third of a second before the snow. Over the slider, *180* (`X`; lit
   while you ride switch) turns you round on the snow, to switch or back, each time the next of a pop 180, a nose butter, a smooth 180 and a tail butter, at any speed, going up a rise or an arena's wall, or stood (not on a kicker, nor braking hard at speed). And over that, *Skate* (held, or `Z`) skates you on, a stride
-  with each leg in turn, at any speed: a little more speed, the less the faster you go, none past some 86 km/h. A jump come down too hard is a fall; off a drop of the land's own, which no one chose to jump, it takes a good deal harder, and short of that is a heavy landing that costs speed.
+  with each leg in turn, at any speed: a little more speed, the less the faster you go, none past some 86 km/h. A jump come down much too hard is a fall; off a drop of the land's own, which no one chose to jump, it takes a good deal harder, and short of that is a heavy landing that costs speed.
 
   **A run's end, and the ways back to the top.** A run ends after a fall (a body sliding on down steep snow dug in after a second and a half, and soon stopped) or at
   the foot of the run, and you are asked how to get back to the top: one of nine ways, or *Random*. Tick *Remember my choice* and

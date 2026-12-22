@@ -485,6 +485,17 @@ export interface RideControls {
    * their tails sink, each ski pitched up about the ball of its foot.
    */
   powder?: number;
+  /**
+   * How a turn weighs on it: pressed down into its skis by a carve taken fast (to 1), or light, risen up off them, as one turn is let
+   * go of for the next (to -1).
+   */
+  load?: number;
+  /**
+   * A landing not quite right being saved: how much of the saving is left (`save`, 1 as it comes down, 0 once it has its balance
+   * again), which side it is thrown to just now (`sway`, 1 to the left, swinging over to the other and back), and whether it was
+   * thrown back onto its tails (`sat`, 1) or forward over its tips (-1).
+   */
+  save?: number; sway?: number; sat?: number;
 }
 
 /**
@@ -533,6 +544,16 @@ export function riderPose(h0: number, c: RideControls): AlpinePose {
     a.chestRoll += rad(5) * deep;
     both(a, (_k, _arm, f) => { f.x -= 0.2 * deep; f.edge -= rad(22) * deep; });
   }
+  // At work in the turn: the inside hand up and ahead, the outside one low by the outside boot, the chest turned out of the turn a
+  // little, down the hill, over the ski that carries it; pressed down into the skis as the turn weighs on it, and light, long in the
+  // legs, as it goes over from one edge to the other. (The arms had been held the same in every turn, and the hips no lower for a fast
+  // one than a slow one.)
+  const load = c.load ?? 0, held = Math.max(-1, Math.min(1, s)) * (1 - tuck) * (1 - brake) * (1 - sw);
+  if (held) {
+    a.chestYaw -= 0.15 * held; a.chestRoll += rad(6) * held;
+    both(a, (k, arm) => { const inside = (k === 'l' ? 1 : -1) * held; arm.hang -= 13 * inside; arm.swing += rad(9) * inside; });
+  }
+  if (load) { a.hips -= (load > 0 ? 0.06 : 0.055) * load; a.lean += rad(load > 0 ? 6 : 5) * load; }
   // Skidding a turn: a little lower and back, the feet pushed ahead to drive the tails round, the arms out for balance.
   if (skid) {
     a.hips -= 0.04 * skid;
@@ -568,7 +589,8 @@ export function riderPose(h0: number, c: RideControls): AlpinePose {
   // Sunk into a landing: the hips down towards the boots and back, the trunk over the knees, the hands forward and out.
   const absorb = c.absorb ?? 0;
   if (absorb) {
-    a.hips -= 0.17 * absorb;
+    // (A hard one deeper still, the hips down by the boots.)
+    a.hips -= 0.17 * absorb + 0.22 * Math.max(0, absorb - 0.75);
     a.hipsZ -= 0.04 * absorb;
     a.lean += rad(12) * absorb;
     a.head -= rad(8) * absorb;
@@ -630,6 +652,19 @@ export function riderPose(h0: number, c: RideControls): AlpinePose {
     a.arms.l.swing += rad(26) * wind; a.arms.r.swing -= rad(26) * wind;
     both(a, (_k, arm) => { arm.hang -= 14 * Math.abs(wind); });
   }
+  // A landing being saved: thrown to one side and low, that hand put down toward the snow and the other flung up over the shoulder,
+  // the far ski off the snow and turned out; sat back on its tails, or folded forward over its tips.
+  const save = c.save ?? 0;
+  if (save > 0.005) {
+    const sway = (c.sway ?? 0) * save, sat = (c.sat ?? 0) * save;
+    a.hips -= 0.1 * save; a.hipsX += 0.11 * sway; a.hipsZ -= 0.1 * sat;
+    a.pelvisRoll -= rad(9) * sway; a.chestRoll -= rad(24) * sway; a.chestYaw += 0.22 * sway; a.lean -= rad(16) * sat; a.head -= rad(8) * save;
+    both(a, (k, arm, f) => {
+      const near = (k === 'l' ? 1 : -1) * sway, low = Math.max(0, near), high = Math.max(0, -near);
+      arm.hang += 14 * low - 74 * high - 14 * save; arm.bend -= (arm.bend - rad(12)) * Math.min(1, low + high); arm.swing -= rad(16) * low;
+      f.up += 0.17 * high; f.yaw += (k === 'l' ? 1 : -1) * rad(11) * high; f.pitch -= rad(9) * high; f.x += (k === 'l' ? 1 : -1) * 0.07 * save;
+    });
+  }
   // The pop: up out of the crouch, the legs driven long, the arms swung through (up and back for a backflip).
   const pop = c.pop ?? 0;
   if (pop) popUp(a, h0, pop, tall);
@@ -670,11 +705,18 @@ function popUp(a: AlpinePose, h0: number, pop: number, tall: number): void {
  *   back for the tail of the right ski, drawn up behind;
  * - `reach`: the legs let long to reach for the snow, the last moment before it (0 to 1);
  * - `cross`: the skis crossed, their tips over one another ahead and the tails apart, the knees bent out (an iron cross, as a skier
- *   crosses them going round a flip and a spin together).
+ *   crosses them going round a flip and a spin together);
+ * - `ball`: drawn up small to go round a flip, the knees to the chest and the hands on the shins; `dive`, the throw that starts a front
+ *   flip, the chest and the arms thrown down over the skis;
+ * - `daffy`: a stride in the air, one ski kicked out ahead with its tip up, the other behind with its tip down; `truck`, a truck
+ *   driver, the legs straight out ahead and a hand on each ski's tip, as on a wheel;
+ * - `tweak`: how far a grab held on has been pulled into shape (0 to 1), and `life`, the time, for its hands and head never to be quite
+ *   still.
  */
 export interface AirControls {
   tuck: number; flight: number; open: number; throw: number; wrap: number; ski: number; spin: number; flip: number;
   pop?: number; set?: number; lead?: number; spot?: number; cork?: number; layout?: number; spread?: number; mute?: number; tail?: number; reach?: number; cross?: number;
+  ball?: number; dive?: number; daffy?: number; truck?: number; tweak?: number; life?: number;
 }
 
 /**
@@ -691,6 +733,7 @@ export interface AirControls {
 export function airPose(h0: number, c: AirControls): AlpinePose {
   const run = straightPose(h0), pop = c.pop ?? 0, lead = c.lead ?? 0, spot = c.spot ?? 0, layout = c.layout ?? 0, spread = c.spread ?? 0;
   const mute = c.mute ?? 0, tail = c.tail ?? 0, reach = c.reach ?? 0, cross = c.cross ?? 0;
+  const ball = c.ball ?? 0, dive = c.dive ?? 0, daffy = c.daffy ?? 0, truck = c.truck ?? 0, tweak = c.tweak ?? 0;
   // The kicker's tuck (as `Ski_Kicker`'s in the air): the knees drawn up, the trunk over them, the arms forward and out.
   const tucked = clonePose(run), knees = 0.28 + 0.16 * c.tuck + 0.08 * c.wrap * (1 - spread);
   tucked.hips -= knees * 0.25;
@@ -700,8 +743,23 @@ export function airPose(h0: number, c: AirControls): AlpinePose {
     f.up += knees; f.z += knees * 0.15; f.pitch -= rad(8);
     arm.hang -= 22; arm.swing += rad(16);
     // (In close for a spin: the elbows bent, the fists in by the chest.)
-    arm.bend += rad(46) * c.wrap; arm.hang += 20 * c.wrap;
+    // (The poles turned back along the forearms, under the arms: let hang, they stood straight down under the hands all the way round.)
+    arm.bend += rad(46) * c.wrap; arm.hang += 20 * c.wrap; arm.wrist += (rad(80) - arm.wrist) * 0.85 * c.wrap;
   });
+  // Balled up to go round a flip: the knees up to the chest, the chest down on them, the hands round the shins.
+  if (ball) {
+    tucked.hips -= 0.05 * ball; tucked.lean += rad(20) * ball; tucked.head += rad(16) * ball;
+    both(tucked, (k, arm, f) => {
+      f.up += 0.14 * ball; f.z += 0.05 * ball;
+      arm.swing += (rad(72) - arm.swing) * ball; arm.bend += (rad(34) - arm.bend) * ball; arm.hang += (80 - arm.hang) * ball; arm.wrist += (rad(84) - arm.wrist) * ball;
+      arm.inward += (rad(6) * (k === 'l' ? -1 : 1) - arm.inward) * ball;
+    });
+  }
+  // The front flip's throw: the arms, up as it left the lip, thrown down over the skis with the chest and the head.
+  if (dive) {
+    tucked.lean += rad(34) * dive; tucked.head += rad(26) * dive; tucked.hipsZ -= 0.05 * dive;
+    both(tucked, (_k, arm, f) => { arm.swing += rad(24) * dive; arm.bend -= rad(20) * dive; f.up -= 0.1 * dive; f.z -= 0.06 * dive; });
+  }
   // The backflip's throw: the arms swung up and back, the chest up out of its lean, the head back.
   if (c.throw) {
     tucked.lean -= rad(28) * c.throw;
@@ -739,6 +797,28 @@ export function airPose(h0: number, c: AirControls): AlpinePose {
     });
     a = mix(a, wide, spread);
   }
+  // A daffy: a great stride, the left leg kicked out straight ahead with its ski stood on end, tip up, the right leg behind, its knee
+  // bent and its ski's tip down; the trunk upright between them, the arms swung wide against the legs.
+  if (daffy) {
+    const stride = clonePose(run);
+    Object.assign(stride, { hips: h0 + 0.12, hipsZ: -0.04, pelvisPitch: rad(0), pelvisYaw: rad(-14), chestYaw: rad(12), lean: rad(4), neck: rad(2), head: rad(-4) });
+    Object.assign(stride.feet.l, { x: 0.12, z: 0.88, up: 0.42, yaw: 0, pitch: rad(-60), edge: 0 });
+    Object.assign(stride.feet.r, { x: -0.12, z: -0.74, up: 0.3, yaw: 0, pitch: rad(56), edge: 0 });
+    Object.assign(stride.arms.l, { swing: rad(-24), bend: rad(14), wrist: rad(20), hang: 34, inward: 0 });
+    Object.assign(stride.arms.r, { swing: rad(74), bend: rad(18), wrist: rad(40), hang: 44, inward: 0 });
+    a = mix(a, stride, daffy);
+  }
+  // A truck driver: folded at the hips, the legs straight out ahead, the skis stood up before the chest and a hand on each (`grabsOf`).
+  if (truck) {
+    const wheel = clonePose(run);
+    Object.assign(wheel, { hips: h0 - 0.1, hipsZ: -0.1, pelvisPitch: rad(-14), lean: rad(26), neck: rad(4), head: rad(-6) });
+    both(wheel, (k, arm, f) => {
+      const sign = k === 'l' ? 1 : -1;
+      Object.assign(arm, { swing: rad(84), bend: rad(16), wrist: rad(20), hang: 66, inward: 0 });
+      Object.assign(f, { x: 0.15 * sign, z: 0.74, up: 0.54, yaw: rad(4) * sign, pitch: rad(-66), edge: 0 });
+    });
+    a = mix(a, wheel, truck);
+  }
   // Grabs: the ski brought up to the hand rather than the body down to the ski (the hand put on it by `Rider`, `grabsOf`). A mute:
   // the knees drawn up to the chest, the right ski across under the body, the shoulders turned to the right and dropped a little over
   // it. A tail grab: the right knee drawn up and the foot back under the seat, the ski's tail up behind; the shoulders turned and
@@ -747,11 +827,17 @@ export function airPose(h0: number, c: AirControls): AlpinePose {
     a.lean -= rad(10) * mute; a.chestYaw -= rad(20) * mute; a.chestRoll -= rad(10) * mute; a.head -= rad(4) * mute;
     a.feet.l.up += 0.18 * mute; a.feet.r.up += 0.26 * mute; a.feet.r.x += 0.08 * mute; a.feet.r.yaw += rad(12) * mute; a.feet.l.z -= 0.04 * mute;
     a.arms.r.hang -= 24 * mute; a.arms.r.swing += rad(10) * mute;
+    // (Held on, pulled into shape: the skis turned further across under it, the free arm let out behind.)
+    const w = mute * tweak;
+    a.feet.l.yaw += rad(16) * w; a.feet.r.yaw += rad(16) * w; a.pelvisYaw += rad(10) * w; a.chestYaw -= rad(8) * w; a.arms.r.hang -= 26 * w; a.arms.r.swing -= rad(34) * w;
   }
   if (tail) {
     a.lean -= rad(6) * tail; a.chestYaw -= rad(22) * tail; a.chestRoll -= rad(18) * tail; a.pelvisRoll -= rad(8) * tail;
     a.feet.r.up += 0.3 * tail; a.feet.r.z -= 0.36 * tail; a.feet.r.pitch += rad(18) * tail; a.feet.l.up += 0.1 * tail;
     a.arms.l.hang -= 32 * tail; a.arms.l.swing += rad(20) * tail;
+    // (Held on: the front leg let out long ahead, the free hand up.)
+    const w = tail * tweak;
+    a.feet.l.up -= 0.2 * w; a.feet.l.z += 0.2 * w; a.feet.l.pitch -= rad(16) * w; a.arms.l.hang -= 22 * w; a.arms.l.swing += rad(14) * w;
   }
   // Crossed: each ski turned in across the other, the feet drawn in under the body and lifted a little, the knees out.
   if (cross) both(a, (k, _arm, f) => {
@@ -777,6 +863,14 @@ export function airPose(h0: number, c: AirControls): AlpinePose {
   a.chestYaw += 0.3 * ahead * held;
   a.headYaw += 0.55 * ahead * held;
   a.head -= rad(26) * spot * held; a.neck -= rad(12) * spot * held;
+  // (Its hands feeling for its balance, its head never quite still: held as it was, a long grab was a figure carved out of wood.)
+  if (c.life !== undefined) {
+    const t = c.life, q = held * (1 - 0.6 * c.wrap);
+    a.arms.l.swing += rad(6) * Math.sin(t * 6.1) * q; a.arms.l.hang += 5 * Math.sin(t * 4.7 + 1) * q;
+    a.arms.r.swing += rad(6) * Math.sin(t * 5.3 + 2) * q; a.arms.r.hang += 5 * Math.sin(t * 6.7 + 4) * q;
+    a.head += rad(3) * Math.sin(t * 2.9) * q; a.chestRoll += rad(2) * Math.sin(t * 3.7) * q;
+    a.feet.l.pitch += rad(2.5) * Math.sin(t * 4.3) * q; a.feet.r.pitch += rad(2.5) * Math.sin(t * 4.9 + 2) * q;
+  }
   both(a, (_k, _arm, f) => { f.yaw += c.ski; });
   a.spin = c.spin;
   a.flip += c.flip;
@@ -785,13 +879,14 @@ export function airPose(h0: number, c: AirControls): AlpinePose {
 }
 
 /**
- * Where each hand reaches in a grab (`AirControls`' `mute` and `tail`), and how far into it: a point on a ski, given by the side of
+ * Where each hand reaches in a grab (`AirControls`' `mute`, `tail` and `truck`), and how far into it: a point on a ski, given by the side of
  * the ski, how far ahead of the ball of the foot along it and how far out from its middle to the side.
  */
 export function grabsOf(c: AirControls): { hand: Side; ski: Side; along: number; out: number; w: number; elbow: [number, number, number] }[] {
   const out = [], fade = 1 - c.open;
   if ((c.mute ?? 0) * fade > 0.01) out.push({ hand: 'l' as Side, ski: 'r' as Side, along: 0.18, out: -0.05, w: (c.mute ?? 0) * fade, elbow: [0.7, 0.1, 0.5] as [number, number, number] });
   if ((c.tail ?? 0) * fade > 0.01) out.push({ hand: 'r' as Side, ski: 'r' as Side, along: -0.6, out: -0.04, w: (c.tail ?? 0) * fade, elbow: [-0.8, 0.2, -0.3] as [number, number, number] });
+  if ((c.truck ?? 0) * fade > 0.01) for (const k of ['l', 'r'] as const) out.push({ hand: k, ski: k, along: 0.5, out: 0, w: (c.truck ?? 0) * fade, elbow: [k === 'l' ? 0.8 : -0.8, -0.4, 0] as [number, number, number] });
   return out;
 }
 
@@ -862,8 +957,12 @@ export class Rider {
   private grab(hand: Side, ski: Side, along: number, out: number, w: number, elbow: Vector3): void {
     const P = this.P, foot = P.bone(`foot_${ski}`), turn = foot.getWorldQuaternion(new Quaternion()).multiply(this.footRest[ski].clone().invert());
     const onSki = P.restOf(`ball_${ski}`).add(new Vector3(out, -0.03, along)).sub(P.restOf(`foot_${ski}`)).applyQuaternion(turn).add(P.at(`foot_${ski}`));
-    const now = P.at(`hand_${hand}`);
-    P.reachArm(hand, now.lerp(onSki, w), elbow.normalize());
+    // (The fist is a little beyond the wrist, which is what is reached with: the wrist short of the ski by that much along the forearm,
+    // so that the fingers close on it. Reached with the wrist, the ski went through it and the fist hung below.)
+    const now = P.at(`hand_${hand}`), bent = elbow.normalize();
+    P.reachArm(hand, onSki, bent);
+    const fist = P.at(`hand_${hand}`).sub(P.at(`lowerarm_${hand}`)).normalize().multiplyScalar(0.085);
+    P.reachArm(hand, now.lerp(onSki.sub(fist), w), bent);
   }
   /**
    * A gun in both hands, after the pose it is in, aimed along `dir` (in the frame of what holds it), as `stance` has it (asked, of the

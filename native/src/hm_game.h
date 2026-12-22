@@ -93,8 +93,9 @@ typedef struct {
     int         halves;    /* target 180-degree spin halves (0..10) */
     int         flips;     /* 0, 1, 2 (backflip / double backflip / double cork / roll turns) */
     bool        cork;
-    int         style;     /* 0=none, 1=mute, 2=tail, 3=spread, 4=layout */
+    int         style;     /* 0=none, 1=mute, 2=tail, 3=spread, 4=layout, 5=daffy, 6=truck driver */
     float       side;      /* -1 or +1 */
+    bool        front;     /* the flip made forwards */
 } hm_planned_trick;
 
 typedef struct {
@@ -143,6 +144,16 @@ typedef struct {
     float settle_spin;
     float settle_flip;
     float settle_left;
+    float settle_long;
+    float save_left;      /* a landing not quite right being saved (`LANDED` & `ride.save` in `slope.ts`): time left of it */
+    float save_long;
+    float save_big;       /* how much is wrong, 0..1 */
+    float save_side;
+    float save_sat;
+    float save_pose;      /* how far flung out just now, 0..1 */
+    float load;           /* how the turn weighs on it, -1..1 */
+    float slip;           /* how far its edges are giving, 0..1 (`GRIP`) */
+    float coil;           /* how tucked it has just been, to spring up out of (`SPRING`) */
     int   checking_kicker;/* kicker index currently speed-checked (-1 = none) */
     int   told_kicker;    /* kicker index for which speed-check banner was shown */
     int   trick_picks;    /* deterministic per-kicker RNG counter */
@@ -179,8 +190,11 @@ typedef struct {
     bool  air_plain;
     bool  air_hand;        /* true when made manually (`byHand()` -> 1.5x points) */
     bool  air_from_switch; /* true if skier took off riding switch */
-    float air_style[4];    /* smoothed style blends: mute, tail, spread, layout */
-    float air_held[4];     /* accumulated seconds each style was held > 0.6 */
+    bool  air_front;       /* its flip made forwards */
+    float air_front_at;    /* when it was thrown */
+    float air_flown;       /* how far it still lies out in the flight it was thrown from */
+    float air_style[6];    /* smoothed style blends: mute, tail, spread, layout, daffy, truck driver */
+    float air_held[6];     /* accumulated seconds each style was held > 0.6 */
     float air_left;        /* live remaining time to snow (`timeToSnow`) */
     float air_from_x, air_from_z;
     char  air_trick_name[64];

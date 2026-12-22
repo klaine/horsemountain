@@ -2458,7 +2458,14 @@ async function start() {
    */
   const ride = {
     x: 0, y: 0, z: 0, vy: 0, down: 0, left: 0, way: 0, speed: 0, facing: 0, tuck: 0, tall: 0, brake: 0, brakeSide: 1, lean: 0, leanSide: 0, flickL: 0, flickR: 0, time: 0,
-    out: 0, absorb: 0, sinking: 0, wind: 0, sink: 0, pop: 0, settle: { spin: 0, flip: 0, left: 0 }, skid: 0, held: 0, ended: false,
+    out: 0, absorb: 0, sinking: 0, wind: 0, sink: 0, pop: 0, settle: { spin: 0, flip: 0, left: 0, long: 0.25 }, skid: 0, held: 0, ended: false,
+    /**
+     * A landing not quite right being saved (`LANDED`): how long is left of it and how long it takes (seconds), how much is wrong (0 to 1),
+     * the side it was thrown to first (to the left, 1) and whether back onto its tails (1) or over its tips (-1).
+     */
+    save: { left: 0, long: 1, big: 0, side: 1, sat: 0 },
+    /** How the turn weighs on it (`RideControls.load`); how far its edges are giving, past what they hold (`GRIP`); how tucked it has just been, to spring up out of (`SPRING`). */
+    load: 0, slip: 0, coil: 0,
     /** Riding switch: backwards, the tails of its skis leading, its body facing back up the slope and looking over its shoulder. */
     switch: false,
     /** How far its knees give to the snow's shape under it (`RideControls.flex`), and how far it looks back over its shoulder (switch). */
@@ -2775,7 +2782,7 @@ async function start() {
    * possible? barrel rolls? add them if yes"): a barrel roll, the whole body rolled over sideways about the way it goes (`roll`,
    * `rollTo`; `rollAbout`); a double backflip, a flip of two turns; a double cork, a cork with two flips made through its spin.
    */
-  type Style = 'mute' | 'tail' | 'spread' | 'layout';
+  type Style = 'mute' | 'tail' | 'spread' | 'layout' | 'daffy' | 'truck';
   interface Air {
     kind: 'air' | 'flip' | 'flight' | 'hop' | 'roll'; spinTo: number; flipTo: number; spin: number; flip: number; roll: number; rollTo: number; rollFor: number;
     t: number; T: number; v: Vector3; from: Vector3; nose: number; name: string;
@@ -2783,6 +2790,8 @@ async function start() {
     spinDir: number; holding: boolean; fromSwitch: boolean;
     /** Made by the rider's own hand (`tricksByHand`), not done for it; and, so made, its flip held on round another turn. */
     hand: boolean; flipHold: boolean;
+    /** Its flip made forwards (`flipTo` past nothing), and when it was thrown, off the lip or, by hand, a moment after; and how far it still lies out in a flight it was thrown from. */
+    front: boolean; frontAt: number; flown: number;
     /** When a barrel roll begun in the air, by hand, was begun; one set off the lip begins `ROLL.from` after it. */
     rollAt?: number;
     /** Off the arena's pipe, thrown up off its lip: which way is up its face, and which way along it the skis are held (`PipeAir`). */
@@ -2798,7 +2807,7 @@ async function start() {
    * far its parachute is open, if it has opened (`open`), and let go of again (`gone`); and when next to see whether it must.
    */
   interface PipeAir { out: Vector3; nose: Vector3; chute: number; open: boolean; gone: boolean; check: number }
-  const STYLES: Style[] = ['mute', 'tail', 'spread', 'layout'];
+  const STYLES: Style[] = ['mute', 'tail', 'spread', 'layout', 'daffy', 'truck'];
   /** How fast a spin and a flip go round at the quickest, untucked: turns a second. */
   const SPIN_RATE = 1.9, FLIP_RATE = 1.3;
   /**
@@ -2845,7 +2854,7 @@ async function start() {
    * the menu (*Tricks*: *Done for you*, as it was and still is at first, or *By hand*), kept in this browser; `?tricks=hand`.
    */
   let tricksByHand = false;
-  const HAND = { pays: 1.5, double: 1.4 };
+  const HAND = { pays: 1.5, double: 1.4, front: 1.15, misty: 1.4 };
   const byHand = () => tricksByHand && mode === 'ride' && !flyingDemo;
   /** Gone limp, every body of it (a horse and its rider each their own), and why. */
   let crash: { dolls: { body: Body; doll: Ragdoll }[]; why: string; settled: number; anchors: Vector3[] } | null = null;
@@ -3033,12 +3042,12 @@ async function start() {
    * grab is a whip and its spread eagle a capriole (on four short skis) or the splits (on a long pair); its rider's grab a superman,
    * and its spread eagle a no-hander.
    */
-  const nameOf = (kind: Air['kind'], halves: number, cork: boolean, style: Style | '', fromSwitch = false, flips = kind === 'flip' ? 1 : 0) => {
-    const named = nameOfTrick(kind, halves, cork, style, flips);
+  const nameOf = (kind: Air['kind'], halves: number, cork: boolean, style: Style | '', fromSwitch = false, flips = kind === 'flip' ? 1 : 0, front = false) => {
+    const named = nameOfTrick(kind, halves, cork, style, flips, front);
     return fromSwitch && kind !== 'hop' ? `Switch ${named.charAt(0).toLowerCase()}${named.slice(1)}` : named;
   };
   /** (A spin by how far it goes round, in half turns: a 180, a 540, a 900, which land switch, and a 360, a 720, which do not.) */
-  const nameOfTrick = (kind: Air['kind'], halves: number, cork: boolean, style: Style | '', flips: number) => {
+  const nameOfTrick = (kind: Air['kind'], halves: number, cork: boolean, style: Style | '', flips: number, front: boolean) => {
     const spin = halves ? `${halves * 180}` : '', horse_ = who !== 'person', rider_ = who === 'mounted';
     const grab = horse_ ? (rider_ ? 'superman whip' : 'whip') : '', four = horse.skis === 'four';
     if (kind === 'hop') return 'Hop';
@@ -3052,7 +3061,9 @@ async function start() {
     }
     if (kind === 'flip') {
       // (A single backflip spun an odd number of half turns, landing switch, is a rodeo: a guidebook's.)
-      const back = flips > 2 ? 'Triple backflip' : flips > 1 ? 'Double backflip' : 'Backflip', base = spin ? (flips === 1 && halves % 2 ? `Rodeo ${spin}` : `${back} ${spin}`) : back;
+      const back = flips > 2 ? 'Triple backflip' : flips > 1 ? 'Double backflip' : 'Backflip', ahead = flips > 1 ? 'Double front flip' : 'Front flip', way = front ? ahead : back;
+      // (And a front flip so spun a misty.)
+      const base = spin ? (flips === 1 && halves % 2 ? `${front ? 'Misty' : 'Rodeo'} ${spin}` : `${way} ${spin}`) : way;
       if (style === 'layout') return `Layout ${lower(base)}`;
       if (style === 'mute' || style === 'tail') return horse_ ? `${upper(grab)} ${lower(base)}` : `${style === 'mute' ? 'Mute' : 'Tail grab'} ${lower(base)}`;
       return base;
@@ -3060,6 +3071,10 @@ async function start() {
     const base = cork ? `${flips > 2 ? 'Triple cork' : flips > 1 ? 'Double cork' : 'Cork'} ${spin}` : spin;
     if (style === 'mute' || style === 'tail') return horse_ ? (base ? `${base} ${grab}` : upper(grab)) : base ? `${base} ${style === 'mute' ? 'mute' : 'tail grab'}` : style === 'mute' ? 'Mute grab' : 'Tail grab';
     if (style === 'spread' && !base) return horse_ ? `${four ? 'Capriole' : 'Splits'}${rider_ ? ' no-hander' : ''}` : 'Spread eagle';
+    // (A daffy, a horse's a flying gallop, as the old painters had one run; a truck driver, a horse's a levade, reared up on its haunches; its
+    // rider's arm flung up to salute.)
+    if (style === 'daffy' && !base) return horse_ ? `Flying gallop${rider_ ? ' salute' : ''}` : 'Daffy';
+    if (style === 'truck' && !base) return horse_ ? `Levade${rider_ ? ' salute' : ''}` : 'Truck driver';
     // (A horse's straight air is a show jumper's.)
     return base || (who === 'person' ? 'Straight air' : 'Show jump');
   };
@@ -3067,7 +3082,7 @@ async function start() {
   const flipsOf = (a: Air) => Math.round(Math.abs(a.flipTo) / TURN);
   /** (A barrel roll's turns over, a double's two.) */
   const rollsOf = (a: Air) => Math.round(Math.abs(a.rollTo) / TURN);
-  const trickName = (a: Air) => nameOf(a.kind, halvesOf(a), !!a.cork, styleOf(a), a.fromSwitch, a.kind === 'roll' ? rollsOf(a) : flipsOf(a));
+  const trickName = (a: Air) => nameOf(a.kind, halvesOf(a), !!a.cork, styleOf(a), a.fromSwitch, a.kind === 'roll' ? rollsOf(a) : flipsOf(a), a.front);
   // What has just happened, said over the picture for a while: a landing, or a fall.
   let told = { text: '', small: '', bad: false, until: 0 };
   const tell = (text: string, small: string, bad: boolean, seconds: number) => { happened?.(`told: ${text}${small ? `, ${small}` : ''}`); told = { text, small, bad, until: ride.time + seconds }; };
@@ -3320,8 +3335,8 @@ async function start() {
   /** What a jump landed is worth: what was made of it, the more the longer in the air, and its length. */
   const trickPoints = (a: Air, far: number) => {
     const flips = flipsOf(a), grab = STYLES.reduce((g, s) => g + Math.min(1, a.held[s]), 0);
-    // (A barrel roll as a flip; a second flip worth more than the first.)
-    const made = 50 + 100 * halvesOf(a) + 400 * flips + 200 * Math.max(0, flips - 1) + 350 * rollsOf(a) + 200 * Math.max(0, rollsOf(a) - 1) + (a.cork ? 150 : 0) + 120 * Math.min(1.5, grab) + (a.fromSwitch ? 100 : 0);
+    // (A barrel roll as a flip; a second flip worth more than the first; a front flip a little more than a backflip, landed blind.)
+    const made = 50 + 100 * halvesOf(a) + 400 * flips + 200 * Math.max(0, flips - 1) + 350 * rollsOf(a) + 200 * Math.max(0, rollsOf(a) - 1) + (a.cork ? 150 : 0) + 120 * Math.min(1.5, grab) + (a.fromSwitch ? 100 : 0) + (a.front ? 60 : 0);
     return Math.round(((made * (1 + 0.5 * a.t) + 3 * far) * (1 + kit().points)) / 10) * 10;
   };
 
@@ -3677,9 +3692,16 @@ async function start() {
     boostLeft = Math.max(0, boostLeft - dt);
     return BOOSTER.push * smooth(boostLeft / 0.4);
   };
+  /**
+   * Springing off a kicker's lip, by the rider's own hand: coming up tucked and standing up out of it over the ramp's last third of a
+   * second or so, as a skier pops off a lip, is thrown up by as much as `most` metres a second more, the later and the further it stood
+   * up. (Held in the tuck, or stood tall all the way up, nothing: there was nothing a rider could do at a lip but steer.)
+   */
+  const SPRING = { most: 1.1, fades: 1.2, gives: 3 };
   const takeOff = (v: Vector3, nose: number, pop: number, plain = false) => {
     const out = pipeThrow(v);
     if (!plain) soak(v);
+    if (!plain && !out && ride.out > 0.01 && byHand() && !want.auto && !quiet && !planned) v.y += SPRING.most * clamp(SPRING.gives * (ride.coil - ride.tuck), 0, 1);
     // (Boots found that spring: off a kicker's lip, so much more up; before the time in the air is reckoned, so that the trick chosen
     // is chosen for it.)
     if (!plain && ride.out > 0.01) v.y += kit().pop;
@@ -3697,11 +3719,12 @@ async function start() {
     // quickest (a long air) and no quicker than the quickest (a short one wants a tighter tuck to come round). (A spin is paced once
     // let go of, in `stepAir`.)
     const avail = Math.max(0.3, T - TRICK_END - 0.1), pace = (n: number, rate: number) => clamp(n / (rate * avail), SLOWEST, 1);
+    const front = kind === 'flip' && !!plan?.front;
     air = {
-      kind, spinTo: dir * Math.PI, flipTo: -flips * TURN, spin: 0, flip: 0, roll: 0, rollTo: rolls ? (plan?.side ?? 1) * TURN * clamp(plan?.flips ?? 1, 1, 2) : 0,
+      kind, front, frontAt: 0, flown: 0, spinTo: dir * Math.PI, flipTo: (front ? 1 : -1) * flips * TURN, spin: 0, flip: 0, roll: 0, rollTo: rolls ? (plan?.side ?? 1) * TURN * clamp(plan?.flips ?? 1, 1, 2) : 0,
       rollFor: clamp(T - ROLL.from - ROLL.left, ROLL.least, ROLL.most), t: 0, T, v, from, nose, name: '',
       cork: cork ? deg(42) : 0, rate: { spin: 1, flip: pace(flips, FLIP_RATE) }, set: ride.tall, pop0: pop,
-      style: { mute: 0, tail: 0, spread: 0, layout: 0 }, held: { mute: 0, tail: 0, spread: 0, layout: 0 }, done: spinning || flips || rolls ? null : 0,
+      style: { mute: 0, tail: 0, spread: 0, layout: 0, daffy: 0, truck: 0 }, held: { mute: 0, tail: 0, spread: 0, layout: 0, daffy: 0, truck: 0 }, done: spinning || flips || rolls ? null : 0,
       spinDir: dir, holding: spinning && Math.abs(ask.x) > HOLD, fromSwitch: ride.switch,
       // (Not a flight tried out unseen, nor one a pilot asks for: `want.auto`.)
       hand: !plain && !plan && byHand() && !want.auto && !quiet, flipHold: false,
@@ -3723,6 +3746,18 @@ async function start() {
   const FALL_BLOW = 14;
   /** A coming down off a drop of the land's own: how much harder than off a kicker before it is a fall, and how much of its speed a heavy one keeps. */
   const OFF_DROP = { more: 5, keeps: 0.78 };
+  /**
+   * How a landing went, between landed and fallen. It had been the one or the other: a flip fifty-four degrees short stood up as if it had
+   * come round, and one of fifty-six was a fall. Now, as a share of how far off a turn may be (`flip`, `spin`, degrees) and still be
+   * stood up: come round to within `stomp` of it and down no harder than `soft`, it is stomped, and pays `stompPays` times as much; past
+   * `rough` of it, or down harder than `hard`, it is sketchy: saved, wildly, over a second or so (`save` in the poses), paid `roughPays` of
+   * its worth and no flow for it, its skis slow to answer meanwhile (`steer`), and some speed lost if it was a turn come up short
+   * (`keeps`). And so far past the limits there were (`moreFlip`, `moreSpin`, degrees; `moreBlow`, metres a second, off a kicker) it is
+   * saved so, where it had been a fall. (Not the demo run's pilot: what it does not land well it flies again.)
+   */
+  const LANDED = { flip: 55, spin: 75, stomp: 0.33, soft: 7.5, stompPays: 1.15, rough: 0.7, hard: 13.4, roughPays: 0.6, steer: 0.45, keeps: 0.87, moreFlip: 14, moreSpin: 18, moreBlow: 1.4, long: 0.85 };
+  /** How the last landing was: stomped, landed, sketchy or fallen (`__slope.blow`). */
+  let lastLanded: 'stomped' | 'landed' | 'sketchy' | 'fallen' = 'landed';
   /** When the skier may next spring off a knoll (by `ride.time`): a moment after it last came down. (Or at once, on a run begun since, whose clock has gone back.) */
   let knollAfter = 0;
   /** The last coming down onto the snow: how hard (metres a second into it), how far down the run, after how long in the air, and whether off a kicker (`__slope.blow`). */
@@ -3741,15 +3776,29 @@ async function start() {
     // a second, and seven rides in eight fell there, off no jump they had chosen.)
     const g = kit(), heavy = FALL_BLOW + g.landing, natural = wasKicker !== a && !a.pipe, hard = heavy + (natural ? OFF_DROP.more : 0) + (outOpen() ? OPEN.landing : 0), short = deg(g.forgive);
     if (a.pipe?.open && !a.pipe.gone) chuteDown();
-    if (flipShort > deg(55) + short || spinShort > deg(75) + short || blow > hard) {
-      const why = blow > hard ? 'landed too hard' : flipShort > deg(55) + short ? (flipShort > deg(200) ? (a.rollTo ? 'landed on its side' : 'landed on its back') : a.rollTo ? 'short of the roll' : 'short of the flip') : `short of the ${halvesOf(a) * 180}`;
+    // (How far off it was, of what may be: past one, it was a fall, and is saved a little way past it.)
+    const saves = flyingDemo ? 0 : 1, flipMost = deg(LANDED.flip) + short, spinMost = deg(LANDED.spin) + short, off = Math.max(flipShort / flipMost, spinShort / spinMost);
+    const flipFalls = flipShort > flipMost + saves * deg(LANDED.moreFlip), spinFalls = spinShort > spinMost + saves * deg(LANDED.moreSpin), hardFalls = blow > hard + (natural ? 0 : saves * LANDED.moreBlow);
+    lastLanded = 'fallen';
+    if (flipFalls || spinFalls || hardFalls) {
+      const why = hardFalls ? 'landed too hard' : flipFalls ? (flipShort > deg(200) ? (a.rollTo ? 'landed on its side' : 'landed on its back') : a.rollTo ? 'short of the roll' : 'short of the flip') : `short of the ${halvesOf(a) * 180}`;
       fall(why);
       return;
     }
     // (Going on as it was going, along the snow: what of its going was into the snow is taken up in the landing.)
     const along_ = a.v.clone().addScaledVector(up, -into);
-    ride.speed = along_.length() * (blow > heavy ? OFF_DROP.keeps : blow > 9 ? 0.9 : 1);
-    if (blow > heavy && !quiet && !flyingDemo) tell('A heavy landing', 'off a drop · speed lost', true, 2);
+    const tooHard = blow > (natural ? heavy : LANDED.hard + g.landing), sketchy = !!saves && (off > LANDED.rough || tooHard), made_ = !!a.spinTo || !!a.flipTo || !!a.rollTo || STYLES.some((k) => a.held[k] > 0.25);
+    const stomped = !sketchy && made_ && off < LANDED.stomp && blow < LANDED.soft + g.landing;
+    lastLanded = sketchy ? 'sketchy' : stomped ? 'stomped' : 'landed';
+    ride.speed = along_.length() * (natural && blow > heavy ? OFF_DROP.keeps : sketchy && off > LANDED.rough ? LANDED.keeps : blow > 9 ? 0.9 : 1);
+    if (sketchy) {
+      // (Thrown to the side it was short of, or, down too hard, to the side it was leaning; a backflip short of round comes down over its
+      // tips, a front flip sat back on its tails, as a blow does.)
+      const big = clamp(Math.max((off - LANDED.rough) / 0.55, tooHard ? 0.35 + (blow - LANDED.hard) / 5 : 0), 0.35, 1), flipLeft = a.flipTo - a.flip;
+      const side = Math.sign(a.spinTo - a.spin || a.rollTo - a.roll || -ask.x) || (Math.round(ride.x) % 2 ? 1 : -1);
+      ride.save = { left: LANDED.long + 0.35 * big, long: LANDED.long + 0.35 * big, big, side, sat: Math.abs(flipLeft) > deg(12) ? Math.sign(flipLeft) : tooHard ? 0.7 : 0 };
+    }
+    if (natural && blow > heavy && !quiet && !flyingDemo) tell('A heavy landing', 'off a drop · speed lost', true, 2);
     // (Down onto the pipe's face, going straight down it, the way the skis were held: across it, it had gone on sideways. Onto its deck,
     // where it has no fall, back the way it came, to drop in again.)
     const fallLine = new Vector3(up.x, 0, up.z), goes = !a.pipe ? along_ : fallLine.lengthSq() > 0.01 ? fallLine : a.pipe.out.clone().negate();
@@ -3759,7 +3808,7 @@ async function start() {
     ride.out = bumpAt(ride.x, ride.z);
     ride.sink = clamp(0.35 + blow / 10, 0, 1);
     ride.pop = 0;
-    ride.settle = { spin: a.spin - a.spinTo, flip: a.flip - a.flipTo, left: 0.25 };
+    ride.settle = { spin: a.spin - a.spinTo, flip: a.flip - a.flipTo, left: 0.25 + 0.3 * Math.min(1, off), long: 0.25 + 0.3 * Math.min(1, off) };
     // (Its body's facing carried round by the spin it made, what is left of it to settle out of; switch, if it went round an odd
     // number of half turns.)
     ride.facing += a.spinTo;
@@ -3771,13 +3820,15 @@ async function start() {
       // (Paid at what the flow stands at, which it then raises: `feat`.)
       // (By hand, and something made: a straight air with nothing held is what doing nothing gives, and is paid as it was.)
       const byHand_ = a.hand && (!!a.spinTo || !!a.flipTo || !!a.rollTo || STYLES.some((k) => a.held[k] > 0.3));
-      const pts = withFlow(Math.round((trickPoints(a, far) * (byHand_ ? HAND.pays : 1)) / 10) * 10), at = overPictureAt(rider.position.clone().addScaledVector(UP, 1.2));
-      tell(a.name, `+${pts.toLocaleString('en')} · ${far.toFixed(0)} m, ${a.t.toFixed(1)} s in the air${byHand_ ? ' · by hand' : ''}${flowSaid()}`, false, 2.6);
-      if (at) popUp(at, `+${pts.toLocaleString('en')}`, 'trick', a.name);
+      const pays = stomped ? LANDED.stompPays : sketchy ? LANDED.roughPays : 1, how = stomped ? 'stomped · ' : sketchy ? 'sketchy, just saved · ' : '';
+      const pts = withFlow(Math.round((trickPoints(a, far) * (byHand_ ? HAND.pays : 1) * pays) / 10) * 10), at = overPictureAt(rider.position.clone().addScaledVector(UP, 1.2));
+      tell(a.name, `${how}+${pts.toLocaleString('en')} · ${far.toFixed(0)} m, ${a.t.toFixed(1)} s in the air${byHand_ ? ' · by hand' : ''}${flowSaid()}`, false, 2.6);
+      if (at) popUp(at, `+${pts.toLocaleString('en')}`, 'trick', stomped ? `${a.name}, stomped` : sketchy ? `${a.name}, sketchy` : a.name);
       addScore(pts);
       if (mode === 'ride' && !flyingDemo && !quiet) { tricksRun++; runStats.tricks.push({ name: a.name, pts }); runStats.air += a.t; }
-      earnWild(clamp(trickPoints(a, far) / WILD.trickPts, WILD.trick[0], WILD.trick[1]));
-      feat(FLOW.trick);
+      earnWild(sketchy ? WILD.trick[0] : clamp(trickPoints(a, far) / WILD.trickPts, WILD.trick[0], WILD.trick[1]));
+      // (A sketchy one keeps the flow going, and adds nothing to it.)
+      feat(sketchy ? 0 : FLOW.trick);
     }
   };
 
@@ -3843,7 +3894,8 @@ async function start() {
     Object.assign(ride, { shove: 0, way: 0, speed: 7, facing: 0, tuck: 0, tall: 0, brake: 0, lean: 0, leanSide: 0, flickL: 0, flickR: 0, time: 0, out: 0, absorb: 0, sinking: 0, wind: 0, sink: 0, pop: 0, skid: 0, ended: false, held: 0, switch: false, flex: 0, back: 0, turn180: null, stones: 0, overStones: 0, bare: 0, deep: 0 });
     here = land.frame(0, 0);
     putAt(0, 0);
-    ride.settle = { spin: 0, flip: 0, left: 0 };
+    ride.settle = { spin: 0, flip: 0, left: 0, long: 0.25 };
+    ride.save.left = 0; ride.load = ride.slip = ride.coil = 0;
     Object.assign(ask, { x: 0, y: 0 });
     air = null; crash = null; joints = jointsBefore = null;
     seat();
@@ -5514,7 +5566,8 @@ async function start() {
     Object.assign(ride, { way: 0, speed: 6, facing: 0, tuck: 0, tall: 0, brake: 0, lean: 0, leanSide: 0, flickL: 0, flickR: 0, out: 0, absorb: 0, sinking: 0, wind: 0, sink: 0, pop: 0, skid: 0, ended: false, held: 0, switch: false, flex: 0, back: 0, turn180: null, stones: 0, overStones: 0, bare: 0, deep: 0 });
     const at = land.frame(fl.on.x, fl.on.z);
     putAt(at.s, at.left);
-    ride.settle = { spin: 0, flip: 0, left: 0 };
+    ride.settle = { spin: 0, flip: 0, left: 0, long: 0.25 };
+    ride.save.left = 0; ride.load = ride.slip = ride.coil = 0;
     air = null; crash = null; joints = jointsBefore = null;
     seat();
     cat = null;
@@ -5593,7 +5646,8 @@ async function start() {
     Object.assign(ride, { way: 0, speed: 4, facing: 0, tuck: 0, tall: 0, brake: 0, lean: 0, leanSide: 0, flickL: 0, flickR: 0, out: 0, absorb: 0, sinking: 0, wind: 0, sink: 0, pop: 0, skid: 0, ended: false, held: 0, switch: false, flex: 0, back: 0, turn180: null, stones: 0, overStones: 0, bare: 0, deep: 0 });
     const at = land.frame(k.spot.x, k.spot.z);
     putAt(at.s, at.left);
-    ride.settle = { spin: 0, flip: 0, left: 0 };
+    ride.settle = { spin: 0, flip: 0, left: 0, long: 0.25 };
+    ride.save.left = 0; ride.load = ride.slip = ride.coil = 0;
     air = null; crash = null; joints = jointsBefore = null;
     seat();
     cat = null;
@@ -6256,11 +6310,14 @@ async function start() {
     const made = a.done === null || !(a.spinTo || a.flipTo || a.rollTo) ? 0 : smooth((a.t - a.done - 0.12 - 0.2 * Math.max(a.style.mute, a.style.tail)) / 0.3);
     const open = a.kind === 'hop' ? 0 : Math.max(1 - smooth(left / 0.4), made);
     // The styles, from what is asked in the air (not at once off the lip, where the ask made the trick): up and to a side, a grab, to
-    // the left a mute, to the right a tail grab; down, in straight air a spread eagle and in a flip a flip laid out.
-    const grab = a.t > 0.12 && ask.y > 0.35 && Math.abs(ask.x) > 0.45, down = a.t > 0.12 && ask.y < -0.5;
+    // the left a mute, to the right a tail grab; down, in straight air a spread eagle and in a flip a flip laid out; down and to a side, in
+    // straight air, to the left a daffy, to the right a truck driver.
+    const grab = a.t > 0.12 && ask.y > 0.35 && Math.abs(ask.x) > 0.45, down = a.t > 0.12 && ask.y < -0.5, straight = down && a.kind === 'air' && !a.spinTo;
     const want_: Record<Style, number> = {
       mute: grab && ask.x < 0 ? 1 : 0, tail: grab && ask.x > 0 ? 1 : 0,
-      spread: down && a.kind === 'air' && !a.spinTo ? 1 : 0, layout: down && a.kind === 'flip' ? 1 : 0,
+      spread: straight && Math.abs(ask.x) <= 0.45 ? 1 : 0, daffy: straight && ask.x < -0.45 ? 1 : 0, truck: straight && ask.x > 0.45 ? 1 : 0,
+      // (A front flip by hand is thrown by the same pull: laid out only by one held on.)
+      layout: down && a.kind === 'flip' && !(a.hand && a.front && a.t < a.frontAt + 0.55) ? 1 : 0,
     };
     for (const k of STYLES) {
       a.style[k] += (want_[k] * (1 - open) - a.style[k]) * ease(dt, 7);
@@ -6273,7 +6330,7 @@ async function start() {
     // (By hand, a turn come to a moment late is still the spin's: within the first three tenths of a second off the lip, a hard turn
     // sets a straight air spinning, or takes hold of a spin the lip set off without it. The lip reads the stick at one instant, which
     // a pilot hits and a thumb does not: turned a tenth of a second late, every spin was a 180 that could not be held round.)
-    if (a.hand && a.kind === 'air' && !a.holding && a.t < 0.3 && Math.abs(ask.x) > HOLD && ask.y < 0.35 && halvesOf(a) <= 1) {
+    if (a.hand && a.kind === 'air' && !a.holding && a.t < 0.3 && Math.abs(ask.x) > HOLD && Math.abs(ask.y) < 0.35 && halvesOf(a) <= 1) {
       const dir = -Math.sign(ask.x);
       if (!a.spinDir) { a.spinDir = dir; a.spinTo = dir * Math.PI; a.done = null; }
       if (a.spinDir === dir) a.holding = true;
@@ -6285,6 +6342,16 @@ async function start() {
     if (a.hand && a.kind === 'air' && !a.spinDir && !a.flipTo && !a.rollTo && !a.pipe && a.t >= 0.3 && Math.abs(ask.x) > HOLD && Math.abs(ask.y) < 0.35 && a.style.spread < 0.3 && left - ROLL.left >= ROLL.least) {
       a.kind = 'roll'; a.rollAt = a.t; a.rollTo = Math.sign(ask.x) * TURN; a.rollFor = Math.min(left - ROLL.left, ROLL.most); a.done = null;
     }
+    // (And a front flip by hand: left the lip tucked and straight, a ski jumper's flight, and pulled down hard within the half second
+    // after, as a skier throws its chest and arms down over its skis; pulled down and to a side, a misty, off its axis, with a 540 that
+    // way. Only with the time left to come round, so that a flight stood up out of late is still a flight.)
+    if (a.hand && a.kind === 'flight' && !a.pipe && a.t > 0.06 && a.t < 0.55 && ask.y < -0.4) {
+      const misty = Math.abs(ask.x) > 0.45;
+      if (left > (misty ? HAND.misty : HAND.front)) {
+        a.kind = 'flip'; a.front = true; a.frontAt = a.t; a.flown = smooth(a.t / 0.3); a.flipTo = TURN; a.done = null;
+        if (misty) { a.spinDir = -Math.sign(ask.x); a.spinTo = a.spinDir * 3 * Math.PI; }
+      }
+    }
     if (a.holding) {
       a.holding = ask.x * -a.spinDir > HOLD && (ask.y < 0.35 || a.t < 0.25);
       if (a.holding && Math.abs(a.spinTo - a.spin) < deg(200) && halvesOf(a) < 10) a.spinTo += a.spinDir * Math.PI;
@@ -6295,7 +6362,7 @@ async function start() {
       a.flipHold = a.t > 0.15 && ask.y > HOLD;
       // (A third only once a guidebook has taught it, as done for the rider: `slopeLoot.ts`.)
       const most = learned().some((p) => (p.t.flips ?? 0) >= 3) ? 3 : 2;
-      if (a.flipHold && Math.abs(a.flipTo - a.flip) < deg(200) && flipsOf(a) < most) a.flipTo -= TURN;
+      if (a.flipHold && Math.abs(a.flipTo - a.flip) < deg(200) && flipsOf(a) < (a.front ? 2 : most)) a.flipTo += a.front ? TURN : -TURN;
     }
     // (And a cork held on is a double cork: still tucked a third of a second off the lip, which it left tucked, two flips made through
     // its spin; a third, held on, once a guidebook has taught it. The double begun only if the air has the time for it: the stance
@@ -6333,11 +6400,16 @@ async function start() {
     const flipped = a.flipTo ? a.flip / a.flipTo : 0;
     // (Rolling, drawn up into a tuck over its first quarter, held, and opened out over its last: `ROLL`.)
     const rollU = a.rollTo ? clamp((a.t - (a.rollAt ?? ROLL.from)) / a.rollFor, 0, 1) : 0, rollTuck = a.rollTo ? ROLL.tuck * smooth(rollU / 0.25) * (1 - smooth((rollU - 0.72) / 0.28)) : 0;
+    if (a.kind !== 'flight') a.flown *= 1 - ease(dt, 9);
+    // (Balled up through the middle of a flip, the more the less it is laid out, grabbed or spun; and how long its grab has been held.)
+    const ball = a.kind === 'flip' ? smooth((flipped - 0.08) / 0.2) * (1 - smooth((flipped - 0.7) / 0.2)) * (1 - Math.max(a.style.layout, a.style.mute, a.style.tail)) * (a.spinDir ? 0.55 : 1) : 0;
+    const tweak = smooth((Math.max(a.held.mute, a.held.tail) - 0.15) / 0.7);
     posed = { air: true, c: {
-      tuck: Math.max(0, ask.y, rollTuck), flight: a.kind === 'flight' ? smooth(a.t / 0.3) : 0, open,
-      throw: a.kind === 'flip' ? (1 - smooth(a.t / 0.35)) * (1 - a.style.layout) : 0, wrap: a.spinTo ? smooth(a.t / 0.2) : 0, ski: wrapAngle(ride.way + switched() - ride.facing), spin: a.spin, flip: a.flip,
+      tuck: Math.max(0, ask.y, rollTuck), flight: a.kind === 'flight' ? smooth(a.t / 0.3) : a.flown, open,
+      ball, dive: a.front ? smooth((a.t - a.frontAt) / 0.08) * (1 - smooth((a.t - a.frontAt - 0.1) / 0.35)) * (1 - a.style.layout) : 0, daffy: a.style.daffy, truck: a.style.truck, tweak, life: ride.time,
+      throw: a.kind === 'flip' && !a.front ? (1 - smooth(a.t / 0.35)) * (1 - a.style.layout) : 0, wrap: a.spinTo ? smooth(a.t / 0.2) : 0, ski: wrapAngle(ride.way + switched() - ride.facing), spin: a.spin, flip: a.flip,
       cross: a.flipTo && a.spinDir ? smooth((a.t - 0.15) / 0.25) : 0,
-      pop: a.pop0 * (1 - smooth(a.t / 0.26)), set: a.set, lead: (a.spinTo - a.spin) * smooth(a.t / 0.15), spot: smooth((flipped - 0.45) / 0.3),
+      pop: a.pop0 * (1 - smooth(a.t / 0.26)), set: a.set, lead: (a.spinTo - a.spin) * smooth(a.t / 0.15), spot: a.front ? 0 : smooth((flipped - 0.45) / 0.3),
       cork: a.cork * (1 - open), layout: a.style.layout, spread: a.style.spread, mute: a.style.mute, tail: a.style.tail, reach: a.kind === 'hop' ? 0 : 1 - smooth(left / 0.2),
     } };
     sanePose(posed.c as unknown as Record<string, unknown>, 'in the air');
@@ -6386,6 +6458,13 @@ async function start() {
   /** Whether what has fallen has come to rest: all of it still, or its middles barely moving for a second (`FALL_BRAKE`). */
   const atRest = () => stillFor() > 0.6 || crash!.settled > FALL_BRAKE.settled;
 
+  /**
+   * How hard a turn a skier's edges hold, metres a second each second across the way it goes: up to `easy`, twice its weight, a turn is as
+   * tight as it is asked, to the hair (every carve short of a skid is, and the demo run's pilot steers by them); past it the edges give,
+   * wash out and throw snow, and the turn comes round no harder than `more` above that, however hard it is asked. (A turn had come round as quick at a hundred kilometres an hour as at forty, five times its
+   * weight and more pushed out to the skid.)
+   */
+  const GRIP = { easy: 20, more: 16 };
   const stepRide = (dt: number): Now => {
     easeAsk(dt);
     if (!air) rollShift.set(0, 0, 0);
@@ -6402,7 +6481,12 @@ async function start() {
     // go, their tails sliding out, so that the turn comes round quicker than a carve can, flatter on the snow and less leant, scraping
     // and throwing snow and losing speed as it does.
     ride.skid += (smooth((Math.abs(ask.x) - SKID_FROM) / (0.97 - SKID_FROM)) * (1 - ride.brake) - ride.skid) * ease(dt, 5);
-    const turning = -carveOf(ask.x) * clamp(ride.speed / 9, 0.5, 1.2) * (carting || sledding ? 12 / Math.max(12, ride.speed) : 1) * (1 - 0.35 * ride.tuck) * (1 - ride.brake) * (1 + 0.6 * ride.skid) * Math.max(0.5, 1 + g.turn);
+    // (Saving a landing, its skis slow to answer; and past what its edges hold, `GRIP`, giving: the turn no tighter, however hard it is asked.)
+    const saving = ride.save.left > 0 ? smooth(ride.save.left / ride.save.long) * ride.save.big : 0;
+    const asked = -carveOf(ask.x) * clamp(ride.speed / 9, 0.5, 1.2) * (carting || sledding ? 12 / Math.max(12, ride.speed) : 1) * (1 - 0.35 * ride.tuck) * (1 - ride.brake) * (1 + 0.6 * ride.skid) * Math.max(0.5, 1 + g.turn) * (1 - LANDED.steer * saving);
+    const pulls = ride.speed * Math.abs(asked), easy = GRIP.easy * (1 + Math.max(0, g.turn)), gives = carting || sledding || pulls <= easy ? 1 : (easy + GRIP.more * Math.tanh((pulls - easy) / GRIP.more)) / pulls, turning = asked * gives;
+    ride.slip += (clamp((1 - gives) * 2.4, 0, 1) - ride.slip) * ease(dt, 8);
+    ride.coil = Math.max(ride.tuck, ride.coil - SPRING.fades * dt);
     const pivot = Math.sign(turning) * SKID_TURN * ride.skid;
     // (Steered freely, all the way round, and back up the run the way it came (asked: "allow the player to steer freely, also to go
     // back uphill where they came from"): it was held to within some hundred and ten degrees of straight down the run.)
@@ -6492,7 +6576,11 @@ async function start() {
     // The lean into the turn that speed and turning ask, as `makeDownhillRun` reckons it (up to half as far again as the turns' own,
     // where the deepest carves lie: `riderPose`, `horseRidePose`); and the inside pole flicked as a turn begins.
     const lean = clamp(Math.atan((ride.speed * turning) / G) / ((48 * Math.PI) / 180), -1.5, 1.5) * (1 - ride.brake) * (1 - 0.4 * ride.skid);
+    const leant = ride.lean;
     ride.lean += (lean - ride.lean) * ease(dt, 10);
+    // (What the turn weighs on its legs: pressed down by a carve at speed; light for the moment it goes over from one edge to the other.)
+    const light = smooth((Math.abs(ride.lean - leant) / Math.max(dt, 1e-4) - 0.8) / 2.4) * (1 - smooth(Math.abs(ride.lean) / 0.55));
+    ride.load += (clamp(smooth(((ride.speed * Math.abs(turning)) / G - 0.5) / 1.7) * (1 - ride.brake) - 1.2 * light, -1, 1) - ride.load) * ease(dt, 9);
     const side = Math.abs(ride.lean) > 0.2 ? Math.sign(ride.lean) : 0;
     if (side && side !== ride.leanSide) { if (side > 0) ride.flickL = FLICK; else ride.flickR = FLICK; }
     if (side) ride.leanSide = side;
@@ -6515,7 +6603,10 @@ async function start() {
     // (Wound up on the ramp against the spin asked for, and let go as it springs.)
     const wound = ride.out > 0.05 && nose > 0.02 && Math.abs(ask.x) > 0.3 ? -Math.sign(ask.x) * smooth((Math.abs(ask.x) - 0.3) / 0.4) * (1 - ride.pop) * mirror : 0;
     ride.wind += (wound - ride.wind) * ease(dt, 12);
-    const settling = smooth(ride.settle.left / 0.25);
+    const settling = smooth(ride.settle.left / ride.settle.long);
+    // (Saving a landing: flung out over its first tenth of a second, to one side, over to the other and back, less and less.)
+    const saveT = ride.save.long - ride.save.left, savePose = saving * smooth(saveT / 0.1);
+    ride.save.left = Math.max(0, ride.save.left - dt);
     ride.settle.left = Math.max(0, ride.settle.left - dt);
     // Its knees giving to the snow's shape: sunk into a hollow and let long over a crest, as much as the snow under it, taken at its
     // speed, would throw it up or let it drop (the snow's bend along the way it goes, over a metre either side, by its speed squared);
@@ -6530,8 +6621,9 @@ async function start() {
       s: ride.lean * mirror, ski: wrapAngle(ski + switched() - ride.facing), tuck: ride.tuck, brake: ride.brake, tall: ride.tall,
       flickL: bump(ride.switch ? ride.flickR : ride.flickL), flickR: bump(ride.switch ? ride.flickL : ride.flickR),
       absorb: ride.absorb, spin: ride.settle.spin * settling + (ride.turn180 && g180 ? ride.turn180.dir * Math.PI * g180.rot : 0), flip: ride.settle.flip * settling,
-      skid: Math.max(ride.skid, g180 ? 0.8 * g180.scrape * sideOn : 0), pop: ride.pop, wind: ride.wind, life: ride.time, flex: ride.flex, back: ride.back, press: g180?.press ?? 0,
+      skid: Math.max(ride.skid, 0.7 * ride.slip, g180 ? 0.8 * g180.scrape * sideOn : 0), pop: ride.pop, wind: ride.wind, life: ride.time, flex: ride.flex, back: ride.back, press: g180?.press ?? 0,
       skate: ride.skate, stride: ride.stride, powder: powderNow(),
+      load: ride.load, save: savePose, sway: ride.save.side * mirror * Math.cos((saveT / ride.save.long) * TURN * 1.1), sat: ride.save.sat * mirror * (1 - smooth(saveT / (0.7 * ride.save.long))),
     } };
     sanePose(posed.c as unknown as Record<string, unknown>, 'on the snow');
     poseSkier(dt);
@@ -6559,7 +6651,7 @@ async function start() {
         tell('The foot of the run', `${begunFall().toFixed(0)} m vertical in ${ride.time.toFixed(0)} s · ${score.toLocaleString('en')} points${bestBefore > 0 && score > bestBefore ? ' · new best!' : ''}`, false, 1e9);
       }
     }
-    return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski, skid: Math.max(Math.abs(Math.sin(ski - ride.way)), g180 ? g180.scrape * sideOn : 0), tuck: ride.tuck, brake: ride.brake, deep: ride.deep };
+    return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski, skid: Math.max(Math.abs(Math.sin(ski - ride.way)), 0.6 * ride.slip, 0.7 * saving, g180 ? g180.scrape * sideOn : 0), tuck: ride.tuck, brake: ride.brake, deep: ride.deep };
   };
   /** On foot, what it is doing, in words: in the camp, in the tunnel, or in which of the dungeon's rooms. */
   const footDoing = () => {
@@ -6616,13 +6708,13 @@ async function start() {
    * whether corked, its style in the air, and whether it is taken switch (as the trick before it leaves it: a 540 lands switch, and
    * the switch 540 after it brings it round again).
    */
-  interface DemoTrick { kind: Air['kind']; halves: number; cork?: boolean; side?: number; style?: Style; switch?: boolean; flips?: number }
+  interface DemoTrick { kind: Air['kind']; halves: number; cork?: boolean; side?: number; style?: Style; switch?: boolean; flips?: number; /** A flip made forwards. */ front?: boolean }
   const DEMO_TRICKS: DemoTrick[] = [
     { kind: 'air', halves: 4, side: 1 }, { kind: 'flip', halves: 0 }, { kind: 'flip', halves: 2, side: -1 }, { kind: 'flight', halves: 0 },
     { kind: 'air', halves: 3, cork: true, side: 1 }, { kind: 'air', halves: 3, side: -1, switch: true },
-    { kind: 'air', halves: 0, style: 'mute' }, { kind: 'flip', halves: 0, style: 'layout' },
-    { kind: 'air', halves: 2, side: -1, style: 'tail' }, { kind: 'air', halves: 0, style: 'spread' },
-    { kind: 'air', halves: 5, side: 1 }, { kind: 'air', halves: 1, side: -1, switch: true },
+    { kind: 'air', halves: 0, style: 'daffy' }, { kind: 'flip', halves: 0, front: true },
+    { kind: 'air', halves: 2, side: -1, style: 'tail' }, { kind: 'air', halves: 0, style: 'truck' },
+    { kind: 'flip', halves: 3, side: 1, front: true }, { kind: 'air', halves: 1, side: -1, switch: true },
   ];
   /**
    * The second demo run, the orc hunt (asked: "I need a second demo run then where the rider with a horse lands crazy tricks from the
@@ -6703,14 +6795,15 @@ async function start() {
     let x = spinning ? (trick?.side ?? 1) * 0.9 : 0, y = behind && !spinning ? 1 : 0;
     if (styling && (style === 'mute' || style === 'tail')) { x = style === 'mute' ? -0.8 : 0.8; y = 0.75; }
     if (styling && (style === 'spread' || style === 'layout') && toGo < left - 0.3) y = -1;
+    if (styling && (style === 'daffy' || style === 'truck')) { x = style === 'daffy' ? -0.8 : 0.8; y = -0.8; }
     return { x, y };
   };
   /** What a trick is, to tell one landed from another: what it did off the lip, how many half turns, whether corked, its style, switch. */
-  const keyOf = (kind: Air['kind'], halves: number, cork: boolean, style: Style | '', sw: boolean, flips: number) => `${kind}|${halves}|${cork ? 1 : 0}|${style}|${sw ? 'switch' : ''}|${flips}`;
+  const keyOf = (kind: Air['kind'], halves: number, cork: boolean, style: Style | '', sw: boolean, flips: number, front: boolean) => `${kind}|${halves}|${cork ? 1 : 0}|${style}|${sw ? 'switch' : ''}|${flips}${front ? '|front' : ''}`;
   /** How many flips a trick asks: a backflip's one unless it is a double; a double cork's two; none else. */
   const flipsAsked = (t: DemoTrick) => t.flips ?? (t.kind === 'flip' ? 1 : 0);
-  const trickKey = (t: DemoTrick) => keyOf(t.kind, t.halves, !!t.cork, t.style ?? '', !!t.switch, flipsAsked(t));
-  const demoName = (t?: DemoTrick) => (t ? nameOf(t.kind, t.halves, !!t.cork, t.style ?? '', !!t.switch, flipsAsked(t)) : 'Carving');
+  const trickKey = (t: DemoTrick) => keyOf(t.kind, t.halves, !!t.cork, t.style ?? '', !!t.switch, flipsAsked(t), !!t.front);
+  const demoName = (t?: DemoTrick) => (t ? nameOf(t.kind, t.halves, !!t.cork, t.style ?? '', !!t.switch, flipsAsked(t), !!t.front) : 'Carving');
   /** The speeds a kicker is taken at, the first first, the others if that one does not make its trick. */
   const DEMO_SPEEDS = [17, 20, 14, 23, 11, 26];
   interface DemoFrame { p: Vector3; q: Quaternion; air: boolean; c: RideControls | AirControls; now: Now; sw: boolean; shift?: Vector3 }
@@ -6947,7 +7040,7 @@ async function start() {
       // (The whole flight named as it landed, or fell: it is named as it goes, and a grab is not one until it has been held.)
       if (air && !wasAir) airFrom = labels.length;
       if (wasAir && !air && wasAir.kind !== 'hop') for (let i = airFrom; i < labels.length; i++) labels[i] = wasAir.name;
-      if (wasAir && !air && !crash && wasAir.kind !== 'hop') { landed.push(wasAir.name); last = keyOf(wasAir.kind, halvesOf(wasAir), !!wasAir.cork, styleOf(wasAir), wasAir.fromSwitch, flipsOf(wasAir)); lastT = wasAir.t; off += `${wasAir.name} in ${wasAir.t.toFixed(2)} s; `; }
+      if (wasAir && !air && !crash && wasAir.kind !== 'hop') { landed.push(wasAir.name); last = keyOf(wasAir.kind, halvesOf(wasAir), !!wasAir.cork, styleOf(wasAir), wasAir.fromSwitch, flipsOf(wasAir), wasAir.front); lastT = wasAir.t; off += `${wasAir.name} in ${wasAir.t.toFixed(2)} s; `; }
       if (keep) { frames.push({ p: rider.position.clone(), q: rider.quaternion.clone(), air: posed.air, c: { ...posed.c }, now: { ...now }, sw: ride.switch, ...(rollShift.lengthSq() > 0 ? { shift: rollShift.clone() } : {}) }); labels.push(label); }
       if (crash) { note(`fell, ${crash.why}`); if (again()) continue; fell = crash.why; break; }
       if ((ride.ended || stopAt < Infinity) && ride.speed < 0.3) break;
@@ -7038,6 +7131,10 @@ async function start() {
     { t: { kind: 'air', halves: 7 }, wild: 0.98, need: 1.85 }, { t: { kind: 'air', halves: 7, cork: true }, wild: 1.02, need: 1.92 },
     { t: { kind: 'air', halves: 7, cork: true, flips: 2 }, wild: 1.04, need: 1.98 }, { t: { kind: 'air', halves: 8 }, wild: 1.06, need: 2.02 },
     { t: { kind: 'air', halves: 8, cork: true }, wild: 1.08, need: 2.08 }, { t: { kind: 'air', halves: 8, cork: true, flips: 2 }, wild: 1.1, need: 2.12 },
+    // (A daffy and a truck driver, mild, the front flip a little wilder than the backflip, and a misty 540, a front flip and a turn and a
+    // half: `front`.)
+    { t: { kind: 'air', halves: 0, style: 'daffy' }, wild: 0.08, need: 0.9 }, { t: { kind: 'air', halves: 0, style: 'truck' }, wild: 0.12, need: 0.95 },
+    { t: { kind: 'flip', halves: 0, front: true }, wild: 0.48, need: 1.05 }, { t: { kind: 'flip', halves: 3, front: true }, wild: 0.78, need: 1.35 },
     { t: { kind: 'air', halves: 9 }, wild: 1.12, need: 2.3 }, { t: { kind: 'air', halves: 10 }, wild: 1.16, need: 2.55 },
   ];
   /** How long a kicker keeps a skier going at `speed` off its lip in the air, as near as can be told before it gets there. */
@@ -7145,7 +7242,7 @@ async function start() {
   /** What the lip would make of the rider as it stands now, by hand, as `takeOff` reads it; and, with nothing asked, how to ask. */
   const lipSays = () => {
     const turning = Math.abs(ask.x) > 0.3, tucked = ride.tuck > 0.55, tall = ride.tall > 0.5;
-    if (tucked) return turning ? 'a cork · stay tucked for a double' : 'a ski-jump flight · turn for a cork';
+    if (tucked) return turning ? 'a cork · stay tucked for a double' : 'a ski-jump flight · turn for a cork · straighten off the lip for a front flip';
     if (tall) return turning ? 'a backflip with a spin' : 'a backflip · tuck in the air for another';
     return turning ? 'a spin, held round' : 'straight air · turn to spin, tuck to cork, stand tall to flip, lean in the air to roll';
   };
@@ -7954,7 +8051,8 @@ async function start() {
       ride.vy = risingHere();
       ride.out = bumpAt(ride.x, ride.z);
       ride.absorb = ride.sinking = ride.wind = ride.skid = ride.sink = ride.pop = 0;
-      ride.settle = { spin: 0, flip: 0, left: 0 };
+      ride.settle = { spin: 0, flip: 0, left: 0, long: 0.25 };
+    ride.save.left = 0; ride.load = ride.slip = ride.coil = 0;
     } else newRideRun();
     air = null; crash = null; joints = jointsBefore = null;
     told = { text: '', small: '', bad: false, until: 0 };
@@ -13327,7 +13425,7 @@ async function start() {
     meter: () => ({ earned: +wildEarned.toFixed(2), of: WILD.blocks, full: wildFull(), wildness: +wildness().toFixed(3) }), trick: () => (rideTrick ? demoName(rideTrick.trick) : null),
     // (Tricks by the rider's own hand, or done for it: set, and said; and the trick in the air, as it stands.)
     byHand: (on?: boolean) => { if (on !== undefined) setTricks(on); return tricksByHand; },
-    blow: () => ({ ...lastBlow, falls: FALL_BLOW + kit().landing }),
+    blow: () => ({ ...lastBlow, landed: lastLanded, save: { ...ride.save }, falls: FALL_BLOW + kit().landing }),
     // (The ghost of the best run: whether it is shown, how many moments are kept of this run and of the best, the best's time, and where it is.)
     // (Riding together, `slopePeers.ts`: who is linked and where each was last heard of; an invitation made, answered and taken, as
     // the menu does them; and the host's word to begin together.)
