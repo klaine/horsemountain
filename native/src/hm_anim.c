@@ -360,6 +360,28 @@ static hm_horse_pose eval_horse_ride_pose(const hm_anim_pose_in *p, bool plain_s
 
     if (plain_stance) return h;
 
+    /* A hard landing deeper still; pressed down by a fast carve, light between two; and saving a landing, thrown to one side and up again */
+    h.height -= 0.16f * fmaxf(0.0f, absorb - 0.75f) + 0.06f * p->load;
+    h.neck   += deg2rad(5.0f) * p->load;
+    if (p->save > 0.005f) {
+        float save = p->save, sway = p->sway * save, sat = p->sat * save;
+        hm_ski_pose *high = (sway > 0.0f) ? &h.ski_r : &h.ski_l;
+        h.height   -= 0.08f * save;
+        h.roll     -= deg2rad(13.0f) * sway;
+        h.body_x   += 0.09f * sway;
+        h.pitch    -= deg2rad(6.0f) * sat;
+        h.neck     -= deg2rad(24.0f) * save;
+        h.head     += deg2rad(16.0f) * save;
+        h.neck_yaw -= 0.30f * sway;
+        h.ears     += 0.70f * save;
+        h.tail     += 0.50f * save;
+        h.tail_yaw -= 0.50f * sway;
+        high->up    += 0.13f * fabsf(sway);
+        high->pitch -= deg2rad(6.0f) * fabsf(sway);
+        h.ski_l.x += 0.06f * save;
+        h.ski_r.x -= 0.06f * save;
+    }
+
     /* Life movements (`lifeAt`) */
     hm_life L = life_at(p->time_sec);
     float easy = 1.0f - tuck;
@@ -449,6 +471,12 @@ static hm_horse_pose eval_horse_air_pose(const hm_anim_pose_in *p) {
     tucked.tail = 0.55f;
     tucked.ears = 0.20f;
 
+    /* Going round a flip, drawn up smaller, the chin in; the front flip's throw, the neck and head thrown down */
+    tucked.ski_l.up += 0.10f * p->air_ball; tucked.ski_r.up += 0.10f * p->air_ball;
+    tucked.neck += deg2rad(16.0f) * p->air_ball + deg2rad(34.0f) * p->air_dive;
+    tucked.head += deg2rad(16.0f) * p->air_ball + deg2rad(12.0f) * p->air_dive;
+    tucked.arch += deg2rad(5.0f) * p->air_ball;
+
     if (p->air_throw > 0.001f) {
         tucked.neck -= deg2rad(40.0f) * p->air_throw;
         tucked.head -= deg2rad(30.0f) * p->air_throw;
@@ -479,6 +507,24 @@ static hm_horse_pose eval_horse_air_pose(const hm_anim_pose_in *p) {
         wide.ski_l = (hm_ski_pose){  0.34f, 0.0f, 0.22f,  deg2rad(6.0f), 0.0f, -deg2rad(34.0f) };
         wide.ski_r = (hm_ski_pose){ -0.34f, 0.0f, 0.22f, -deg2rad(6.0f), 0.0f,  deg2rad(34.0f) };
         a = horse_mix(a, wide, spread);
+    }
+
+    /* A flying gallop, for a skier's daffy, and a levade, for its truck driver */
+    if (p->air_daffy > 0.001f) {
+        hm_horse_pose gallop = stance;
+        gallop.height = -0.02f; gallop.neck = deg2rad(12.0f); gallop.head = deg2rad(-20.0f);
+        gallop.ears = 0.5f; gallop.tail = 1.0f; gallop.arch = deg2rad(-7.0f); gallop.pitch = deg2rad(-4.0f);
+        gallop.ski_l.z =  0.48f; gallop.ski_l.up = 0.30f; gallop.ski_l.pitch = deg2rad(-24.0f);
+        gallop.ski_r.z = -0.48f; gallop.ski_r.up = 0.30f; gallop.ski_r.pitch = deg2rad(24.0f);
+        a = horse_mix(a, gallop, p->air_daffy);
+    }
+    if (p->air_truck > 0.001f) {
+        hm_horse_pose levade = stance;
+        levade.height = 0.06f; levade.body_z = -0.16f; levade.pitch = deg2rad(-42.0f); levade.neck = deg2rad(20.0f);
+        levade.head = deg2rad(26.0f); levade.ears = 0.0f; levade.tail = 0.7f; levade.arch = deg2rad(6.0f);
+        levade.ski_l.up = 0.40f; levade.ski_l.pitch = deg2rad(-40.0f);
+        levade.ski_r.up = 0.40f; levade.ski_r.pitch = deg2rad(-40.0f);
+        a = horse_mix(a, levade, p->air_truck);
     }
 
     if (p->air_wrap > 0.001f) {
@@ -753,7 +799,7 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         float tuck  = p->airborne ? p->air_tuck : p->tuck;
         float tall  = p->airborne ? 0.0f : p->tall;
         float brake = p->airborne ? 0.0f : p->brake;
-        float crouch = fmaxf(tuck, p->airborne ? p->air_flight : 0.0f);
+        float crouch = fmaxf(tuck, p->airborne ? fmaxf(p->air_flight, fmaxf(0.7f * p->air_ball, 0.8f * p->air_dive)) : 0.0f);
         float superman = p->airborne ? fmaxf(p->air_mute, p->air_tail) : 0.0f;
         float spread   = p->airborne ? p->air_spread : 0.0f;
         float layout   = p->airborne ? p->air_layout : 0.0f;
@@ -798,6 +844,26 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         arm_r_rz = -arm_out;
         farm_l_rx = -deg2rad(30.0f) * crouch - deg2rad(35.0f) * wr;
         farm_r_rx = -deg2rad(30.0f) * crouch - deg2rad(35.0f) * wr;
+
+        /* A flying gallop or a levade: one arm flung up to salute, the other kept low on the reins; and an arm flung up saving a landing */
+        float salute = p->airborne ? fmaxf(p->air_daffy, p->air_truck) : 0.0f;
+        if (salute > 0.001f) {
+            hips_dy  += 0.09f * p->air_daffy;
+            chest_rx += deg2rad(16.0f) * p->air_truck + deg2rad(8.0f) * p->air_daffy;
+            chest_ry -= deg2rad(10.0f) * salute;
+            head_rx  -= deg2rad(8.0f) * salute;
+            arm_r_rx  = hm_lerpf(arm_r_rx, -deg2rad(138.0f), salute);
+            arm_r_rz  = hm_lerpf(arm_r_rz, -deg2rad(12.0f), salute);
+            farm_r_rx = hm_lerpf(farm_r_rx, deg2rad(30.0f), salute);
+        }
+        if (!p->airborne && p->save > 0.005f) {
+            float save = p->save, sway = p->sway * save;
+            float high_l = fmaxf(0.0f, sway), high_r = fmaxf(0.0f, -sway);
+            chest_rz += deg2rad(20.0f) * sway;
+            chest_rx += deg2rad(10.0f) * save - deg2rad(14.0f) * p->sat * save;
+            arm_l_rz += deg2rad(70.0f) * high_l + deg2rad(14.0f) * save;
+            arm_r_rz -= deg2rad(70.0f) * high_r + deg2rad(14.0f) * save;
+        }
 
         if (p->armed && !p->airborne) {
             float kick = p->recoil_kick * 0.14f + a->recoil * 0.10f;
@@ -918,6 +984,14 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
             ski_r.x -= 0.20f * deep; ski_r.edge -= deg2rad(22.0f) * deep;
         }
 
+        /* At work in the turn: the inside hand up and ahead, the outside one low, the chest turned out of it; pressed down as the turn
+         * weighs on it, light and long in the legs going over from one edge to the other (`riderPose`) */
+        float turn_held = hm_clampf(s, -1.0f, 1.0f) * (1.0f - tuck) * (1.0f - brake) * (1.0f - sw);
+        chest_ry -= 0.15f * turn_held;
+        chest_rz += deg2rad(6.0f) * turn_held;
+        hips_dy  -= (p->load > 0.0f ? 0.06f : 0.055f) * p->load;
+        chest_rx += deg2rad(p->load > 0.0f ? 6.0f : 5.0f) * p->load;
+
         /* Skidding */
         if (skid > 0.001f) {
             hips_dy -= 0.04f * skid;
@@ -946,7 +1020,7 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         chest_rx -= deg2rad(14.0f) * tall;
 
         /* Landing absorption */
-        hips_dy  -= 0.17f * absorb;
+        hips_dy  -= 0.17f * absorb + 0.22f * fmaxf(0.0f, absorb - 0.75f);
         hips_dz  -= 0.04f * absorb;
         chest_rx += deg2rad(12.0f) * absorb;
         head_rx  -= deg2rad(8.0f) * absorb;
@@ -1031,6 +1105,28 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         arm_r_ry =  deg2rad(22.0f) * tuck;
         farm_l_rx = -deg2rad(38.0f) * tuck;
         farm_r_rx = -deg2rad(38.0f) * tuck;
+        arm_l_rz += deg2rad(13.0f) * turn_held; arm_l_rx -= deg2rad(9.0f) * turn_held;
+        arm_r_rz += deg2rad(13.0f) * turn_held; arm_r_rx += deg2rad(9.0f) * turn_held;
+
+        /* A landing being saved: thrown to one side and low, that hand toward the snow, the other flung up, the far ski off the snow */
+        if (p->save > 0.005f) {
+            float save = p->save, sway = p->sway * save, sat = p->sat * save;
+            float near_l = fmaxf(0.0f, sway), near_r = fmaxf(0.0f, -sway); /* (the hand on the side it is thrown to; the other is flung up) */
+            hips_dy  -= 0.10f * save; hips_dx += 0.11f * sway; hips_dz -= 0.10f * sat;
+            pelv_rz  -= deg2rad(9.0f) * sway;
+            chest_rz -= deg2rad(24.0f) * sway;
+            chest_ry += 0.22f * sway;
+            chest_rx -= deg2rad(16.0f) * sat;
+            head_rx  -= deg2rad(8.0f) * save;
+            arm_l_rz += deg2rad(74.0f) * near_r + deg2rad(14.0f) * save - deg2rad(14.0f) * near_l;
+            arm_r_rz -= deg2rad(74.0f) * near_l + deg2rad(14.0f) * save - deg2rad(14.0f) * near_r;
+            arm_l_rx += deg2rad(16.0f) * near_l;
+            arm_r_rx += deg2rad(16.0f) * near_r;
+            farm_l_rx += deg2rad(30.0f) * fabsf(sway);
+            farm_r_rx += deg2rad(30.0f) * fabsf(sway);
+            ski_l.x += 0.07f * save; ski_l.up += 0.17f * near_r; ski_l.yaw += deg2rad(11.0f) * near_r; ski_l.pitch -= deg2rad(9.0f) * near_r;
+            ski_r.x -= 0.07f * save; ski_r.up += 0.17f * near_l; ski_r.yaw -= deg2rad(11.0f) * near_l; ski_r.pitch -= deg2rad(9.0f) * near_l;
+        }
 
         /* Kicker lip pop (`popUp` in `alpine.ts` L617-629) */
         if (p->pop > 0.001f) {
@@ -1072,6 +1168,29 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
             ski_l.up -= 0.12f * th; ski_r.up -= 0.12f * th;
         }
 
+        /* Balled up to go round a flip, the knees to the chest, the hands on the shins; and the front flip's throw, down over the skis */
+        float ball = p->air_ball, dive = p->air_dive;
+        if (ball > 0.001f) {
+            hips_dy  -= 0.05f * ball;
+            chest_rx += deg2rad(20.0f) * ball;
+            head_rx  += deg2rad(16.0f) * ball;
+            ski_l.up += 0.14f * ball; ski_l.z += 0.05f * ball;
+            ski_r.up += 0.14f * ball; ski_r.z += 0.05f * ball;
+            arm_l_rx = hm_lerpf(arm_l_rx, -deg2rad(40.0f), ball); arm_l_rz = hm_lerpf(arm_l_rz,  0.02f, ball);
+            arm_r_rx = hm_lerpf(arm_r_rx, -deg2rad(40.0f), ball); arm_r_rz = hm_lerpf(arm_r_rz, -0.02f, ball);
+            farm_l_rx = hm_lerpf(farm_l_rx, deg2rad(14.0f), ball);
+            farm_r_rx = hm_lerpf(farm_r_rx, deg2rad(14.0f), ball);
+        }
+        if (dive > 0.001f) {
+            chest_rx += deg2rad(34.0f) * dive;
+            head_rx  += deg2rad(26.0f) * dive;
+            hips_dz  -= 0.05f * dive;
+            arm_l_rx -= deg2rad(24.0f) * dive; farm_l_rx += deg2rad(20.0f) * dive;
+            arm_r_rx -= deg2rad(24.0f) * dive; farm_r_rx += deg2rad(20.0f) * dive;
+            ski_l.up -= 0.10f * dive; ski_l.z -= 0.06f * dive;
+            ski_r.up -= 0.10f * dive; ski_r.z -= 0.06f * dive;
+        }
+
         /* Ski-jump V-flight blend */
         if (fl > 0.001f) {
             hips_dy  = hm_lerpf(hips_dy,  0.14f, fl);
@@ -1111,17 +1230,51 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
             ski_r.x = hm_lerpf(ski_r.x, -0.36f, spread); ski_r.up = hm_lerpf(ski_r.up, 0.24f, spread); ski_r.yaw = hm_lerpf(ski_r.yaw, -deg2rad(16.0f), spread); ski_r.edge = hm_lerpf(ski_r.edge,  deg2rad(30.0f), spread);
         }
 
+        /* A daffy: a great stride, one ski kicked out ahead with its tip up, the other behind with its tip down, the arms against the legs */
+        if (p->air_daffy > 0.001f) {
+            float d = p->air_daffy;
+            hips_dy  = hm_lerpf(hips_dy, 0.12f, d);
+            pelv_ry  = hm_lerpf(pelv_ry, -deg2rad(14.0f), d);
+            chest_ry = hm_lerpf(chest_ry, deg2rad(12.0f), d);
+            chest_rx = hm_lerpf(chest_rx, -deg2rad(4.0f), d);
+            head_rx  = hm_lerpf(head_rx, -deg2rad(4.0f), d);
+            ski_l = (hm_ski_pose){ -0.03f,  0.64f * d + ski_l.z * (1.0f - d), hm_lerpf(ski_l.up, 0.42f, d), 0.0f, hm_lerpf(ski_l.pitch, -deg2rad(60.0f), d), 0.0f };
+            ski_r = (hm_ski_pose){  0.03f, -0.54f * d + ski_r.z * (1.0f - d), hm_lerpf(ski_r.up, 0.30f, d), 0.0f, hm_lerpf(ski_r.pitch,  deg2rad(56.0f), d), 0.0f };
+            arm_l_rx = hm_lerpf(arm_l_rx,  deg2rad(56.0f), d); arm_l_rz = hm_lerpf(arm_l_rz,  deg2rad(30.0f), d); farm_l_rx = hm_lerpf(farm_l_rx, deg2rad(30.0f), d);
+            arm_r_rx = hm_lerpf(arm_r_rx, -deg2rad(42.0f), d); arm_r_rz = hm_lerpf(arm_r_rz, -deg2rad(20.0f), d); farm_r_rx = hm_lerpf(farm_r_rx, deg2rad(26.0f), d);
+        }
+
+        /* A truck driver: folded at the hips, the legs straight out ahead, the skis stood up before the chest and a hand on each */
+        if (p->air_truck > 0.001f) {
+            float d = p->air_truck;
+            hips_dy  = hm_lerpf(hips_dy, -0.10f, d);
+            hips_dz  = hm_lerpf(hips_dz, -0.10f, d);
+            pelv_rx  = hm_lerpf(pelv_rx, -deg2rad(14.0f), d);
+            chest_rx = hm_lerpf(chest_rx, deg2rad(26.0f), d);
+            head_rx  = hm_lerpf(head_rx, -deg2rad(6.0f), d);
+            ski_l.z = hm_lerpf(ski_l.z, 0.66f, d); ski_l.up = hm_lerpf(ski_l.up, 0.54f, d); ski_l.pitch = hm_lerpf(ski_l.pitch, -deg2rad(66.0f), d);
+            ski_r.z = hm_lerpf(ski_r.z, 0.66f, d); ski_r.up = hm_lerpf(ski_r.up, 0.54f, d); ski_r.pitch = hm_lerpf(ski_r.pitch, -deg2rad(66.0f), d);
+            arm_l_rx = hm_lerpf(arm_l_rx, -deg2rad(46.0f), d); arm_l_rz = hm_lerpf(arm_l_rz, -0.04f, d); farm_l_rx = hm_lerpf(farm_l_rx, deg2rad(28.0f), d);
+            arm_r_rx = hm_lerpf(arm_r_rx, -deg2rad(46.0f), d); arm_r_rz = hm_lerpf(arm_r_rz,  0.04f, d); farm_r_rx = hm_lerpf(farm_r_rx, deg2rad(28.0f), d);
+        }
+
         /* Mute grab (left hand across to right ski) & Tail grab (right hand back to right ski tail) */
         if (mute > 0.001f) {
             chest_rx -= deg2rad(10.0f) * mute; chest_ry -= deg2rad(20.0f) * mute; chest_rz -= deg2rad(10.0f) * mute;
             ski_l.up += 0.16f * mute; ski_r.up += 0.24f * mute; ski_r.x += 0.08f * mute; ski_r.yaw += deg2rad(14.0f) * mute;
             arm_l_rx = hm_lerpf(arm_l_rx, -0.95f, mute); arm_l_ry = hm_lerpf(arm_l_ry, -0.55f, mute); arm_l_rz = hm_lerpf(arm_l_rz, -0.45f, mute);
             arm_r_rz = hm_lerpf(arm_r_rz, -0.78f, mute);
+            /* (Held on, pulled into shape: the skis turned further across, the free arm let out behind.) */
+            float w = mute * p->air_tweak;
+            ski_l.yaw += deg2rad(16.0f) * w; ski_r.yaw += deg2rad(16.0f) * w; pelv_ry += deg2rad(10.0f) * w; chest_ry -= deg2rad(8.0f) * w;
+            arm_r_rz -= deg2rad(26.0f) * w; arm_r_rx += deg2rad(34.0f) * w;
         }
         if (tail > 0.001f) {
             chest_rx -= deg2rad(6.0f) * tail; chest_ry -= deg2rad(22.0f) * tail; chest_rz -= deg2rad(18.0f) * tail;
             ski_r.up += 0.26f * tail; ski_r.z -= 0.30f * tail; ski_r.pitch += deg2rad(18.0f) * tail; ski_l.up += 0.08f * tail;
             arm_r_rx = hm_lerpf(arm_r_rx, 0.78f, tail); arm_l_rz = hm_lerpf(arm_l_rz, 0.85f, tail);
+            float w = tail * p->air_tweak;
+            ski_l.up -= 0.20f * w; ski_l.z += 0.20f * w; ski_l.pitch -= deg2rad(16.0f) * w; arm_l_rz += deg2rad(22.0f) * w;
         }
 
         /* Iron cross (flip + spin together) */
@@ -1162,6 +1315,12 @@ void hm_anim_eval(hm_anim_state *a, const hm_anim_pose_in *p) {
         chest_ry += 0.30f * lead * held;
         head_ry  += 0.55f * lead * held;
         head_rx  -= deg2rad(26.0f) * spot * held;
+        /* (Its hands feeling for its balance, its head never quite still.) */
+        float feel = held * (1.0f - 0.6f * wr), lt = p->time_sec;
+        arm_l_rx -= deg2rad(6.0f) * sinf(lt * 6.1f) * feel; arm_l_rz += deg2rad(5.0f) * sinf(lt * 4.7f + 1.0f) * feel;
+        arm_r_rx -= deg2rad(6.0f) * sinf(lt * 5.3f + 2.0f) * feel; arm_r_rz -= deg2rad(5.0f) * sinf(lt * 6.7f + 4.0f) * feel;
+        head_rx  += deg2rad(3.0f) * sinf(lt * 2.9f) * feel; chest_rz += deg2rad(2.0f) * sinf(lt * 3.7f) * feel;
+        ski_l.pitch += deg2rad(2.5f) * sinf(lt * 4.3f) * feel; ski_r.pitch += deg2rad(2.5f) * sinf(lt * 4.9f + 2.0f) * feel;
         ski_l.yaw += p->ski_rel;
         ski_r.yaw += p->ski_rel;
     }

@@ -722,7 +722,7 @@ typedef struct {
     int         halves;
     int         flips;
     bool        cork;
-    int         style; /* 0=none, 1=mute, 2=tail, 3=spread, 4=layout */
+    int         style; /* 0=none, 1=mute, 2=tail, 3=spread, 4=layout, 5=daffy, 6=truck driver; (flips below nothing: made forwards) */
     float       wild;
     float       need;
 } hm_trick_entry;
@@ -730,13 +730,16 @@ typedef struct {
 static const hm_trick_entry HM_TRICK_POOL[] = {
     { HM_AIR_AIR,    0, 0, false, 1, 0.02f, 0.85f }, /* Mute grab */
     { HM_AIR_AIR,    0, 0, false, 3, 0.06f, 0.85f }, /* Spread eagle */
+    { HM_AIR_AIR,    0, 0, false, 5, 0.08f, 0.90f }, /* Daffy */
     { HM_AIR_FLIGHT, 0, 0, false, 0, 0.10f, 0.70f }, /* Ski-jump flight */
+    { HM_AIR_AIR,    0, 0, false, 6, 0.12f, 0.95f }, /* Truck driver */
     { HM_AIR_AIR,    0, 0, false, 2, 0.14f, 0.85f }, /* Tail grab */
     { HM_AIR_AIR,    1, 0, false, 0, 0.20f, 0.75f }, /* 180 */
     { HM_AIR_AIR,    2, 0, false, 0, 0.30f, 0.95f }, /* 360 */
     { HM_AIR_AIR,    1, 0, false, 1, 0.34f, 0.95f }, /* 180 mute */
     { HM_AIR_FLIP,   0, 1, false, 0, 0.42f, 1.00f }, /* Backflip */
     { HM_AIR_AIR,    2, 0, false, 2, 0.46f, 1.10f }, /* 360 tail grab */
+    { HM_AIR_FLIP,   0,-1, false, 0, 0.48f, 1.05f }, /* Front flip */
     { HM_AIR_ROLL,   0, 1, false, 0, 0.50f, 1.25f }, /* Barrel roll */
     { HM_AIR_AIR,    3, 0, false, 0, 0.52f, 1.05f }, /* 540 */
     { HM_AIR_FLIP,   0, 1, false, 4, 0.56f, 1.10f }, /* Layout backflip */
@@ -744,6 +747,7 @@ static const hm_trick_entry HM_TRICK_POOL[] = {
     { HM_AIR_AIR,    4, 0, false, 0, 0.62f, 1.20f }, /* 720 */
     { HM_AIR_AIR,    3, 0, true,  0, 0.67f, 1.15f }, /* Cork 540 */
     { HM_AIR_FLIP,   2, 1, false, 0, 0.72f, 1.22f }, /* Backflip 360 */
+    { HM_AIR_FLIP,   3,-1, false, 0, 0.78f, 1.35f }, /* Misty 540 */
     { HM_AIR_AIR,    4, 0, true,  0, 0.80f, 1.30f }, /* Cork 720 */
     { HM_AIR_AIR,    5, 0, false, 0, 0.86f, 1.48f }, /* 900 */
     { HM_AIR_FLIP,   0, 2, false, 0, 0.88f, 1.50f }, /* Double backflip */
@@ -891,7 +895,7 @@ static void pick_planned_trick(hm_game *g, int k_idx, float t_lip) {
                                 : g->trick_wildness;
 
     const int n_pool = (int)(sizeof(HM_TRICK_POOL) / sizeof(HM_TRICK_POOL[0]));
-    float weights[32];
+    float weights[sizeof(HM_TRICK_POOL) / sizeof(HM_TRICK_POOL[0])];
     float total_w = 0.0f;
     for (int i = 0; i < n_pool; i++) {
         const hm_trick_entry *e = &HM_TRICK_POOL[i];
@@ -937,7 +941,8 @@ static void pick_planned_trick(hm_game *g, int k_idx, float t_lip) {
     const hm_trick_entry *ce = &HM_TRICK_POOL[chosen];
     sk->plan.kind   = ce->kind;
     sk->plan.halves = ce->halves;
-    sk->plan.flips  = ce->flips;
+    sk->plan.flips  = ce->flips < 0 ? -ce->flips : ce->flips;
+    sk->plan.front  = ce->flips < 0;
     sk->plan.cork   = ce->cork;
     sk->plan.style  = ce->style;
 }
@@ -974,6 +979,10 @@ static void ask_in_air(const hm_planned_trick *tr, const hm_skier *sk, const hm_
     if (styling && (tr->style == HM_GRAB_SPREAD || tr->style == HM_GRAB_LAYOUT) && to_go < left - 0.3f) {
         y = -1.0f;
     }
+    if (styling && (tr->style == HM_GRAB_DAFFY || tr->style == HM_GRAB_TRUCK)) {
+        x = (tr->style == HM_GRAB_DAFFY) ? -0.8f : 0.8f;
+        y = -0.8f;
+    }
     *out_x = x;
     *out_y = y;
 }
@@ -982,7 +991,7 @@ static void ask_in_air(const hm_planned_trick *tr, const hm_skier *sk, const hm_
 static int dominant_air_style(const hm_skier *sk) {
     int best = 0;
     float most = 0.25f;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 6; i++) {
         if (sk->air_held[i] > most) { most = sk->air_held[i]; best = i + 1; }
     }
     return best;
@@ -1016,8 +1025,9 @@ static void format_trick_name(const hm_game *g, const hm_skier *sk, char *out, s
     } else if (sk->air_kind == HM_AIR_FLIP) {
         char fcore[48];
         const char *back = flips > 2 ? "Triple backflip" : (flips > 1 ? "Double backflip" : "Backflip");
+        if (sk->air_front) back = flips > 1 ? "Double front flip" : "Front flip";
         if (halves > 0) {
-            if (flips == 1 && (halves & 1)) snprintf(fcore, sizeof(fcore), "Rodeo %d", halves * 180);
+            if (flips == 1 && (halves & 1)) snprintf(fcore, sizeof(fcore), "%s %d", sk->air_front ? "Misty" : "Rodeo", halves * 180);
             else snprintf(fcore, sizeof(fcore), "%s %d", back, halves * 180);
         } else {
             snprintf(fcore, sizeof(fcore), "%s", back);
@@ -1046,6 +1056,10 @@ static void format_trick_name(const hm_game *g, const hm_skier *sk, char *out, s
             else snprintf(base, sizeof(base), "%s", horse ? grab_H : (style == HM_GRAB_MUTE ? "Mute grab" : "Tail grab"));
         } else if (style == HM_GRAB_SPREAD && !spin_part[0]) {
             snprintf(base, sizeof(base), "%s", horse ? (rider ? "Capriole no-hander" : "Capriole") : "Spread eagle");
+        } else if (style == HM_GRAB_DAFFY && !spin_part[0]) {
+            snprintf(base, sizeof(base), "%s", horse ? (rider ? "Flying gallop salute" : "Flying gallop") : "Daffy");
+        } else if (style == HM_GRAB_TRUCK && !spin_part[0]) {
+            snprintf(base, sizeof(base), "%s", horse ? (rider ? "Levade salute" : "Levade") : "Truck driver");
         } else if (spin_part[0]) {
             snprintf(base, sizeof(base), "%s", spin_part);
         } else {
@@ -1075,6 +1089,7 @@ static int compute_trick_points(const hm_skier *sk, float far_m) {
                + (sk->air_cork > 0.01f ? 220.0f : 0.0f)
                + (style != 0 ? 150.0f : 0.0f)
                + (sk->air_kind == HM_AIR_FLIGHT ? 120.0f : 0.0f)
+               + (sk->air_front ? 60.0f : 0.0f)
                + (sk->air_from_switch ? 110.0f : 0.0f);
     float air_mult = 0.7f + 0.45f * sk->air_time;
     float pts = base * air_mult + far_m * 6.0f;
@@ -1093,6 +1108,8 @@ static void skier_take_off(hm_game *g, hm_vec3 v, float nose, float pop, bool pl
     if (!plain) soak_velocity(g, &v);
     if (!plain && sk->out_bump > 0.01f) {
         v.y += (g->combat.jump_mult - 1.0f) * 3.0f; /* gear pop bonus only when boots equipped! */
+        /* By hand, sprung off the lip: stood up out of a tuck over the ramp's last moments (`SPRING` in `slope.ts`) */
+        if (g->tricks_by_hand && !g->demo_mode && !sk->plan.active) v.y += 1.1f * hm_clampf(3.0f * (sk->coil - sk->tuck_amt), 0.0f, 1.0f);
     }
     float T = time_to_snow(g, hm_v3(sk->x, sk->y, sk->z), v);
     bool is_long = (T > 0.5f);
@@ -1121,7 +1138,10 @@ static void skier_take_off(hm_game *g, hm_vec3 v, float nose, float pop, bool pl
     sk->air_T = T;
     sk->air_left = T;
     sk->air_spin_to = dir * (float)M_PI;
-    sk->air_flip_to = -(float)flips * TURN;
+    sk->air_front = (kind == HM_AIR_FLIP && plan && plan->front);
+    sk->air_front_at = 0.0f;
+    sk->air_flown = 0.0f;
+    sk->air_flip_to = (sk->air_front ? 1.0f : -1.0f) * (float)flips * TURN;
     int roll_turns = (plan && plan->flips > 1) ? 2 : 1;
     sk->air_roll_to = rolls ? (plan ? plan->side : 1.0f) * TURN * (float)roll_turns : 0.0f;
     sk->air_roll_at = 0.1f;
@@ -1144,7 +1164,7 @@ static void skier_take_off(hm_game *g, hm_vec3 v, float nose, float pop, bool pl
     sk->air_from_switch = sk->riding_switch;
     sk->air_from_x = sk->x;
     sk->air_from_z = sk->z;
-    for (int i = 0; i < 4; i++) { sk->air_style[i] = 0.0f; sk->air_held[i] = 0.0f; }
+    for (int i = 0; i < 6; i++) { sk->air_style[i] = 0.0f; sk->air_held[i] = 0.0f; }
 
     /* Planned tricks set their exact target spin halves off the lip so they pace smoothly over the full flight! */
     if (spinning && plan && plan->halves > 0 && kind != HM_AIR_ROLL) {
@@ -2185,15 +2205,19 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     /* Exact continuous 4 Styles / Grabs (`slope.ts` L5128-5136 + Q key) */
                     bool want_grab_xy = (sk->air_time > 0.12f && sk->ask_y > 0.35f && fabsf(sk->ask_x) > 0.45f);
                     bool want_down    = (sk->air_time > 0.12f && sk->ask_y < -0.5f);
-                    float want_s[4] = {
+                    bool want_straight = (want_down && sk->air_kind == HM_AIR_AIR && sk->air_spin_to == 0.0f);
+                    float want_s[6] = {
                         ((want_grab_xy && sk->ask_x < 0.0f) || (eff_grab && sk->air_time > 0.12f)) ? 1.0f : 0.0f,
                         (want_grab_xy && sk->ask_x > 0.0f) ? 1.0f : 0.0f,
-                        (want_down && sk->air_kind == HM_AIR_AIR && sk->air_spin_to == 0.0f) ? 1.0f : 0.0f,
-                        (want_down && sk->air_kind == HM_AIR_FLIP) ? 1.0f : 0.0f
+                        (want_straight && fabsf(sk->ask_x) <= 0.45f) ? 1.0f : 0.0f,
+                        /* (A front flip by hand is thrown by the same pull: laid out only by one held on.) */
+                        (want_down && sk->air_kind == HM_AIR_FLIP && !(sk->air_hand && sk->air_front && sk->air_time < sk->air_front_at + 0.55f)) ? 1.0f : 0.0f,
+                        (want_straight && sk->ask_x < -0.45f) ? 1.0f : 0.0f,
+                        (want_straight && sk->ask_x >  0.45f) ? 1.0f : 0.0f
                     };
                     int best_live_grab = 0;
                     float best_live_val = 0.25f;
-                    for (int si = 0; si < 4; si++) {
+                    for (int si = 0; si < 6; si++) {
                         sk->air_style[si] += (want_s[si] * (1.0f - sk->air_open) - sk->air_style[si]) * ease_rate(sdt, 7.0f);
                         if (sk->air_style[si] > 0.6f) sk->air_held[si] += sdt;
                         if (sk->air_style[si] > best_live_val) { best_live_val = sk->air_style[si]; best_live_grab = si + 1; }
@@ -2203,7 +2227,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
 
                     /* Manual-mode ("by hand") late spin catch, mid-air barrel roll, and hold-to-double flips/corks (`slope.ts` L5144-5176) */
                     int halves = (int)floorf(fabsf(sk->air_spin_to) / (float)M_PI + 0.5f);
-                    if (sk->air_hand && sk->air_kind == HM_AIR_AIR && !sk->air_holding && sk->air_time < 0.3f && fabsf(sk->ask_x) > HOLD && sk->ask_y < 0.35f && halves <= 1) {
+                    if (sk->air_hand && sk->air_kind == HM_AIR_AIR && !sk->air_holding && sk->air_time < 0.3f && fabsf(sk->ask_x) > HOLD && fabsf(sk->ask_y) < 0.35f && halves <= 1) {
                         float dir = (sk->ask_x > 0.0f) ? -1.0f : 1.0f;
                         if (sk->air_spin_dir == 0.0f) { sk->air_spin_dir = dir; sk->air_spin_to = dir * (float)M_PI; sk->air_done = false; }
                         if (sk->air_spin_dir == dir) sk->air_holding = true;
@@ -2218,6 +2242,24 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                         sk->air_done = false;
                     }
 
+                    /* A front flip by hand: a flight pulled down hard within the half second off the lip; pulled to a side too, a misty 540 */
+                    if (sk->air_hand && sk->air_kind == HM_AIR_FLIGHT && sk->air_time > 0.06f && sk->air_time < 0.55f && sk->ask_y < -0.4f) {
+                        bool misty = fabsf(sk->ask_x) > 0.45f;
+                        if (left > (misty ? 1.4f : 1.15f)) {
+                            sk->air_kind = HM_AIR_FLIP;
+                            sk->air_front = true;
+                            sk->air_front_at = sk->air_time;
+                            sk->air_flown = smooth01(sk->air_time / 0.3f);
+                            sk->air_flip_to = TURN;
+                            sk->air_done = false;
+                            if (misty) {
+                                sk->air_spin_dir = (sk->ask_x > 0.0f) ? -1.0f : 1.0f;
+                                sk->air_spin_to = sk->air_spin_dir * 3.0f * (float)M_PI;
+                            }
+                        }
+                    }
+                    if (sk->air_kind != HM_AIR_FLIGHT) sk->air_flown *= 1.0f - ease_rate(sdt, 9.0f);
+
                     /* Hold-to-chain 180-degree spin increments (180 -> 360 -> 540 -> 720 -> 900!) */
                     if (sk->air_holding) {
                         sk->air_holding = (sk->ask_x * -sk->air_spin_dir > HOLD) && (sk->ask_y < 0.35f || sk->air_time < 0.25f);
@@ -2231,7 +2273,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                         sk->air_flip_hold = (sk->air_time > 0.15f && sk->ask_y > HOLD);
                         int nflips = (int)floorf(fabsf(sk->air_flip_to) / TURN + 0.5f);
                         if (sk->air_flip_hold && fabsf(sk->air_flip_to - g->score.flip_rad) < (200.0f * (float)M_PI / 180.0f) && nflips < 2) {
-                            sk->air_flip_to -= TURN;
+                            sk->air_flip_to += sk->air_front ? TURN : -TURN;
                         }
                     } else if (sk->air_hand && sk->air_cork > 0.01f && sk->air_kind == HM_AIR_AIR) {
                         sk->air_flip_hold = (sk->air_time > 0.35f && sk->ask_y > HOLD);
@@ -2318,18 +2360,36 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                         sk->knoll_after = g->time_sec + 3.0f;
                         sk->settle_spin = g->score.spin_rad - sk->air_spin_to;
                         sk->settle_flip = g->score.flip_rad - sk->air_flip_to;
-                        sk->settle_left = 0.25f;
 
-                        if (!g->demo_mode && sk->grace_timer <= 0.0f &&
-                            (flip_short > (55.0f * (float)M_PI / 180.0f) || spin_short > (75.0f * (float)M_PI / 180.0f) || landing_blow > hard)) {
-                            const char *why = (landing_blow > hard) ? "landed too hard"
-                                            : (flip_short > (55.0f * (float)M_PI / 180.0f) ? (sk->air_roll_to != 0.0f ? "short of the roll" : "short of the flip") : "short of the spin");
+                        /* How the landing went, between landed and fallen (`LANDED` in `slope.ts`): stomped, landed, or sketchy, saved over a second */
+                        bool  natural = !sk->from_kicker;
+                        float off = fmaxf(flip_short / (55.0f * (float)M_PI / 180.0f), spin_short / (75.0f * (float)M_PI / 180.0f));
+                        bool  flip_falls = flip_short > (69.0f * (float)M_PI / 180.0f), spin_falls = spin_short > (93.0f * (float)M_PI / 180.0f);
+                        bool  hard_falls = landing_blow > hard + (natural ? 0.0f : 1.4f);
+                        if (!g->demo_mode && sk->grace_timer <= 0.0f && (flip_falls || spin_falls || hard_falls)) {
+                            const char *why = hard_falls ? "landed too hard"
+                                            : (flip_falls ? (sk->air_roll_to != 0.0f ? "short of the roll" : "short of the flip") : "short of the spin");
                             trigger_crash(g, why);
                             goto post_physics;
                         }
                         /* Keep tangential velocity along snow on landing (`along_ = v - up * into`) */
                         hm_vec3 along_v = hm_v3(sk->vx - up.x * into_v, sk->vy - up.y * into_v, sk->vz - up.z * into_v);
-                        float keep = (landing_blow > heavy) ? 0.78f : (landing_blow > 9.0f ? 0.90f : 1.0f);
+                        bool made_trick = (sk->air_spin_to != 0.0f || sk->air_flip_to != 0.0f || sk->air_roll_to != 0.0f || dominant_air_style(sk) != 0);
+                        bool too_hard = landing_blow > (natural ? heavy : 13.4f);
+                        bool sketchy  = !g->demo_mode && (off > 0.7f || too_hard);
+                        bool stomped  = !sketchy && made_trick && off < 0.33f && landing_blow < 7.5f;
+                        sk->settle_long = sk->settle_left = 0.25f + 0.3f * fminf(1.0f, off);
+                        if (sketchy) {
+                            float flip_left = sk->air_flip_to - g->score.flip_rad;
+                            float lean_to = sk->air_spin_to - g->score.spin_rad;
+                            if (lean_to == 0.0f) lean_to = sk->air_roll_to - g->score.roll_rad;
+                            if (lean_to == 0.0f) lean_to = -sk->ask_x;
+                            sk->save_big  = hm_clampf(fmaxf((off - 0.7f) / 0.55f, too_hard ? 0.35f + (landing_blow - 13.4f) / 5.0f : 0.0f), 0.35f, 1.0f);
+                            sk->save_long = sk->save_left = 0.85f + 0.35f * sk->save_big;
+                            sk->save_side = (lean_to < 0.0f) ? -1.0f : 1.0f;
+                            sk->save_sat  = (fabsf(flip_left) > 0.21f) ? (flip_left > 0.0f ? 1.0f : -1.0f) : (too_hard ? 0.7f : 0.0f);
+                        }
+                        float keep = (natural && landing_blow > heavy) ? 0.78f : (sketchy && off > 0.7f) ? 0.87f : (landing_blow > 9.0f ? 0.90f : 1.0f);
                         sk->speed = hm_v3_len(along_v) * keep;
                         if (hypotf(along_v.x, along_v.z) > 0.4f) sk->heading = atan2f(along_v.x, along_v.z);
                         /* Exact `ride.vy = risingHere()` (`slope.ts` L3246, L3302): prevents phantom bounce off steep landings! */
@@ -2346,20 +2406,20 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                         /* Exact browser `land_()` Trick Name, Points, Distance, Airtime & Flow Award! */
                         if (sk->air_kind != HM_AIR_HOP) {
                             format_trick_name(g, sk, sk->air_trick_name, sizeof(sk->air_trick_name));
-                            int base_pts = compute_trick_points(sk, far_m);
+                            int base_pts = ((int)roundf((float)compute_trick_points(sk, far_m) * (stomped ? 1.15f : sketchy ? 0.6f : 1.0f) / 10.0f)) * 10;
                             int mult = (int)floorf(g->score.flow + 0.01f);
                             if (mult < 1) mult = 1;
                             int total_pts = base_pts * mult;
                             g->score.score += total_pts;
-                            g->score.flow = hm_clampf(g->score.flow + 0.65f, 1.0f, 8.0f);
+                            if (!sketchy) g->score.flow = hm_clampf(g->score.flow + 0.65f, 1.0f, 8.0f); /* (a sketchy one keeps it going, and adds nothing) */
                             g->score.flow_timer = 10.0f;
                             g->score.trick_meter = hm_clampf(g->score.trick_meter + 0.14f, 0.0f, 1.0f);
                             g->score.tricks_landed++;
                             g->score.gold += 2 + base_pts / 160;
                             bool by_hand_bonus = sk->air_hand && (sk->air_spin_to != 0.0f || sk->air_flip_to != 0.0f || sk->air_roll_to != 0.0f || dominant_air_style(sk) != 0);
                             char sub[128];
-                            snprintf(sub, sizeof(sub), "+%d · %.0f m, %.1f s in the air%s  (%.1fx Flow)",
-                                     total_pts, far_m, sk->air_time, by_hand_bonus ? " · by hand" : "", g->score.flow);
+                            snprintf(sub, sizeof(sub), "%s+%d · %.0f m, %.1f s in the air%s  (%.1fx Flow)",
+                                     stomped ? "stomped · " : sketchy ? "sketchy, just saved · " : "", total_pts, far_m, sk->air_time, by_hand_bonus ? " · by hand" : "", g->score.flow);
                             hm_score_banner(&g->score, sk->air_trick_name, sub, 2.6f);
                             g->sfx.trick_chime = true;
                         } else if (landing_blow > heavy && !g->demo_mode) {
@@ -2413,8 +2473,15 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     float skid_tgt = smooth01((ax - SKID_FROM) / (0.97f - SKID_FROM)) * (1.0f - sk->brake_amt);
                     sk->skid += (skid_tgt - sk->skid) * ease_rate(sdt, 5.0f);
 
-                    float turning = -carve_x * hm_clampf(sk->speed / 9.0f, 0.5f, 1.2f)
+                    /* (Saving a landing, its skis slow to answer; and past what its edges hold, `GRIP` in `slope.ts`, the turn no tighter.) */
+                    float saving = (sk->save_left > 0.0f) ? smooth01(sk->save_left / fmaxf(sk->save_long, 0.1f)) * sk->save_big : 0.0f;
+                    float turning = -carve_x * hm_clampf(sk->speed / 9.0f, 0.5f, 1.2f) * (1.0f - 0.45f * saving)
                                   * (1.0f - 0.35f * sk->tuck_amt) * (1.0f - sk->brake_amt) * (1.0f + 0.6f * sk->skid);
+                    float over_grip = (sk->speed * fabsf(turning)) / 34.0f;
+                    float gives = powf(1.0f + over_grip * over_grip * over_grip * over_grip, -0.25f);
+                    turning *= gives;
+                    sk->slip += (hm_clampf((1.0f - gives) * 2.4f, 0.0f, 1.0f) - sk->slip) * ease_rate(sdt, 8.0f);
+                    sk->coil = fmaxf(sk->tuck_amt, sk->coil - 1.2f * sdt);
                     float pivot = (turning >= 0.0f ? 1.0f : -1.0f) * SKID_TURN * sk->skid;
                     sk->steer_rate = turning;
                     sk->heading = wrap_angle(sk->heading + turning * sdt);
@@ -2607,7 +2674,12 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     ));
                     float lean_target = hm_clampf(atanf((sk->speed * turning) / G) / (48.0f * (float)M_PI / 180.0f), -1.5f, 1.5f)
                                       * (1.0f - sk->brake_amt) * (1.0f - 0.4f * sk->skid);
+                    float leant = sk->lean_angle;
                     sk->lean_angle += (lean_target - sk->lean_angle) * ease_rate(sdt, 10.0f);
+                    /* What the turn weighs on its legs: pressed down by a carve at speed, light as it goes over from one edge to the other */
+                    float light = smooth01((fabsf(sk->lean_angle - leant) / fmaxf(sdt, 1e-4f) - 0.8f) / 2.4f) * (1.0f - smooth01(fabsf(sk->lean_angle) / 0.55f));
+                    float want_load = smooth01(((sk->speed * fabsf(turning)) / G - 0.5f) / 1.7f) * (1.0f - sk->brake_amt) - 1.2f * light;
+                    sk->load += (hm_clampf(want_load, -1.0f, 1.0f) - sk->load) * ease_rate(sdt, 9.0f);
 
                     /* Inside pole flick / horse nod on turn initiation (`FLICK = 0.3`) */
                     float turn_side = (fabsf(sk->lean_angle) > 0.2f) ? (sk->lean_angle > 0.0f ? 1.0f : -1.0f) : 0.0f;
@@ -2651,7 +2723,9 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     sk->wind += (wound - sk->wind) * ease_rate(sdt, 12.0f);
 
                     /* Smoothly settle any residual landing spin/flip over 0.25s (`ride.settle` in `slope.ts` L5614-5629)! */
-                    float settling = smooth01(sk->settle_left / 0.25f);
+                    float settling = smooth01(sk->settle_left / fmaxf(sk->settle_long, 0.25f));
+                    sk->save_pose = saving * smooth01((sk->save_long - sk->save_left) / 0.1f);
+                    sk->save_left = fmaxf(0.0f, sk->save_left - sdt);
                     sk->settle_left = fmaxf(0.0f, sk->settle_left - sdt);
 
                     float brake_pivot = sk->brake_side * (78.0f * (float)M_PI / 180.0f) * sk->brake_amt;
@@ -2879,7 +2953,7 @@ post_physics:;
         ap.tuck      = sk->tuck_amt;
         ap.tall      = sk->tall_amt;
         ap.brake     = sk->brake_amt;
-        ap.skid      = sk->skid;
+        ap.skid      = fmaxf(sk->skid, 0.7f * sk->slip);
         ap.absorb    = sk->absorb;
         ap.flick_l   = sk->riding_switch ? bump_r : bump_l;
         ap.flick_r   = sk->riding_switch ? bump_l : bump_r;
@@ -2892,18 +2966,32 @@ post_physics:;
         ap.stride    = sk->stride;
         ap.powder    = sk->powder;
         ap.foot_turn = sk->foot_turn;
+        ap.load      = sk->load;
+        if (sk->save_left > 0.0f && !sk->airborne) {
+            float t = sk->save_long - sk->save_left;
+            ap.save = sk->save_pose;
+            ap.sway = sk->save_side * mirror * cosf(t / fmaxf(sk->save_long, 0.1f) * 6.2831853f * 1.1f);
+            ap.sat  = sk->save_sat * mirror * (1.0f - smooth01(t / (0.7f * fmaxf(sk->save_long, 0.1f))));
+        }
 
         if (sk->airborne) {
             float flipped = (fabsf(sk->air_flip_to) > 1e-4f) ? (g->score.flip_rad / sk->air_flip_to) : 0.0f;
             ap.air_tuck   = fmaxf(0.0f, fmaxf(sk->ask_y, sk->air_roll_tuck));
-            ap.air_flight = (sk->air_kind == HM_AIR_FLIGHT) ? smooth01(sk->air_time / 0.3f) : 0.0f;
+            ap.air_flight = (sk->air_kind == HM_AIR_FLIGHT) ? smooth01(sk->air_time / 0.3f) : sk->air_flown;
             ap.air_open   = sk->air_open;
-            ap.air_throw  = (sk->air_kind == HM_AIR_FLIP) ? ((1.0f - smooth01(sk->air_time / 0.35f)) * (1.0f - sk->air_style[3])) : 0.0f;
+            ap.air_throw  = (sk->air_kind == HM_AIR_FLIP && !sk->air_front) ? ((1.0f - smooth01(sk->air_time / 0.35f)) * (1.0f - sk->air_style[3])) : 0.0f;
             ap.air_wrap   = (fabsf(sk->air_spin_to) > 1e-4f) ? smooth01(sk->air_time / 0.2f) : 0.0f;
             ap.air_pop    = sk->air_pop0 * (1.0f - smooth01(sk->air_time / 0.26f));
             ap.air_set    = sk->air_set;
             ap.air_lead   = (sk->air_spin_to - g->score.spin_rad) * smooth01(sk->air_time / 0.15f);
-            ap.air_spot   = smooth01((flipped - 0.45f) / 0.3f);
+            ap.air_spot   = sk->air_front ? 0.0f : smooth01((flipped - 0.45f) / 0.3f);
+            ap.air_ball   = (sk->air_kind == HM_AIR_FLIP) ? smooth01((flipped - 0.08f) / 0.2f) * (1.0f - smooth01((flipped - 0.7f) / 0.2f))
+                          * (1.0f - fmaxf(sk->air_style[3], fmaxf(sk->air_style[0], sk->air_style[1]))) * (sk->air_spin_dir != 0.0f ? 0.55f : 1.0f) : 0.0f;
+            float thrown  = sk->air_time - sk->air_front_at;
+            ap.air_dive   = sk->air_front ? smooth01(thrown / 0.08f) * (1.0f - smooth01((thrown - 0.1f) / 0.35f)) * (1.0f - sk->air_style[3]) : 0.0f;
+            ap.air_daffy  = sk->air_style[4];
+            ap.air_truck  = sk->air_style[5];
+            ap.air_tweak  = smooth01((fmaxf(sk->air_held[0], sk->air_held[1]) - 0.15f) / 0.7f);
             ap.air_layout = sk->air_style[3];
             ap.air_spread = sk->air_style[2];
             ap.air_mute   = sk->air_style[0];
@@ -3220,7 +3308,7 @@ post_physics:;
     float snow_int = (g->weather == HM_WX_WHITEOUT) ? 1.0f : (g->weather == HM_WX_SNOW ? 0.55f : 0.0f);
     float breath_h   = (g->rider_kind == HM_RIDER_SKIER) ? 1.56f : 1.72f;
     float breath_fwd = (g->rider_kind == HM_RIDER_SKIER) ? 0.26f : 0.88f;
-    hm_world_update_fx(&g->world, &g->slice, g->cam_pos, ppos, sk->heading, sk->speed, sk->skid,
+    hm_world_update_fx(&g->world, &g->slice, g->cam_pos, ppos, sk->heading, sk->speed, fmaxf(sk->skid, fmaxf(0.6f * sk->slip, 0.7f * sk->save_pose)),
                        sk->airborne || sk->fallen, sk->on_foot, g->village.in_interior,
                        breath_h, breath_fwd, sk->land_impulse, snow_int, sim_dt, g->time_sec);
 }

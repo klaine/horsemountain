@@ -211,8 +211,8 @@ void hm_score_step(hm_score_sys *sc,
         if ((spins & 1) && out_toggle_switch) *out_toggle_switch = true;
 
         if (spins > 0 || flips > 0 || rolls > 0 || sc->grab_held) {
-            static const char *gnames[5] = { "", " Mute Grab", " Tail Grab", " Spread Eagle", " Layout" };
-            const char *gn = (sc->grab_kind >= 1 && sc->grab_kind <= 4) ? gnames[sc->grab_kind] : "";
+            static const char *gnames[7] = { "", " Mute Grab", " Tail Grab", " Spread Eagle", " Layout", " Daffy", " Truck Driver" };
+            const char *gn = (sc->grab_kind >= 1 && sc->grab_kind <= 6) ? gnames[sc->grab_kind] : "";
             int pts = spins * 190 + flips * 480 + rolls * 520 + (sc->grab_held ? 160 : 0);
             char name[64];
             if (rolls > 0) {

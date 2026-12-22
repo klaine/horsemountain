@@ -52,7 +52,9 @@ typedef enum {
     HM_GRAB_MUTE   = 1,
     HM_GRAB_TAIL   = 2,
     HM_GRAB_SPREAD = 3,
-    HM_GRAB_LAYOUT = 4
+    HM_GRAB_LAYOUT = 4,
+    HM_GRAB_DAFFY  = 5,
+    HM_GRAB_TRUCK  = 6
 } hm_grab_style;
 
 /* Exact browser RideControls + AirControls + weapon/foot animation inputs (`alpine.ts` & `horse.ts`) */
@@ -91,6 +93,10 @@ typedef struct {
     float stride;       /* 0..1 skating stride phase */
     float powder;       /* 0..1 deep powder planing */
     float foot_turn;    /* on-foot turn rate (-1..1) */
+    float load;         /* -1..1 pressed down by a fast carve (+), light between two (-) (`RideControls.load`) */
+    float save;         /* 0..1 a landing not quite right being saved */
+    float sway;         /* -1..1 which side it is thrown to just now, to the left positive */
+    float sat;          /* -1 over its tips .. +1 back onto its tails */
 
     /* AirControls (`alpine.ts` L650) */
     float air_tuck;     /* 0..1 */
@@ -108,6 +114,11 @@ typedef struct {
     float air_tail;     /* 0..1 tail grab / whip right / superman */
     float air_reach;    /* 0..1 reaching legs for snow */
     float air_cross;    /* 0..1 iron cross */
+    float air_ball;     /* 0..1 drawn up small to go round a flip */
+    float air_dive;     /* 0..1 front flip's throw, chest and arms down over the skis */
+    float air_daffy;    /* 0..1 daffy / flying gallop */
+    float air_truck;    /* 0..1 truck driver / levade */
+    float air_tweak;    /* 0..1 how far a grab held on has been pulled into shape */
 
     float time_sec;
     float dt;
