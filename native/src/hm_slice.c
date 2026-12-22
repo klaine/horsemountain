@@ -1,4 +1,5 @@
 #include "hm_slice.h"
+#include "hm_files.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -396,28 +397,13 @@ br_fail:
 
 bool hm_slice_load(const char *path, hm_slice *out, char *err_buf, int err_cap) {
     memset(out, 0, sizeof(*out));
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        if (err_buf) snprintf(err_buf, (size_t)err_cap, "Cannot open slope file: %s", path);
+    size_t got = 0;
+    char *text = (char *)hm_file_read(path, &got);
+    if (!text || got == 0) {
+        free(text);
+        if (err_buf) snprintf(err_buf, (size_t)err_cap, text ? "Empty slope file: %s" : "Cannot read slope file: %s", path);
         return false;
     }
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0) {
-        fclose(f);
-        if (err_buf) snprintf(err_buf, (size_t)err_cap, "Empty slope file: %s", path);
-        return false;
-    }
-    char *text = (char *)malloc((size_t)sz + 1);
-    if (!text) {
-        fclose(f);
-        if (err_buf) snprintf(err_buf, (size_t)err_cap, "Out of memory reading %s", path);
-        return false;
-    }
-    size_t got = fread(text, 1, (size_t)sz, f);
-    fclose(f);
-    text[got] = '\0';
 
     jscan j = { text, got, 0 };
     if (!jmatch(&j, '{')) {

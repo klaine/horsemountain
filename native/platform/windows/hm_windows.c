@@ -4,7 +4,8 @@
  * The macOS host (`platform/macos/hm_macos.m`) for Windows: the same game (`native/src/`, unchanged C11), drawn by
  * the Direct3D 11 renderer (`hm_win_render.c`) with the HLSL translation of the Metal shaders (`shaders/hlsl/`),
  * the same overlay (`hm_win_ui.c`), the same keys and mouse, a gamepad through XInput, the procedural audio through
- * WASAPI, and the same `--self-test` and `--snap <dir>` for checking it without a window.
+ * WASAPI, and the same `--self-test` and `--snap <dir>` for checking it without a window. Its land, figure and shaders are
+ * built into it (`hm_win_baked.c`).
  */
 
 #ifndef COBJMACROS
@@ -30,6 +31,8 @@
 #include "hm_game.h"
 #include "hm_models.h"
 #include "hm_platform.h"
+#include "hm_files.h"
+#include "hm_win_baked.h"
 #include "hm_win_render.h"
 #include "hm_win_ui.h"
 
@@ -392,7 +395,7 @@ static bool save_bgra_png(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Tex
 
 static hm_renderer *make_renderer_for_test(ID3D11Device *dev, ID3D11DeviceContext *ctx, const hm_paths *p, hm_game *game) {
     char err[4096] = { 0 };
-    hm_renderer *ren = hm_render_create(dev, ctx, p->hlsl, p->cache, p->have_glb ? p->glb : NULL, game, err, sizeof(err));
+    hm_renderer *ren = hm_render_create(dev, ctx, p->hlsl, p->cache[0] ? p->cache : NULL, p->have_glb ? p->glb : NULL, game, err, sizeof(err));
     if (!ren) fprintf(stderr, "FAIL: Direct3D renderer init error: %s\n", err);
     return ren;
 }
@@ -707,7 +710,7 @@ static int run_snap_capture(const char *out_dir, const hm_paths *p, bool with_ov
     if (!ren) { hm_game_free(&game); return 1; }
     hm_ui *ui = NULL;
     if (with_overlay) {
-        ui = hm_ui_create(dev, ctx, p->hlsl, p->cache, &game, err, sizeof(err));
+        ui = hm_ui_create(dev, ctx, p->hlsl, p->cache[0] ? p->cache : NULL, &game, err, sizeof(err));
         if (!ui) fprintf(stderr, "SNAP: overlay unavailable: %s\n", err);
     }
 
@@ -1281,13 +1284,13 @@ static int run_window(const hm_paths *p, const char *test_dir) {
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
 
-    hm_renderer *ren = hm_render_create(dev, ctx, p->hlsl, p->cache, p->have_glb ? p->glb : NULL, &game, err, sizeof(err));
+    hm_renderer *ren = hm_render_create(dev, ctx, p->hlsl, p->cache[0] ? p->cache : NULL, p->have_glb ? p->glb : NULL, &game, err, sizeof(err));
     if (!ren) {
         fprintf(stderr, "Direct3D init failed: %s\n", err);
         MessageBoxA(hwnd, err, "Grand Horse Mountain \x97 Direct3D init failed", MB_ICONERROR);
         return 1;
     }
-    hm_ui *ui = hm_ui_create(dev, ctx, p->hlsl, p->cache, &game, err, sizeof(err));
+    hm_ui *ui = hm_ui_create(dev, ctx, p->hlsl, p->cache[0] ? p->cache : NULL, &game, err, sizeof(err));
     if (!ui) {
         fprintf(stderr, "Overlay init failed: %s\n", err);
         MessageBoxA(hwnd, err, "Grand Horse Mountain \x97 overlay init failed", MB_ICONERROR);
@@ -1464,42 +1467,57 @@ int main(int argc, char **argv) {
     memset(&p, 0, sizeof(p));
     const char *slope_arg = NULL;
     const char *snap_dir = NULL;
-    bool self_test = false, snap_overlay = false;
+    bool self_test = false, snap_overlay = false, loose = false;
     const char *window_test = NULL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--self-test") == 0) self_test = true;
         else if (strcmp(argv[i], "--snap") == 0 && i + 1 < argc) snap_dir = argv[++i];
         else if (strcmp(argv[i], "--snap-hud") == 0) snap_overlay = true;
+        else if (strcmp(argv[i], "--loose") == 0) loose = true;
         else if (strcmp(argv[i], "--window-test") == 0 && i + 1 < argc) window_test = argv[++i];
         else slope_arg = argv[i];
     }
 
-    if (!find_root(p.root, sizeof(p.root))) {
-        const char *msg = "Cannot find the game's files: run horsemountain.exe from the repository (it looks for slopes\\g2.json "
-                          "and native\\shaders\\hlsl above the program and the working directory).";
-        fprintf(stderr, "Error: %s\n", msg);
-        if (!self_test && !snap_dir) MessageBoxA(NULL, msg, "Grand Horse Mountain", MB_ICONERROR);
-        return 1;
-    }
-    snprintf(p.slope, sizeof(p.slope), "%s\\slopes\\g2.json", p.root);
-    if (slope_arg) {
-        if (file_exists(slope_arg)) snprintf(p.slope, sizeof(p.slope), "%s", slope_arg);
-        else {
-            char alt[MAX_PATH];
-            snprintf(alt, sizeof(alt), "%s\\%s", p.root, slope_arg);
-            snprintf(p.slope, sizeof(p.slope), "%s", file_exists(alt) ? alt : slope_arg);
+    /* Its files are built into it (`tools/pack.mjs`). `--loose` reads the repository's instead, as they are at the moment, for working on
+     * the shaders and the land without building it again. */
+    if (loose) {
+        if (!find_root(p.root, sizeof(p.root))) {
+            const char *msg = "Cannot find the game's files: with --loose, run horsemountain.exe from the repository (it looks for "
+                              "slopes\\g2.json and native\\shaders\\hlsl above the program and the working directory).";
+            fprintf(stderr, "Error: %s\n", msg);
+            if (!self_test && !snap_dir) MessageBoxA(NULL, msg, "Grand Horse Mountain", MB_ICONERROR);
+            return 1;
         }
+        snprintf(p.slope, sizeof(p.slope), "%s\\slopes\\g2.json", p.root);
+        snprintf(p.village, sizeof(p.village), "%s\\slopes\\g2-threewaters.json", p.root);
+        snprintf(p.glb, sizeof(p.glb), "%s\\figures\\superhero-male.glb", p.root);
+        snprintf(p.hlsl, sizeof(p.hlsl), "%s\\native\\shaders\\hlsl", p.root);
+        p.have_village = file_exists(p.village);
+        p.have_glb = file_exists(p.glb);
+    } else {
+        hm_win_bake();
+        snprintf(p.slope, sizeof(p.slope), HM_BAKED "slopes/g2.json");
+        snprintf(p.village, sizeof(p.village), HM_BAKED "slopes/g2-threewaters.json");
+        snprintf(p.glb, sizeof(p.glb), HM_BAKED "figures/superhero-male.glb");
+        snprintf(p.hlsl, sizeof(p.hlsl), HM_BAKED "hlsl");
+        p.have_village = p.have_glb = true;
     }
-    snprintf(p.village, sizeof(p.village), "%s\\slopes\\g2-threewaters.json", p.root);
-    p.have_village = file_exists(p.village);
-    snprintf(p.glb, sizeof(p.glb), "%s\\figures\\superhero-male.glb", p.root);
-    p.have_glb = file_exists(p.glb);
-    snprintf(p.hlsl, sizeof(p.hlsl), "%s\\native\\shaders\\hlsl", p.root);
-    /* What was compiled is kept beside the build, out of the repository's own files */
-    snprintf(p.cache, sizeof(p.cache), "%s\\native\\build", p.root);
-    CreateDirectoryA(p.cache, NULL);
-    snprintf(p.cache, sizeof(p.cache), "%s\\native\\build\\shadercache", p.root);
-    CreateDirectoryA(p.cache, NULL);
+    /* (Another land, named: from the disk either way.) */
+    if (slope_arg) {
+        char alt[MAX_PATH];
+        snprintf(alt, sizeof(alt), "%s\\%s", p.root, slope_arg);
+        snprintf(p.slope, sizeof(p.slope), "%s", !file_exists(slope_arg) && loose && file_exists(alt) ? alt : slope_arg);
+    }
+    /* What was compiled of the shaders is kept for the next start in the player's own folder, or beside the build with `--loose`; with
+     * neither to be had, they are compiled each time. */
+    const char *local = getenv("LOCALAPPDATA");
+    if (loose) snprintf(p.cache, sizeof(p.cache), "%s\\native\\build", p.root);
+    else if (local && local[0]) snprintf(p.cache, sizeof(p.cache), "%s\\Grand Horse Mountain", local);
+    if (p.cache[0]) {
+        CreateDirectoryA(p.cache, NULL);
+        strncat(p.cache, "\\shadercache", sizeof(p.cache) - strlen(p.cache) - 1);
+        CreateDirectoryA(p.cache, NULL);
+    }
 
     if (self_test) return run_self_test(&p);
     if (snap_dir) return run_snap_capture(snap_dir, &p, snap_overlay);

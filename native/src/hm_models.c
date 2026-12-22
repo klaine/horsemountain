@@ -1,4 +1,5 @@
 #include "hm_models.h"
+#include "hm_files.h"
 #include "hm_face_colours.h"
 #include "hm_anim.h"
 #include "procgen/hm_proc_mesh.h"
@@ -708,14 +709,10 @@ static void weld_sums(hm_vec3 *sum, int *cnt, const int *weld, int n) {
 
 static bool load_glb_human_look(hm_skin_mesh *out, const char *glb_path, glb_pose_mode mode, const glb_look *lk) {
     if (!glb_path || !glb_path[0]) return false;
-    FILE *f = fopen(glb_path, "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    if (sz < 32) { fclose(f); return false; }
-    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
-    if (!buf) { fclose(f); return false; }
-    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return false; }
-    fclose(f);
+    size_t sz = 0;
+    uint8_t *buf = hm_file_read(glb_path, &sz);
+    if (!buf) return false;
+    if (sz < 32) { free(buf); return false; }
 
     uint32_t magic, version, total_len, json_len, json_type;
     memcpy(&magic, buf, 4); memcpy(&version, buf + 4, 4); memcpy(&total_len, buf + 8, 4);
