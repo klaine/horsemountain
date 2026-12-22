@@ -12,11 +12,12 @@
  * All of it with one picture and two materials. Browser only: the native game has no such look.
  */
 import {
-  BufferAttribute, BufferGeometry, DataTexture, DoubleSide, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, LinearFilter,
-  LinearMipmapLinearFilter, Matrix4, Mesh, Quaternion, RGBAFormat, Sphere, SRGBColorSpace, type Texture, Vector3,
+  BufferAttribute, BufferGeometry, CanvasTexture, DataTexture, DoubleSide, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, LinearFilter,
+  LinearMipmapLinearFilter, Matrix4, Mesh, Quaternion, RepeatWrapping, RGBAFormat, Sphere, SRGBColorSpace, type Texture, Vector3,
 } from 'three';
 import { MeshLambertNodeMaterial } from 'three/webgpu';
 import { attribute, float, Fn, fwidth, mix, normalize, positionGeometry, positionLocal, positionPrevious, smoothstep, step, texture, transformNormalToView, uniform, uv, varying, vec2, vec3 } from 'three/tsl';
+import { Rng } from '../src/core/rng';
 import { growTreeWasm, HM_PROC_CARD_FLOATS, HM_PROC_VERT_FLOATS } from '../src/procgen/wasm';
 import { paintCards } from '../src/render/vegetation';
 import { treesIn, woodDepth, type Woods, type WoodsGround, type WorldTree } from './slopeTrees';
@@ -27,9 +28,31 @@ type N = any;
 /** To where the trees grown stand, each its own way between the two; and how large the blocks of the painted ones are, metres. */
 const NEAR = [38, 58] as const, BLOCK = 128;
 /** From where to where fewer are drawn, and how many of them at the end of it; and, where the land has its woods painted on it, from where to where they go. */
-const THIN = [220, 900] as const, LEAST = 0.3, ENDS = [1300, 1700] as const;
+const THIN = [220, 900] as const, LEAST = 0.3, ENDS = [2000, 2600] as const;
+/**
+ * And past the land about the run, how far on they stand, metres, and what share of a wood's: with none there, the woods ended along that
+ * land's edge, and what lay past it was one grey (asked, with a picture: "the same white snow is not applied all the way").
+ */
+const ON = 1400, ON_SHARE = 0.36;
 /** Where the painted woods come in on the land, metres off: under the last of the trees, so that none is seen to go. */
-export const WOODS_PAINTED = [450, 1300] as const;
+export const WOODS_PAINTED = [900, 2300] as const;
+
+/** Woods from far off, as painted on the land: each tree a dark spot on the snow between (its red, how much of a point is tree), `SPOTS` metres to the picture. */
+export const SPOTS = 230;
+export function treeSpots(): Texture {
+  const n = 512, c = document.createElement('canvas'), ctx = c.getContext('2d')!, rng = new Rng('spots');
+  c.width = c.height = n;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, n, n);
+  for (let k = 0; k < 950; k++) {
+    const x = rng.range(0, n), y = rng.range(0, n), r = rng.range(3, 6.5);
+    ctx.fillStyle = `rgba(255,255,255,${rng.range(0.6, 1)})`;
+    // (Over its edges too, so that the next picture goes on from it.)
+    for (const dx of [-n, 0, n]) for (const dy of [-n, 0, n]) { ctx.beginPath(); ctx.arc(x + dx, y + dy, r, 0, Math.PI * 2); ctx.fill(); }
+  }
+  const t = new CanvasTexture(c);
+  t.wrapS = t.wrapT = RepeatWrapping; t.anisotropy = 4;
+  return t;
+}
 
 /** The one picture: four firs, three birches and a plain white patch (for the wood), a spray of twigs and one of needles. */
 const ATLAS = 1024, CELL = 256;
@@ -119,7 +142,14 @@ function shapesOf(): BufferGeometry[] {
 export function plainWoods(g: WoodsGround, painted: boolean): Woods {
   const cv = g.cover, group = new Group(), [x0, z0, x1, z1] = g.box, buried = g.buried ?? 0;
   group.name = 'woods';
-  const all = treesIn(x0, z0, Math.max(x1 - x0, z1 - z0) + 1, g, woodDepth(cv.data, cv.nx, cv.nz, cv.x0, cv.z0, cv.cell), g.box);
+  const depth = woodDepth(cv.data, cv.nx, cv.nz, cv.x0, cv.z0, cv.cell), all = treesIn(x0, z0, Math.max(x1 - x0, z1 - z0) + 1, g, depth, g.box);
+  // (Those further on, never come to: only to be seen, so the most of them are passed over before anything is asked of the ground.)
+  const beyond = !painted ? [] : (() => {
+    const box: [number, number, number, number] = [Math.max(x0 - ON, cv.x0), Math.max(z0 - ON, cv.z0), Math.min(x1 + ON, cv.x0 + (cv.nx - 1) * cv.cell), Math.min(z1 + ON, cv.z0 + (cv.nz - 1) * cv.cell)];
+    const chance = (x: number, z: number) => { const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453; return s - Math.floor(s); };
+    const keepOff = (x: number, z: number) => (x >= x0 && x <= x1 && z >= z0 && z <= z1) || chance(x, z) > ON_SHARE;
+    return treesIn(box[0], box[1], Math.max(box[2] - box[0], box[3] - box[1]) + 1, { ...g, box, keepOff, thin: undefined }, depth, box);
+  })();
   const map = atlasOf(), uEye: N = uniform(new Vector3()), uGrown: N = uniform(new Vector3(0, -1e5, 0));
   const alpha = (small: N): { rgb: N; a: N; test: N } => { const t: N = texture(map, uv()); return { rgb: t.rgb, a: t.a, test: mix(float(0.42), small, smoothstep(0.8, 2.2, fwidth(uv().y).mul(ATLAS))) }; };
 
@@ -142,16 +172,16 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
   }
   const quad = new BufferAttribute(new Float32Array([-0.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, -0.5, 1, 0]), 3), corners = new BufferAttribute(new Uint16Array([0, 1, 2, 0, 2, 3]), 1);
 
-  const lots = new Map<number, WorldTree[]>(), lot = (x: number, z: number) => (Math.floor(x / BLOCK) + 4096) * 8192 + Math.floor(z / BLOCK) + 4096;
-  for (const t of all) { const k = lot(t.x, t.z), had = lots.get(k); if (had) had.push(t); else lots.set(k, [t]); }
-  const blocks: { mesh: Mesh; geo: InstancedBufferGeometry; n: number; c: Vector3; r: number }[] = [];
-  for (const trees of lots.values()) {
+  const lotsOf = (trees: WorldTree[]) => { const to = new Map<number, WorldTree[]>(); for (const t of trees) { const k = lot(t.x, t.z), had = to.get(k); if (had) had.push(t); else to.set(k, [t]); } return to; };
+  const lot = (x: number, z: number) => (Math.floor(x / BLOCK) + 4096) * 8192 + Math.floor(z / BLOCK) + 4096;
+  const lots = lotsOf(all), blocks: { mesh: Mesh; geo: InstancedBufferGeometry; n: number; share: number; c: Vector3; r: number }[] = [];
+  for (const [of, share] of [[lots, 1], [lotsOf(beyond), ON_SHARE]] as const) for (const trees of of.values()) {
     const n = trees.length, a = new Float32Array(n * 4), b = new Float32Array(n * 4), lo = new Vector3(Infinity, Infinity, Infinity), hi = new Vector3(-Infinity, -Infinity, -Infinity);
     // (Ranked by a number of their own, so that those that go first are from all over the block.)
     trees.map((t) => [(t.own * 97.31) % 1, t] as const).sort((p, q) => p[0] - q[0]).forEach(([, t], i) => {
-      const y = g.heightAt(t.x, t.z) - buried - 0.15, bare = t.kind === 'birch' || t.kind === 'alder';
+      const y = g.heightAt(t.x, t.z) - buried - (share < 1 ? 1 : 0.15), bare = t.kind === 'birch' || t.kind === 'alder';
       a.set([t.x, y, t.z, t.tall * (bare ? 1.06 : 1)], i * 4);
-      b.set([Math.floor(((t.own * 31.7) % 1) * (bare ? 2.999 : 3.999)), bare ? 1 : 0, i / n, t.own], i * 4);
+      b.set([Math.floor(((t.own * 31.7) % 1) * (bare ? 2.999 : 3.999)), bare ? 1 : 0, (i / n) * share, t.own], i * 4);
       lo.min(new Vector3(t.x, y, t.z)); hi.max(new Vector3(t.x, y + t.tall, t.z));
     });
     const geo = new InstancedBufferGeometry();
@@ -162,7 +192,7 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
     geo.boundingSphere = new Sphere(c, r);
     const mesh = new Mesh(geo, sheet);
     mesh.name = 'painted trees'; mesh.matrixAutoUpdate = false;
-    group.add(mesh); blocks.push({ mesh, geo, n, c, r });
+    group.add(mesh); blocks.push({ mesh, geo, n, share, c, r });
   }
 
   // Those grown, gathered anew whenever the eye has gone a few metres.
@@ -202,7 +232,7 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
       for (const b of blocks) {
         const d = Math.max(0, b.c.distanceTo(eye) - b.r);
         b.mesh.visible = !painted || d < ENDS[1];
-        if (b.mesh.visible) b.geo.instanceCount = Math.min(b.n, Math.ceil(b.n * shareAt(d)) + 1);
+        if (b.mesh.visible) b.geo.instanceCount = Math.min(b.n, Math.ceil((b.n * shareAt(d)) / b.share) + 1);
       }
     },
     dispose() { for (const b of blocks) b.geo.dispose(); for (const m of grown) m.dispose(); sheet.dispose(); real.dispose(); },

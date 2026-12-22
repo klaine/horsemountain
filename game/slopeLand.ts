@@ -24,7 +24,7 @@ import { type Grid, gridAt, gridGet, gridHasBox, type SkiSlice } from '../src/co
 import { fineLandWasm, fineRockWasm, initProcgen } from '../src/procgen/wasm';
 import { FIT_SMALL, FIT_TILE, fitSmall, fitTile } from './slopeMesh';
 import { streamTiles, type Tile, type TileMade, type Tiles } from './slopeTiles';
-import { plainWoods, WOODS_PAINTED } from './slopePlainTrees';
+import { plainWoods, SPOTS, treeSpots, WOODS_PAINTED } from './slopePlainTrees';
 import { sliceWoods, type Woods, type WoodsGround } from './slopeTrees';
 import { boulderMaterial, sliceRocks } from './slopeRocks';
 
@@ -1047,13 +1047,16 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     const wooded = new Uint8Array(far.nx * far.nz).map((_, k) => (woodsCover[k] === COVER.forest ? 255 : 0));
     const woodsMap = new DataTexture(wooded, far.nx, far.nz, RedFormat);
     woodsMap.magFilter = woodsMap.minFilter = LinearFilter; woodsMap.unpackAlignment = 1; woodsMap.needsUpdate = true;
+    const spots = treeSpots();
     const powder = (offset: number) => {
       const m = new MeshStandardNodeMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: offset, polygonOffsetUnits: offset });
-      const snowed = texture(powderMap, uv()), p = positionLocal.xz, grain = texture(powderMap, p.div(37)).r;
+      const snowed = texture(powderMap, uv()), p = positionLocal.xz;
+      // (Each tree a spot, and the woods thicker and thinner over a kilometre or so: as one tone laid over all of it, they were grey snow.)
+      const trees = texture(spots, p.div(SPOTS)).r.mul(texture(spots, p.div(SPOTS * 9.7)).r.mul(0.5).add(0.75));
       const wood = texture(woodsMap, p.sub(vec2(far.x0, far.z0)).div(far.cell).add(0.5).div(vec2(far.nx, far.nz))).r;
-      const thick = smoothstep(0.25, 0.8, wood.add(grain.sub(0.85).mul(1.5))).mul(smoothstep(0.74, 0.86, normalLocal.y)).mul(smoothstep(WOODS_PAINTED[0], WOODS_PAINTED[1], distance(cameraPosition, positionWorld)));
+      const thick = smoothstep(0.3, 0.7, wood).mul(smoothstep(0.74, 0.86, normalLocal.y)).mul(smoothstep(WOODS_PAINTED[0], WOODS_PAINTED[1], distance(cameraPosition, positionWorld)));
       const tone = BIRCH_WOODS.has(slice.world) ? vec3(0.36, 0.35, 0.36) : vec3(0.2, 0.26, 0.25);
-      m.colorNode = mix(snowed.rgb, tone, thick.mul(0.72));
+      m.colorNode = mix(snowed.rgb, tone, thick.mul(trees).mul(0.85));
       return m;
     };
     const pieces = (name: string, g: Grid, lift: (x: number, z: number) => number, at: (x: number, z: number) => [number, number], skirt: number, hole: (x: number, z: number, cell: number) => boolean, within: number, paint: Material) => {
