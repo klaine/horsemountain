@@ -1078,8 +1078,8 @@ async function start() {
   // for the plain look the page had before). Their textures are painted when first wanted, at 512 (`?tex=` another size).
   type SnowLook = 'game' | 'plain';
   let snowLook: SnowLook = query.get('snow') ? (query.get('snow') === 'plain' ? 'plain' : 'game') : safe.level >= 1 ? 'plain' : 'game', gameLook: GameLook | null = null;
-  // (The game's own trees on the land about the run, with its own materials, on a computer (`slopeTrees.ts`); the snowy firs on a phone
-  // or a tablet, where each point of the picture costs more. `?trees=game` or `?trees=plain`, either anywhere.)
+  // (The game's own trees on the land about the run, with its own materials, on a computer (`slopeTrees.ts`); the same woods drawn simply
+  // on a phone or a tablet (`slopePlainTrees.ts`), where each point of the picture costs more. `?trees=game` or `?trees=plain`, either anywhere.)
   const treesAsked = query.get('trees'), gameTrees = treesAsked ? treesAsked !== 'plain' : matchMedia('(hover: hover) and (pointer: fine)').matches;
   const gameLookOf = (): GameLook => {
     if (gameLook) return gameLook;
@@ -13631,13 +13631,11 @@ async function start() {
     lookAt: (from: number[], at: number[]) => { __look(new Vector3()); camera.position.fromArray(from); heldLook = new Vector3().fromArray(at); controls.target.copy(heldLook); controls.update(); },
     // (For a script measuring what each part of the picture costs: the present view drawn `frames` times, each waited for to be done,
     // with some things changed for the while; how long a frame took, in milliseconds, and what was drawn. `hide` names parts of the
-    // land (`run`, `about`, `country`, `firs`, `far firs`, `poles`) or `skier`.)
-    bench: async (o: { frames?: number; ratio?: number; blur?: number; shadows?: boolean; shadowSize?: number; firShadows?: boolean; hide?: string[] }) => {
+    // land (`run`, `about`, `country`, `woods`, `poles`) or `skier`.)
+    bench: async (o: { frames?: number; ratio?: number; blur?: number; shadows?: boolean; shadowSize?: number; hide?: string[] }) => {
       const was = { ratio: renderer.getPixelRatio(), blur: blurLevel, shadows: sun.castShadow, size: sun.shadow.mapSize.x };
       const hidden: Object3D[] = [];
       for (const name of o.hide ?? []) { const m = name === 'skier' ? rider : land.group.getObjectByName(name); if (m && m.visible) { m.visible = false; hidden.push(m); } }
-      const firs = land.group.getObjectByName('firs'), firsCast = firs?.castShadow;
-      if (firs && o.firShadows !== undefined) firs.castShadow = o.firShadows;
       if (o.ratio) { renderer.setPixelRatio(o.ratio); fit(); }
       const wasRes = res;
       res = 1;
@@ -13667,7 +13665,6 @@ async function start() {
       ms /= frames;
       benching = false;
       for (const m of hidden) m.visible = true;
-      if (firs) firs.castShadow = firsCast!;
       if (o.ratio) { renderer.setPixelRatio(was.ratio); fit(); }
       res = wasRes;
       blurLevel = was.blur; sun.castShadow = was.shadows;
