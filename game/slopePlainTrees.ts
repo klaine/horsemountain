@@ -142,11 +142,13 @@ function shapesOf(): BufferGeometry[] {
 export function plainWoods(g: WoodsGround, painted: boolean): Woods {
   const cv = g.cover, group = new Group(), [x0, z0, x1, z1] = g.box, buried = g.buried ?? 0;
   group.name = 'woods';
-  const depth = woodDepth(cv.data, cv.nx, cv.nz, cv.x0, cv.z0, cv.cell), all = treesIn(x0, z0, Math.max(x1 - x0, z1 - z0) + 1, g, depth, g.box);
-  // (Those further on, never come to: only to be seen, so the most of them are passed over before anything is asked of the ground.)
-  const beyond = !painted ? [] : (() => {
+  const past = g.coverPast, depthIn = woodDepth(cv.data, cv.nx, cv.nz, cv.x0, cv.z0, cv.cell), depthPast = past && woodDepth(past.data, past.nx, past.nz, past.x0, past.z0, past.cell);
+  const depth = (x: number, z: number) => (depthPast && (x < cv.x0 || z < cv.z0 || x > cv.x0 + (cv.nx - 1) * cv.cell || z > cv.z0 + (cv.nz - 1) * cv.cell) ? depthPast : depthIn)(x, z);
+  const chance = (x: number, z: number) => { const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453; return s - Math.floor(s); };
+  const all = treesIn(x0, z0, Math.max(x1 - x0, z1 - z0) + 1, g, depth, g.box);
+  // (Those further on, where the ground does not come and go in tiles that bring their own, `plant`; never come to: only to be seen, so the most of them are passed over before anything is asked of the ground.)
+  const beyond = !painted || g.roams ? [] : (() => {
     const box: [number, number, number, number] = [Math.max(x0 - ON, cv.x0), Math.max(z0 - ON, cv.z0), Math.min(x1 + ON, cv.x0 + (cv.nx - 1) * cv.cell), Math.min(z1 + ON, cv.z0 + (cv.nz - 1) * cv.cell)];
-    const chance = (x: number, z: number) => { const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453; return s - Math.floor(s); };
     const keepOff = (x: number, z: number) => (x >= x0 && x <= x1 && z >= z0 && z <= z1) || chance(x, z) > ON_SHARE;
     return treesIn(box[0], box[1], Math.max(box[2] - box[0], box[3] - box[1]) + 1, { ...g, box, keepOff, thin: undefined }, depth, box);
   })();
@@ -174,8 +176,9 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
 
   const lotsOf = (trees: WorldTree[]) => { const to = new Map<number, WorldTree[]>(); for (const t of trees) { const k = lot(t.x, t.z), had = to.get(k); if (had) had.push(t); else to.set(k, [t]); } return to; };
   const lot = (x: number, z: number) => (Math.floor(x / BLOCK) + 4096) * 8192 + Math.floor(z / BLOCK) + 4096;
-  const lots = lotsOf(all), blocks: { mesh: Mesh; geo: InstancedBufferGeometry; n: number; share: number; c: Vector3; r: number }[] = [];
-  for (const [of, share] of [[lots, 1], [lotsOf(beyond), ON_SHARE]] as const) for (const trees of of.values()) {
+  type Block = { mesh: Mesh; geo: InstancedBufferGeometry; n: number; share: number; c: Vector3; r: number };
+  const lots = lotsOf(all), blocks = new Set<Block>(), near = new Set([lots]);
+  const blockOf = (trees: WorldTree[], share: number): Block => {
     const n = trees.length, a = new Float32Array(n * 4), b = new Float32Array(n * 4), lo = new Vector3(Infinity, Infinity, Infinity), hi = new Vector3(-Infinity, -Infinity, -Infinity);
     // (Ranked by a number of their own, so that those that go first are from all over the block.)
     trees.map((t) => [(t.own * 97.31) % 1, t] as const).sort((p, q) => p[0] - q[0]).forEach(([, t], i) => {
@@ -192,8 +195,11 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
     geo.boundingSphere = new Sphere(c, r);
     const mesh = new Mesh(geo, sheet);
     mesh.name = 'painted trees'; mesh.matrixAutoUpdate = false;
-    group.add(mesh); blocks.push({ mesh, geo, n, share, c, r });
-  }
+    return { mesh, geo, n, share, c, r };
+  };
+  const show = (b: Block) => { group.add(b.mesh); blocks.add(b); }, hide = (b: Block) => { b.mesh.removeFromParent(); blocks.delete(b); };
+  for (const trees of lots.values()) show(blockOf(trees, 1));
+  for (const trees of lotsOf(beyond).values()) show(blockOf(trees, ON_SHARE));
 
   // Those grown, gathered anew whenever the eye has gone a few metres.
   const real = new MeshLambertNodeMaterial({ side: DoubleSide });
@@ -211,7 +217,7 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
     for (const m of grown) m.count = 0;
     const seen = new Set<number>();
     for (const dx of [-NEAR[1], 0, NEAR[1]]) for (const dz of [-NEAR[1], 0, NEAR[1]]) seen.add(lot(eye.x + dx, eye.z + dz));
-    for (const k of seen) for (const t of lots.get(k) ?? []) {
+    for (const k of seen) for (const of of near) for (const t of of.get(k) ?? []) {
       if (Math.abs(t.x - eye.x) > NEAR[1] || Math.abs(t.z - eye.z) > NEAR[1]) continue;
       const y = g.heightAt(t.x, t.z) - buried - 0.15;
       if (Math.hypot(t.x - eye.x, y - eye.y, t.z - eye.z) >= NEAR[0] + (NEAR[1] - NEAR[0]) * t.own) continue;
@@ -236,7 +242,21 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
       }
     },
     dispose() { for (const b of blocks) b.geo.dispose(); for (const m of grown) m.dispose(); sheet.dispose(); real.dispose(); },
-    // (No finer tiles come where the woods are drawn simply.)
-    *plant() { return { trees: [], show: () => {}, dispose: () => {} }; },
+    // A tile's trees: all of them on the ground ridden on; further off a share, as past the land about a run that has no tiles.
+    *plant(px, pz, size, afar) {
+      const trees: WorldTree[] = [], quarter = size / 4, mine: Block[] = [];
+      const keepOff = (x: number, z: number) => (x >= x0 && x <= x1 && z >= z0 && z <= z1) || (afar && chance(x, z) > ON_SHARE) || g.keepOff(x, z);
+      let done = false;
+      const letGo = () => { for (const b of mine) { hide(b); b.geo.dispose(); } near.delete(own); last.set(0, -1e5, 0); };
+      let own = new Map<number, WorldTree[]>();
+      try {
+        for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) { trees.push(...treesIn(px + i * quarter, pz + j * quarter, quarter, { ...g, keepOff }, depth)); yield; }
+        own = lotsOf(trees);
+        for (const t of own.values()) mine.push(blockOf(t, afar ? ON_SHARE : 1));
+        yield;
+        done = true;
+      } finally { if (!done) letGo(); }
+      return { trees: afar ? [] : trees, show: (on) => { for (const b of mine) if (on) show(b); else hide(b); if (!afar) { if (on) near.add(own); else near.delete(own); last.set(0, -1e5, 0); } }, dispose: letGo };
+    },
   };
 }

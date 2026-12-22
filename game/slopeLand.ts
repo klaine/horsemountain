@@ -16,7 +16,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
-import { abs, cameraPosition, distance, float, mix, normalLocal, positionLocal, positionWorld, smoothstep, texture, uv, vec2, vec3 } from 'three/tsl';
+import { abs, cameraPosition, distance, float, mix, normalLocal, positionLocal, positionWorld, smoothstep, step, texture, uv, vec2, vec3 } from 'three/tsl';
 import { FAR_WOODS, glinting, snowGlints } from '../src/render/siteMaterial';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import { fbm2, Rng } from '../src/core/rng';
@@ -397,6 +397,47 @@ export interface GameLook {
   riseAt?: (up: number, x: number, z: number, face: { y: number; nx: number; nz: number }) => number;
 }
 
+type Snowed = ReturnType<typeof vec3>;
+/**
+ * The country's woods painted on it far off, where no trees are drawn (`slopePlainTrees.ts`): where they stand, on the country's lattice and,
+ * past it, on the mountains' beyond, filled in once that is known; and a snow's colour with them over it.
+ */
+function woodsPaint(powderMap: Texture, far: Grid, wide: Grid | null | undefined, birches: boolean) {
+  const mapOf = (g: Grid) => {
+    const t = new DataTexture(new Uint8Array(g.nx * g.nz), g.nx, g.nz, RedFormat);
+    t.magFilter = t.minFilter = LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true;
+    return t;
+  };
+  const near = mapOf(far), past = wide ? mapOf(wide) : null, spots = treeSpots();
+  const set = (t: DataTexture, cover: Uint8Array) => { const d = t.image.data as Uint8Array; for (let k = 0; k < d.length; k++) d[k] = cover[k] === COVER.forest ? 255 : 0; t.needsUpdate = true; };
+  const p = positionLocal.xz, at = (t: Texture, g: Grid) => texture(t, p.sub(vec2(g.x0, g.z0)).div(g.cell).add(0.5).div(vec2(g.nx, g.nz))).r;
+  const inside = (g: Grid) => { const q = p.sub(vec2(g.x0, g.z0)), w = (g.nx - 1) * g.cell, h = (g.nz - 1) * g.cell; return step(0, q.x).mul(step(q.x, w)).mul(step(0, q.y)).mul(step(q.y, h)); };
+  return {
+    fill: (cover: Uint8Array, beyond: Uint8Array | null) => { set(near, cover); if (past && beyond) set(past, beyond); },
+    over: (snowed: Snowed) => {
+      // (Each tree a spot, and the woods thicker and thinner over a kilometre or so: as one tone laid over all of it, they were grey snow.)
+      const trees = texture(spots, p.div(SPOTS)).r.mul(texture(spots, p.div(SPOTS * 9.7)).r.mul(0.5).add(0.75));
+      const wood = past && wide ? mix(at(past, wide), at(near, far), inside(far)) : at(near, far);
+      const thick = smoothstep(0.3, 0.7, wood).mul(smoothstep(0.74, 0.86, normalLocal.y)).mul(smoothstep(WOODS_PAINTED[0], WOODS_PAINTED[1], distance(cameraPosition, positionWorld)));
+      return mix(snowed, birches ? vec3(0.36, 0.35, 0.36) : vec3(0.2, 0.26, 0.25), thick.mul(trees).mul(0.85));
+    },
+    dispose: () => { near.dispose(); past?.dispose(); spots.dispose(); },
+  };
+}
+
+/** A land's two materials where it is drawn simply: snow, and bare rock where it is too steep for it to lie (as `gridMesh` has it), told by how each point faces. */
+function plainLook(powderMap: Texture, far: Grid, wide: Grid | null | undefined, birches: boolean): { look: GameLook; fill(cover: Uint8Array, beyond: Uint8Array | null): void; dispose(): void } {
+  const paint = woodsPaint(powderMap, far, wide, birches);
+  const of = (across: number, glints: boolean) => {
+    const m = new MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.95 }), white = vec3(0.871, 0.913, 0.977), rock = vec3(0.34, 0.33, 0.32);
+    m.colorNode = paint.over(texture(powderMap, positionLocal.xz.div(across)).rgb.mul(mix(rock, white, smoothstep(0.616, 0.788, normalLocal.y))) as unknown as Snowed);
+    if (glints) glinting(m, snowGlints(float(0.45)));
+    return m;
+  };
+  const snow = of(23, true), land = of(61, false);
+  return { look: { snow, far: land, sky: [0.5, 0.6, 0.75] }, fill: paint.fill, dispose: () => { snow.dispose(); land.dispose(); paint.dispose(); } };
+}
+
 /**
  * The land of a world's ski run (`SkiSlice`), its scene's origin at the run's top; drawn with the game's materials if they are given,
  * and then, if `woods` is given (its textures' size), with the game's own trees (`slopeTrees.ts`) in place of the same drawn simply (`slopePlainTrees.ts`).
@@ -406,10 +447,14 @@ export interface GameLook {
  * between its parts, a loading screen's bar moved on, rather than held for the whole of it: asked, "can we have loading that doesn't
  * fully freeze the app and that shows more granular progress indication to the user?")
  */
-export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Texture, game?: GameLook, woods?: number, pause?: (k: number) => Promise<void>, keepOff?: (x: number, z: number) => boolean, glade?: Glade, files?: string, roadFile?: ConstructorParameters<typeof Roads>[0] | null): Promise<Land> {
+export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Texture, asked?: GameLook, woods?: number, pause?: (k: number) => Promise<void>, keepOff?: (x: number, z: number) => boolean, glade?: Glade, files?: string, roadFile?: ConstructorParameters<typeof Roads>[0] | null): Promise<Land> {
   const [ox, oz] = slice.run.points[0], step = slice.run.step;
   const shift = (g: Grid): Grid => ({ ...g, x0: g.x0 - ox, z0: g.z0 - oz });
   const snow = shift(slice.snow), near = shift(slice.near), far = shift(slice.far), wide = slice.wide && shift(slice.wide);
+  // (Drawn simply, a land that has finer tiles is the same open mountain, its meshes, tiles and roads as the detailed one's, in two plain
+  // materials: asked, of a phone, "i cant find the buggy or helicopter in simple snow mode". Without the rock broken finer, the boulders or
+  // the detailed woods, which are what it cost.)
+  const simple = !asked && slice.tiles && files !== undefined ? plainLook(powderMap, far, wide, BIRCH_WOODS.has(slice.world)) : null, game = asked ?? simple?.look;
 
   /** The snow at a metre on a smooth curve through the sixteen points about (Catmull and Rom's), where all of them are snow. */
   const catmull = (p0: number, p1: number, p2: number, p3: number, t: number) => p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
@@ -914,7 +959,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     return out;
   }
   /** Whether steep rock is laid finer than the slice has it. */
-  const FINE_ROCK = new URLSearchParams(location.search).get('fine') !== '0';
+  const FINE_ROCK = !simple && new URLSearchParams(location.search).get('fine') !== '0';
   /**
    * The land about the runs laid higher where its rock stands out of the snow (`GameLook.riseAt`): by how it faces as it is shaded (as
    * steeply as the world's own land, over eight metres either way, as `nrm` in `gameMeshes`) and how high it stands. Raised here, as
@@ -1019,11 +1064,12 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   }
   // (Where the woods reach higher than the world's cover has them, `WOODS_UP`, the trees stand by the cover with those woods laid on.)
   const woodsCover = woodsUp ? woodsReaching(far, slice.cover, woodsUp, worldHeight, worldSlope) : slice.cover;
-  let runOf: (g: Grid) => Mesh, pisteMap: Texture | null = null;
+  simple?.fill(woodsCover, wideCover);
+  let runOf: (g: Grid) => Mesh, pisteMap: Texture | null = null, painted: ReturnType<typeof woodsPaint> | null = null;
   if (game?.riseAt) nearGround = risenUp(game.riseAt);
   // (And, on a land whose mountains have been sculpted, at two metres, its steep faces carved finer than its slice holds them:
   // `hm_proc_fine.c`. Not where the pistes' own snow lies, nor by the land's edge. `?fine=0`: at four, as the slice has it.)
-  if (game && sq?.shade && new URLSearchParams(location.search).get('fine') !== '0') nearGround = await carvedFine();
+  if (asked && sq?.shade && new URLSearchParams(location.search).get('fine') !== '0') nearGround = await carvedFine();
   // (And a surveyed land's, which has its real faces, broken only between its points.)
   if (game && slice.tiles && FINE_ROCK) nearGround = await carvedFine(true);
   if (roads) nearGround = { ...nearGround, data: roads.lower(nearGround.data, nearGround.nx, nearGround.nz, nearGround.x0, nearGround.z0, nearGround.cell) };
@@ -1032,9 +1078,9 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     const made = gameMeshes(game);
     group.add(...made.parts);
     runOf = made.runOf;
-    if (slice.tiles && files !== undefined) tiles = streamTiles(slice.tiles, { base: files, x0: far.x0, z0: far.z0, lay: (t) => { const y = laidTile(t, game.riseAt), g = tileGrid(t); return seabed(roads ? roads.lower(y, g.nx, g.nz, g.x0, g.z0, g.cell) : y, g.nx, g.nz); }, make: made.tile, covered: made.covered });
+    if (slice.tiles && files !== undefined) tiles = streamTiles(slice.tiles, { base: files, x0: far.x0, z0: far.z0, ...(simple ? { reach: { near: 900, far: 2600, more: 250 } } : {}), lay: (t) => { const y = laidTile(t, game.riseAt), g = tileGrid(t); return seabed(roads ? roads.lower(y, g.nx, g.nz, g.x0, g.z0, g.cell) : y, g.nx, g.nz); }, make: made.tile, covered: made.covered });
     // (Its blocks come well before the tiles over them, and from further off than the haze lets their coarser land be told from them.)
-    if (slice.blocks && files !== undefined) under16 = streamTiles(slice.blocks, { base: files, x0: far.x0, z0: far.z0, name: 'b', reach: { near: 0, far: 8000, more: 800 }, lay: (t) => t.data!, make: made.block, covered: made.blockCovered });
+    if (slice.blocks && files !== undefined) under16 = streamTiles(slice.blocks, { base: files, x0: far.x0, z0: far.z0, name: 'b', reach: { near: 0, far: simple ? 6000 : 8000, more: 800 }, lay: (t) => t.data!, make: made.block, covered: made.blockCovered });
   } else {
     pisteMap = snowMap.clone();
     pisteMap.needsUpdate = true;
@@ -1043,20 +1089,11 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       glintingSnow({ vertexColors: true, map: powderMap, roughness: 0.95 }),
     ];
     runOf = (g) => { const m = new Mesh(gridMesh(g, () => 0, pisteUv, 1.5, true, offPiste), pisteMats); m.receiveShadow = true; return m; };
-    // The country's woods painted on it far off, where no trees are drawn (`slopePlainTrees.ts`): where they stand, on the country's lattice.
-    const wooded = new Uint8Array(far.nx * far.nz).map((_, k) => (woodsCover[k] === COVER.forest ? 255 : 0));
-    const woodsMap = new DataTexture(wooded, far.nx, far.nz, RedFormat);
-    woodsMap.magFilter = woodsMap.minFilter = LinearFilter; woodsMap.unpackAlignment = 1; woodsMap.needsUpdate = true;
-    const spots = treeSpots();
+    const paint = (painted = woodsPaint(powderMap, far, wide, BIRCH_WOODS.has(slice.world)));
+    paint.fill(woodsCover, null);
     const powder = (offset: number) => {
       const m = new MeshStandardNodeMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: offset, polygonOffsetUnits: offset });
-      const snowed = texture(powderMap, uv()), p = positionLocal.xz;
-      // (Each tree a spot, and the woods thicker and thinner over a kilometre or so: as one tone laid over all of it, they were grey snow.)
-      const trees = texture(spots, p.div(SPOTS)).r.mul(texture(spots, p.div(SPOTS * 9.7)).r.mul(0.5).add(0.75));
-      const wood = texture(woodsMap, p.sub(vec2(far.x0, far.z0)).div(far.cell).add(0.5).div(vec2(far.nx, far.nz))).r;
-      const thick = smoothstep(0.3, 0.7, wood).mul(smoothstep(0.74, 0.86, normalLocal.y)).mul(smoothstep(WOODS_PAINTED[0], WOODS_PAINTED[1], distance(cameraPosition, positionWorld)));
-      const tone = BIRCH_WOODS.has(slice.world) ? vec3(0.36, 0.35, 0.36) : vec3(0.2, 0.26, 0.25);
-      m.colorNode = mix(snowed.rgb, tone, thick.mul(trees).mul(0.85));
+      m.colorNode = paint.over(texture(powderMap, uv()).rgb as unknown as Snowed);
       return m;
     };
     const pieces = (name: string, g: Grid, lift: (x: number, z: number) => number, at: (x: number, z: number) => [number, number], skirt: number, hole: (x: number, z: number, cell: number) => boolean, within: number, paint: Material) => {
@@ -1413,6 +1450,16 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // material asked for nine buffers of its points, and WebGPU gives eight; it could not be drawn, and the game fell back to drawing
       // more simply.)
       const geometry = builder.build({ light: false }), L = look.sky, h = Math.PI / 2;
+      // (The two plain materials read where a point is and how it faces, and nothing else: the rest was two thirds of the ground's room, some
+      // seventy megabytes on a phone, which has little to spare. And its triangles' points in half the room, where there are few enough.)
+      if (simple) {
+        for (const name of ['uv', 'color', 'aField', 'aEdge']) geometry.deleteAttribute(name);
+        const index = geometry.index!;
+        if (geometry.getAttribute('position').count < 65535) geometry.setIndex(new BufferAttribute(new Uint16Array(index.array), 1));
+        const mesh = new Mesh(geometry, material);
+        mesh.receiveShadow = true; mesh.matrixAutoUpdate = false;
+        return mesh;
+      }
       const light = new InstancedInterleavedBuffer(new Float32Array([h * L[0], 0, h * L[0] * 0.8, 0, h * L[1], 0, h * L[1] * 0.8, 0, h * L[2], 0, h * L[2] * 0.8, 0, 1, 0.6]), 14, 1);
       geometry.setAttribute('aSHr', new InterleavedBufferAttribute(light, 4, 0));
       geometry.setAttribute('aSHg', new InterleavedBufferAttribute(light, 4, 4));
@@ -1647,12 +1694,12 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       seed: [...slice.world].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) % 99991, sky: game?.sky ?? [0.5, 0.6, 0.75],
     };
     // (Or drawn simply, the same trees in the same places: `slopePlainTrees.ts`.)
-    woodsGrown = woods && game ? sliceWoods(ground, woods) : plainWoods(ground, !game);
+    woodsGrown = woods && game ? sliceWoods(ground, woods) : plainWoods(ground, !asked);
     group.add(woodsGrown.group);
   }
 
   // Instanced 3D snow-capped boulders along steep rock/snow borders and off-piste flanks to break up the 2.5D heightfield silhouette.
-  if (game) {
+  if (asked) {
     const boulders = sliceRocks({
       buried: DEEPER * 0.8,
       box: [nearBox[0], nearBox[1], nearBox[2], nearBox[3]],
@@ -1779,9 +1826,9 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // paint, nor the pictures of snow, but its own copy of one. The poles' shape is shared too, but let go of with the rest, as
       // the woods' cards are: it is made again on the graphics card when next drawn.)
       tiles?.dispose();
-      under16?.dispose(); roads?.dispose();
+      under16?.dispose(); roads?.dispose(); simple?.dispose();
       woodsGrown?.dispose();
-      const shared = new Set<Material>([POLE_PAINT, boulderMaterial(), ...(game ? [game.snow, game.far, ...(game.snowEdge ? [game.snowEdge] : [])] : [])]);
+      const shared = new Set<Material>([POLE_PAINT, boulderMaterial(), ...(asked ? [asked.snow, asked.far, ...(asked.snowEdge ? [asked.snowEdge] : [])] : [])]);
       const disposedMats = new Set<Material>();
       group.traverse((o) => {
         const m = o as Mesh;
@@ -1795,7 +1842,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         }
         (m as unknown as { dispose?: () => void }).dispose?.();
       });
-      pisteMap?.dispose();
+      pisteMap?.dispose(); painted?.dispose();
       group.removeFromParent();
     },
   };

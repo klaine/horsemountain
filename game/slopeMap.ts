@@ -54,6 +54,13 @@ const markSvg = (g: Grade, n: number, size: number) =>
   `<svg class="mark" viewBox="-16 -16 32 32" width="${size}" height="${size}" aria-hidden="true"><path d="${markPath(g, 12)}" fill="${g.ink}" stroke="${PAPER}" stroke-width="2"/><text x="0" y="0.5" text-anchor="middle" dominant-baseline="central" fill="${PAPER}" font-size="14" font-family="Cinzel, Georgia, serif" font-weight="700">${n}</text></svg>`;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
+/** A picture fetched and ready to be drawn; nothing, if it does not come. */
+const pictureOf = async (url: string): Promise<HTMLImageElement | null> => {
+  const i = new Image();
+  i.src = url;
+  try { await i.decode(); return i; } catch { return null; }
+};
+
 export class RunMapView {
   /** The map as drawn: its picture, and what is laid over it (the runs and their marks), in the picture's pixels. */
   private readonly canvas = document.createElement('canvas');
@@ -73,6 +80,8 @@ export class RunMapView {
   private laidAt = 0;
   /** Whether it is the map of all the land that is shown: tall, so scrolled, and its names laid over it, to be read at the size it is seen at. */
   private whole = false;
+  /** That map's picture, as it was drawn beforehand, once it has come. */
+  private picture: HTMLImageElement | null = null;
   private hot: string | null = null;
   private opened: { id: string; from: HTMLElement | null } | null = null;
   private readonly shown: { info: RunInfo; run: MapRun | undefined; n: number }[];
@@ -86,7 +95,7 @@ export class RunMapView {
       /** Down by parachute to a point of the map, where that can be: what is there (or why not), and to go. */
       drop?: () => { about: (x: number, z: number) => { no: string; high: number }; go: (x: number, z: number) => void } | null;
       /** A map of more of the land, fetched when first asked for, and what the two are called. */
-      more?: { names: [string, string]; read: () => Promise<RunMap | null> } },
+      more?: { names: [string, string]; read: () => Promise<RunMap | null>; /** Its picture, drawn beforehand (`npm run check -- --only map`). */ picture?: string } },
   ) {
     this.shown = runs.map((info, k) => ({ info, run: map?.runs.find((r) => r.id === info.id), n: k + 1 }));
     this.stage.className = 'stage';
@@ -118,7 +127,7 @@ export class RunMapView {
       if (busy) return;
       busy = true;
       try {
-        if (this.map === own && !other) { b.textContent = 'Fetching…'; other = await more.read().catch(() => null); }
+        if (this.map === own && !other) { b.textContent = 'Fetching…'; other = await more.read().catch(() => null); if (other && more.picture) this.picture = await pictureOf(more.picture); }
         const to = this.map === own ? other : own;
         if (!to) { b.textContent = 'Could not be fetched: try again'; return; }
         this.closeCard(); this.closeDrop();
@@ -147,20 +156,49 @@ export class RunMapView {
   draw(pixels = 1600) {
     if (this.drawn || !this.map) return;
     this.drawn = true;
+    // (The map of all the land is shown as it was drawn beforehand, `picture`: some seven million points of ink and every wood and slope
+    // in them, twice over, beside the game's own memory, were more than a phone has, and the page was closed under the player (told of:
+    // "the game crashes if i try to click the whole peninsula view for the map").)
+    if (this.whole && this.picture) { this.settle(pixels, this.picture); return; }
     const m = this.map, sheet = document.createElement('canvas');
     const world: WorldMap = {
       plan: { seed: m.plan.seed, hx: m.plan.hx, hz: m.plan.hz } as WorldPlan, name: m.worldName, regions: m.regions,
       peakNames: this.whole ? [] : m.peaks.map((q) => q.name), peaks: this.whole ? [] : m.peaks.map(({ x, z, y }) => ({ x, z, y })),
       field: m.field, sea: m.sea, lake: m.lake, cover: m.cover, rivers: m.rivers, places: [], towns: this.whole ? [] : m.towns, ways: this.o.more ? [] : m.ways,
     };
+    // (Its picture not come, it is drawn here after all, but smaller.)
+    if (this.whole && this.o.more?.picture && !this.inFull) pixels = 900;
     drawInkWorld(sheet, world, { pixels, stretch: { area: m.area, title: '', subtitle: '' } });
+    this.settle(pixels, sheet);
+    sheet.width = sheet.height = 0;
+  }
+
+  /** Drawn whatever it takes, for the picture kept of it. */
+  inFull = false;
+
+  /** The map of all the land drawn here, for its picture: a sheet of paper `pixels` across, as the page's own is cut. */
+  async drawWhole(pixels = 1600): Promise<HTMLCanvasElement> {
+    this.map = await this.o.more!.read(); this.whole = true; this.drawn = false; this.picture = null; this.inFull = true;
+    this.draw(pixels);
+    return this.canvas;
+  }
+
+  /** A sheet `pixels` across put on the page cut to its frame, or a picture already cut so; and where the world's points are on it. */
+  private settle(pixels: number, from: HTMLCanvasElement | HTMLImageElement) {
+    const m = this.map!;
     // (Cut to the outer line of its frame and a little paper beyond.)
     const f = inkFrame(m.plan, pixels, m.area), u = pixels / 2400, o = 14 * u + 4 * u;
     const x0 = Math.floor(f.edge - o), y0 = Math.floor(f.head - o);
     this.cw = Math.ceil(pixels - 2 * f.edge + 2 * o); this.ch = Math.ceil(f.msz + 2 * o);
-    this.canvas.width = this.cw; this.canvas.height = this.ch;
-    this.canvas.getContext('2d')!.drawImage(sheet, x0, y0, this.cw, this.ch, 0, 0, this.cw, this.ch);
-    sheet.width = sheet.height = 0;
+    if (from instanceof HTMLImageElement) {
+      // (No finer than the screen shows it: a phone's is a third narrower than the picture.)
+      const k = Math.min(1, (Math.min(this.box.clientWidth || 900, 900) * devicePixelRatio) / from.naturalWidth);
+      this.canvas.width = Math.round(from.naturalWidth * k); this.canvas.height = Math.round(from.naturalHeight * k);
+      this.canvas.getContext('2d')!.drawImage(from, 0, 0, this.canvas.width, this.canvas.height);
+    } else {
+      this.canvas.width = this.cw; this.canvas.height = this.ch;
+      this.canvas.getContext('2d')!.drawImage(from, x0, y0, this.cw, this.ch, 0, 0, this.cw, this.ch);
+    }
     this.toX = (x) => f.X(x) - x0; this.toY = (z) => f.Z(z) - y0; this.scale = f.scale; this.inset = f.edge - x0;
     this.svg.setAttribute('viewBox', `0 0 ${this.cw} ${this.ch}`);
     this.stage.style.aspectRatio = `${this.cw} / ${this.ch}`;

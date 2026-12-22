@@ -50,8 +50,7 @@ automatic with five gears, near 150 km/h on asphalt, 110 on packed snow, some 40
 its handbrake, for sliding); and a
 click anywhere on the map drops you there by parachute. A run left for more than half a minute, or begun or helped in any of those
 ways, is not timed. The real roads are there, asphalt or packed snow, with their tunnels, and the marked footpaths trodden in the snow.
-(On a phone the land is drawn simply, and only the run itself is ridden, unless *Snow* and the trees are asked for in full:
-`?snow=game&trees=game`.)
+(On a phone the land is drawn simply, all of it there to be ridden, driven and flown over; `?snow=game&trees=game` asks for it in full.)
 
 Terrain and footpaths: contains data from [Kartverket](https://www.kartverket.no),
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), smoothed and cut for the piste. Roads: contains data under

@@ -412,6 +412,12 @@ const checkGame = async (name, url, lands) => {
         else console.log(`  ${land}: ${best.passed} of ${met} taken${best.missed ? `, ${best.missed} missed` : ''}`);
       }
     }
+    // (Not a check: the picture of the map of all the peninsula, drawn and kept beside it; after the land or the map's ink is changed.)
+    if (only.includes('map') && name === 'lyngen') {
+      const { writeFileSync } = await import('node:fs'), url64 = await page.evaluate(`(async () => await __slope.mapPicture())()`), bytes = Buffer.from(url64.split(',')[1], 'base64');
+      writeFileSync(new URL('../lyngen/slopes/lyngen-map-all.webp', import.meta.url), bytes);
+      console.log(`  the map of the peninsula drawn: ${bytes.length} bytes`);
+    }
     if (only.includes('finale')) {
       console.log("the season's last: fought through to the season won");
       // (A second try where the first was not won, as the demo's pilots have theirs: a fight rolls its dice and throws its ice as it will,

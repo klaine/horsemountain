@@ -7476,7 +7476,7 @@ async function start() {
   // (The survey the land is cut from asks to be named wherever it is shown: CC BY 4.0.)
   for (const el of document.querySelectorAll<HTMLElement>('.land-credit')) el.hidden = !lyngen;
   // (Only where the mountain is open: drawn simply, as on a phone, its fine ground is not fetched, and there is nowhere to be dropped.)
-  $('dropNote').hidden = $('roamTip').hidden = !lyngen || snowLook !== 'game' || !gameTrees;
+  $('dropNote').hidden = $('roamTip').hidden = !lyngen;
   // The weather (`WEATHER`): as it comes, or one of them always.
   {
     const kinds = ['any', 'clear', 'evening', 'snow', 'white', 'night'] as const;
@@ -12539,7 +12539,7 @@ async function start() {
       go: (x, z) => { const [a, b] = mapToScene(x, z); heldRide = false; playing = true; if (!offPisteOn) setOffPiste(true); chosen(); setMode('ride'); dropAt(a, b); },
     } : null),
     // (And all of the peninsula, asked: "can we include in our lyngen world the whole peninsula north of lynseidet".)
-    ...(lyngen ? { more: { names: ['The runs', 'The whole peninsula'] as [string, string], read: async () => { const r = await fetch(`${slices}lyngen-map-all.json`); return r.ok ? readRunMap(await r.text()) : null; } } } : {}),
+    ...(lyngen ? { more: { names: ['The runs', 'The whole peninsula'] as [string, string], read: async () => { const r = await fetch(`${slices}lyngen-map-all.json`); return r.ok ? readRunMap(await r.text()) : null; }, picture: `${slices}lyngen-map-all.webp` } } : {}),
     ride: (id) => rideOn(id),
     best: (id) => keptOf('best', id),
     // (The best time kept there and the medal it won, and the times to beat.)
@@ -13627,6 +13627,8 @@ async function start() {
     setSkier: (w: Who, skis?: HorseSkis) => setSkier(w, skis), who: () => who,
     // (The view from so far east, up and south of the skier, looking at it: for pictures.)
     lookFrom: (dx: number, dy: number, dz: number) => __look(new Vector3(dx, dy, dz)),
+    // (The map of all the land drawn afresh, as a picture, `across` broad: what `npm run check -- --only map` keeps beside it.)
+    mapPicture: async (across = 1400) => { const c = await mapView.drawWhole(), to = document.createElement('canvas'); to.width = across; to.height = Math.round((c.height * across) / c.width); const g = to.getContext('2d')!; g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, to.width, to.height); return to.toDataURL('image/webp', 0.82); },
     // (The view from `from` looking at `at`, both in the scene, kept as the skier goes: for pictures of what is not the skier.)
     lookAt: (from: number[], at: number[]) => { __look(new Vector3()); camera.position.fromArray(from); heldLook = new Vector3().fromArray(at); controls.target.copy(heldLook); controls.update(); },
     // (For a script measuring what each part of the picture costs: the present view drawn `frames` times, each waited for to be done,
