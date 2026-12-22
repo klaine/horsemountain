@@ -133,6 +133,7 @@ interface ProcgenExports {
     detail: number, applyWinterSnow: number,
   ) => number;
   hm_wasm_fine_land: (inPtr: number, heldPtr: number, nx: number, nz: number, x0: number, z0: number, cell: number, deeper: number, outPtr: number) => void;
+  hm_wasm_fine_rock: (inPtr: number, heldPtr: number, nx: number, nz: number, x0: number, z0: number, cell: number, outPtr: number) => void;
   hm_wasm_build_house: (descPtr: number) => number;
   hm_wasm_build_bridge: (descPtr: number) => number;
   hm_wasm_build_cave_mouth: (descPtr: number) => number;
@@ -222,10 +223,25 @@ export function fineLandWasm(heights: Float32Array, held: Uint8Array, nx: number
   return out;
 }
 
-/** Grow one spruce (`isPine = false`) or pine (`isPine = true`) using the shared C11 `hm_proc_trees.c` generator. */
+/** A surveyed land at half its step, its steep rock and its sharp crests broken (`hm_proc_fine.h`); `held`, where it is to be left, or null for a tile of a larger. */
+export function fineRockWasm(heights: Float32Array, held: Uint8Array | null, nx: number, nz: number, x0: number, z0: number, cell: number): Float32Array {
+  const w = requireWasm(), n = nx * nz, m = (nx * 2 - 1) * (nz * 2 - 1);
+  const inPtr = w.hm_wasm_alloc(n * 4), heldPtr = held ? w.hm_wasm_alloc(n) : 0, outPtr = w.hm_wasm_alloc(m * 4);
+  new Float32Array(w.memory.buffer, inPtr, n).set(heights);
+  if (held) new Uint8Array(w.memory.buffer, heldPtr, n).set(held);
+  w.hm_wasm_fine_rock(inPtr, heldPtr, nx, nz, x0, z0, cell, outPtr);
+  const out = new Float32Array(w.memory.buffer, outPtr, m).slice();
+  w.hm_wasm_free(inPtr); if (held) w.hm_wasm_free(heldPtr); w.hm_wasm_free(outPtr);
+  return out;
+}
+
+/** What a tree is, by the number the shared generator knows it by (`HM_TREE_*` in `hm_proc_trees.h`). */
+export const TREE_KINDS = { spruce: 0, pine: 1, birch: 2, alder: 3 } as const;
+
+/** Grow one tree using the shared C11 `hm_proc_trees.c` generator. */
 export function growTreeWasm(
   seed: number,
-  isPine: boolean,
+  kind: keyof typeof TREE_KINDS,
   ox: number, oy: number, oz: number,
   tall: number, girth: number, own: number,
   detail: number,
@@ -233,7 +249,7 @@ export function growTreeWasm(
 ): { wood: Float32Array; woodCount: number; cards: Float32Array; cardCount: number } {
   const w = requireWasm();
   const resPtr = w.hm_wasm_grow_tree(
-    seed >>> 0, isPine ? 1 : 0,
+    seed >>> 0, TREE_KINDS[kind],
     ox, oy, oz,
     tall, girth, own,
     detail, applyWinterSnow ? 1 : 0,

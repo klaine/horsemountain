@@ -37,6 +37,24 @@ there down, and a skier can cross from one onto another. Each has its cave and i
 at their foot is walked (*The village*, below). Six of the ten runs there were before the resort are the light game's; the slices of
 all ten are still in `slopes/`, and `?world=w2-8` and the like opens any of them (Ashbridge's four with the village they had).
 
+**The Lyngen Alps.** A third game, at [/lyngen/](https://horsemountain.klaine.net/lyngen/) and in a folder of its own (`lyngen/`), has
+a real mountain: Rørnestinden, above Lyngseidet in the far north of Norway, one run of 4.6 km from its summit to the fjord, falling
+1,000 m, on the land as it was surveyed. There is no village yet. It is not groomed: loose snow lies on it, trodden firmer before each
+kicker, and mountain birches, low and crooked toward the treeline, stand out onto it, with a line kept open between them.
+
+The whole Lyngen peninsula about the run may be ridden, from its northern tip to south of Jiehkkevárri, its highest mountain, and down
+to the sea: its ground comes in tiles at four metres as you near it. Out there deep snow, trees, stones and landings are more forgiving
+than by the run, and a fall only holds you up a moment: you get up where you fell. *Sled* (`G`) calls a rocket sled down to you, to
+drive anywhere, up as well as down, and hop off again; *Fly* (`F`) a helicopter, to fly over all of it and step off or jump out of; and a
+click anywhere on the map drops you there by parachute. A run left for more than half a minute, or begun or helped in any of those
+ways, is not timed. The real roads are there, asphalt or packed snow, with their tunnels, and the marked footpaths trodden in the snow.
+(On a phone the land is drawn simply, and only the run itself is ridden, unless *Snow* and the trees are asked for in full:
+`?snow=game&trees=game`.)
+
+Terrain and footpaths: contains data from [Kartverket](https://www.kartverket.no),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), smoothed and cut for the piste. Roads: contains data under
+[NLOD](https://data.norge.no/nlod/en/2.0) made available by Statens vegvesen. How it is made: [`lyngen/README.md`](lyngen/README.md).
+
 ## Watching and riding
 
 **Sound.** The game is heard from the first click, tap or key (*Sound* in the menu under *Settings*: *Always*, as it opens, *With
@@ -509,7 +527,7 @@ npm run typecheck
 npm run build
 ```
 
-writes the game as it is served: `play.js`, its program with three.js, and two pages that run it, `resort.html` and `light.html`,
+writes the game as it is served: `play.js`, its program with three.js, and three pages that run it, `resort.html`, `light.html` and `lyngen/index.html`,
 finding `figures/` and `slopes/` beside them. GitHub Pages serves them from the top of `main` (with `.nojekyll`, and `CNAME` for the
 domain), so rebuild them and commit them with any change to the game. `index.html`, the page the site opens on, is written by hand
 and not built.

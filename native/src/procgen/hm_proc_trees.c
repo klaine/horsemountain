@@ -252,6 +252,87 @@ static void grow_pine_limb(hm_proc_tree_out *out, hm_prng *rng,
     }
 }
 
+/*
+ * Mountain birch and grey alder, in winter (asked: "create needed new tree species", for the Lyngen Alps, whose woods are birch to the
+ * treeline). Bare: two to four thin crooked stems from one root, leaning apart (an alder straighter, one or two), limbs rising off
+ * their upper two thirds, and at the limbs' ends and along them sprays of fine twigs, a card each (`kind` 3). There are few of
+ * those, a bare crown being mostly air: a birch is a third of a spruce's work to draw. `detail` over a half grows it whole; under, with
+ * fewer limbs, each of three sides, and fewer, broader sprays. The bark is one picture for both, white; an alder's is tinted grey by its points.
+ */
+static void grow_bare_tree(uint32_t seed, bool alder, float ox, float oy, float oz, float H, float girth, float own,
+                           bool whole, float inv_s, bool apply_winter_snow, hm_proc_tree_out *out) {
+    hm_prng rng = { seed ? seed : 0x51A7u };
+    const float br = alder ? 0.50f : 0.96f, bg = alder ? 0.50f : 0.95f, bb = alder ? 0.46f : 0.93f;
+    const float tr = alder ? 0.80f : 1.0f, tg = alder ? 0.84f : 0.96f, tb = alder ? 0.80f : 0.98f;
+    int stems = alder ? hm_prng_int(&rng, 1, 2) : hm_prng_int(&rng, 2, 4);
+    if (!whole && stems > 3) stems = 3;
+    hm_vec3 heart = hm_v3(ox, oy + H * 0.5f * inv_s, oz);
+    float az0 = hm_prng_range(&rng, 0.0f, 6.2831853f);
+    for (int s = 0; s < stems; s++) {
+        float az = az0 + 6.2831853f * ((float)s + hm_prng_range(&rng, -0.25f, 0.25f)) / (float)stems;
+        float lean = (alder ? hm_prng_range(&rng, 0.02f, 0.12f) : hm_prng_range(&rng, 0.12f, 0.42f)) * (stems == 1 ? 0.4f : 1.0f);
+        float tall = H * (s == 0 ? 1.0f : hm_prng_range(&rng, 0.68f, 0.96f)) * inv_s;
+        float thick = girth * (alder ? 0.62f : 0.50f) * (s == 0 ? 1.0f : 0.78f) * inv_s;
+        enum { N = 7 };
+        hm_vec3 pts[N]; float rads[N];
+        int count = whole ? N : 5;
+        hm_vec3 p = hm_v3(ox + cosf(az) * 0.10f * inv_s, oy - 0.4f * inv_s, oz + sinf(az) * 0.10f * inv_s);
+        /* Out first and then up, as snow that has lain on a birch when young leaves it bent, and crooked from joint to joint. */
+        hm_vec3 d = hm_v3_norm(hm_v3(cosf(az) * lean * 1.6f, 1.0f, sinf(az) * lean * 1.6f));
+        float step = (tall + 0.4f * inv_s) / (float)(count - 1), wob = alder ? 0.05f : 0.15f;
+        for (int k = 0; k < count; k++) {
+            float t = (float)k / (float)(count - 1);
+            pts[k] = p;
+            rads[k] = thick * (k == 0 ? 1.25f : 1.0f - 0.86f * t) + 0.006f * inv_s;
+            d = hm_v3_norm(hm_v3(d.x * 0.86f + hm_prng_range(&rng, -wob, wob), d.y, d.z * 0.86f + hm_prng_range(&rng, -wob, wob)));
+            p = hm_v3_add(p, hm_v3_scale(d, step));
+        }
+        lay_limb_textured(&out->wood, pts, rads, count, whole ? 7 : 4, br, bg, bb, hm_prng_range(&rng, 0.0f, 3.0f), inv_s,
+                          false, 0.0f, 3, 0.0f, 0.9f, 0.7f, rng.s, HM_MAT_BARK_BIRCH);
+
+        int limbs = (int)((whole ? 9.0f : 5.0f) * (s == 0 ? 1.0f : 0.72f) * (0.75f + 0.35f * own) + 0.5f);
+        for (int b = 0; b < limbs; b++) {
+            float t = 0.38f + 0.58f * (((float)b + hm_prng_range(&rng, 0.1f, 0.9f)) / (float)limbs);
+            float g = fminf((float)count - 1.0001f, t * (float)(count - 1));
+            int i = (int)g; float f = g - (float)i;
+            hm_vec3 from = hm_v3_add(hm_v3_scale(pts[i], 1.0f - f), hm_v3_scale(pts[i + 1], f));
+            float r = (rads[i] * (1.0f - f) + rads[i + 1] * f) * 0.5f;
+            float a = az + 2.39996f * (float)b + hm_prng_range(&rng, -0.4f, 0.4f), rise = hm_prng_range(&rng, 0.55f, 1.0f);
+            float len = H * inv_s * hm_prng_range(&rng, 0.17f, 0.30f) * (1.15f - 0.7f * t);
+            hm_vec3 w = hm_v3(cosf(a) * cosf(rise), sinf(rise), sinf(a) * cosf(rise));
+            hm_vec3 lp[4]; float lr[4];
+            int ln = whole ? 4 : 3;
+            for (int k = 0; k < ln; k++) {
+                float u = (float)k / (float)(ln - 1);
+                /* A birch's limbs arch over and hang at their ends; an alder's go on up. */
+                lp[k] = hm_v3_add(from, hm_v3_add(hm_v3_scale(w, len * u), hm_v3(hm_prng_range(&rng, -0.05f, 0.05f) * len * u, (alder ? 0.06f : -0.24f) * len * u * u, hm_prng_range(&rng, -0.05f, 0.05f) * len * u)));
+                lr[k] = r * (1.0f - 0.78f * u) + 0.003f * inv_s;
+            }
+            /* (The limbs darker than the stems: young birch wood is brown before it is white.) */
+            float dark = alder ? 0.8f : 0.46f;
+            lay_limb_textured(&out->wood, lp, lr, ln, whole ? 4 : 3, br * dark, bg * dark * 0.92f, bb * dark * 0.86f, 0.0f, inv_s,
+                              false, 0.0f, 3, 0.0f, 0.8f, 0.85f, rng.s, HM_MAT_BARK_BIRCH);
+            /* (Two to a limb, not three, and smaller: asked, "the leaved trees are a tad too thick bushy".) */
+            int sprays = whole ? 2 : 1;
+            for (int q = 0; q < sprays; q++) {
+                float u = whole ? 0.56f + 0.40f * (float)q : 0.7f;
+                float gg = fminf((float)ln - 1.0001f, u * (float)(ln - 1));
+                int k = (int)gg;
+                hm_vec3 at = hm_v3_add(hm_v3_scale(lp[k], 1.0f - (gg - (float)k)), hm_v3_scale(lp[k + 1], gg - (float)k));
+                float turn = a + hm_prng_range(&rng, -0.9f, 0.9f), up = hm_prng_range(&rng, 0.35f, 1.0f);
+                hm_vec3 by = hm_v3_norm(hm_v3(cosf(turn) * cosf(up), sinf(up), sinf(turn) * cosf(up)));
+                hm_vec3 any = hm_v3_norm(hm_v3(hm_prng_range(&rng, -1, 1), hm_prng_range(&rng, -0.4f, 0.4f), hm_prng_range(&rng, -1, 1)));
+                hm_vec3 bx = hm_v3_norm(hm_v3_cross(by, any)), bz = hm_v3_cross(bx, by);
+                float sz = H * inv_s * hm_prng_range(&rng, 0.17f, 0.25f) * (whole ? 1.0f : 1.6f), tone = hm_prng_range(&rng, 0.82f, 1.12f);
+                at = hm_v3_add(at, hm_v3_scale(by, sz * 0.36f));
+                /* (Never whitened by its points: the frost on the twigs is in the picture, which a tint would only make pale all over.) */
+                emit_tree_card(out, at, bx, by, bz, sz, sz, sz, heart, tr * tone, tg * tone, tb * tone, fabsf(bz.y), 3, false);
+            }
+        }
+    }
+    (void)apply_winter_snow;
+}
+
 void hm_proc_grow_tree(uint32_t seed,
                        int is_pine,
                        float ox, float oy, float oz,
@@ -266,6 +347,10 @@ void hm_proc_grow_tree(uint32_t seed,
     float H = fmaxf(tall, 2.0f);
     float inv_s = unit_normalize ? (1.0f / H) : 1.0f;
     bool whole = detail > 0.5f;
+    if (is_pine == HM_TREE_BIRCH || is_pine == HM_TREE_ALDER) {
+        grow_bare_tree(seed, is_pine == HM_TREE_ALDER, ox, oy, oz, H, girth, own, whole, inv_s, apply_winter_snow, out);
+        return;
+    }
     hm_prng rng = { seed ? seed : 0x51A7u };
 
     tree_axis_params ap;

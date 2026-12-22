@@ -326,6 +326,25 @@ void surfaceFn(vec2 uv, float h, float cavity, out vec3 albedo, out float rough)
   barkAsh: barkRecipe({ plate: [9, 3], furrow: 0.06, deep: 0.3, rise: 0.07, flake: [21, 5], flakes: 0.05, scale: [47, 13], scales: 0.04, fibre: 0.1, dark: [0.17, 0.16, 0.15], light: [0.55, 0.54, 0.5], fresh: [0.5, 0.48, 0.44], lichen: 1.5, normal: 6 }),
   barkPine: barkRecipe({ plate: [5, 2], furrow: 0.1, deep: 0.6, rise: 0.2, flake: [13, 7], flakes: 0.3, scale: [29, 17], scales: 0.1, fibre: 0.05, dark: [0.2, 0.12, 0.085], light: [0.6, 0.5, 0.42], fresh: [0.6, 0.38, 0.27], lichen: 0.15, normal: 8 }),
   barkFir: barkRecipe({ plate: [13, 8], furrow: 0.1, deep: 0.4, rise: 0.3, flake: [27, 15], flakes: 0.14, scale: [53, 23], scales: 0.08, fibre: 0.06, dark: [0.1, 0.085, 0.08], light: [0.46, 0.42, 0.4], fresh: [0.42, 0.33, 0.3], lichen: 0.8, normal: 8 }),
+  // Birch: pale and smooth, peeling a little, with short dark marks lying across it and a few black scars where limbs have been.
+  barkBirch: {
+    normalStrength: 3.,
+    height: /* glsl */ `
+float heightFn(vec2 uv) {
+  vec2 m = worley(uv * vec2(7., 44.) + vec2(0., fbm(uv, vec2(3., 5.), 3, .5) * 1.5), vec2(7., 44.));
+  float mark = 1. - smoothstep(.1, .3, m.x);
+  vec2 s = worley(uv * vec2(3., 7.) + 5., vec2(3., 7.));
+  float scar = 1. - smoothstep(.08, .24, s.x + fbm(uv + 3., vec2(12.), 3, .5) * .12);
+  return clamp(.7 + fbm(uv + 9., vec2(6., 22.), 4, .5) * .2 - mark * .3 - scar * .5, 0., 1.);
+}`,
+    surface: /* glsl */ `
+void surfaceFn(vec2 uv, float h, float cavity, out vec3 albedo, out float rough) {
+  float t = fbm(uv + 5.5, vec2(3., 9.), 4, .5);
+  vec3 pale = mix(vec3(.62, .57, .5), vec3(.8, .78, .74), smoothstep(-.2, .4, t));
+  albedo = mix(vec3(.05, .043, .04), pale, smoothstep(.24, .56, h));
+  rough = .82;
+}`,
+  },
   // Moss: soft clumps. Alpha (height) is used as the growth mask when blending over stone.
   moss: {
     normalStrength: 3.,

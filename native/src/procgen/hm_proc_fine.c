@@ -105,23 +105,23 @@ static void spread(float *away, int nx, int nz, float cell) {
     }
 }
 
-void hm_proc_fine_land(const float *in, const uint8_t *held, int nx, int nz, float x0, float z0, float cell, float deeper, float *out) {
-    int fx = nx * 2 - 1, fz = nz * 2 - 1;
+/* How free each point is of what is held and of the land's edge, 0 to 1, in `away`; `edge`, room to work in. */
+static void loosened(const float *in, const uint8_t *held, int nx, int nz, float cell, float *away, float *edge) {
     size_t n = (size_t)nx * (size_t)nz;
-    /* How free each point is: none within eight metres of what is held, all of it forty off; and by the land's own edge, where the
-     * country lies just under it over a band of a hundred metres (`EDGE_BAND` in `slopeLand.ts`), none until past that. */
-    float *away = (float *)malloc(n * sizeof(float)), *edge = (float *)malloc(n * sizeof(float));
-    if (away && edge) {
-        for (int j = 0; j < nz; j++) for (int i = 0; i < nx; i++) {
-            size_t k = (size_t)j * nx + i;
-            away[k] = held[k] ? 0.0f : 1e6f;
-            edge[k] = (isnan(in[k]) || i == 0 || j == 0 || i == nx - 1 || j == nz - 1) ? 0.0f : 1e6f;
-        }
-        spread(away, nx, nz, cell);
-        spread(edge, nx, nz, cell);
-        for (size_t k = 0; k < n; k++) away[k] = smooth01((away[k] - 8.0f) / 32.0f) * smooth01((edge[k] - 100.0f) / 50.0f);
+    for (int j = 0; j < nz; j++) for (int i = 0; i < nx; i++) {
+        size_t k = (size_t)j * nx + i;
+        away[k] = held[k] ? 0.0f : 1e6f;
+        edge[k] = (isnan(in[k]) || i == 0 || j == 0 || i == nx - 1 || j == nz - 1) ? 0.0f : 1e6f;
     }
-    /* First the points between, on a curve along each row and then between the rows: straight between, where one of the four has no land. */
+    spread(away, nx, nz, cell);
+    spread(edge, nx, nz, cell);
+    for (size_t k = 0; k < n; k++) away[k] = smooth01((away[k] - 8.0f) / 32.0f) * smooth01((edge[k] - 100.0f) / 50.0f);
+}
+
+/* A land's points and those half way between them. */
+static void halved(const float *in, int nx, int nz, float *out) {
+    int fx = nx * 2 - 1;
+    /* The points between, on a curve along each row and then between the rows: straight between, where one of the four has no land. */
 #define IN(i, j) in[(size_t)(j) * nx + (i)]
     for (int j = 0; j < nz; j++) {
         float *row = out + (size_t)(j * 2) * fx;
@@ -139,6 +139,78 @@ void hm_proc_fine_land(const float *in, const uint8_t *held, int nx, int nz, flo
             m[i] = isnan(v) ? (b[i] + c[i]) * 0.5f : v;
         }
     }
+#undef IN
+}
+
+/* Rock broken into blocks: about each of a scatter of points, one to a cell, a plane tilted its own way, the highest of them standing;
+ * so that it is of flat faces meeting in sharp grooves. About nought on the whole, some 0.5 either way. */
+static float blocks2(float x, float z, uint32_t seed) {
+    int i = (int)floorf(x), j = (int)floorf(z);
+    float best = -9.0f;
+    for (int b = j - 1; b <= j + 1; b++) for (int a = i - 1; a <= i + 1; a++) {
+        float dx = x - (float)a - 0.5f - 0.4f * hash2(a, b, seed), dz = z - (float)b - 0.5f - 0.4f * hash2(a, b, seed + 7u);
+        float h = 0.3f * hash2(a, b, seed + 19u) - 0.8f * (dx * hash2(a, b, seed + 31u) + dz * hash2(a, b, seed + 43u)) - 0.35f * (dx * dx + dz * dz);
+        if (h > best) best = h;
+    }
+    return best - 0.22f;
+}
+
+/* What a surveyed face has between points four metres apart, which they do not hold. */
+static float rugged(float x, float z, float y, float gx, float gz, float proud, float loose) {
+    float steep = sqrtf(gx * gx + gz * gz);
+    /* (From some forty degrees: what holds snow, and is ridden, is left as the survey has it.) */
+    float face = smooth01((steep - 0.8f) / 0.45f) * loose, crest = smooth01((proud - 1.4f) / 2.6f) * loose, add = 0.0f;
+    if (face <= 0.0f && crest <= 0.0f) return 0.0f;
+    float bent = fbm2(x / 38.0f, z / 38.0f, 2, 142u), stone = blocks2(x / 5.3f + bent, z / 5.3f - bent, 911u);
+    if (face > 0.0f) {
+        /* (As much of it as the rock of the Lyngen Alps has at that steepness, by its survey at a metre.) */
+        float much = 1.05f * steep * sqrtf(steep);
+        if (much > 5.0f) much = 5.0f;
+        float bedded = smooth01((fbm2(x / 90.0f, z / 90.0f, 2, 178u) + 0.3f) / 0.5f);
+        add += much * face * (1.5f * stone + 0.34f * ledge(y + x * 0.13f - z * 0.09f + bent * 9.0f, 5.5f) * bedded + 0.9f * (ridged2(x / 8.5f, z / 8.5f, 2, 503u) - 0.42f));
+    }
+    /* (A crest broken into teeth, with notches between them.) */
+    if (crest > 0.0f) add += crest * (1.9f * stone - 2.4f * smooth01((ridged2(x / 14.0f, z / 14.0f, 2, 719u) - 0.5f) / 0.2f) + 0.5f);
+    return add;
+}
+
+void hm_proc_fine_rock(const float *in, const uint8_t *held, int nx, int nz, float x0, float z0, float cell, float *out) {
+    size_t n = (size_t)nx * (size_t)nz;
+    int fx = nx * 2 - 1, fz = nz * 2 - 1;
+    halved(in, nx, nz, out);
+    float *away = held ? (float *)malloc(n * sizeof(float)) : NULL, *edge = held ? (float *)malloc(n * sizeof(float)) : NULL;
+    if (held && (!away || !edge)) { free(away); free(edge); return; }
+    if (held) loosened(in, held, nx, nz, cell, away, edge);
+#define IN(i, j) in[(size_t)(j) * nx + (i)]
+#define MID(q, r) (0.25f * (IN(a + (q), b + (r)) + IN(a1 + (q), b + (r)) + IN(a + (q), b1 + (r)) + IN(a1 + (q), b1 + (r))))
+    for (int j = 4; j < fz - 4; j++) for (int i = 4; i < fx - 4; i++) {
+        float *o = out + (size_t)j * fx + i;
+        if (isnan(*o)) continue;
+        int a = i >> 1, b = j >> 1, a1 = a + (i & 1), b1 = b + (j & 1);
+        float loose = away ? 0.25f * (away[(size_t)b * nx + a] + away[(size_t)b * nx + a1] + away[(size_t)b1 * nx + a] + away[(size_t)b1 * nx + a1]) : 1.0f;
+        if (loose <= 0.0f) continue;
+        float gx = (MID(1, 0) - MID(-1, 0)) / (2.0f * cell), gz = (MID(0, 1) - MID(0, -1)) / (2.0f * cell);
+        /* (How far it stands over the ground eight metres off, on whichever line across it that falls away from it most.) */
+        float m = MID(0, 0), p1 = m - fmaxf(MID(-2, 0), MID(2, 0)), p2 = m - fmaxf(MID(0, -2), MID(0, 2)), p3 = m - fmaxf(MID(-2, -2), MID(2, 2)), p4 = m - fmaxf(MID(-2, 2), MID(2, -2));
+        float proud = fmaxf(fmaxf(p1, p2), fmaxf(p3, p4));
+        if (isnan(gx) || isnan(gz) || isnan(proud)) continue;
+        *o += rugged(x0 + (float)i * cell * 0.5f, z0 + (float)j * cell * 0.5f, *o, gx, gz, proud, loose);
+    }
+#undef MID
+#undef IN
+    free(away);
+    free(edge);
+}
+
+void hm_proc_fine_land(const float *in, const uint8_t *held, int nx, int nz, float x0, float z0, float cell, float deeper, float *out) {
+    int fx = nx * 2 - 1, fz = nz * 2 - 1;
+    size_t n = (size_t)nx * (size_t)nz;
+    /* How free each point is: none within eight metres of what is held, all of it forty off; and by the land's own edge, where the
+     * country lies just under it over a band of a hundred metres (`EDGE_BAND` in `slopeLand.ts`), none until past that. */
+    float *away = (float *)malloc(n * sizeof(float)), *edge = (float *)malloc(n * sizeof(float));
+    if (away && edge) loosened(in, held, nx, nz, cell, away, edge);
+    halved(in, nx, nz, out);
+#define IN(i, j) in[(size_t)(j) * nx + (i)]
     if (!away || !edge) { free(away); free(edge); return; }
     /* Then the carving, by how the four-metre land falls and stands about each point. */
     float half = cell * 0.5f;

@@ -6,7 +6,7 @@
 #include "hm_proc_mesh.h"
 
 /*
- * Shared C11 Conifer Generator (`spruce` & `pine`) — compiled natively for macOS/iOS and to WASM for Browser.
+ * Shared C11 Tree Generator (`spruce`, `pine`, and bare in winter `birch` & `alder`) — compiled natively for macOS/iOS and to WASM for Browser.
  * Emits:
  *   - `out->wood`: seamless-UV bark-textured trunk, root flare, branches & dead lower twigs
  *   - `out->cards`: oriented foliage spray/brush cards with column-major 4x4 matrices, crown shading centres,
@@ -17,6 +17,9 @@
  *     prototype suitable for GPU instancing (Native).
  *   - When `unit_normalize = false`, outputs directly at `(ox, oy, oz)` in world metres (Browser chunk blocks).
  */
+/* What `is_pine` may say: a spruce (0), a pine (1), or one of the bare trees of the north. */
+enum { HM_TREE_SPRUCE = 0, HM_TREE_PINE = 1, HM_TREE_BIRCH = 2, HM_TREE_ALDER = 3 };
+
 void hm_proc_grow_tree(uint32_t seed,
                        int is_pine,
                        float ox, float oy, float oz,

@@ -74,6 +74,55 @@ export interface SkiSlice {
   snow: Grid; near: Grid; far: Grid;
   /** What lies at each point of `far` (`COVER` in `world.ts`). */
   cover: Uint8Array;
+  /**
+   * The mountains beyond `far`, on real land only: a coarser lattice all about it, its points on `far`'s own along `far`'s edge, and
+   * nothing kept within that (`NaN`). To be looked at, never ridden.
+   */
+  wide?: Grid;
+  /** Past the far land, where its finer tiles go on: the country under them at the far land's own step, in blocks each of so many tiles, fetched as they are come near. */
+  blocks?: TileSet;
+  /** The country finer than `far` has it, in tiles fetched as the eye comes near them (`game/slopeTiles.ts`); on real land only. */
+  tiles?: TileSet;
+}
+
+/**
+ * Where a land's tiles are, and which there are: `across` by `across` of them over all of `far`, each `squares` by `squares` of `cell`
+ * metres, kept with `margin` points more all round (so that each can be shaded, and its rock raised, without asking the next), as
+ * `<folder>/<row>-<column>.bin` beside the slice; `has`, a bit for each by rows, none where there is only sea; `v`, changed with what
+ * is in them, so that no old one is taken for a new.
+ */
+/** (`down`, `west` and `north`, on a land whose tiles reach past its far land: how many rows there are, and how many columns and rows lie before the far land's least corner.) */
+export interface TileSet { folder: string; cell: number; squares: number; margin: number; across: number; down?: number; west?: number; north?: number; has: string; v: string }
+/** The least step a tile's heights are kept in, metres. */
+export const TILE_STEP = 0.05;
+
+/**
+ * A tile's heights packed, before it is compressed: the lowest, then for each point by how many steps it differs from what the three
+ * before it would have it be, which for land is nearly nothing, the low halves of those numbers first and then the high.
+ */
+export function packTile(data: Float32Array, n: number): Uint8Array {
+  let base = Infinity;
+  for (const y of data) base = Math.min(base, y);
+  const q = Int32Array.from(data, (y) => Math.round((y - base) / TILE_STEP)), out = new Uint8Array(4 + 2 * n * n);
+  if (q.some((v) => v > 32767)) throw new Error('a tile higher from foot to top than its steps can say');
+  new DataView(out.buffer).setFloat32(0, base, true);
+  for (let j = 0, k = 0; j < n; j++) for (let i = 0; i < n; i++, k++) {
+    const l = i ? q[k - 1] : 0, u = j ? q[k - n] : 0, d = q[k] - (i && j ? l + u - q[k - n - 1] : l + u), z = ((d << 1) ^ (d >> 31)) & 0xffff;
+    out[4 + k] = z & 255; out[4 + n * n + k] = z >> 8;
+  }
+  return out;
+}
+/** And unpacked: its heights by rows; or an error, if it is not what a tile `n` points across should be. */
+export function unpackTile(b: Uint8Array, n: number): Float32Array {
+  if (b.length !== 4 + 2 * n * n) throw new Error('not a tile');
+  const base = new DataView(b.buffer, b.byteOffset).getFloat32(0, true), q = new Int32Array(n * n), out = new Float32Array(n * n);
+  for (let j = 0, k = 0; j < n; j++) for (let i = 0; i < n; i++, k++) {
+    const z = b[4 + k] | (b[4 + n * n + k] << 8), d = (z >>> 1) ^ -(z & 1), l = i ? q[k - 1] : 0, u = j ? q[k - n] : 0;
+    // (To sixteen bits, as they were packed.)
+    q[k] = (d + (i && j ? l + u - q[k - n - 1] : l + u)) & 0xffff;
+    out[k] = base + q[k] * TILE_STEP;
+  }
+  return out;
 }
 
 const toBase64 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
@@ -142,14 +191,14 @@ const stepFor = (g: Grid, least: number) => {
 
 /** A slice written out as text (JSON). */
 export function writeSlice(s: SkiSlice): string {
-  const { snow, near, far, cover, ...rest } = s;
-  return JSON.stringify({ ...rest, snow: keepGrid(snow, 0.01), near: keepGrid(near, stepFor(near, 0.01)), far: keepGrid(far, 0.1), cover: toBase64(cover) });
+  const { snow, near, far, cover, wide, ...rest } = s;
+  return JSON.stringify({ ...rest, snow: keepGrid(snow, stepFor(snow, 0.01)), near: keepGrid(near, stepFor(near, 0.01)), far: keepGrid(far, 0.1), cover: toBase64(cover), ...(wide ? { wide: keepGrid(wide, 0.1) } : {}) });
 }
 
 /** A slice read back from its text. Pass `{ sparse: true }` to keep large `snow` lattices in 64×64 sparse tiles. */
 export function readSlice(text: string, options?: { sparse?: boolean }): SkiSlice {
   const o = JSON.parse(text);
-  return { ...o, snow: readGrid(o.snow, !!options?.sparse), near: readGrid(o.near), far: readGrid(o.far), cover: fromBase64(o.cover) };
+  return { ...o, snow: readGrid(o.snow, !!options?.sparse), near: readGrid(o.near), far: readGrid(o.far), cover: fromBase64(o.cover), ...(o.wide ? { wide: readGrid(o.wide) } : {}) };
 }
 
 /** The height on a grid at a point, blended between the four lattice points about it; `NaN` where any of them is none, or off it. */

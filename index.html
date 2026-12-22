@@ -8,18 +8,18 @@
   <meta name="theme-color" content="#0b0a09" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icon-180.png" />
-  <meta name="description" content="A horse and its rider, or a skier, down a winter mountain, watched or ridden. Choose the resort or the light game." />
+  <meta name="description" content="A horse and its rider, or a skier, down a winter mountain, watched or ridden. Choose the resort, the light game or the Lyngen Alps." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&family=Cormorant+Garamond:ital,wght@1,600&display=swap" />
   <!-- The page the site opens on (asked: "create a opening page where the user chooses between the light and heavy version before
        loading further"): written by hand, not built, and a few kilobytes, so that nothing of the game is fetched until one of the
-       two is chosen. `resort.html` and `light.html` are the game as built (`npm run build`), both running `play.js`. An address that
+       three is chosen. `resort.html`, `light.html` and `lyngen/` are the game as built (`npm run build`), all running `play.js`. An address that
        asks for something, as the game's own did while it was this page (`#g2-3`, `?world=w2-8`), is sent on to the game with it. -->
   <script>
     (() => {
       const q = location.search, h = location.hash;
-      if (q || h) location.replace((new URLSearchParams(q).has('light') ? 'light.html' : 'resort.html') + q + h);
+      if (q || h) { const a = new URLSearchParams(q); location.replace((a.has('light') ? 'light.html' : a.has('lyngen') || h === '#lyngen' ? 'lyngen/' : 'resort.html') + q + h); }
     })();
   </script>
   <style>
@@ -57,7 +57,7 @@
   <main>
     <h1><span class="horse">GRAND HORSE</span><span class="mountain">Mountain</span></h1>
     <div class="rule" role="presentation"></div>
-    <p class="lead">A horse and its rider, or a skier, down a winter mountain, watched or ridden. There are two of it: choose one, and it is fetched.</p>
+    <p class="lead">A horse and its rider, or a skier, down a winter mountain, watched or ridden. There are three of it: choose one, and it is fetched.</p>
     <div class="two">
       <a class="card" id="resort" href="resort.html">
         <span class="tag" data-tag="suits" hidden>Suits this device</span><span class="tag was" data-tag="last" hidden>Last played</span>
@@ -81,8 +81,19 @@
         </ul>
         <span class="go"><span>about 4 MB to fetch, and some 200 MB of memory</span><b>Play</b></span>
       </a>
+      <a class="card" id="lyngen" href="lyngen/">
+        <span class="tag was" data-tag="last" hidden>Last played</span>
+        <h2>Lyngen Alps</h2>
+        <span class="kind">a real mountain</span>
+        <ul>
+          <li>Rørnestinden, in the far north of Norway, from its summit to the fjord</li>
+          <li>One run of 4.6 km, falling 1,000 m, and the whole peninsula about it to roam, by sled, helicopter or parachute; no village yet</li>
+          <li>Terrain: contains data from Kartverket, CC BY 4.0. Roads: data under NLOD from Statens vegvesen</li>
+        </ul>
+        <span class="go"><span>about 8 MB to fetch</span><b>Play</b></span>
+      </a>
     </div>
-    <footer>Either can be changed for the other from the game's menu.</footer>
+    <footer>Each can be changed for another from the game's menu.</footer>
   </main>
   <script>
     (() => {
@@ -90,12 +101,12 @@
       const tag = (id, what) => { const t = document.querySelector(`#${id} [data-tag="${what}"]`); if (t) t.hidden = false; };
       let last = null;
       try { last = localStorage.getItem('slope.version'); } catch { /* (no storage: nothing kept) */ }
-      if (last === 'resort' || last === 'light') tag(last, 'last');
+      if (last === 'resort' || last === 'light' || last === 'lyngen') tag(last, 'last');
       const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820, lean = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4;
       const suits = phone || lean ? 'light' : 'resort';
       tag(suits, 'suits');
       document.getElementById(suits).classList.add('first');
-      for (const id of ['resort', 'light']) document.getElementById(id).addEventListener('click', () => { try { localStorage.setItem('slope.version', id); } catch { /* (not kept) */ } });
+      for (const id of ['resort', 'light', 'lyngen']) document.getElementById(id).addEventListener('click', () => { try { localStorage.setItem('slope.version', id); } catch { /* (not kept) */ } });
       // (Kept for when there is no network, `sw.js`: over https, which is where it is served; not where it is being worked on.)
       if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { /* (not kept: played from the network as ever) */ });
     })();

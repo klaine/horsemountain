@@ -7,3 +7,5 @@ native/build/
 native/horsemountain
 native/horsemountain.exe
 native/horsemountain.pdb
+# Terrain fetched from Kartverket (hoydedata.no), kept on this machine only.
+terrain/

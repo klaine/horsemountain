@@ -18,7 +18,7 @@ import { CardSet } from './scene';
 // (The pieces of shader program used below, taken untyped: see the note in `siteMaterial.ts`.)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
-const { Fn, abs, attribute, cameraPosition, clamp, cos, diffuseColor, distance, dot, faceDirection, float, floor, length, max, mix, normalFlat, normalMap, normalView, normalViewGeometry, normalize, positionLocal, positionViewDirection, positionWorld, pow, sin, smoothstep, texture: tex, transformNormalToView, uniform, uv, vec2, vec3, vec4 } = TSL as N;
+const { Fn, abs, attribute, cameraPosition, clamp, cos, diffuseColor, distance, dot, faceDirection, float, floor, fwidth, length, max, mix, normalFlat, normalMap, normalView, normalViewGeometry, normalize, positionLocal, positionViewDirection, positionWorld, pow, sin, smoothstep, texture: tex, transformNormalToView, uniform, uv, vec2, vec3, vec4 } = TSL as N;
 
 /**
  * `uGrassTall` multiplies how tall grass stands, and `uGrassVary` (0 to 1) makes it more unequal: at 0 it is as it was planted, at 1 some
@@ -112,7 +112,7 @@ const grey = (v: number, a = 1) => `rgba(${Math.round(v * 255)},${Math.round(v *
 /** Paints the texture for one kind of card. Light and dark only: colour comes from the card. */
 export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
   // Leaves are looked at closely and are worth four times the paint; conifer boughs (`needle`, `pine`) at 512 px with relief normals.
-  const size = kind === 'leaf' ? 1024 : kind === 'pine' || kind === 'needle' ? 512 : 256;
+  const size = kind === 'leaf' ? 1024 : kind === 'pine' || kind === 'needle' || kind === 'twig' ? 512 : 256;
   const [canvas, ctx] = canvasOf(size);
   const rng = new Rng(`cards/${kind}/${seed}`);
   ctx.clearRect(0, 0, size, size);
@@ -479,6 +479,48 @@ export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
         }
       }
     }
+  } else if (kind === 'twig' || kind === 'birch') {
+    // Bare winter wood, in its own colours (the card's only setting one apart from another): a spray of a birch's twigs, forking from the
+    // foot of the card and drooping at their ends; or a whole birch, as one stands across a valley, its pale stems and the brown haze of
+    // its crown. Hoar frost and snow lie along the upper side of the wood. The strokes are thick for what they are, and the crown has a
+    // body behind them: thinner, they were gone from a few metres off, as the picture is drawn smaller.
+    const whole = kind === 'birch', px = size / 512;
+    const wood = (a: number) => { const t = rng.range(0.75, 1.2); return `rgba(${Math.round(134 * t)},${Math.round(108 * t)},${Math.round(90 * t)},${a})`; };
+    const frost = () => { const t = Math.round(rng.range(196, 236)); return `rgb(${t - 6},${t},${Math.min(255, t + 9)})`; };
+    const twig = (x: number, y: number, a: number, len: number, wide: number, level: number) => {
+      const steps = 5;
+      let px0 = x, py0 = y, dir = a;
+      for (let k = 0; k < steps; k++) {
+        const l = len / steps, x1 = px0 + Math.sin(dir) * l, y1 = py0 - Math.cos(dir) * l, w = Math.max(1.2 * px, wide * (1 - 0.6 * (k / steps)));
+        ctx.strokeStyle = wood(1); ctx.lineWidth = w;
+        ctx.beginPath(); ctx.moveTo(px0, py0); ctx.lineTo(x1, y1); ctx.stroke();
+        if (rng.next() < 0.62) { ctx.strokeStyle = frost(); ctx.lineWidth = w * 0.62; ctx.beginPath(); ctx.moveTo(px0, py0 - w * 0.42); ctx.lineTo(x1, y1 - w * 0.42); ctx.stroke(); }
+        if (level > 0) for (const side of [-1, 1]) if (rng.next() < 0.74) twig(x1, y1, dir + side * rng.range(0.35, 0.8), len * rng.range(0.36, 0.56), w * 0.66, level - 1);
+        // (Drooping outward as it goes, as a birch's hang.)
+        dir += Math.sign(dir || rng.range(-1, 1)) * rng.range(0, 0.16) + rng.range(-0.1, 0.1);
+        px0 = x1; py0 = y1;
+      }
+    };
+    if (whole) {
+      // (Fanned out from the stems and broken by the sky between, a birch's crown being a broom and not a ball; small strokes, most
+      // of them upright, a good part of them white.)
+      for (let k = 0; k < 190; k++) {
+        const up = Math.pow(rng.next(), 0.8), fan = (0.1 + 0.36 * Math.sin(Math.PI * Math.min(1, 0.18 + up * 0.78))) * (rng.next() + rng.next() - 1);
+        if (Math.sin(fan * 34 + up * 11) + Math.sin(up * 23 - fan * 13) > 0.95) continue;
+        const x = size * (0.5 + fan), y = size * (0.6 - 0.53 * up), l = size * rng.range(0.03, 0.075), a = fan * 1.9 + rng.range(-0.45, 0.45);
+        ctx.strokeStyle = rng.next() < 0.42 ? frost() : wood(0.95); ctx.lineWidth = size * rng.range(0.005, 0.011);
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.sin(a) * l, y - Math.cos(a) * l); ctx.stroke();
+      }
+      for (const lean of [-0.17, 0.03, 0.19]) {
+        const at = (t: number): [number, number] => [size * (0.5 + lean * Math.pow(t, 1.3) + 0.012 * Math.sin(t * 9 + lean * 20)), size * (1 - 0.84 * t)];
+        for (let k = 0; k < 12; k++) {
+          const f = k / 12, p = at(f), q = at(f + 1 / 12);
+          ctx.strokeStyle = f > 0.6 ? wood(1) : `rgb(${200 - k * 5},${194 - k * 6},${186 - k * 6})`; ctx.lineWidth = size * (0.022 - 0.014 * f);
+          ctx.beginPath(); ctx.moveTo(...p); ctx.lineTo(...q); ctx.stroke();
+          if (k > 4) for (const side of [-1, 1]) if (rng.next() < 0.5) twig(p[0], p[1], side * rng.range(0.35, 0.95), size * rng.range(0.12, 0.24) * (1.1 - 0.5 * f), 3.6 * px, 1);
+        }
+      }
+    } else for (const a of [-0.55, -0.18, 0.16, 0.52]) twig(size / 2, size * 0.99, a, size * rng.range(0.74, 0.92) * (1 - 0.2 * Math.abs(a)), 8.5 * px, 2);
   } else if (kind === 'tree') {
     // A whole broadleaved tree: a short trunk and a crown of rounded masses, lighter above.
     ctx.fillStyle = grey(0.28);
@@ -815,16 +857,19 @@ export interface CardOptions {
   sprigs?: boolean;
   /** Optional cache of shared materials keyed by `cards:<kind>:<level>:<layer>`. */
   materials?: Map<string, Material>;
+  /** How far off they are drawn, in metres, shrinking away before it, where not at any distance; and how large the blocks they are drawn in. */
+  reach?: number;
+  block?: number;
 }
 
 export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, options?: CardOptions): InstancedMesh[] {
   // Whole trees stand far off, are never dropped for distance, and are drawn in large lots.
-  const whole = set.kind === 'fir' || set.kind === 'tree';
-  const ground = set.kind !== 'leaf' && set.kind !== 'needle' && set.kind !== 'pine' && !whole;
+  const whole = set.kind === 'fir' || set.kind === 'tree' || set.kind === 'birch';
+  const ground = set.kind !== 'leaf' && set.kind !== 'needle' && set.kind !== 'pine' && set.kind !== 'twig' && !whole;
   // (Each block is a draw call: at twelve metres to a block of grass an island had two and a half thousand of them, and the frame
   // was spent issuing them. Blocks four times the area cost a little more drawing at the edge of the range, where the cards shrink
   // away by themselves, and far fewer calls.)
-  const block = whole ? 220 : ground ? (set.kind === 'grass' ? 24 : 40) : 48;
+  const block = options?.block ? options.block : whole ? 220 : ground ? (set.kind === 'grass' ? 24 : 40) : 48;
   const flags = vegFlags();
   // Grass is drawn two ways: near the eye as real blades, farther off as painted tufts. Each block
   // gets both, and which is drawn, and where one gives way to the other, is settled in `cullCards`
@@ -841,9 +886,16 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
   // (Leaves, needles and pines thin out with distance, but for trees drawn in levels, which have their own way of going.)
   // (`?thin=0` draws every card at every distance, as before, for comparing.)
   const thinned = (set.kind === 'leaf' || set.kind === 'needle' || set.kind === 'pine') && !levelled && flags.thin;
-  const layerNameOf = (layer: 'painted' | 'blades' | 'sprigs' | 'far') => (layer === 'sprigs' ? 'sprigs' : layer === 'far' ? 'far' : split ? layer : sprigs ? 'sprays' : 'whole');
-  const materialFor = (layer: 'painted' | 'blades' | 'sprigs' | 'far'): MeshStandardNodeMaterial => {
-    const cacheKey = options?.materials ? `cards:${set.kind}:${level ?? ''}:${layerNameOf(layer)}` : '';
+  const layerNameOf = (layer: 'painted' | 'blades' | 'sprigs' | 'far' | 'facing') => (layer === 'facing' ? 'facing' : layer === 'sprigs' ? 'sprigs' : layer === 'far' ? 'far' : split ? layer : sprigs ? 'sprays' : 'whole');
+  /**
+   * A tree far enough off is one sheet turned to the eye and not three crossed (asked: "we'll need a way to maintain good forest
+   * fidelity while making it much lighter"): a third of the triangles, and a third of the picture painted over itself. Each block of
+   * painted trees has both, sharing all that is kept for its trees, and is drawn as one or the other by how far it is (`cullCards`).
+   */
+  const turned = whole && level === 'painted';
+  type Layer = 'painted' | 'blades' | 'sprigs' | 'far' | 'facing';
+  const materialFor = (layer: Layer): MeshStandardNodeMaterial => {
+    const cacheKey = options?.materials ? `cards:${set.kind}:${level ?? ''}:${layerNameOf(layer)}${options.reach ? `:${options.reach}` : ''}` : '';
     const cached = cacheKey ? options!.materials!.get(cacheKey) : undefined;
     if (cached) return cached as MeshStandardNodeMaterial;
     const real = layer === 'blades', sprig = layer === 'sprigs', far = layer === 'far';
@@ -852,13 +904,23 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
     });
     // In the shadow map a crown's leaves are drawn smaller than they are (only the denser middle of
     // each card), so that some of the sun gets through the crown, as it does in life.
-    if (set.kind === 'leaf' || set.kind === 'needle' || set.kind === 'pine') {
+    if (set.kind === 'leaf' || set.kind === 'needle' || set.kind === 'pine' || set.kind === 'twig') {
       const cut = flags.leafcut;
       if (cut > 0.42 && !sprig) material.maskShadowNode = (tex(texture, uv()) as N).a.greaterThan(cut);
     }
     // Real blades came out a good deal lighter than the painted tufts they give way to, so that the belt between them was a change of
     // colour as well as of kind, and showed as an edge however gradually the two were mixed. Each is brought towards the other.
     if (split) material.color.setScalar(real ? 0.8 : 1.24);
+    // (A bare crown is as much air as wood. Drawn smaller than it was painted, its picture is a haze, all of it over the bar or all under,
+    // and a birch wood was dark balls. So the bar there is each small piece's own, held to the tree and not to the picture, so that it
+    // does not swim as the eye moves: some pieces drawn, some not, and the crown let through as it is near by.)
+    if (set.kind === 'twig' || set.kind === 'birch') {
+      const cells: N = floor(uv().mul(set.kind === 'birch' ? vec2(46, 20) : vec2(44, 9))), deal: N = sin(dot(cells, vec2(127.1, 311.7)).add(attribute('aAt', 'vec4').x.mul(3.1))).mul(43758.5453).fract();
+      const shrunk: N = smoothstep(1.2, 3.5, fwidth(uv().y).mul(set.kind === 'birch' ? 256 : 512));
+      material.alphaTestNode = mix(float(0.42), set.kind === 'birch' ? mix(float(0.26), float(0.96), deal) : mix(float(0.12), float(0.7), deal), shrunk);
+      // (And warmer than it is painted: lit by a blue sky, brown twigs came out violet.)
+      material.color.setRGB(1.42, 1.24, 0.98);
+    }
     // The sky lights leaves from all round, but as blue as it is it would turn them teal.
     material.envMapIntensity = 0.55;
     // Wind: the free end of each card moves, the fixed end does not. And grass and flowers shrink into the ground as they near the end of their range.
@@ -881,6 +943,11 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       // to its foot" is "draw towards where it stands". Multiplying the point by the share left, as this did, drew every blade towards the
       // middle of the world instead: across the last few metres of the blade range whole tufts slid over the ground as the eye moved.)
       const p: N = mix(at.xyz, positionLocal, handOver).toVar();
+      if (layer === 'facing') {
+        const away: N = normalize(vec2(cameraPosition.x.sub(at.x), cameraPosition.z.sub(at.z))), across: N = uv().x.sub(0.5).mul(at.w);
+        p.x.assign(at.x.add(away.y.mul(across))); p.z.assign(at.z.sub(away.x.mul(across)));
+      }
+      if (options?.reach) p.assign(mix(p, at.xyz, smoothstep(options.reach * 0.6, options.reach, dist)));
       if (set.kind === 'grass') {
         // How tall it stands is settled here as well as in the planting, so that it can be changed while one watches.
         const drift = sin(at.x.mul(0.31).add(sin(at.z.mul(0.17)).mul(1.9))).add(sin(at.z.mul(0.23).add(at.x.mul(0.11)).add(1.3))).mul(0.25).add(0.5);
@@ -902,7 +969,7 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
         p.assign(mix(p, at.xyz, smoothstep(uRange.mul(FAR_GRASS * 0.3), uRange.mul(FAR_GRASS), d.add(own.sub(0.5).mul(uRange).mul(0.9))).pow(1.5)));
       } else if (ground) p.assign(mix(p, at.xyz, smoothstep(uRange.mul(0.66), uRange, d.add(own.sub(0.5).mul(uRange).mul(0.15)))));
       // A tree drawn in levels: as much of it as this level's share, each card shrinking to where it stands.
-      if (levelled && layer === 'painted') p.assign(mix(at.xyz, p, treeShare(levelled, attribute('aTree', 'vec4'))));
+      if (levelled && (layer === 'painted' || layer === 'facing')) p.assign(mix(at.xyz, p, treeShare(levelled, attribute('aTree', 'vec4'))));
       // Thinned with distance (`LEAF_THIN`): a card whose rank is over the share where it stands shrinks to where it stands, over a
       // twentieth of the ranks, so that cards go one by one and not in a ring; and those left grow (`LEAF_THIN.grow`).
       if (thinned && layer === 'painted') {
@@ -929,7 +996,7 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
     // A painted spray seen edge on is a streak across the crown. As a card turns its edge to the eye it thins away instead.
     if (leafRelief && !sprig) material.opacityNode = smoothstep(0.05, 0.32, abs(dot(positionViewDirection, normalViewGeometry)));
     // (A painted bough the same, more gently: there are few of them to a tree, and a spruce must not go thin from one side.)
-    if (set.kind === 'needle' && !sprig) material.opacityNode = smoothstep(0.02, 0.16, abs(dot(positionViewDirection, normalFlat)));
+    if ((set.kind === 'needle' || set.kind === 'twig') && !sprig) material.opacityNode = smoothstep(0.02, 0.16, abs(dot(positionViewDirection, normalFlat)));
     // (A whole fir under snow, `snowed`: its needles tinted green and the snow on it not. Tinted alike, by the colour of the two together,
     // the snow on a wood across the valley was the green of a pale lichen, and yellow where the light came through it.)
     if (set.kind === 'fir' && set.snowed) {
@@ -947,21 +1014,23 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       snowPillow = smoothstep(0.26, 0.64, snowCard.mul(0.85).add(upMask.mul(0.36)).add(lump.mul(0.24)).sub(0.2)).mul(smoothstep(0.05, 0.2, snowCard));
       material.roughnessNode = mix(float(0.84), float(0.6), snowPillow);
     }
-    (material as N).setupLightingModel = () => new LeafLighting(whole ? 0.25 : 1, leafRelief ? 0.55 : 0.2, snowPillow);
+    (material as N).setupLightingModel = () => new LeafLighting(set.kind === 'twig' || set.kind === 'birch' ? 0 : whole ? 0.25 : 1, leafRelief ? 0.55 : 0.2, snowPillow);
     if (cacheKey) { material.userData.shared = true; options!.materials!.set(cacheKey, material); }
     return material;
   };
-  const layers: { layer: 'painted' | 'blades' | 'sprigs' | 'far'; base: BufferGeometry; material: MeshStandardNodeMaterial }[] = [];
+  const layers: { layer: Layer; base: BufferGeometry; material: MeshStandardNodeMaterial }[] = [];
   /**
    * Whether a layer's cards carry their shape's normals: only real blades and a leaf's creased sprays read them. (A graphics card
    * shares one shader among blocks of cards only while their names, with the matrices, colours and the matrices of the frame before,
    * are eight at the most: with the normals, a tree's cards were nine, and each block was made a shader of its own, as many as there
    * were sizes of block, each made as its block first came into sight, a tenth of a second and more each.)
    */
-  const withNormal = (layer: 'painted' | 'blades' | 'sprigs' | 'far') => layer === 'blades' || (layer !== 'sprigs' && set.kind === 'leaf');
+  const withNormal = (layer: Layer) => layer === 'blades' || (layer !== 'sprigs' && set.kind === 'leaf');
   if (split) layers.push({ layer: 'blades', base: bladeClump(), material: materialFor('blades') });
   layers.push({ layer: 'painted', base: shapeGeometry(set.shape, set.kind === 'leaf'), material: materialFor('painted') });
   if (set.kind === 'grass') layers.push({ layer: 'far', base: shapeGeometry(set.shape), material: materialFor('far') });
+
+  if (turned) { const one = new PlaneGeometry(1, 1); one.translate(0, 0.5, 0); layers.push({ layer: 'facing', base: one, material: materialFor('facing') }); }
 
   // Which block each card falls in.
   const count = set.matrices.length / 16;
@@ -986,6 +1055,7 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       stands[k * 4 + 3] = Math.hypot(set.matrices[i * 16], set.matrices[i * 16 + 1], set.matrices[i * 16 + 2]);
       for (let c = 0; c < 3; c++) { colours[k * 3 + c] = set.colours[i * 3 + c]; centres[k * 3 + c] = set.centres[i * 3 + c]; }
     });
+    let first: InstancedMesh | null = null;
     for (const { layer, base, material } of layers) {
       // Each block has its own geometry object, sharing the shape's buffers, because the centres are per card.
       const geometry = new BufferGeometry();
@@ -999,6 +1069,16 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
         for (let k = 0; k < m; k++) for (let c = 0; c < size; c++) to[k * size + c] = from[k * every * size + c];
         return to;
       };
+      if (layer === 'facing' && first) {
+        for (const name of ['aCentre', 'aAt', 'aTree']) if (first.geometry.hasAttribute(name)) geometry.setAttribute(name, first.geometry.getAttribute(name));
+        const mesh = new InstancedMesh(geometry, material, 0);
+        mesh.instanceMatrix = first.instanceMatrix; mesh.instanceColor = first.instanceColor; mesh.count = m;
+        mesh.name = first.name; mesh.boundingSphere = first.boundingSphere; mesh.receiveShadow = true; mesh.castShadow = false; mesh.matrixAutoUpdate = false; mesh.visible = false;
+        mesh.userData = { ground: false, layer: 'facing', level: levelled };
+        first.userData.layer = 'crossed';
+        meshes.push(mesh);
+        continue;
+      }
       const own: [string, Float32Array, number][] = [['aCentre', pick(centres, 3), 3], ['aAt', pick(stands, 4), 4]];
       if (trees) own.push(['aTree', pick(trees, 4), 4]);
       if (thinned) own.push(['aRank', Float32Array.from({ length: n }, (_, k) => k / n), 1]);
@@ -1016,6 +1096,8 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       mesh.userData.layer = layer === 'far' ? 'far' : split ? layer : sprigs ? 'sprays' : 'whole';
       if (levelled) mesh.userData.level = levelled;
       if (thinned && layer === 'painted') mesh.userData.thin = m;
+      if (options?.reach) mesh.userData.reach = options.reach;
+      first ??= mesh;
       meshes.push(mesh);
     }
   }
@@ -1113,6 +1195,9 @@ function gatherSprigs(mesh: InstancedMesh, eye: { x: number; y: number; z: numbe
   send(mesh.instanceMatrix, 16); send(mesh.instanceColor!, 3); send(own as InstancedInterleavedBuffer, OWN);
 }
 
+/** From how near its nearest tree a block of painted trees is drawn as one sheet to a tree, turned to the eye, in metres. */
+const FACING = 380;
+
 /**
  * Hides blocks of grass and flowers that are wholly beyond the range at which they are drawn;
  * and, where grass comes in two kinds, blades beyond the blade range and tufts wholly inside it.
@@ -1127,6 +1212,10 @@ export function cullCards(meshes: InstancedMesh[], eye: { x: number; y: number; 
     if (m.userData.thin) m.count = Math.min(m.userData.thin, Math.ceil(m.userData.thin * leafShare(Math.max(0, d - s.radius)) + 1));
     // Leaves: the sprigs gathered about the eye (above), and the painted sprays unless all of the block is within the sprigs' range.
     if (m.userData.layer === 'sprays') { m.visible = d + s.radius > sprigRange * 0.78; continue; }
+    // (Whole trees painted: three sheets crossed near by, one turned to the eye beyond; and what is drawn only so far, not past it.)
+    if (m.userData.layer === 'crossed') { m.visible = d - s.radius < FACING; continue; }
+    if (m.userData.layer === 'facing') { m.visible = d - s.radius >= FACING; continue; }
+    if (m.userData.reach) { m.visible = d - s.radius < m.userData.reach; continue; }
     if (m.userData.layer === 'far') { m.visible = d + s.radius > vegetationRange.value * 0.4 && d - s.radius < vegetationRange.value * FAR_GRASS; continue; }
     if (!m.userData.ground) continue;
     let show = d - s.radius < vegetationRange.value;

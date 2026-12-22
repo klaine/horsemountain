@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "check": "node tools/check.mjs",
     "skirun": "tsx tools/skiRun.ts",
+    "lyngen": "tsx lyngen/tools/lyngen.ts",
     "village": "tsx tools/village.ts",
     "sculpt": "tsx tools/sculpt.ts"
   },

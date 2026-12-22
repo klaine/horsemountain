@@ -725,7 +725,7 @@ const snowOn = (P: N, up: N): N => {
 };
 /** Snow's own colour: white, a little blue, and darker and greyer where it has been trodden. */
 // (A little under what fresh snow reflects: in a clear sun anything brighter was drawn as flat white, its shading lost.)
-const SNOW: [number, number, number] = [0.89, 0.92, 0.97];
+export const SNOW: [number, number, number] = [0.89, 0.92, 0.97];
 
 export const groundUniforms: { uGrassRange: { value: number }; uSward: { value: Vector3 }; uBare: { value: Vector4 } } = {
   uGrassRange: uniform(80) as N, uSward: uniform(new Vector3(0.225, 0.3, 0.066)) as N,
@@ -2134,6 +2134,12 @@ const grainOf = (away: N, facing: N): N => away.mul(2).div((cameraProjectionMatr
  * `away`, how far from the eye. What it gives: its colour, its normal, how much of the sky's light reaches it, how rough, and how
  * much of the sun's.
  */
+/**
+ * How far the steepest of a mountain's rock is shattered, 0 to 1 (asked: "do we need some additional material for fractured rock on very
+ * sharp peaks and such"): split by frost along near-upright joints into splinters a metre or two broad and some five high, with dark open
+ * cracks between, in places and not everywhere. At 0, as on every land but the Lyngen Alps, none of it is worked out.
+ */
+export const cragUniforms: { uShatter: { value: number } } = { uShatter: uniform(0) as N };
 const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown: N; away?: N; lie?: N; dust?: N; deep?: boolean; rock?: TextureSet }): { colour: N; normal: N; broad: N; cavity: N; rough: N; sun: N } => {
   const { P, n0, grain } = o, DIP = 0.09, STRENGTH = 3.4;
   // The picture's measures: metres to its repeat where it is the rock's shape, and where it is its grain; how deep the rock is
@@ -2269,12 +2275,18 @@ const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown:
         const fa: N = vec4(0, 0, 0, 1).toVar(), fb: N = vec4(0).toVar();
         If(oF1.greaterThan(0.001), () => { fa.assign(facetsBoth(vec2(sx.div(9.5).add(wv.mul(0.6)), y.div(6.5)).add(3.9), float(0.9)).mul(oF1.mul(eased).mul(FACETS[0]))); });
         If(oF2.greaterThan(0.001), () => { fb.assign(facetsBoth(vec2(sx.div(28).add(wv.mul(0.4)), y.div(19)).add(7.3), float(0.8)).mul(oF2.mul(eased).mul(FACETS[1]))); });
+        // (And shattered, `uShatter`: splinters standing along the joints, only where the ground is steeper than some fifty-five degrees.)
+        const split: N = vec4(0, 0, 0, 1).toVar(), oSplit: N = (cragUniforms.uShatter as N).mul(fade(0.22, 0.7)).mul(sstep(0.62, 0.42, lie)).mul(smoothstep(0.36, 0.58, farNoise(vec2(sx.div(23), y.div(31)).add(21.3)))).toVar();
+        If(oSplit.greaterThan(0.01), () => {
+          split.assign(facetsBoth(vec2(sx.div(1.7).add(wv.mul(5)).add(y.mul(0.09)), y.div(5.2)).add(6.1), float(1.1)).mul(oSplit.mul(0.34)));
+          joint.addAssign(one(smoothstep(0, 0.09, split.w.div(oSplit.mul(0.34)))).mul(oSplit).mul(one(smoothstep(0.1, 0.35, grain))).mul(1.5).mul(share));
+        });
         // (Their heights about their mean, some 0.63, so that the face stands no higher for them on the whole, and its hollows are
         // still darker than what stands.)
-        const h: N = gully.x.add(rib.x).add(chip.x).add(fa.x.sub(oF1.mul(eased).mul(FACETS[0] * 0.63))).add(fb.x.sub(oF2.mul(eased).mul(FACETS[1] * 0.63))), run: N = gully.y.div(19).add(rib.y.div(7.3)).add(chip.y.div(2.6)).add(fa.y.div(9.5)).add(fb.y.div(28)), up: N = gully.z.div(48).add(rib.z.div(17)).add(chip.z.div(3.1)).add(fa.z.div(6.5)).add(fb.z.div(19));
+        const h: N = gully.x.add(rib.x).add(chip.x).add(split.x.sub(oSplit.mul(0.34 * 0.63))).add(fa.x.sub(oF1.mul(eased).mul(FACETS[0] * 0.63))).add(fb.x.sub(oF2.mul(eased).mul(FACETS[1] * 0.63))), run: N = gully.y.div(19).add(rib.y.div(7.3)).add(chip.y.div(2.6)).add(fa.y.div(9.5)).add(fb.y.div(28)).add(split.y.div(1.7)), up: N = gully.z.div(48).add(rib.z.div(17)).add(chip.z.div(3.1)).add(fa.z.div(6.5)).add(fb.z.div(19)).add(split.z.div(5.2));
         face.addAssign((ax === 'x' ? vec4(h, run, up, 0) : vec4(h, 0, up, run)).mul(share));
         // (The blocks' share of it, kept apart: for the snow, which lies over them, `broad`.)
-        const bRun: N = fa.y.div(9.5).add(fb.y.div(28)), bUp: N = fa.z.div(6.5).add(fb.z.div(19));
+        const bRun: N = fa.y.div(9.5).add(fb.y.div(28)).add(split.y.div(1.7)), bUp: N = fa.z.div(6.5).add(fb.z.div(19)).add(split.z.div(5.2));
         blocked.addAssign((ax === 'x' ? vec4(0, bRun, bUp, 0) : vec4(0, 0, bUp, bRun)).mul(share));
         // (The grooves where two of the lesser blocks meet: a dark line, half a metre broad, where that is more than a point of the picture.)
         joint.addAssign(one(smoothstep(0, 0.05, fa.w.div(max(oF1.mul(eased).mul(FACETS[0]), 0.0001)))).mul(oJoint).mul(share));
@@ -2295,7 +2307,7 @@ const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown:
       });
 
       // ---- Put together.
-      let colour: N = o.base.mul(tone).mul(one(stain.mul(0.2))).mul(one(joint.mul(0.4)));
+      let colour: N = o.base.mul(tone).mul(one(stain.mul(0.2))).mul(one(clamp(joint.mul(0.4), 0, 0.7)));
       let under: N = o.under, standing: N = float(0.5), seen: N = float(0);
       if (pic) {
         // The picture where the line of sight met the stone: its colour (its lichen and its rust with it), the larger read for its
@@ -2383,6 +2395,11 @@ const farCrowns: N = Fn(([p]: [N]) => {
  * the height where rock takes over) and how much of a hollow it is, in the fields other
  * materials use for moss and damp.
  */
+/** Lit as the far land's snow is (`makeFarMaterial`), for what is laid upon it, the roads (`slopeRoads.ts`): by three's own lights alone they shone in the mountains' shade, blue on grey. `snow`, how much of it is. */
+export function litAsLand(m: MeshStandardNodeMaterial, snow: N): void {
+  const n: N = normalize(normalWorldGeometry);
+  lit(m, { irradiance: mix(uFallback.mul(float(0.55).add(n.y.mul(0.45))), bakedAt(n), uBake).add(bounceOf(n)), sky: mix(0.3, 1, uBake), snowSss: snow, gleam: mix(0.08, 0.55, snow) });
+}
 export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boolean } = {}): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 1, metalness: 0, color: new Color(1, 1, 1) });
   const f = fieldOf();

@@ -59,8 +59,8 @@ export interface InkArea { x0: number; z0: number; x1: number; z1: number }
  * tall the sheet is, and the point on it of a point of the world. (For what is drawn over the map afterwards: places' footprints.)
  * With an `area`, the map is of that stretch alone, at the scale that fills the sheet's breadth with it, and its key shorter.
  */
-export function inkFrame(plan: { hx: number; hz: number }, pixels = 2400, area?: InkArea): { edge: number; head: number; scale: number; W: number; H: number; msz: number; X: (x: number) => number; Z: (z: number) => number; x0: number; z0: number } {
-  const W = pixels, u = W / 2400, x0 = area ? area.x0 : -plan.hx, z0 = area ? area.z0 : -plan.hz;
+export function inkFrame(plan: { hx: number; hz: number }, pixels = 2400, area?: InkArea, finer = 1): { edge: number; head: number; scale: number; W: number; H: number; msz: number; X: (x: number) => number; Z: (z: number) => number; x0: number; z0: number } {
+  const W = pixels, u = W / 2400 / finer, x0 = area ? area.x0 : -plan.hx, z0 = area ? area.z0 : -plan.hz;
   const across = area ? area.x1 - area.x0 : 2 * plan.hx, down = area ? area.z1 - area.z0 : 2 * plan.hz;
   // (The map as broad as the page, and as tall as the world, or the stretch, is deep at that scale.)
   const edge = 70 * u, head = 190 * u, foot = (area ? 300 : 470) * u, msx = W - 2 * edge, scale = msx / across, msz = down * scale;
@@ -73,11 +73,11 @@ export function inkFrame(plan: { hx: number; hz: number }, pixels = 2400, area?:
  */
 export interface InkAreaOptions { area: InkArea; title: string; subtitle: string; route?: [number, number][]; routeName?: string }
 
-export function drawInkWorld(canvas: HTMLCanvasElement, w: WorldMap, opts: { pixels?: number; stretch?: InkAreaOptions } = {}): number {
-  const W = opts.pixels ?? 2400, u = W / 2400, stretch = opts.stretch;
+export function drawInkWorld(canvas: HTMLCanvasElement, w: WorldMap, opts: { pixels?: number; stretch?: InkAreaOptions; /** The pen so many times finer than the sheet's breadth would have it: for a large sheet, its marks closer. */ finer?: number } = {}): number {
+  const W = opts.pixels ?? 2400, u = W / 2400 / (opts.finer ?? 1), stretch = opts.stretch;
   const f = w.field, p = w.plan, hx = p.hx, hz = p.hz, nx = f.nx, nz = f.nz, h = f.data;
   const rng = new Rng(`world/${p.seed}`).fork('ink'), seed = Math.floor(rng.next() * 1e6);
-  const { edge, head, scale, H, msz, X, Z, x0: ax0, z0: az0 } = inkFrame(p, W, stretch?.area), msx = W - 2 * edge;
+  const { edge, head, scale, H, msz, X, Z, x0: ax0, z0: az0 } = inkFrame(p, W, stretch?.area, opts.finer), msx = W - 2 * edge;
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d')!;
   /** The lattice point nearest a point of the world. */

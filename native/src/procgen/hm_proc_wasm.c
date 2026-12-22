@@ -47,6 +47,11 @@ void hm_wasm_fine_land(const float *in, const uint8_t *held, int32_t nx, int32_t
     hm_proc_fine_land(in, held, nx, nz, x0, z0, cell, deeper, out);
 }
 
+__attribute__((export_name("hm_wasm_fine_rock")))
+void hm_wasm_fine_rock(const float *in, const uint8_t *held, int32_t nx, int32_t nz, float x0, float z0, float cell, float *out) {
+    hm_proc_fine_rock(in, held, nx, nz, x0, z0, cell, out);
+}
+
 __attribute__((export_name("hm_wasm_grow_tree")))
 const hm_wasm_tree_res *hm_wasm_grow_tree(uint32_t seed, int32_t is_pine,
                                           float ox, float oy, float oz,

@@ -350,3 +350,97 @@ export class Throw {
     return out.copy(b).sub(a).divideScalar(Math.max(1e-4, Math.min(this.total, t + e) - Math.max(0, t - e)));
   }
 }
+
+/** What a flight tells of itself, thrown (`Throw`) or dropped (`Drop`): when its canopy opens, when it is down, and where it is. */
+export type Flight = Pick<Throw, 'free' | 'chute' | 'total' | 'dir' | 'open' | 'at' | 'velocity'>;
+
+/**
+ * A drop out of the sky onto a point of the snow: falling, `dir` the way it goes on, then under its canopy, slowed to its sink and slower
+ * still near the snow. Where it comes down, `to`, may be moved as it falls (the ground there still coming): the whole of it goes along.
+ */
+export class Drop implements Flight {
+  readonly free = 6;
+  readonly chute: number;
+  readonly total: number;
+  readonly open = 75;
+  private static readonly STEP = 1 / 240;
+  private static readonly FALL = 42;
+  private static readonly ON = 13;
+  /** Under the canopy, a step at a time: how high over the landing, and how far short of it. */
+  private readonly highs: number[] = [];
+  private readonly short: number[] = [];
+
+  constructor(readonly to: Vector3, readonly dir: Vector3) {
+    let h = this.open, v = Drop.FALL, u = Drop.ON, x = 0;
+    const dt = Drop.STEP, on: number[] = [];
+    while (h > 0 && on.length < 240 * 60) {
+      this.highs.push(h); on.push(x);
+      const want = h > 6 ? 8 : 2.4 + 5.6 * (h / 6);
+      v += (want - v) * (1 - Math.exp(-3.4 * dt)); u += (3 - u) * (1 - Math.exp(-1.7 * dt));
+      h -= v * dt; x += u * dt;
+    }
+    this.highs.push(0); on.push(x);
+    for (const o of on) this.short.push(x - o);
+    this.chute = (this.highs.length - 1) * dt;
+    this.total = this.free + this.chute;
+  }
+
+  at(t: number, out = new Vector3()): Vector3 {
+    if (t < this.free) return out.copy(this.to).addScaledVector(this.dir, -this.short[0] - Drop.ON * (this.free - t)).setY(this.to.y + this.open + Drop.FALL * (this.free - t));
+    const f = clamp((t - this.free) / Drop.STEP, 0, this.highs.length - 1), i = Math.floor(f), j = Math.min(i + 1, this.highs.length - 1), w = f - i;
+    return out.copy(this.to).addScaledVector(this.dir, -(this.short[i] + (this.short[j] - this.short[i]) * w)).setY(this.to.y + this.highs[i] + (this.highs[j] - this.highs[i]) * w);
+  }
+
+  velocity(t: number, out = new Vector3()): Vector3 {
+    const e = 0.01, a = this.at(Math.max(0, t - e)), b = this.at(Math.min(this.total, t + e));
+    return out.copy(b).sub(a).divideScalar(Math.max(1e-4, Math.min(this.total, t + e) - Math.max(0, t - e)));
+  }
+}
+
+/**
+ * A jump off something flying (the helicopter, `slopeHeli.ts`), from where it is and going as it goes: falling and carried on, and from
+ * so high over the snow under a canopy, down onto it. Where it comes down is found first by itself (`to`), and may then be moved a
+ * little, to where can be stood (`to` set again): the flight bends over to it as it goes.
+ */
+export class Jump implements Flight {
+  readonly free: number; readonly chute: number; readonly total: number; readonly open: number;
+  readonly dir: Vector3;
+  readonly to = new Vector3();
+  /** Where it comes down of itself, over the level of the snow it was reckoned to. */
+  readonly falls: Vector3;
+  private static readonly STEP = 1 / 120;
+  private readonly highs: number[] = [];
+  private readonly on: number[] = [];
+
+  /** From `from`, going `v`, down to the level `low`; its way on so much of what it would be (`carried`). */
+  constructor(private readonly from: Vector3, v: Vector3, facing: Vector3, low: number, carried = 1) {
+    const dt = Jump.STEP, high = Math.max(1, from.y - low), level = new Vector3(v.x, 0, v.z);
+    this.dir = (level.length() > 1 ? level : facing.clone().setY(0)).normalize();
+    this.open = Math.min(75, high * 0.8);
+    let h = high, down = -v.y, u = Math.max(3, level.length()) * carried, x = 0, free = 0;
+    while (h > 0 && this.highs.length < 120 * 150) {
+      this.highs.push(h); this.on.push(x);
+      const t = this.highs.length * dt;
+      if (!free && h <= this.open && t > 0.45) free = t;
+      if (!free) { down += 9.81 * (1 - (down / 42) * Math.abs(down / 42)) * dt; u += (13 * carried - u) * (1 - Math.exp(-0.25 * dt)); }
+      else { const want = h > 6 ? 8 : 2.4 + 5.6 * (h / 6); down += (want - down) * (1 - Math.exp(-3.4 * dt)); u += (3 * carried - u) * (1 - Math.exp(-1.7 * dt)); }
+      h -= down * dt; x += u * dt;
+    }
+    this.highs.push(0); this.on.push(x);
+    this.total = (this.highs.length - 1) * dt; this.free = Math.min(free || 0.5, this.total * 0.7); this.chute = this.total - this.free;
+    this.falls = from.clone().addScaledVector(this.dir, x).setY(low);
+    this.to.copy(this.falls);
+  }
+
+  at(t: number, out = new Vector3()): Vector3 {
+    const n = this.highs.length - 1, f = clamp(t / Jump.STEP, 0, n), i = Math.floor(f), j = Math.min(i + 1, n), w = f - i, k = clamp(t / this.total, 0, 1), bent = k * k * (3 - 2 * k);
+    const on = this.on[i] + (this.on[j] - this.on[i]) * w, high = this.highs[i] + (this.highs[j] - this.highs[i]) * w;
+    return out.copy(this.from).addScaledVector(this.dir, on).setY(this.falls.y + high)
+      .add(new Vector3((this.to.x - this.falls.x) * bent, (this.to.y - this.falls.y) * bent, (this.to.z - this.falls.z) * bent));
+  }
+
+  velocity(t: number, out = new Vector3()): Vector3 {
+    const e = 0.01, a = this.at(Math.max(0, t - e)), b = this.at(Math.min(this.total, t + e));
+    return out.copy(b).sub(a).divideScalar(Math.max(1e-4, Math.min(this.total, t + e) - Math.max(0, t - e)));
+  }
+}

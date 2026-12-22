@@ -71,6 +71,8 @@ export class RunMapView {
   private drawn = false;
   /** How broad the map was last laid out at, in the screen's pixels. */
   private laidAt = 0;
+  /** Whether it is the map of all the land that is shown: tall, so scrolled, and its names laid over it, to be read at the size it is seen at. */
+  private whole = false;
   private hot: string | null = null;
   private opened: { id: string; from: HTMLElement | null } | null = null;
   private readonly shown: { info: RunInfo; run: MapRun | undefined; n: number }[];
@@ -79,8 +81,12 @@ export class RunMapView {
   constructor(
     /** Where the map goes (it fills it, keeping its shape), the list of the runs beside it, and where a run's card opens. */
     private readonly box: HTMLElement, private readonly list: HTMLElement, cardHost: HTMLElement,
-    private readonly map: RunMap | null, runs: RunInfo[],
-    private readonly o: { ride: (id: string) => void; best: (id: string) => number; times?: (id: string, length: number, fall: number) => { medal: string; said: string } },
+    private map: RunMap | null, runs: RunInfo[],
+    private readonly o: { ride: (id: string) => void; best: (id: string) => number; times?: (id: string, length: number, fall: number) => { medal: string; said: string };
+      /** Down by parachute to a point of the map, where that can be: what is there (or why not), and to go. */
+      drop?: () => { about: (x: number, z: number) => { no: string; high: number }; go: (x: number, z: number) => void } | null;
+      /** A map of more of the land, fetched when first asked for, and what the two are called. */
+      more?: { names: [string, string]; read: () => Promise<RunMap | null> } },
   ) {
     this.shown = runs.map((info, k) => ({ info, run: map?.runs.find((r) => r.id === info.id), n: k + 1 }));
     this.stage.className = 'stage';
@@ -96,17 +102,43 @@ export class RunMapView {
     this.svg.addEventListener('pointerover', (e) => this.setHot((e.target as Element).closest<SVGGElement>('.run')?.dataset.id ?? null));
     this.svg.addEventListener('pointerleave', () => this.setHot(null));
     // (And clicked anywhere else on the map, a card open is closed.)
-    this.svg.addEventListener('click', (e) => { const id = (e.target as Element).closest<SVGGElement>('.run')?.dataset.id; if (id) this.openCard(id, null); else this.closeCard(); });
+    this.svg.addEventListener('click', (e) => { const id = (e.target as Element).closest<SVGGElement>('.run')?.dataset.id; if (id) { this.closeDrop(); this.openCard(id, null); } else if (this.opened) this.closeCard(); else this.markDrop(e); });
     this.card.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); this.closeCard(); } });
     this.makeList();
+    if (map && o.more) this.offerMore(map, o.more);
     new ResizeObserver(() => this.fit()).observe(box);
+  }
+
+  /** A button on the map that turns it to the other, and back. */
+  private offerMore(own: RunMap, more: NonNullable<typeof this.o.more>) {
+    const b = document.createElement('button');
+    let other: RunMap | null = null, busy = false;
+    b.type = 'button'; b.className = 'more-map'; b.textContent = more.names[1];
+    b.onclick = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        if (this.map === own && !other) { b.textContent = 'Fetching…'; other = await more.read().catch(() => null); }
+        const to = this.map === own ? other : own;
+        if (!to) { b.textContent = 'Could not be fetched: try again'; return; }
+        this.closeCard(); this.closeDrop();
+        this.map = to; this.whole = to !== own; this.drawn = false; this.laidAt = 0;
+        this.box.classList.toggle('tall', this.whole);
+        this.draw();
+        // (Scrolled to where the run is, in the middle of it.)
+        const top = this.whole ? to.runs[0]?.points[0] : undefined;
+        if (top) this.box.scrollTop = (this.toY(top[1]) / this.cw) * this.laidAt - this.box.clientHeight / 2;
+        b.textContent = more.names[to === own ? 1 : 0];
+      } finally { busy = false; }
+    };
+    this.stage.append(b);
   }
 
   /** The dungeon shown on the map as far as it has been seen (laid out again with it); none, none shown. */
   setDungeon(d: MapDungeon | null) { this.dungeon = d; this.laidAt = 0; this.fit(); }
 
-  /** Whether a run's card is open. */
-  get carding() { return !!this.opened; }
+  /** Whether a run's card is open, or a point's. */
+  get carding() { return !!this.opened || !!this.dropping; }
 
   /**
    * The map drawn: the world's ink map of the stretch, `pixels` across as a sheet (its title and key under it cut away, its frame
@@ -118,8 +150,8 @@ export class RunMapView {
     const m = this.map, sheet = document.createElement('canvas');
     const world: WorldMap = {
       plan: { seed: m.plan.seed, hx: m.plan.hx, hz: m.plan.hz } as WorldPlan, name: m.worldName, regions: m.regions,
-      peakNames: m.peaks.map((q) => q.name), peaks: m.peaks.map(({ x, z, y }) => ({ x, z, y })),
-      field: m.field, sea: m.sea, lake: m.lake, cover: m.cover, rivers: m.rivers, places: [], towns: m.towns, ways: m.ways,
+      peakNames: this.whole ? [] : m.peaks.map((q) => q.name), peaks: this.whole ? [] : m.peaks.map(({ x, z, y }) => ({ x, z, y })),
+      field: m.field, sea: m.sea, lake: m.lake, cover: m.cover, rivers: m.rivers, places: [], towns: this.whole ? [] : m.towns, ways: this.o.more ? [] : m.ways,
     };
     drawInkWorld(sheet, world, { pixels, stretch: { area: m.area, title: '', subtitle: '' } });
     // (Cut to the outer line of its frame and a little paper beyond.)
@@ -141,7 +173,7 @@ export class RunMapView {
     if (!this.drawn) return;
     const bw = this.box.clientWidth, bh = this.box.clientHeight;
     if (!bw || !bh) return;
-    const s = Math.min(bw / this.cw, bh / this.ch), w = Math.floor(this.cw * s);
+    const s = this.whole ? Math.min(bw, 900) / this.cw : Math.min(bw / this.cw, bh / this.ch), w = Math.floor(this.cw * s);
     // (Laid out again only when the map is seen at another size: laid out anew, what was under the pointer is made again, and a
     // click begun on a run before it was not a click.)
     if (w === this.laidAt) return;
@@ -155,6 +187,7 @@ export class RunMapView {
    * (not where the map is seen small, where the list beside it names them), the cartouche and the compass rose.
    */
   private lay(k: number) {
+    this.closeDrop();
     const parts: string[] = [], boxes: [number, number, number, number][] = [], W = this.cw, H = this.ch;
     // (The cartouche and the rose drawn smaller where the map is seen small, as on a phone, down to what can still be read.)
     const inner = this.inset, named = W / k >= 520, z = Math.min(1, Math.max(0.62, W / k / 760));
@@ -236,7 +269,35 @@ export class RunMapView {
       marks.push(`<g class="run${this.hot === s.info.id ? ' hot' : ''}" data-id="${s.info.id}"><g class="medal" transform="translate(${x} ${y})"><path d="${markPath(g, r)}" fill="${g.ink}" stroke="${PAPER}" stroke-width="2" vector-effect="non-scaling-stroke"/>
         <text x="0" y="${0.5 * k}" text-anchor="middle" dominant-baseline="central" fill="${PAPER}" font-size="${13 * k}" font-family="Cinzel, Georgia, serif" font-weight="700">${s.n}</text></g>${name}</g>`);
     });
-    this.svg.innerHTML = parts.join('') + marks.join('') + this.layDeeps(k) + this.layDungeon(k, z, best, corners, free, boxes);
+    this.svg.innerHTML = this.layRoads() + parts.join('') + (this.whole ? this.layNames(k, free, boxes) : '') + marks.join('') + this.layDeeps(k) + this.layDungeon(k, z, best, corners, free, boxes);
+  }
+
+  /** The real roads, on a land that has them (asked: "should the main roads show on the map"): laid over the ink rather than drawn in it, where they were lost among its woods and hills; the main ones broad, the lesser thin. */
+  private layRoads(): string {
+    if (!this.o.more || !this.map?.ways.length) return '';
+    const d = (kind: string) => this.map!.ways.filter((w) => w.kind === kind).map((w) => w.points.map(([x, z], k) => `${k ? 'L' : 'M'}${this.toX(x).toFixed(1)} ${this.toY(z).toFixed(1)}`).join('')).join('');
+    const road = d('road'), track = d('track'), line = (path: string, colour: string, w: number) => `<path d="${path}" fill="none" stroke="${colour}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+    return `<g class="roads" aria-hidden="true" style="pointer-events:none">${line(track, PAPER, 3)}${line(track, '#8a6a45', 1.3)}${line(road, PAPER, 5.5)}${line(road, '#7a3f22', 2.6)}</g>`;
+  }
+
+  /** The peaks and the villages of the map of all the land, marked and named, each name where it covers nothing: larger than the ink map's own, which would be too small to read. */
+  private layNames(k: number, free: (b: [number, number, number, number]) => boolean, boxes: [number, number, number, number][]): string {
+    const out: string[] = [], small = this.cw / k < 520, fs = (small ? 12.5 : 15) * k, r = 5 * k, m = this.map!;
+    const name = (text: string, x: number, y: number) => {
+      const w = text.length * fs * 0.47 + 4 * k;
+      for (const [tx, ty, anchor] of [[x + 9 * k, y, 'start'], [x - 9 * k, y, 'end'], [x, y - 14 * k, 'middle'], [x, y + 15 * k, 'middle']] as const) {
+        const bx = anchor === 'start' ? tx : anchor === 'end' ? tx - w : tx - w / 2, b: [number, number, number, number] = [bx, ty - fs * 0.6, bx + w, ty + fs * 0.5];
+        if (!free(b)) continue;
+        boxes.push(b);
+        out.push(`<text class="name" x="${tx}" y="${ty}" text-anchor="${anchor}" dominant-baseline="central" font-size="${fs}">${esc(text)}</text>`);
+        return;
+      }
+    };
+    for (const p of m.peaks) { const x = this.toX(p.x), y = this.toY(p.z); out.push(`<path d="M ${x} ${y - r} L ${x + r} ${y + r * 0.7} L ${x - r} ${y + r * 0.7} Z" fill="${INK}" stroke="${PAPER}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`); }
+    for (const t of m.towns) out.push(`<circle cx="${this.toX(t.x)}" cy="${this.toY(t.z)}" r="${3.6 * k}" fill="${INK}" stroke="${PAPER}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`);
+    for (const p of m.peaks) name(small ? p.name : `${p.name} · ${Math.round(p.y)} m`, this.toX(p.x), this.toY(p.z));
+    for (const t of m.towns) name(t.name, this.toX(t.x), this.toY(t.z));
+    return `<g class="names" aria-hidden="true" style="pointer-events:none">${out.join('')}</g>`;
   }
 
   /**
@@ -362,7 +423,40 @@ export class RunMapView {
     this.card.querySelector<HTMLButtonElement>('.ride')!.focus({ preventScroll: true });
   }
 
+  /** The point clicked to be dropped to, in the picture's pixels, and its mark. */
+  private dropping: SVGGElement | null = null;
+  /** A point of the map clicked, off the runs: marked, and its card, to go down to it by parachute (or why it cannot be). */
+  private markDrop(e: MouseEvent) {
+    const drop = this.o.drop?.(), box = this.svg.getBoundingClientRect();
+    this.closeDrop();
+    if (!drop || !box.width) return;
+    const px = ((e.clientX - box.left) / box.width) * this.cw, py = ((e.clientY - box.top) / box.height) * this.ch;
+    if (px < this.inset || py < this.inset || px > this.cw - this.inset || py > this.ch - this.inset) return;
+    const x = (px - this.toX(0)) / (this.toX(1) - this.toX(0)), z = (py - this.toY(0)) / (this.toY(1) - this.toY(0)), k = this.cw / box.width, a = drop.about(x, z);
+    const g = document.createElementNS(NS, 'g');
+    // (A canopy over the point, its lines drawn to it.)
+    g.setAttribute('aria-hidden', 'true');
+    g.innerHTML = `<g transform="translate(${px} ${py}) scale(${k})"><path d="M -13 -20 A 13 12 0 0 1 13 -20 Q 6.5 -24 0 -20 Q -6.5 -24 -13 -20 Z" fill="#c0322b" stroke="${PAPER}" stroke-width="1.5"/><path d="M -13 -20 L 0 0 L 13 -20 M 0 -20 V 0" fill="none" stroke="${INK}" stroke-width="1.3"/><circle r="3.4" fill="#c0322b" stroke="${PAPER}" stroke-width="1.5"/></g>`;
+    this.svg.append(g);
+    this.dropping = g;
+    this.card.innerHTML = `
+      <div class="top"><span></span><div><div class="name" id="runCardName">Parachute drop</div><div class="grade">${a.no ? esc(a.no) : `${a.high} m above the sea`}</div></div>
+        <button type="button" class="x" aria-label="Back to the map" title="Back to the map">✕</button></div>
+      <p class="about">${a.no ? 'Choose another point on the map.' : 'Down onto the snow there, and off wherever you like. Not timed.'}</p>
+      ${a.no ? '' : '<button type="button" class="ride on">Parachute in here</button>'}`;
+    this.card.hidden = false;
+    this.card.querySelector<HTMLButtonElement>('.x')!.onclick = () => this.closeCard();
+    const go = this.card.querySelector<HTMLButtonElement>('.ride');
+    if (go) { go.onclick = () => drop.go(x, z); go.focus({ preventScroll: true }); }
+  }
+  private closeDrop() {
+    if (!this.dropping) return;
+    this.dropping.remove(); this.dropping = null;
+    this.card.hidden = true;
+  }
+
   closeCard() {
+    this.closeDrop();
     if (!this.opened) return;
     const from = this.opened.from;
     this.opened = null;

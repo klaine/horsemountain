@@ -33,8 +33,12 @@ export class Planting {
   readonly firs: CardSet = { kind: 'fir', shape: 'tuft', shadow: false, matrices: [], colours: [], centres: [] };
   readonly farTrees: CardSet = { kind: 'tree', shape: 'tuft', shadow: false, matrices: [], colours: [], centres: [] };
 
+  /** The bare trees of the north in winter: the sprays of fine twigs at their limbs' ends, and whole ones painted, far off. */
+  readonly twigs: CardSet = { kind: 'twig', shape: 'card', shadow: true, matrices: [], colours: [], centres: [] };
+  readonly birches: CardSet = { kind: 'birch', shape: 'tuft', shadow: false, matrices: [], colours: [], centres: [] };
+
   get sets(): CardSet[] {
-    return [this.grass, this.flowers, this.ferns, this.herbs, this.reeds, this.leaves, this.needles, this.pines, this.firs, this.farTrees].filter((s) => s.matrices.length > 0);
+    return [this.grass, this.flowers, this.ferns, this.herbs, this.reeds, this.leaves, this.needles, this.pines, this.firs, this.farTrees, this.twigs, this.birches].filter((s) => s.matrices.length > 0);
   }
 
   /** Adds a card whose place and size have just been composed, with its colour and the point its shading curves about. */
@@ -93,6 +97,12 @@ export class Planting {
   farTree(fir: boolean, x: number, y: number, z: number, width: number, height: number, yaw: number, colour: Colour): void {
     M.compose(P.set(x, y, z), Q.setFromEuler(E.set(0, yaw, 0)), S.set(width, height, width));
     this.push(fir ? this.firs : this.farTrees, colour, x, y + height * 0.35, z);
+  }
+
+  /** A bare tree far off, as `farTree`. */
+  farBirch(x: number, y: number, z: number, width: number, height: number, yaw: number, colour: Colour): void {
+    M.compose(P.set(x, y, z), Q.setFromEuler(E.set(0, yaw, 0)), S.set(width, height, width));
+    this.push(this.birches, colour, x, y + height * 0.35, z);
   }
 
   /**

@@ -18,14 +18,14 @@
  */
 import { BufferAttribute, Group, InstancedMesh, type Material, Matrix4, Mesh, MultiplyBlending, type Object3D, PlaneGeometry, Quaternion, type Texture, Vector3 } from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
-import { attribute, length, mix, positionLocal, smoothstep, step, uv, vec3 } from 'three/tsl';
+import { attribute, cameraPosition, distance, length, mix, positionLocal, positionWorld, smoothstep, step, uv, vec3 } from 'three/tsl';
 import { fbm2 } from '../src/core/rng';
 import { growTreeWasm, HM_PROC_CARD_FLOATS, HM_PROC_VERT_FLOATS, procSeed } from '../src/procgen/wasm';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import { type Colour, Planting } from '../src/render/planting';
 import type { CardSet } from '../src/render/scene';
 import { makeSiteMaterial } from '../src/render/siteMaterial';
-import { doneGenerating, generateTextureSet } from '../src/render/textures';
+import { doneGenerating, generateTextureSet, type TextureSet } from '../src/render/textures';
 import { cullCards, makeCards, paintCards, treeGrownMap, treeLevels, type TreeLevel, treeShare, vegetationUniforms } from '../src/render/vegetation';
 
 /** What lies on the world's land (`COVER` in the game's `src/core/world.ts`). */
@@ -46,6 +46,8 @@ export interface WoodsGround {
   /** What lies there (`COVER`), and the world's cover as it is kept, on the far grid's lattice, for how far inside a wood a point is. */
   coverAt(x: number, z: number): number;
   cover: { data: Uint8Array; nx: number; nz: number; x0: number; z0: number; cell: number };
+  /** And past that lattice, on a coarser one, where the land goes on. */
+  coverPast?: { data: Uint8Array; nx: number; nz: number; x0: number; z0: number; cell: number };
   /** Where none may stand: on the run's snow. */
   keepOff(x: number, z: number): boolean;
   /** The world's own number, for each tree's choices; the sky's light, which lights the wood. */
@@ -56,7 +58,27 @@ export interface WoodsGround {
    * come in as much higher up, so that they still come in toward the woods' upper edge.
    */
   lift?: number;
+  /**
+   * How far these woods are the bare birches of the far north (`BIRCHES`, with grey alders by the shore), and not spruce and pine to the
+   * top: said for Lyngen alone. None, the woods as they were.
+   */
+  birches?: boolean;
+  /** How much thinner than a wood the trees stand at a point, 0 (none) to 1 (as thick): on a run skied between them. */
+  thin?(x: number, z: number): number;
+  /**
+   * Where the ground comes and goes under the eye (`slopeTiles.ts`): the whole of where trees may be grown, `box` being then only where
+   * they always stand; and whether the ground of a square is there yet, `size` metres from its least corner. The rest are stood on it by `plant`.
+   */
+  roams?: { box: [number, number, number, number]; ready(x0: number, z0: number, size: number): boolean };
 }
+
+/**
+ * Lyngen's woods (asked: "and create needed new tree species"): at seventy degrees north the forest is mountain birch, all the way up
+ * to the treeline, where it stands low and crooked; pine and spruce only in stands on the lower ground, fewer the higher, gone between
+ * the heights of `conifers`; and grey alder among the birches near the sea, below `alder` metres. A stand is where a slow noise is over
+ * `stands`. Heights are the land's own, in metres.
+ */
+const BIRCHES = { conifers: [90, 260], stands: [0.47, 0.56], most: 0.85, alder: [25, 70], alders: 0.4 } as const;
 
 export interface Woods {
   group: Group;
@@ -64,12 +86,18 @@ export interface Woods {
   update(eye: Vector3, seconds: number): void;
   /** Lets go of every block grown, when its land is let go of. */
   dispose(): void;
+  /**
+   * The trees of a piece of ground that has come (its least corner, and how far across), stood on it a step at a time: which they are, for
+   * what goes into them, and how to let go of them. None where the woods always stand. (`afar`: only looked at, from past where the
+   * shadows at their feet and the shrubs are drawn: the painted trees alone.)
+   */
+  plant(x0: number, z0: number, size: number, afar: boolean): Generator<void, { trees: { x: number; z: number; tall: number }[]; show(on: boolean): void; dispose(): void }>;
 }
 
 // ---------------------------------------------------------------- where they stand (`treesIn`, `woodDepth` in the game's `dress.ts`)
 
 /** A tree of the world: where it stands, what it is, how tall and stout, and a number of its own. */
-interface WorldTree { x: number; z: number; kind: 'spruce' | 'pine'; tall: number; girth: number; own: number }
+interface WorldTree { x: number; z: number; kind: 'spruce' | 'pine' | 'birch' | 'alder'; tall: number; girth: number; own: number }
 
 /**
  * How far a point lies inside the world's woods, in metres: more than nothing in a wood (how far in from its edge), less than nothing
@@ -112,10 +140,10 @@ function woodDepth(cover: Uint8Array, nx: number, nz: number, x0: number, z0: nu
  * (by the world's own heights, less `lift`); spruce too low down, where the game grows oaks and ashes. The same trees whoever asks, so that a tree
  * drawn far off as a card and near by whole is the same tree.
  */
-function treesIn(x0: number, z0: number, size: number, g: WoodsGround, depthAt: (x: number, z: number) => number): WorldTree[] {
+function treesIn(x0: number, z0: number, size: number, g: WoodsGround, depthAt: (x: number, z: number) => number, box = g.roams?.box ?? g.box): WorldTree[] {
   const CELL = 7, out: WorldTree[] = [], seed = g.seed;
   const hash = (i: number, j: number, k: number) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(k + seed, 1274126177); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
-  const [bx0, bz0, bx1, bz1] = g.box;
+  const [bx0, bz0, bx1, bz1] = box;
   for (let j = Math.floor(z0 / CELL); j < Math.ceil((z0 + size) / CELL); j++) for (let i = Math.floor(x0 / CELL); i < Math.ceil((x0 + size) / CELL); i++) {
     for (let pair = 0; pair < 2; pair++) {
       const o = pair * 10, x = (i + 0.1 + 0.8 * hash(i, j, 1 + o)) * CELL, z = (j + 0.1 + 0.8 * hash(i, j, 2 + o)) * CELL;
@@ -130,10 +158,21 @@ function treesIn(x0: number, z0: number, size: number, g: WoodsGround, depthAt: 
       const chance = cv === COVER.forest
         ? thin * (pair ? 0.3 * smooth((deep - 18) / 25) * smooth((dense - 0.3) / 0.3) : (0.32 + 0.6 * smooth(deep / 26)) * (0.8 + 0.2 * smooth((dense - 0.3) / 0.3)))
         : pair ? 0 : Math.max(straggle, open * (0.022 + 0.2 * (1 - smooth(-deep / 45))));
-      if (y < 2 || hash(i, j, 3 + o) > chance) continue;
+      if (y < 2 || hash(i, j, 3 + o) > chance * (g.thin?.(x, z) ?? 1)) continue;
       if (g.steepAt(x, z) > 0.75) continue;
       const up = y - (g.lift ?? 0), r = hash(i, j, 4 + o), high = smooth((up - 90) / 120);
       const kind: WorldTree['kind'] = up > 260 || r < high * 0.45 ? 'pine' : 'spruce';
+      if (g.birches) {
+        const stand = smooth((fbm2(x * 0.0065 + 31, z * 0.0065 + seed * 0.01, 3) - BIRCHES.stands[0]) / (BIRCHES.stands[1] - BIRCHES.stands[0]));
+        const conifer = BIRCHES.most * stand * (1 - smooth((y - BIRCHES.conifers[0]) / (BIRCHES.conifers[1] - BIRCHES.conifers[0])));
+        if (hash(i, j, 8 + o) >= conifer) {
+          const alder = hash(i, j, 9 + o) < BIRCHES.alders * (1 - smooth((y - BIRCHES.alder[0]) / (BIRCHES.alder[1] - BIRCHES.alder[0])));
+          // (Eight or nine metres in the valley, half that at the treeline.)
+          const s = hash(i, j, 6 + o), low = 1 - 0.5 * smooth((up + 60) / 300);
+          out.push({ x, z, kind: alder ? 'alder' : 'birch', tall: (alder ? 7 + 3 * s : 6 + 3.5 * s) * low, girth: 0.14 + 0.08 * s, own: hash(i, j, 7 + o) });
+          continue;
+        }
+      }
       const s = hash(i, j, 6 + o), stunt = (1 - 0.35 * smooth((up - 220) / 120)) * (0.85 + 0.15 * smooth(deep / 20));
       const tall = (kind === 'spruce' ? 9 + 5 * s : 10 + 5 * s) * stunt;
       out.push({ x, z, kind, tall, girth: 0.18 + 0.1 * s, own: hash(i, j, 7 + o) });
@@ -152,7 +191,7 @@ const SNOWED: Colour = [0.8, 0.84, 0.9];
  * wood's meshes, whose numbers `owners` gives, four to a point, once all is grown (for the levels to give way tree by tree).
  */
 function tagger(planting: Planting, wood: Map<string, MeshBuilder>) {
-  const sets = (): CardSet[] => [planting.leaves, planting.needles, planting.pines, planting.firs, planting.farTrees];
+  const sets = (): CardSet[] => [planting.leaves, planting.needles, planting.pines, planting.firs, planting.farTrees, planting.twigs, planting.birches];
   const runs = new Map<string, number[]>();
   let cardsBefore: number[] = [], woodBefore = new Map<string, number>();
   return {
@@ -174,7 +213,7 @@ function tagger(planting: Planting, wood: Map<string, MeshBuilder>) {
 }
 
 /**
- * Trees grown via the shared C11 -> WebAssembly conifer generator (`native/src/procgen/hm_proc_trees.c`),
+ * Trees grown via the shared C11 -> WebAssembly tree generator (`native/src/procgen/hm_proc_trees.c`),
  * producing byte-for-byte identical spruce & pine geometry, branches, cards, and directional winter snow pillows
  * across both Browser and Native.
  */
@@ -183,27 +222,45 @@ function treeGrower(heightAt: (x: number, z: number) => number, light: boolean) 
   const planting = new Planting(), wood = new Map<string, MeshBuilder>();
   const mesh = (name: string) => { let m = wood.get(name); if (!m) wood.set(name, (m = new MeshBuilder(4096))); return m; };
   const tag = tagger(planting, wood);
+  /** Which of a tree's points was laid where (its number in the builder, and one), by a hash of its place and of its place on the bark. */
+  let laid = new Int32Array(1 << 14), laidAs = new Int32Array(1 << 14);
   return {
     grow(t: WorldTree) {
       const y = heightAt(t.x, t.z);
-      const isPine = t.kind === 'pine';
       const seed = procSeed(`tree/${t.x.toFixed(1)},${t.z.toFixed(1)}`);
       tag.begin();
-      const res = growTreeWasm(seed, isPine, t.x, y, t.z, t.tall, t.girth, t.own, detail, true);
-      const wb = mesh(isPine ? 'barkPine' : 'barkFir');
+      const res = growTreeWasm(seed, t.kind, t.x, y, t.z, t.tall, t.girth, t.own, detail, true);
+      const wb = mesh(t.kind === 'pine' ? 'barkPine' : t.kind === 'spruce' ? 'barkFir' : 'barkBirch');
       const wv = res.wood;
-      for (let i = 0; i + 2 < res.woodCount; i += 3) {
-        const k0 = i * HM_PROC_VERT_FLOATS, k1 = (i + 1) * HM_PROC_VERT_FLOATS, k2 = (i + 2) * HM_PROC_VERT_FLOATS;
-        const v0 = wb.addVertex(wv[k0], wv[k0 + 1], wv[k0 + 2], wv[k0 + 3], wv[k0 + 4], wv[k0 + 5], wv[k0 + 6], wv[k0 + 7], wv[k0 + 8], wv[k0 + 9], wv[k0 + 10]);
-        const v1 = wb.addVertex(wv[k1], wv[k1 + 1], wv[k1 + 2], wv[k1 + 3], wv[k1 + 4], wv[k1 + 5], wv[k1 + 6], wv[k1 + 7], wv[k1 + 8], wv[k1 + 9], wv[k1 + 10]);
-        const v2 = wb.addVertex(wv[k2], wv[k2 + 1], wv[k2 + 2], wv[k2 + 3], wv[k2 + 4], wv[k2 + 5], wv[k2 + 6], wv[k2 + 7], wv[k2 + 8], wv[k2 + 9], wv[k2 + 10]);
-        wb.setOpen(v0, wv[k0 + 12]); wb.setOpen(v1, wv[k1 + 12]); wb.setOpen(v2, wv[k2 + 12]);
-        wb.addTriangle(v0, v1, v2);
-      }
+      // (A limb's points each come from the generator as often as there are triangles about them, six times over. Laid once, and shared:
+      // told by their places and where they lie on the bark, bit for bit, as the generator gives the same point the same numbers each
+      // time. The bark of the woods about the eye had taken five and eight hundred megabytes, more than all the rest of the page.)
+      const bits = new Uint32Array(wv.buffer, wv.byteOffset, res.woodCount * HM_PROC_VERT_FLOATS);
+      while (laid.length < res.woodCount * 2) { laid = new Int32Array(laid.length * 2); laidAs = new Int32Array(laid.length); }
+      laid.fill(0);
+      const mask = laid.length - 1;
+      const point = (i: number): number => {
+        const k = i * HM_PROC_VERT_FLOATS;
+        let h = 0;
+        for (let c = 0; c < 8; c++) { h = Math.imul(h ^ bits[k + c], 0x9e3779b1); h ^= h >>> 15; }
+        for (let at = h & mask; ; at = (at + 1) & mask) {
+          if (!laid[at]) {
+            const id = wb.addVertex(wv[k], wv[k + 1], wv[k + 2], wv[k + 3], wv[k + 4], wv[k + 5], wv[k + 6], wv[k + 7], wv[k + 8], wv[k + 9], wv[k + 10]);
+            wb.setOpen(id, wv[k + 12]);
+            laid[at] = i + 1; laidAs[at] = id;
+            return id;
+          }
+          const o = (laid[at] - 1) * HM_PROC_VERT_FLOATS;
+          let same = true;
+          for (let c = 0; c < 13 && same; c++) same = bits[o + c] === bits[k + c];
+          if (same) return laidAs[at];
+        }
+      };
+      for (let i = 0; i + 2 < res.woodCount; i += 3) wb.addTriangle(point(i), point(i + 1), point(i + 2));
       const cv = res.cards;
       for (let i = 0; i < res.cardCount; i++) {
         const k = i * HM_PROC_CARD_FLOATS;
-        const set = cv[k + 23] > 0.5 ? planting.pines : planting.needles;
+        const set = cv[k + 23] > 2.5 ? planting.twigs : cv[k + 23] > 0.5 ? planting.pines : planting.needles;
         for (let m = 0; m < 16; m++) set.matrices.push(cv[k + m]);
         set.centres.push(cv[k + 16], cv[k + 17], cv[k + 18]);
         set.colours.push(cv[k + 19], cv[k + 20], cv[k + 21]);
@@ -225,7 +282,8 @@ function farTrees(trees: WorldTree[], heightAt: (x: number, z: number) => number
     // (Its needles' green and its snow's white are the card's, `snowed`: this only sets one tree a little apart from the next.)
     const c: Colour = [c0[0] * k, c0[1] * k, c0[2] * k];
     tag.begin();
-    planting.farTree(true, t.x, y - 0.5, t.z, t.tall * 0.42, t.tall, t.own * 6.283, c);
+    if (t.kind === 'birch' || t.kind === 'alder') { const a = t.kind === 'alder' ? 0.72 * k : k; planting.farBirch(t.x, y - 0.3, t.z, t.tall * 0.76, t.tall * 1.06, t.own * 6.283, [a, a, a]); }
+    else planting.farTree(true, t.x, y - 0.5, t.z, t.tall * 0.42, t.tall, t.own * 6.283, c);
     tag.end(t.x, y, t.z, t.own);
   }
   planting.firs.snowed = true;
@@ -240,24 +298,30 @@ function farTrees(trees: WorldTree[], heightAt: (x: number, z: number) => number
  * together again before it is first drawn, at some milliseconds each, and a block came in with a jolt.)
  */
 const LOW = 32, HALF = 5120;
-let kit: { grown: ReturnType<typeof treeGrownMap>; barks: Record<string, Material>; painted: Map<string, Texture>; cards: Map<string, Material>; active: unknown } | null = null;
-function kitOf(texSize: number) {
-  if (kit) return kit;
-  const grown = treeGrownMap(HALF, HALF, LOW);
-  const moss = generateTextureSet('moss', texSize / 2, 9), barkPine = generateTextureSet('barkPine', texSize, 61), barkFir = generateTextureSet('barkFir', texSize, 67);
-  doneGenerating();
-  const makers: Record<string, () => Material> = {
-    barkPine: () => makeSiteMaterial(barkPine, moss, { normalScale: 2, mossScale: 2.5, matt: true, deep: 0.04, hollow: 0.35, snowed: true }),
-    barkFir: () => makeSiteMaterial(barkFir, moss, { normalScale: 2, mossScale: 2.5, matt: true, deep: 0.03, hollow: 0.6, snowed: true }),
-  };
-  const barks: Record<string, Material> = {};
-  for (const [name, make] of Object.entries(makers)) for (const level of ['whole', 'simple'] as const) {
-    const m = make() as Material & { positionNode: unknown }, tree = attribute('aTree', 'vec4');
+let kit: { grown: ReturnType<typeof treeGrownMap>; moss: TextureSet; barks: Record<string, Material>; painted: Map<string, Texture>; cards: Map<string, Material>; active: unknown } | null = null;
+/** A bark's two materials, for trees whole and simple. */
+function addBark(barks: Record<string, Material>, name: string, bark: TextureSet, moss: TextureSet, o: { deep: number; hollow: number }): void {
+  for (const level of ['whole', 'simple'] as const) {
+    const m = makeSiteMaterial(bark, moss, { normalScale: 2, mossScale: 2.5, matt: true, snowed: true, ...o }) as Material & { positionNode: unknown }, tree = attribute('aTree', 'vec4');
     m.positionNode = mix(tree.xyz, positionLocal, step(0.5, treeShare(level, tree)));
     m.userData.shared = true;
     barks[`${name}:${level}`] = m;
   }
-  return (kit = { grown, barks, painted: new Map(), cards: new Map(), active: null });
+}
+/** The birches' bark, painted once and only for a land that has them. */
+function birchBark(k: NonNullable<typeof kit>, texSize: number): void {
+  if (k.barks['barkBirch:whole']) return;
+  addBark(k.barks, 'barkBirch', generateTextureSet('barkBirch', texSize, 71), k.moss, { deep: 0.01, hollow: 0.2 });
+  doneGenerating();
+}
+function kitOf(texSize: number, half = HALF) {
+  if (kit) return kit;
+  const grown = treeGrownMap(half, half, LOW);
+  const moss = generateTextureSet('moss', texSize / 2, 9), barks: Record<string, Material> = {};
+  addBark(barks, 'barkPine', generateTextureSet('barkPine', texSize, 61), moss, { deep: 0.04, hollow: 0.35 });
+  addBark(barks, 'barkFir', generateTextureSet('barkFir', texSize, 67), moss, { deep: 0.03, hollow: 0.6 });
+  doneGenerating();
+  return (kit = { grown, moss, barks, painted: new Map(), cards: new Map(), active: null });
 }
 
 /** Cards of a planting made into meshes, each kind's painting made once; trees' cards at the level they are drawn at, with the kit's materials. */
@@ -317,44 +381,70 @@ export function paintNearer(on: boolean): void {
   MID = treeLevels.uFar.value.y + treeLevels.uSoft.value + BEYOND;
 }
 
+/**
+ * How far off, in metres, the soft shadows at the trees' feet are drawn, and in blocks how large; and the shrubs, knee high (they were
+ * drawn to the far side of the valley, where none is a point of the picture: four in five of all the woods' draw calls).
+ */
+const SHADED = 620, SHADE_LOT = 160, SHRUBS = 170;
+
 /** The woods of the land about a run; its textures `texSize` across. */
 export function sliceWoods(g: WoodsGround, texSize: number): Woods {
-  const k = kitOf(texSize), group = new Group();
+  // (Wider where the woods are gone about in, to where the land ends: but for the far shores, past where any stand.)
+  const k = kitOf(texSize, g.roams ? 6656 : HALF), group = new Group();
+  if (g.birches) birchBark(k, texSize);
   group.name = 'woods';
-  const cv = g.cover, depthAt = woodDepth(cv.data, cv.nx, cv.nz, cv.x0, cv.z0, cv.cell);
+  const cv = g.cover, far = g.coverPast, depthIn = woodDepth(cv.data, cv.nx, cv.nz, cv.x0, cv.z0, cv.cell), depthPast = far && woodDepth(far.data, far.nx, far.nz, far.x0, far.z0, far.cell);
+  const depthAt = (x: number, z: number) => (depthPast && (x < cv.x0 || z < cv.z0 || x > cv.x0 + (cv.nx - 1) * cv.cell || z > cv.z0 + (cv.nz - 1) * cv.cell) ? depthPast : depthIn)(x, z);
   const [x0, z0, x1, z1] = g.box;
   // The painted trees, every one of them, made at once (drawn only beyond where each is drawn simply, or where its nearer way is not
   // grown yet), and casting no shadow, as the walk's.
   const footAt = (x: number, z: number) => g.heightAt(x, z) - (g.buried ?? 0);
-  const all = treesIn(x0, z0, Math.max(x1 - x0, z1 - z0) + 1, g, depthAt);
-  for (const m of cardsOf(k, farTrees(all, footAt), 'painted')) { m.castShadow = false; group.add(m); }
-  // Grounded soft contact-shadow discs under every tree trunk so distant evergreens outside the directional shadow box still read as
-  // anchored to the snow instead of floating on white. One instanced draw call, tilted to each tree's local slope.
-  if (all.length) {
+  const all = treesIn(x0, z0, Math.max(x1 - x0, z1 - z0) + 1, g, depthAt, g.box);
+  /** What is there whether the eye is near or not: the painted trees, the shadows at their feet and the shrubs, each block shown by how far it is. */
+  const standing: InstancedMesh[] = [];
+  let shade: { disc: PlaneGeometry; mat: MeshBasicNodeMaterial } | null = null;
+  const shadeOf = () => {
+    if (shade) return shade;
     const disc = new PlaneGeometry(1, 1);
     disc.rotateX(-Math.PI / 2);
     const shadeMat = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: MultiplyBlending, premultipliedAlpha: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
     // Multiplicative grounding shadow (`dst * mix(1, tint, mask)`): stays cool blue-grey on sunlit snow and darkens proportionally
     // inside ridge shadows and at night instead of glowing as an unlit blue disc.
-    const shadeMask = smoothstep(0.5, 0.08, length(uv().sub(0.5))).mul(0.52);
+    const shadeMask = smoothstep(0.5, 0.08, length(uv().sub(0.5))).mul(0.52).mul(smoothstep(SHADED, SHADED * 0.7, distance(cameraPosition, positionWorld)));
     shadeMat.colorNode = vec3(0.42, 0.50, 0.66).mul(shadeMask);
     shadeMat.opacityNode = shadeMask;
-    const blobs = new InstancedMesh(disc, shadeMat, all.length);
+    return (shade = { disc, mat: shadeMat });
+  };
+  /** The painted trees of some, the shadows at their feet and the shrubs by them, each given as it is made. */
+  function* stand(all: WorldTree[], afar = false): Generator<InstancedMesh> {
+  for (const m of cardsOf(k, farTrees(all, footAt), 'painted')) { m.castShadow = false; yield m; }
+  if (afar) return;
+  // Grounded soft contact-shadow discs under every tree trunk so distant evergreens outside the directional shadow box still read as
+  // anchored to the snow instead of floating on white. Tilted to each tree's local slope; in blocks, so that those out of sight are not
+  // drawn, and none past `SHADED`, fading out before it: they had all been drawn, a hundred and twenty thousand, whichever way the eye looked.
+  if (all.length) {
+    const { disc, mat: shadeMat } = shadeOf();
+    const lots = new Map<number, WorldTree[]>();
+    for (const t of all) { const key = Math.floor(t.x / SHADE_LOT) * 65536 + Math.floor(t.z / SHADE_LOT), lot = lots.get(key); if (lot) lot.push(t); else lots.set(key, [t]); }
     const m4 = new Matrix4(), q = new Quaternion(), sc = new Vector3(), p = new Vector3(), n = new Vector3(), up = new Vector3(0, 1, 0);
-    all.forEach((t, i) => {
+    for (const lot of lots.values()) {
+    const blobs = new InstancedMesh(disc, shadeMat, lot.length);
+    lot.forEach((t, i) => {
       const y = g.heightAt(t.x, t.z);
       const gx = (g.heightAt(t.x + 1.5, t.z) - g.heightAt(t.x - 1.5, t.z)) / 3;
       const gz = (g.heightAt(t.x, t.z + 1.5) - g.heightAt(t.x, t.z - 1.5)) / 3;
       n.set(-gx, 1, -gz).normalize();
       q.setFromUnitVectors(up, n);
-      const r = t.tall * 0.48;
+      const r = t.tall * (t.kind === 'birch' || t.kind === 'alder' ? 0.34 : 0.48);
       m4.compose(p.set(t.x, y + 0.06, t.z), q, sc.set(r, 1, r));
       blobs.setMatrixAt(i, m4);
     });
     blobs.computeBoundingSphere();
     blobs.renderOrder = 1;
     blobs.name = 'tree contact shadows';
-    group.add(blobs);
+    blobs.userData.reach = SHADED;
+    yield blobs;
+    }
     // Snow-laden alpine understory shrubs (dwarf juniper / krummholz cushions) scattered sparingly along forest edges to bridge the
     // bare transition between snowfields, boulders, and 12 m conifers. Built as one instanced `needle` tuft set with snow pillows.
     const shrubMatrices: number[] = [], shrubColours: number[] = [], shrubCentres: number[] = [];
@@ -378,13 +468,15 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
       const shrubSet: CardSet = { kind: 'needle', shape: 'tuft', shadow: false, matrices: shrubMatrices, colours: shrubColours, centres: shrubCentres };
       let nt = k.painted.get('needle');
       if (!nt) k.painted.set('needle', (nt = paintCards('needle')));
-      for (const m of makeCards(shrubSet, nt, undefined, { materials: k.cards, sprigs: false })) {
+      for (const m of makeCards(shrubSet, nt, undefined, { materials: k.cards, sprigs: false, reach: SHRUBS, block: 96 })) {
         m.castShadow = false;
         m.name = 'alpine shrubs';
-        group.add(m);
+        yield m;
       }
     }
   }
+  }
+  for (const m of stand(all)) { group.add(m); standing.push(m); }
   // (Where each tree stands and what it is, for a script that drives the page: `__slope.trees()`.)
   group.userData.trees = all;
   // One tree of each kind grown each way, as a block's are, and kept, never shown (asked: "I feel that we might not be precaching all
@@ -394,7 +486,7 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
   const samples: Object3D[] = [];
   for (const simply of [false, true]) {
     const level = simply ? 'simple' : 'whole', grower = treeGrower(footAt, simply);
-    for (const kind of ['pine', 'spruce'] as const) grower.grow({ x: x0 + 3, z: z0 + 3, kind, tall: 10, girth: 0.2, own: 0.5 });
+    for (const kind of g.birches ? ['pine', 'spruce', 'birch'] as const : ['pine', 'spruce'] as const) grower.grow({ x: x0 + 3, z: z0 + 3, kind, tall: 10, girth: 0.2, own: 0.5 });
     const d = grower.done(), made: Object3D[] = [];
     for (const [name, builder] of d.wood) {
       if (builder.triangleCount <= 0) continue;
@@ -408,7 +500,7 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
     samples.push(...made);
   }
   for (const m of samples) { m.visible = false; group.add(m); }
-  const bi0 = Math.floor(x0 / LOW), bi1 = Math.floor(x1 / LOW), bj0 = Math.floor(z0 / LOW), bj1 = Math.floor(z1 / LOW);
+  const [gx0, gz0, gx1, gz1] = g.roams?.box ?? g.box, bi0 = Math.floor(gx0 / LOW), bi1 = Math.floor(gx1 / LOW), bj0 = Math.floor(gz0 / LOW), bj1 = Math.floor(gz1 / LOW);
   // (Each block by a number of its own, its place kept with it: named by a string, each was named again, and read back apart, for every
   // block about the eye every frame.)
   const blockKey = (i: number, j: number) => i * 65536 + j;
@@ -482,6 +574,8 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
           let whole: [number, number, number] | null = null, simple: [number, number, number] | null = null;
           for (let j = Math.max(bj0, cj - r); j <= Math.min(bj1, cj + r); j++) for (let i = Math.max(bi0, ci - r); i <= Math.min(bi1, ci + r); i++) {
             const d = blockNear(i, j), key = blockKey(i, j);
+            // (Not before its ground has come: grown then, it was grown with no trees on it, and kept so.)
+            if (d < MID && g.roams && !g.roams.ready(i * LOW, j * LOW, LOW)) continue;
             if (d < WHOLE && !nears.has(key) && (!whole || d < whole[2])) whole = [i, j, d];
             if (d < MID && blockFar(i, j) > SIMPLE_FROM && !mids.has(key) && (!simple || d < simple[2])) simple = [i, j, d];
           }
@@ -509,6 +603,7 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
       // and only for those left on. Before them, over every block kept, it turned the spruces' cards back on in blocks just turned
       // off, to be drawn into nothing at the cost of all their points.)
       cullCards(cards, eye);
+      cullCards(standing, eye);
       // Blocks just grown come in, and the shader is told.
       const now = performance.now();
       for (const [key, b] of rising) { const t = (now - b.t0) / RISE; k.grown.set(b.bi, b.bj, b.level, t); if (t >= 1) rising.delete(key); }
@@ -516,6 +611,18 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
       // frame, the whole of it went to the graphics card nearly every frame of a ride. With none coming in, what changed is sent at once.)
       if (!rising.size || now - flushedAt > 50) { k.grown.flush(); flushedAt = now; }
       vegetationUniforms.uTime.value = seconds;
+    },
+    *plant(px, pz, size, afar) {
+      const trees: WorldTree[] = [], mine: InstancedMesh[] = [], [ax, az, bx, bz] = g.box, QUARTER = size / 4;
+      let done = false;
+      const letGoOf = () => { drop(mine); const held = new Set(mine); for (let i = standing.length - 1; i >= 0; i--) if (held.has(standing[i])) standing.splice(i, 1); };
+      try {
+        // (Those of the land about the run stand there already.)
+        for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) { for (const t of treesIn(px + i * QUARTER, pz + j * QUARTER, QUARTER, g, depthAt)) if (t.x < ax || t.x > bx || t.z < az || t.z > bz) trees.push(t); yield; }
+        for (const m of stand(trees, afar)) { m.visible = false; mine.push(m); group.add(m); yield; }
+        done = true;
+      } finally { if (!done) letGoOf(); }
+      return { trees, show: (on) => { for (const m of mine) { m.visible = on; if (on) standing.push(m); } }, dispose: letGoOf };
     },
     dispose() {
       drop(samples);

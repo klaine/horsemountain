@@ -217,15 +217,32 @@ export function findSkiRun(w: RunWorld): { best: SkiRun | null; kept: SkiRun[]; 
 export const SLICE = { near: 250, nearCell: 4, far: 3000, farCell: 16, blur: 2, depth: 0.3, edge: 6, ringBlend: 60 };
 
 /**
+ * The land a slice is cut from: a generated world's (`sliceOfRun`), or real land read from a survey (`lyngen/tools/lyngen.ts`). Heights are as
+ * the slice is to have them, brought lower already where they are to be (`squash`, which only says how).
+ */
+export interface SliceLand {
+  /** The world's seed and name, and its great peaks and their names, in one order. */
+  world: string; worldName: string; peaks: { x: number; z: number }[]; peakNames: string[];
+  /** How far it reaches from its middle, metres. */
+  hx: number; hz: number;
+  /** The bare ground at a metre over a box, by rows from its north-west corner. */
+  ground(x0: number, z0: number, nx: number, nz: number): Float32Array;
+  /** The country at a point; a height with the water over it, if there is any; and what lies there (`COVER`). */
+  country(x: number, z: number): number;
+  water(x: number, z: number, h: number): number;
+  coverAt(x: number, z: number): number;
+  /** The snow's height where the land about the run ends, if what lies beyond it is drawn finer than the country (`SkiSlice.tiles`). */
+  beyond?(x: number, z: number): number;
+  squash: SkiSlice['run']['squash'];
+}
+
+/**
  * The snow on a world's land about a run: at a metre within `RUN.half` of its line, and coarser further out (`skiSlice.ts`). The
  * country is laid about the middle of the run, `SLICE.far` each way; or, `about` given, about that point and so far each way: for a
  * slice that is to carry more runs than this one, the country about all of them.
  */
 export function sliceOfRun(w: World, run: SkiRun, about?: { x: number; z: number; far: number }): SkiSlice {
   const p = w.plan, grid: TileGrid = { stride: TILE.stride, over: TILE.over, hx: p.hx, hz: p.hz }, land = landOfWorld(w);
-  const xs = run.points.map(([x]) => x), zs = run.points.map(([, z]) => z);
-  const x0 = Math.max(-p.hx, Math.floor(Math.min(...xs) - SLICE.near)), x1 = Math.min(p.hx - 1, Math.ceil(Math.max(...xs) + SLICE.near));
-  const z0 = Math.max(-p.hz, Math.floor(Math.min(...zs) - SLICE.near)), z1 = Math.min(p.hz - 1, Math.ceil(Math.max(...zs) + SLICE.near));
   // The world's tiles under it, made once, and taken into the world's land so that the country about it is read from them too.
   const tiles = new Map<string, TileData>();
   const tile = (i: number, j: number): TileData => {
@@ -240,21 +257,19 @@ export function sliceOfRun(w: World, run: SkiRun, about?: { x: number; z: number
     return t;
   };
   // The near land at a metre, from the squares the walk page makes (with no place, way or house in them).
-  const nx = x1 - x0 + 1, nz = z1 - z0 + 1, ground = new Float32Array(nx * nz);
-  for (let j = Math.floor((z0 + p.hz) / SQUARE.size); j <= Math.floor((z1 + p.hz) / SQUARE.size); j++)
-    for (let i = Math.floor((x0 + p.hx) / SQUARE.size); i <= Math.floor((x1 + p.hx) / SQUARE.size); i++) {
-      const s = makeSquare(grid, tilesFor(grid, i, j).map(([a, b]) => tile(a, b)), i, j, p.n);
-      for (let jj = 0; jj < SQUARE.n; jj++) for (let ii = 0; ii < SQUARE.n; ii++) {
-        const x = s.x0 + ii, z = s.z0 + jj;
-        if (x >= x0 && x <= x1 && z >= z0 && z <= z1) ground[(z - z0) * nx + (x - x0)] = squash(s.heights[jj * SQUARE.n + ii]);
+  const ground = (x0: number, z0: number, nx: number, nz: number) => {
+    const x1 = x0 + nx - 1, z1 = z0 + nz - 1, out = new Float32Array(nx * nz);
+    for (let j = Math.floor((z0 + p.hz) / SQUARE.size); j <= Math.floor((z1 + p.hz) / SQUARE.size); j++)
+      for (let i = Math.floor((x0 + p.hx) / SQUARE.size); i <= Math.floor((x1 + p.hx) / SQUARE.size); i++) {
+        const s = makeSquare(grid, tilesFor(grid, i, j).map(([a, b]) => tile(a, b)), i, j, p.n);
+        for (let jj = 0; jj < SQUARE.n; jj++) for (let ii = 0; ii < SQUARE.n; ii++) {
+          const x = s.x0 + ii, z = s.z0 + jj;
+          if (x >= x0 && x <= x1 && z >= z0 && z <= z1) out[(z - z0) * nx + (x - x0)] = squash(s.heights[jj * SQUARE.n + ii]);
+        }
       }
-    }
-  // The snow on it: the land smoothed over a few metres (hollows filled, knobs rounded over), and a little deeper.
-  const snowAll = boxBlur(boxBlur(ground, nx, nz, SLICE.blur), nx, nz, SLICE.blur).map((v) => v + SLICE.depth);
-  // The country about it, from the world's land (its tiles near, its lattice of 8 metres beyond, mirrored past its edges).
-  const [mx, mz] = about ? [about.x, about.z] : run.points[Math.floor(run.points.length / 2)], farOut = about?.far ?? SLICE.far, fc = SLICE.farCell, fn = Math.round((2 * farOut) / fc) + 1;
-  const far: Grid = { x0: Math.round(mx - farOut), z0: Math.round(mz - farOut), cell: fc, nx: fn, nz: fn, data: new Float32Array(fn * fn) };
-  const cover = new Uint8Array(fn * fn), f8 = w.field, mirror = (v: number, h: number) => (v > h ? 2 * h - v : v < -h ? -2 * h - v : v);
+    return out;
+  };
+  const f8 = w.field, mirror = (v: number, h: number) => (v > h ? 2 * h - v : v < -h ? -2 * h - v : v);
   /** The world's lattice point nearest a point (mirrored past its edges, as its land is). */
   const cellOf = (x: number, z: number) => {
     const ci = Math.round((mirror(x, p.hx - 4) - f8.x0) / f8.cell), cj = Math.round((mirror(z, p.hz - 4) - f8.z0) / f8.cell);
@@ -266,17 +281,37 @@ export function sliceOfRun(w: World, run: SkiRun, about?: { x: number; z: number
     if (z > p.hz || w.cover[k] === COVER.sea) return Math.max(h, 0);
     return w.lake[k] > 0 ? Math.max(h, squash(w.lake[k])) : h;
   };
+  return sliceFrom({
+    world: p.seed, worldName: w.name, peaks: w.peaks, peakNames: w.peakNames, hx: p.hx, hz: p.hz, ground, water,
+    country: (x, z) => squash(landAt(land, x, z)), coverAt: (x, z) => (z > p.hz ? COVER.sea : w.cover[cellOf(x, z)]), squash: RUN.squash,
+  }, run, about);
+}
+
+/** A slice cut from any land that says what lies where (`SliceLand`): see `sliceOfRun`. `margin`: how far about the run the land at four metres reaches. */
+export function sliceFrom(land: SliceLand, run: SkiRun, about?: { x: number; z: number; far: number }, margin = SLICE.near): SkiSlice {
+  const p = land;
+  const xs = run.points.map(([x]) => x), zs = run.points.map(([, z]) => z);
+  const x0 = Math.max(-p.hx, Math.floor(Math.min(...xs) - margin)), x1 = Math.min(p.hx - 1, Math.ceil(Math.max(...xs) + margin));
+  const z0 = Math.max(-p.hz, Math.floor(Math.min(...zs) - margin)), z1 = Math.min(p.hz - 1, Math.ceil(Math.max(...zs) + margin));
+  // The near land at a metre.
+  const nx = x1 - x0 + 1, nz = z1 - z0 + 1, ground = land.ground(x0, z0, nx, nz);
+  // The snow on it: the land smoothed over a few metres (hollows filled, knobs rounded over), and a little deeper.
+  const snowAll = boxBlur(boxBlur(ground, nx, nz, SLICE.blur), nx, nz, SLICE.blur).map((v) => v + SLICE.depth);
+  // The country about it, from the world's land (its tiles near, its lattice of 8 metres beyond, mirrored past its edges).
+  const [mx, mz] = about ? [about.x, about.z] : run.points[Math.floor(run.points.length / 2)], farOut = about?.far ?? SLICE.far, fc = SLICE.farCell, fn = Math.round((2 * farOut) / fc) + 1;
+  const far: Grid = { x0: Math.round(mx - farOut), z0: Math.round(mz - farOut), cell: fc, nx: fn, nz: fn, data: new Float32Array(fn * fn) };
+  const cover = new Uint8Array(fn * fn);
   for (let j = 0; j < fn; j++) for (let i = 0; i < fn; i++) {
     const x = far.x0 + i * fc, z = far.z0 + j * fc;
-    far.data[j * fn + i] = water(x, z, squash(landAt(land, x, z)));
-    cover[j * fn + i] = z > p.hz ? COVER.sea : w.cover[cellOf(x, z)];
+    far.data[j * fn + i] = land.water(x, z, land.country(x, z));
+    cover[j * fn + i] = land.coverAt(x, z);
   }
   // The land about the run at four metres: the snow, passing over its outermost metres to the country's.
   const nc = SLICE.nearCell, rnx = Math.floor((nx - 1) / nc) + 1, rnz = Math.floor((nz - 1) / nc) + 1;
   const near: Grid = { x0, z0, cell: nc, nx: rnx, nz: rnz, data: new Float32Array(rnx * rnz) };
   for (let j = 0; j < rnz; j++) for (let i = 0; i < rnx; i++) {
-    const x = x0 + i * nc, z = z0 + j * nc, own = water(x, z, snowAll[j * nc * nx + i * nc]), edge = Math.min(x - x0, x1 - x, z - z0, z1 - z);
-    const t = smooth01(1 - edge / SLICE.ringBlend), country = gridAt(far, x, z);
+    const x = x0 + i * nc, z = z0 + j * nc, own = land.water(x, z, snowAll[j * nc * nx + i * nc]), edge = Math.min(x - x0, x1 - x, z - z0, z1 - z);
+    const t = smooth01(1 - edge / SLICE.ringBlend), country = p.beyond ? p.beyond(x, z) : gridAt(far, x, z);
     near.data[j * rnx + i] = Number.isNaN(country) ? own : own + (country - own) * t;
   }
   // How far each point at a metre is from the line; the snow at a metre within the slice, passing at its edge to the land about it.
@@ -319,12 +354,12 @@ export function sliceOfRun(w: World, run: SkiRun, about?: { x: number; z: number
   const lefts = edge(reachL), rights = edge(reachR);
   // (Named for the nearest of the world's great peaks.)
   let peak = '', nearest = Infinity;
-  w.peaks.forEach((q, k) => { const d = Math.hypot(q.x - run.points[0][0], q.z - run.points[0][1]); if (d < nearest) { nearest = d; peak = w.peakNames[k] ?? ''; } });
+  land.peaks.forEach((q, k) => { const d = Math.hypot(q.x - run.points[0][0], q.z - run.points[0][1]); if (d < nearest) { nearest = d; peak = land.peakNames[k] ?? ''; } });
   return {
-    world: p.seed, worldName: w.name, peak,
+    world: land.world, worldName: land.worldName, peak,
     run: {
       step: run.step, points: run.points, heights: run.points.map(([x, z]) => gridAt(snow, x, z)), drop: run.drop, length: run.length, mean: run.mean, steepest: run.steepest,
-      piste: run.points.map((_, k) => [-rights[k], lefts[k]] as [number, number]), squash: { ...RUN.squash },
+      piste: run.points.map((_, k) => [-rights[k], lefts[k]] as [number, number]), squash: { ...land.squash },
     },
     half: RUN.half, snow, near, far, cover,
   };

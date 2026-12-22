@@ -32,7 +32,8 @@ typedef enum {
     HM_MAT_BARK_PINE   = 17,
     HM_MAT_ROCK_MOUND  = 18,
     HM_MAT_ROCK_FACE   = 19,
-    HM_MAT_COUNT       = 20
+    HM_MAT_BARK_BIRCH  = 20,
+    HM_MAT_COUNT       = 21
 } hm_proc_mat;
 
 /* 14 floats (56 bytes) — flat ABI shared identically between C11 Native and Float32Array in JS/WASM. */
@@ -58,7 +59,7 @@ typedef struct {
     float cx, cy, cz;     /* spherical crown shading centre in tree-local/world space */
     float r, g, b;        /* final snow-blended linear foliage RGB */
     float face_up;        /* [0..1] upward facing factor */
-    float kind;           /* 0 = spruce needle, 1 = pine tuft, 2 = far conifer billboard */
+    float kind;           /* 0 = spruce needle, 1 = pine tuft, 2 = far conifer billboard, 3 = bare twigs */
 } hm_proc_card;
 
 typedef struct {

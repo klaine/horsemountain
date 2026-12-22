@@ -67,7 +67,7 @@ import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
 import { initProcgen } from '../src/procgen/wasm';
 import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageCheer, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
-import { type Branch, DEEPER, type Frame, type GameLook, groomedLand, type Land, type LandWay, type RidgeShade, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
+import { type Branch, DEEPER, type Frame, type GameLook, type Glade, groomedLand, type Land, type LandWay, type RidgeShade, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
@@ -79,7 +79,8 @@ import { FOES } from './slopeFoes';
 import { ARM_DICE, attack as rollAttack, blow as rollBlow, BURN_EVERY, CHARGED, falloff, GUARD, HP, LEAP, type Roll, rollAt, rollSaid, SETTLE } from './slopeDice';
 import { Boosters, PIPE, Pipe, Spires } from './slopeArena';
 import { Splatter } from './slopeSplatter';
-import { ARM, type ArmPose, Parachute, reachFor, RobotArm, Throw } from './slopeArm';
+import { ARM, type ArmPose, Parachute, reachFor, RobotArm, Drop, type Flight, Throw, Jump } from './slopeArm';
+import { Helicopter } from './slopeHeli';
 import { Tornado } from './slopeStorm';
 import { Blast } from './slopeBlast';
 import { SAUCER, Saucer } from './slopeSaucer';
@@ -89,6 +90,7 @@ import { SNOWMAN, Snowman } from './slopeSnowman';
 import { type Fold, Folding, heightIn } from './slopeInvert';
 import { CART_DECK, RocketCart } from './slopeCart';
 import { CaveEcho } from './slopeEcho';
+import { makeSea } from './slopeSea';
 import { airThrough, clearSky, clearSkyAt, cloudPicture, cloudsOver, photoTone } from './slopeSky';
 import { SnowSound } from './slopeSnow';
 import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT, webTexture } from './slopeDungeon';
@@ -100,7 +102,7 @@ import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
 import { doneGenerating, generateTextureSet } from '../src/render/textures';
 import { letBuildersGo, makeShaderRoom } from '../src/render/shaderRoom';
-import { FAR_WOODS, farUniforms, glinting, makeFarMaterial, makeKickerSnowMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowLit, snowUniforms } from '../src/render/siteMaterial';
+import { FAR_WOODS, cragUniforms, farUniforms, glinting, makeFarMaterial, makeKickerSnowMaterial, makeSnowMaterial, paveUniforms, rockRiseAt, siteUniforms, snowGlints, snowLiesAt, snowLit, snowUniforms } from '../src/render/siteMaterial';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 // (Begun: the page's own watch for a program that never begins, `game.html`, has nothing to say.)
@@ -234,6 +236,25 @@ const kickerZones = (l: { length: number; edges(s: number): [number, number]; ki
   for (let i = 0; i < 60; i++) { const k = kickerSpot(l, i); if (k && k.s < l.length) out.push({ s: k.s, left: k.left, reach }); }
   for (const s of extra) { const k = extraSpot(l, s); if (k) out.push({ s: k.s, left: k.left, reach }); }
   return out;
+};
+/**
+ * The line kept open through the trees on a run skied between them (`Glade` in `slopeLand.ts`): from kicker to kicker, as the gates are
+ * laid and the demo run is flown, `wide` metres to either side of it, and broader (`open`) from where a kicker is lined up on, `before`
+ * its foot, to where what is flown off it has been ridden out.
+ */
+const GLADE_LINE = { wide: 13, open: 15, before: 60, after: 30 };
+const gladeOf = (zones: { s: number; left: number; reach: number }[]): Glade => {
+  const ks = [...zones].sort((a, b) => a.s - b.s);
+  return {
+    line: (s) => {
+      const k = ks.findIndex((q) => q.s > s);
+      if (k < 0) { const last = ks[ks.length - 1]; return last ? last.left * (1 - smooth((s - last.s - last.reach) / 120)) : 0; }
+      if (k === 0) return ks[0].left;
+      const a = ks[k - 1], b = ks[k], from = Math.min(a.s + a.reach * 0.6, b.s - 1);
+      return a.left + (b.left - a.left) * Math.min(1, Math.max(0, (s - from) / (b.s - from)));
+    },
+    clear: (s) => (ks.some((q) => s > q.s - GLADE_LINE.before && s < q.s + q.reach + GLADE_LINE.after) ? GLADE_LINE.open : GLADE_LINE.wide),
+  };
 };
 /** A kicker's height `u` along it from its foot, and how steeply it rises there. */
 const rise = (d: KickDims, u: number): [number, number] => {
@@ -408,7 +429,7 @@ const loading = (() => {
  * A file the page needs, fetched once and counted as it comes in. (Where the host packs it for the way, its size on arrival is not
  * said; then it is taken as about as large as the file is kept, and grown if it comes larger.)
  */
-const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.26e6, 'g2-map.json': 0.38e6, 'w2.json': 1.08e6, 'w2-3.json': 1.29e6, 'w2-10.json': 1.2e6, 'w2-2.json': 0.97e6, 'w2-17.json': 1.01e6, 'w2-41.json': 1.41e6, 'w2-map.json': 0.3e6 };
+const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.26e6, 'g2-map.json': 0.38e6, 'lyngen.json': 7.5e6, 'lyngen-map.json': 0.31e6, 'w2.json': 1.08e6, 'w2-3.json': 1.29e6, 'w2-10.json': 1.2e6, 'w2-2.json': 0.97e6, 'w2-17.json': 1.01e6, 'w2-41.json': 1.41e6, 'w2-map.json': 0.3e6 };
 const fetching = new Map<string, Promise<ArrayBuffer>>();
 const fetchCounted = (url: string): Promise<ArrayBuffer> => {
   let made = fetching.get(url);
@@ -456,7 +477,7 @@ async function start() {
   // The files the run is made of, all asked for at once from the first, and counted as they come in: the slice of the world's land (when
   // the run is to be on it), the figures' clips and the skier's body. (Not where the page carries them in itself.)
   const win = window as unknown as { __figureBase?: string; __figureFiles?: object; __slopeBase?: string; __slopeFiles?: Record<string, string> };
-  const base = win.__figureBase ?? new URL('../figures/', location.href).href, slices = win.__slopeBase ?? new URL('../slopes/', location.href).href;
+  const base = win.__figureBase ?? new URL('../figures/', location.href).href, slices = win.__slopeBase ?? new URL(new URLSearchParams(location.search).has('lyngen') ? '../lyngen/slopes/' : '../slopes/', location.href).href;
   // The runs to choose from, each a slice beside the page (`npm run skirun -- w2 3` for the third run kept in a world, and so on),
   // named for the peak it comes down below, or the village or town at its foot (`where`, said of it as its snow is laid and over the
   // picture); `?world=` another slice to open on (`#w2-3` too, as the address keeps the choice). (Asked: "can we try to find two more
@@ -483,6 +504,14 @@ async function start() {
    * four, which part and meet about its village, are not among them; `?world=w2-8` still opens one.)
    */
   const light = (win as { __light?: boolean }).__light === true || query.has('light');
+  /**
+   * The Lyngen Alps (asked: "i'd like to have lyngen alps based fork for my horse mountain game"): the same game on real land, the
+   * country about Lyngseidet in the far north of Norway, cut from Kartverket's survey of it (`lyngen/tools/lyngen.ts`), on a page of its own,
+   * `lyngen/` (`__lyngen`; `?lyngen` on `game.html`). As the light game, it has no village yet: what the resort's village gives
+   * (bounties, the crown's shards) is not asked for in either, `noVillage`.
+   */
+  const lyngen = !light && ((win as { __lyngen?: boolean }).__lyngen === true || query.has('lyngen'));
+  const noVillage = light || lyngen;
   const RESORT: { id: string; of?: string; label: string; where?: string; title: string; detail: string; cave?: boolean; trail?: boolean; area?: string }[] = [
     // (The resort (asked: "lets reimplement then afterwards our game with a hub village town into the new grown world with larger
     // pistes"; then, of the ten runs there had been, "we can replace the old world"; and then, "lets make this one world, no seams,
@@ -505,7 +534,10 @@ async function start() {
     { id: 'w2-17', label: 'Balestead', where: 'near Balestead', title: 'In among the mountains, down a crest to the glen below Balestead', detail: '0.77 km down a crest inside the range' },
     { id: 'w2-41', label: "Warden's Fall", where: 'below The Silent Warden', title: "From the summit down Warden's Spur and on where it turns away, along the spur's back and down its end to the floor of the glen east of it: the longest of these runs, and the one that falls furthest", detail: '1.76 km from the summit to the glen east of its spur: the longest, and the furthest fall' },
   ];
-  const runs: typeof RESORT = (light ? OLD_RUNS : RESORT).map((r) => ({ ...r, cave: true, title: r.title.includes('cave') ? r.title : `${r.title}; halfway down, a cave beside the piste, a camp before it and a dungeon under the mountain`, detail: r.detail.includes('cave') ? r.detail : `${r.detail}; a cave halfway down` }));
+  const LYNGEN: typeof RESORT = [
+    { id: 'lyngen', label: 'Rørnestinden', where: 'above Lyngseidet', title: 'From the summit of Rørnestinden along its ridge, down into the bowl under it and out through the birch woods to Lyngseidet, by the fjord', detail: '4.6 km from the summit to the fjord, falling 1,000 m' },
+  ];
+  const runs: typeof RESORT = (light ? OLD_RUNS : lyngen ? LYNGEN : RESORT).map((r) => ({ ...r, cave: true, title: r.title.includes('cave') ? r.title : `${r.title}; halfway down, a cave beside the piste, a camp before it and a dungeon under the mountain`, detail: r.detail.includes('cave') ? r.detail : `${r.detail}; a cave halfway down` }));
   const asked = query.get('world'), bodyId = query.get('body') ?? 'adventurer';
   if (asked && !runs.some((r) => r.id === asked)) runs.unshift({ id: asked, label: asked, title: `A run down the world ${asked}`, detail: `A run found in the world, ${asked}` });
   // (A land is a run, by its slice's name, or the groomed slope.)
@@ -550,7 +582,7 @@ async function start() {
   if (landKind !== 'groomed' && !win.__slopeFiles?.[`${landKind}.json`]) void fetchCounted(`${slices}${landKind}.json`).catch(() => {});
   const whereOf = (kind: LandKind) => runs.find((r) => r.id === kind)?.where ?? `on ${kind}`;
   // (And the map of the runs, `slopeMap.ts`, which the run finder wrote for them: `npm run skirun -- w2 --map 1,3,8,10,2,14,17,25`.)
-  const MAP_FILE = light ? 'w2-map.json' : 'g2-map.json', mapText = win.__slopeFiles?.[MAP_FILE] ? Promise.resolve(win.__slopeFiles[MAP_FILE])
+  const MAP_FILE = light ? 'w2-map.json' : lyngen ? 'lyngen-map.json' : 'g2-map.json', mapText = win.__slopeFiles?.[MAP_FILE] ? Promise.resolve(win.__slopeFiles[MAP_FILE])
     : fetchCounted(`${slices}${MAP_FILE}`).then((b) => new TextDecoder().decode(b)).catch(() => null);
   if (!win.__figureFiles) for (const file of new Set(['clips.glb', (BODIES.find((b) => b.id === bodyId) ?? BODIES[0]).file])) void figureBytes(base, file, fetchCounted).catch(() => {});
   // Drawn more simply where the graphics cannot draw it all (asked: "my friend with oneplus 13 ... says that the ground doesn't draw
@@ -1056,6 +1088,8 @@ async function start() {
     farUniforms.uFarSnow.value = 1;
     // (A deep one: the low country about the runs, woods and pasture, under snow too, not green with snow in patches.)
     farUniforms.uFarDeep.value = 1;
+    // (And on real peaks as sharp as the Lyngen Alps', the rock of the steepest shattered. `?shatter=0`, none.)
+    cragUniforms.uShatter.value = lyngen ? Number(query.get('shatter') ?? 1) : 0;
     const skyLight = SKY_LIGHT;
     siteUniforms.uFallback.value.set(...skyLight);
     // (The way to the sun, for the shadows the rock's planes cast into its hollows: the land's own, kept as it changes from run to run.)
@@ -1265,11 +1299,22 @@ async function start() {
           || keepSpots.some((p) => (x - p.x) ** 2 + (z - p.z) ** 2 < 24 * 24)
           || (!!trail && nearTrail(trail.path, x, z).off < 14)
         : undefined;
-      made = await sliceLand(slice, snowMap, powderMap, snowLook === 'game' ? gameLookOf() : undefined, snowLook === 'game' && gameTrees ? Number(query.get('tex')) || 512 : undefined, (k) => loading.part(0.42 + 0.36 * k), rockKeepOff);
+      // (The real roads, where the land has them; not come, the land without them.)
+      const roadFile = slice.world === 'lyngen' && query.get('roads') !== '0' ? await fetch(`${slices}${kind}-roads.json`).then((q) => (q.ok ? q.json() : null)).catch(() => null) : null;
+      made = await sliceLand(slice, snowMap, powderMap, snowLook === 'game' ? gameLookOf() : undefined, snowLook === 'game' && gameTrees ? Number(query.get('tex')) || 512 : undefined, (k) => loading.part(0.42 + 0.36 * k), rockKeepOff, slice.world === 'lyngen' ? gladeOf(ownZones) : undefined, query.get('tiles') === '0' ? undefined : slices, roadFile);
       // (Called as the menu calls it: the slice names it for the nearest of the world's great peaks, which two runs far from any share.)
       took('land');
       if (where) Object.assign(made, { name: `${slice.worldName}, ${where}`, short: where });
       // (Where its top lies in the world: each run's land is laid with its own top at the middle of the scene.)
+      // (The sea, on real land, which comes down to it: `slopeSea.ts`. On what draws simply, without the mountains in it. `?sea=0` without.)
+      if (made.bounds && slice?.world === 'lyngen' && query.get('sea') !== '0') {
+        const drift = vec2(time.mul(CLOUDS.wind[0]), time.mul(CLOUDS.wind[1])).mul(0.00018);
+        const sky = (dir: SkyN): SkyN => {
+          const { light, hides } = cloudsOver(dir, uSun, drift, (at: SkyN) => (texture(cloudMap, at) as SkyN).r);
+          return mix(skyAt(dir, false), light.mul(mix(float(1), float(0.07), uNight)), hides.mul(float(1).sub(uOver))).mul(float(1).sub(uGloom.mul(0.45)));
+        };
+        made.group.add(makeSea(made.bounds, made.height, { sky, sun: uSun, sunLight: uSunLight, sunLit: (ridgeLit as SkyN).mul(cloudLit), cloud: cloudMap }, snowLook === 'game'));
+      }
       if (slice) topOf.set(made, new Vector3(slice.run.points[0][0], 0, slice.run.points[0][1]));
       const tags = (query.get('tags') ?? '').split(',').map((t) => t.trim());
       // (On a run that parts, each cave given a way out to the deeps toward the others', the middle of their mouths: two, three, more.)
@@ -1907,6 +1952,9 @@ async function start() {
     // (`vertexColors` omitted because `colorNode` reads `vertexColor()` directly.)
     const m = new MeshStandardNodeMaterial({ roughness: 0.72, metalness: 0, transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
     const tu = uv().x, tx = tu.mul(2).sub(1), ax = abs(tx);
+    // (How deep it went in loose snow, 0 on packed: its walls the steeper, its rim the higher and its shade the longer and the bluer.
+    // Asked: "make sure a ski track is left behind also offpiste, a deeper track than on packed snow". The native shaders' `deep`.)
+    const deep = attribute('aDeep', 'vec3').x;
     // Recover the cross-track direction in view space from screen derivatives of `uv.x`, then tilt the normal into a concave groove
     // with small raised snow rims along both outer edges.
     const Pv = positionView, dPx = dFdx(Pv), dPy = dFdy(Pv), nv = normalize(normalViewGeometry);
@@ -1914,17 +1962,17 @@ async function start() {
     const det = d0.add(select(d0.greaterThanEqual(0), float(1e-12), float(-1e-12)));
     const across = normalize(cA.mul(dFdx(tu)).add(cB.mul(dFdy(tu))).div(det).add(vec3(1e-5, 0, 0)));
     const trough = tx.mul(smoothstep(0.95, 0.45, ax)).mul(1.05);
-    const berm = sign(tx).mul(smoothstep(0.5, 0.74, ax)).mul(smoothstep(0.98, 0.78, ax)).mul(-0.62);
+    const berm = sign(tx).mul(smoothstep(0.5, 0.74, ax)).mul(smoothstep(0.98, 0.78, ax)).mul(deep.mul(-0.3).sub(0.62));
     // Subtle inner carve-rail sub-groove and lengthwise edge chatter so skids & carves catch light differently.
     const rail = sign(tx).mul(smoothstep(0.18, 0.34, ax)).mul(smoothstep(0.5, 0.34, ax)).mul(0.28);
     const chatter = sin(uv().y.mul(18)).mul(0.06).mul(smoothstep(0.15, 0.65, ax));
-    m.normalNode = normalize(nv.sub(across.mul(trough.add(berm).add(rail).add(chatter).mul(0.65))));
+    m.normalNode = normalize(nv.sub(across.mul(trough.add(berm).add(rail).add(chatter).mul(deep.mul(0.6).add(0.65)))));
     // Subtle trough darkening and slightly brighter sunlit berm, modulated by materialColor so overcast/night pale adjustment holds.
     // The groove's near wall shades it: how far across the sun's shadow of the rim reaches, the lower the sun and the more it stands
     // across the track, the further. (That, and the light on its walls, is its depth: painted blue instead, it was a line drawn on the snow.)
-    const sunIn = normalize(cameraViewMatrix.mul(vec4(uSun, 0)).xyz), side = dot(sunIn, across).div(max(dot(sunIn, nv), 0.12));
+    const sunIn = normalize(cameraViewMatrix.mul(vec4(uSun, 0)).xyz), side = dot(sunIn, across).div(max(dot(sunIn, nv), 0.12)).mul(deep.mul(1.2).add(1));
     const rimShade = smoothstep(-0.2, 0.25, tx.mul(sign(side)).sub(float(0.62).sub(abs(side).mul(0.62)))).mul(smoothstep(0.7, 0.5, ax)).mul(smoothstep(0.04, 0.4, abs(side)));
-    const grooveAo = mix(0.8, 1.05, smoothstep(0.32, 0.78, ax)).mul(mix(vec3(1), vec3(0.62, 0.7, 0.84), rimShade.mul(0.75)));
+    const grooveAo = mix(deep.mul(-0.22).add(0.8), 1.05, smoothstep(0.32, 0.78, ax)).mul(mix(vec3(1), mix(vec3(0.62, 0.7, 0.84), vec3(0.42, 0.52, 0.7), deep), rimShade.mul(deep.mul(0.2).add(0.75))));
     m.colorNode = vec4(materialColor.rgb.mul(vertexColor().rgb).mul(grooveAo), 1);
     m.roughnessNode = mix(0.46, 0.82, smoothstep(0.28, 0.82, ax));
     // (Its outer edge crumbled: loose snow thrown out in lumps, not ruled.)
@@ -1945,6 +1993,8 @@ async function start() {
     g.setAttribute('position', new BufferAttribute(new Float32Array(n * 6), 3));
     g.setAttribute('color', new BufferAttribute(new Float32Array(n * 6), 3));
     g.setAttribute('normal', new BufferAttribute(new Float32Array(n * 6), 3));
+    // (How deep: one number, in threes as the rest are, so that they are laid and sent alike.)
+    g.setAttribute('aDeep', new BufferAttribute(new Float32Array(n * 6), 3));
     g.setAttribute('uv', new BufferAttribute(uvs, 2));
     g.setIndex(index);
     g.setDrawRange(0, 0);
@@ -1964,11 +2014,22 @@ async function start() {
    * how `deep` in loose snow it went, off the piste: a broader trench, its walls shadowed blue.
    */
   const trench = new Color(0xc3d0e0);
+  /** Down on the snow as it is drawn, for a track: off the run's own snow, on its triangles (`Land.drawnAt`). */
+  const onDrawn = (p: Vector3) => {
+    onSnow(p);
+    // (Not where something else than the land is ridden: a cave's mound, an arena's banks, a ramp.)
+    const o = land.group.position, lx = p.x - o.x, lz = p.z - o.z;
+    if (!land.drawnAt || Math.abs(p.y - 0.02 - o.y - land.height(lx, lz)) > 0.05) return p;
+    const y = land.drawnAt(lx, lz);
+    if (!Number.isNaN(y)) p.y = y + o.y + 0.02;
+    return p;
+  };
   const lay = (mesh: Mesh, j: number, at: Vector3, way: number, half: number, f: { dx: number; dz: number }, deep = 0) => {
-    const across = along(way + Math.PI / 2, f).multiplyScalar(half + 0.1 * deep);
-    (mesh.geometry.getAttribute('position') as BufferAttribute).set([...onSnow(at.clone().add(across)).toArray(), ...onSnow(at.clone().sub(across)).toArray()], j * 6);
+    const across = along(way + Math.PI / 2, f).multiplyScalar(half + 0.13 * deep);
+    (mesh.geometry.getAttribute('position') as BufferAttribute).set([...onDrawn(at.clone().add(across)).toArray(), ...onDrawn(at.clone().sub(across)).toArray()], j * 6);
     const c = groove.clone().lerp(scraped, Math.min(1, (half - 0.07) * 2.5)).lerp(trench, 0.85 * deep);
     (mesh.geometry.getAttribute('color') as BufferAttribute).set([c.r, c.g, c.b, c.r, c.g, c.b], j * 6);
+    (mesh.geometry.getAttribute('aDeep') as BufferAttribute).set([deep, 0, 0, deep, 0, 0], j * 6);
     // (Facing up from the snow under its middle, both its edges, to be lit as that snow is.)
     const up = normalAt(at.x, at.z);
     (mesh.geometry.getAttribute('normal') as BufferAttribute).set([up.x, up.y, up.z, up.x, up.y, up.z], j * 6);
@@ -1995,7 +2056,7 @@ async function start() {
   /** Which run is being ridden (counted on the slope), and whether the next step begins the tracks anew where it is: after the air, a fall, a throw. */
   let rideRun = 0, rideBreak = true;
   const lastLaid = new Vector3(), corner = new Vector3();
-  const TRACK_ATTRS = ['position', 'color', 'normal'] as const;
+  const TRACK_ATTRS = ['position', 'color', 'normal', 'aDeep'] as const;
   const chunkMesh = () => {
     const m = chunkPool.pop() ?? strip(TRACKS.chunk, rideTrackGroup);
     // (Drawn only when its chunk is in sight: what it covers, kept as it is laid, `showChunk`.)
@@ -2037,7 +2098,7 @@ async function start() {
     const p = mesh.geometry.getAttribute('position') as BufferAttribute, i = (j - 1) * 2;
     corner.fromBufferAttribute(p, i).add(new Vector3().fromBufferAttribute(p, i + 1)).multiplyScalar(0.5);
     p.setXYZ(j * 2, corner.x, corner.y, corner.z); p.setXYZ(j * 2 + 1, corner.x, corner.y, corner.z);
-    for (const name of ['color', 'normal'] as const) { const a = mesh.geometry.getAttribute(name) as BufferAttribute; a.array.copyWithin(j * 6, (j - 1) * 6, j * 6); }
+    for (const name of ['color', 'normal', 'aDeep'] as const) { const a = mesh.geometry.getAttribute(name) as BufferAttribute; a.array.copyWithin(j * 6, (j - 1) * 6, j * 6); }
   };
   const layRide = (now: Now) => {
     const at = skier.skis().map(onSnow);
@@ -2390,6 +2451,8 @@ async function start() {
     stones: 0, overStones: 0, bare: 0,
     /** How deep in loose snow off the groomed piste it is (`DEEP`; 0 to 1, eased). */
     deep: 0,
+    /** How much of what deep snow holds back the snow under the skis does: less on a run left loose than off it, whose snow has settled (`DEEP.looseDrag`). */
+    heavy: 1,
   };
   /**
    * The push off at a run's start (asked: "maybe just add always a small push for new run to get things moving"): for its first moments
@@ -2446,7 +2509,7 @@ async function start() {
   };
   /** How hard skis that push on from slow (`Mods.accel`, a share) push at a standstill, m/s² a whole one; less the faster, none at 90 km/h. */
   const ACCEL_PUSH = 3.5;
-  const shoveNow = () => (carting || ride.ended || ride.brake > 0.3 ? 0 : SHOVE.most * smooth(ride.shove / SHOVE.long));
+  const shoveNow = () => (carting || sledding || ride.ended || ride.brake > 0.3 ? 0 : SHOVE.most * smooth(ride.shove / SHOVE.long));
   /**
    * Skating (asked: "if the player speed goes too low, like below 10km/h, make the skier (horse or human) start making skating kick
    * moves to add speed back to up to 25km/h"): riding (not the demo run's pilot), on the snow, going slower than `below` metres a
@@ -2474,7 +2537,7 @@ async function start() {
   const SKATE_BOOST = { full: 8, fades: 24, quicker: 0.6 };
   const skateNow = (dt: number, against = 0) => {
     // (Not on up past the top of the run, where its snow ends.)
-    const can = mode === 'ride' && !flyingDemo && !carting && !ride.ended && ride.brake < 0.3 && !ride.turn180 && !(ride.down < -2 && Math.cos(ride.way) < 0);
+    const can = mode === 'ride' && !flyingDemo && !carting && !sledding && !ride.ended && ride.brake < 0.3 && !ride.turn180 && !(ride.down < -2 && Math.cos(ride.way) < 0);
     const boost = can && skateHeld && !rideTrick;
     if (!can || (!boost && ride.speed >= SKATE.until)) ride.skating = false;
     // (About an arena too, up the snow to the great one, as anywhere (asked: "Arena fights feel bad .. the player character keeps on
@@ -2498,9 +2561,37 @@ async function start() {
    * the piste, and to what they were made to land.
    */
   const STONES = { grip: 0.5, slow: 6, fast: 13, catch: 2.5 };
+  /**
+   * Out on the open mountain (`Land.open`), off the run (asked: "it would be nice if this lyngen fork offered way better and more
+   * allowing off piste experience"): what stops a skier there is let be less of a stop. Deep snow holds back `heavy` of what it does
+   * beside a groomed piste, still sunk into and thrown up; a tree is glanced off up to `tree` metres a second head on; stones grate
+   * `grip` as hard, and catch an edge only after `catch` metres of them at more than `fast`; and the snow, never trodden, takes a
+   * landing `landing` metres a second harder. The run's own snow is as it was, and so are its times.
+   */
+  const OPEN = { heavy: 0.5, tree: 11, grip: 0.6, fast: 20, catch: 10, landing: 5 };
+  /** Whether the skier is out there now: past the piste's edges, or over its top or past its foot, where the whole mountain may be gone about on. */
+  const outOpen = () => {
+    if (!roaming() || foot) return false;
+    const [lo, hi] = land.edges(ride.down);
+    return ride.left < lo - 1 || ride.left > hi + 1 || ride.down < -5 || ride.down > land.length + 5;
+  };
+  /** In a tunnel (`Land.goIn`, `slopeRoads.ts`): held between its walls, and a little slowed along them. Nothing stands in it to run into: what stands over it is on the hill. */
+  let inBore = false;
+  const heldInBore = (dt: number): boolean => {
+    const b = land.goIn?.(ride.x, ride.z, ride.y);
+    inBore = !!b;
+    if (!b) return false;
+    if (b.touched) {
+      ride.x = b.x; ride.z = b.z; ride.speed *= 1 - Math.min(0.5, 0.5 * dt);
+      // (And turned along it, whichever way down the tunnel it was going the more: headed into it, it stood there.)
+      const go = along(ride.way, here), on = go.x * b.dx + go.z * b.dz < 0 ? -1 : 1, left = runLeft(here), ahead = runDir(here);
+      if (!air) ride.way += wrapAngle(Math.atan2((left.x * b.dx + left.z * b.dz) * on, (ahead.x * b.dx + ahead.z * b.dz) * on) - ride.way) * ease(dt, 6);
+    }
+    return true;
+  };
   const stonesNow = (dt: number) => {
     // (None on the arena's pipe: its snow is laid over whatever stone is under it.)
-    const off = mode !== 'ride' || flyingDemo || carting || inside || !land.snowAt || arenaRaise(ride.x, ride.z) > 0.05;
+    const off = mode !== 'ride' || flyingDemo || carting || sledding || inside || !land.snowAt || arenaRaise(ride.x, ride.z) > 0.05;
     const bare = off ? 0 : 1 - land.snowAt!(ride.x, ride.z);
     // (The skis reach on ahead of the boots and back behind them, the more on a horse's: a tip on the stones is out of the snow.)
     const go = along(ride.way, here), reach = who === 'person' ? 0.8 : 1.3;
@@ -2523,12 +2614,25 @@ async function start() {
    */
   /** Whether what is ridden goes off the piste as a rider may: riding, or the showcase flown (whose way off the piste is in deep snow). */
   const wildRide = () => (flyingDemo ? demoKind === 'show' : mode === 'ride');
-  const DEEP = { friction: 0.12, drag: 0.005, sink: 0.17, sinkHorse: 0.22, planes: [8, 20], horsePitch: (7 * Math.PI) / 180 };
+  const DEEP = { friction: 0.12, drag: 0.005, sink: 0.17, sinkHorse: 0.22, planes: [8, 20], horsePitch: (7 * Math.PI) / 180, looseDrag: 0.35 };
+  /** How far on the next kicker's foot is, metres, from forty behind it (none, far); looked for on a run not groomed alone. */
+  let looseKicks: { on: Land; w: number; at: number[] } | null = null;
+  const kickerDue = () => {
+    const w = ridden();
+    if (looseKicks?.on !== land || looseKicks.w !== w) looseKicks = { on: land, w, at: allKickers(w).map((k) => k.s) };
+    let near = 1e3;
+    for (const s of looseKicks.at) { const d = s - ride.down; if (d > -40 && d < near) near = d; }
+    return near;
+  };
   const deepNow = (dt: number) => {
     const [lo, hi] = land.edges(ride.down), out = Math.max(lo - ride.left, ride.left - hi, -4 - ride.down);
-    const deep = !wildRide() || carting || inside ? 0 : smooth((out + 1) / 6) * (1 - ride.bare);
+    // (A run not groomed, `Land.loose`, has loose snow between its poles too, not so deep; trodden firm where a kicker is come up to, as
+    // those who build one tread it, so that it is still taken fast enough to be flown.)
+    const loose = land.loose ? land.loose * (0.3 + 0.7 * smooth(Math.min(1, Math.abs(kickerDue() - 20) / 45))) : 0;
+    const deep = carting || sledding || inside || land.onRoad?.(ride.x, ride.z) ? 0 : Math.max(loose, wildRide() ? smooth((out + 1) / 6) : 0) * (1 - ride.bare);
+    ride.heavy = deep > 0 && deep <= loose ? DEEP.looseDrag : outOpen() ? OPEN.heavy : 1;
     ride.deep += (deep - ride.deep) * ease(dt, deep < ride.deep ? 25 : 4);
-    return ride.deep;
+    return ride.deep * ride.heavy;
   };
   /**
    * How far into powder the skier rides now, 0 to 1: as deep as it is, out of it where stones show. Its skis' tips plane up out of it
@@ -2562,7 +2666,8 @@ async function start() {
     const into = -(go.x * n.x + go.z * n.z);
     ride.x = t.x + n.x * (t.r + treeBody()); ride.z = t.z + n.z * (t.r + treeBody());
     if (into <= 0) return false;
-    if (ride.speed * into > TREE.hard) { fall('ran into a tree'); return true; }
+    // (On the sled, only ever turned aside.)
+    if (!sledding && ride.speed * into > (outOpen() ? OPEN.tree : TREE.hard)) { fall('ran into a tree'); return true; }
     const slide = go.clone().setY(0).addScaledVector(n, into), share = slide.length();
     ride.speed *= share;
     if (share > 1e-3) ride.way = Math.atan2(slide.dot(runLeft(here)), slide.dot(runDir(here)));
@@ -2767,6 +2872,12 @@ async function start() {
   const OFF_PISTE = { most: 30, warn: 5 };
   let offPisteOn = true, offPisteFor = 0;
   const offPisteOk = () => offPisteOn && mode === 'ride' && !flyingDemo && !carting && !inside;
+  /**
+   * Whether the whole mountain may be gone about on, as far as its ground has come (`Land.open`; asked: "to enable more roaming"): no
+   * clock off the piste then, nor the run's top and foot to be held to. But a run left for longer than the clock had allowed is no
+   * longer timed: straight down the mountainside past all its bends was gold.
+   */
+  const roaming = () => !!land.open && offPisteOk() && !ride.ended;
   const offPisteEl = $('offPiste'), offPisteN = offPisteEl.querySelector<HTMLElement>('.n')!;
   /**
    * The clock off the piste a moment on (`dt`): run while the skier is out past the poles (on the snow or over it, not fallen, not at
@@ -2790,6 +2901,11 @@ async function start() {
     offPisteFor = out ? offPisteFor + dt : 0;
     // (The longer for what is worn, touring skis or boots.)
     const left = OFF_PISTE.most + kit().roam - offPisteFor, late = out && left <= OFF_PISTE.warn;
+    if (roaming()) {
+      offPisteEl.hidden = true;
+      if (out && left <= 0 && fromTop) { fromTop = false; tell('Out on the mountain', 'go where you like: this run is no longer timed', false, 4); }
+      return;
+    }
     if (offPisteEl.hidden === out) offPisteEl.hidden = !out;
     offPisteEl.classList.toggle('late', late);
     if (out) say(offPisteN, String(Math.max(1, Math.ceil(left))));
@@ -2815,6 +2931,7 @@ async function start() {
    * under it; kept on the skiable path, inside its edges (or, off the piste allowed, the snow's reach) and between its top and its foot
    * (and, in the air, going no further out).
    */
+  let stood = { x: 0, z: 0 };
   const keepOn = () => {
     // (On a run that parts, the way whose path the skier is on, once it is on the other's: not while the demo run is flown, which goes
     // down the run's own way.)
@@ -2839,18 +2956,28 @@ async function start() {
         f = land.frame(ride.x, ride.z, f.s);
       }
     }
-    const [lo, hi] = reachAt(f.s), end = freeOnTrail() ? Infinity : land.length + 20;
-    if (f.left < lo + 1 || f.left > hi - 1 || f.s < -20 || f.s > end) {
-      const s = clamp(f.s, -20, end), left = clamp(f.left, lo + 1, hi - 1), p = land.at(s, left);
+    // (Out on the open mountain, against whichever stretch of the run is nearest, not only those by the one it left: come back onto the
+    // run further down, it was still told as far off it.)
+    if (roaming() && Math.abs(f.left) > land.half) { const g = land.frame(ride.x, ride.z); if (Math.abs(g.s - f.s) > 1) { if (Math.abs(g.left) < land.half) placeKickers(g.s); f = g; } }
+    const [lo, hi] = reachAt(f.s), free = roaming(), end = free || freeOnTrail() ? Infinity : land.length + 20, top = free ? -Infinity : -20;
+    if (f.left < lo + 1 || f.left > hi - 1 || f.s < top || f.s > end) {
+      const s = clamp(f.s, top, end), left = clamp(f.left, lo + 1, hi - 1), p = land.at(s, left);
       ride.x = p.x; ride.z = p.z;
       if (air && left !== f.left) { const out = runLeft(f).multiplyScalar(Math.sign(f.left - left)), o = air.v.dot(out); if (o > 0) air.v.addScaledVector(out, -o); }
       f = { ...f, s, left };
     }
     // (Off the piste, kept on the land that can be ridden: brought back a metre at a time toward the run's line until it is.)
-    if (land.roam && !land.roam(ride.x, ride.z)) {
+    // (Out on the open mountain, held where it stood, or let along the edge of what may be gone on, the way it can: the run's line may be
+    // kilometres off, and a metre toward it no nearer the ground that has come.)
+    if (free && land.roam && !land.roam(ride.x, ride.z) && Math.hypot(ride.x - stood.x, ride.z - stood.z) < 30 && land.roam(stood.x, stood.z)) {
+      if (land.roam(ride.x, stood.z)) ride.z = stood.z; else if (land.roam(stood.x, ride.z)) ride.x = stood.x; else { ride.x = stood.x; ride.z = stood.z; }
+      ride.speed *= 0.9;
+      f = land.frame(ride.x, ride.z, f.s);
+    } else if (land.roam && !land.roam(ride.x, ride.z)) {
       for (let i = 1; i <= 80 && !land.roam(ride.x, ride.z); i++) { const p = land.at(f.s, f.left - Math.sign(f.left) * i); ride.x = p.x; ride.z = p.z; }
       f = land.frame(ride.x, ride.z, f.s);
     }
+    stood = { x: ride.x, z: ride.z };
     const turned = Math.atan2(f.dx * here.dz - f.dz * here.dx, f.dx * here.dx + f.dz * here.dz);
     ride.way = wrapAngle(ride.way - turned); ride.facing -= turned;
     here = f; ride.down = f.s; ride.left = f.left;
@@ -3019,7 +3146,7 @@ async function start() {
    * seven pilots in eight had fallen off its drop 573 metres down, and the one that had not set its gold; with a hard landing there
    * a loss of speed and not a fall (`OFF_DROP`), all eight come down in 233 to 236.5 s.)
    */
-  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.18, 'g2-2': 1.33, 'g2-3': 1.15, 'g2-4': 1.39, 'g2-5': 1.1, 'g2-6': 1.08 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
+  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.18, 'g2-2': 1.33, 'g2-3': 1.15, 'g2-4': 1.39, 'g2-5': 1.1, 'g2-6': 1.08, lyngen: 1.24 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
   /** The piste begun, on a land that carries several, each with a top of its own (`of`, in the runs); none, the land's own run. */
   const begunWay = (): LandWay | null => (land.ways && runKind !== landKind ? land.ways[startWay()] ?? null : null);
   const wayTall = (w: LandWay, d: number) => { const p = w.at(d, 0); return land.height(p.x, p.z); };
@@ -3090,7 +3217,7 @@ async function start() {
    * beaten (`LAST` in `slopeOrcs.ts`, `layArena`, `stormFor`).
    */
   const FINALE = { s: 260, title: 'The Old Man of the Mountain', strong: 3, gold: 500, points: 10000 };
-  const finaleDue = () => !season.won && (light ? runs.every((r) => season.felled[r.id]) : season.king);
+  const finaleDue = () => !season.won && (noVillage ? runs.every((r) => season.felled[r.id]) : season.king);
   /** The season won: its last beaten. */
   const winSeason = () => {
     season.won = true;
@@ -3132,7 +3259,7 @@ async function start() {
         const who = horde.lastGreat || 'the great one', piste = pisteNow(), first = !foot.crypt && !season.felled[piste];
         trophies = [...trophies, horde.lastGreat || 'a great one'].slice(-8); keep('trophies', JSON.stringify(trophies));
         pack?.pay(120);
-        const piece = first && !!pack && !light && pack.shards + pack.laid < 3;
+        const piece = first && !!pack && !noVillage && pack.shards + pack.laid < 3;
         if (piece) pack!.shard();
         if (foot.crypt) season.king = true; else if (first) season.felled[piste] = who;
         bountyDone('boss'); raidDue = true; sledDue = true;
@@ -3279,7 +3406,7 @@ async function start() {
     return out;
   };
   const gatesOf = (w: number): Gates | null => {
-    if (!gatesOn || !Number.isFinite(land.length) || carting || inside) return null;
+    if (!gatesOn || !Number.isFinite(land.length) || carting || sledding || inside) return null;
     let g = gateSets.get(w);
     if (!g) { g = new Gates(wayOf(w), (x, z) => land.height(x, z), gateSpots(w)); gateSets.set(w, g); scene.add(g.group); }
     return g;
@@ -3376,7 +3503,7 @@ async function start() {
    * going three metres a second, and going up the arena's walls or a rise, slowing, or stood, it could not be turned round.
    */
   const start180 = (dir?: number) => {
-    if (foot || carting || cat) return false;
+    if (foot || carting || sledding || cat) return false;
     if (air || crash || ride.turn180 || (ride.brake > 0.3 && Math.abs(ride.speed) > 3) || ride.out > 0.02) return false;
     const kind = GROUND_180[next180++ % GROUND_180.length];
     ride.turn180 = { kind, t: 0, dir: dir ?? (Math.abs(ask.x) > 0.2 ? -Math.sign(ask.x) : next180 % 2 ? 1 : -1) };
@@ -3527,7 +3654,7 @@ async function start() {
     // that costs speed. Found by `npm run check`, which rides every piste tucked for its gold: The Spire's snow rolls over into a
     // steep pitch 573 metres down, a skier at 80 km/h is three seconds in the air off it and comes into the snow at 13 to 16 metres
     // a second, and seven rides in eight fell there, off no jump they had chosen.)
-    const g = kit(), heavy = FALL_BLOW + g.landing, natural = wasKicker !== a && !a.pipe, hard = heavy + (natural ? OFF_DROP.more : 0), short = deg(g.forgive);
+    const g = kit(), heavy = FALL_BLOW + g.landing, natural = wasKicker !== a && !a.pipe, hard = heavy + (natural ? OFF_DROP.more : 0) + (outOpen() ? OPEN.landing : 0), short = deg(g.forgive);
     if (a.pipe?.open && !a.pipe.gone) chuteDown();
     if (flipShort > deg(55) + short || spinShort > deg(75) + short || blow > hard) {
       const why = blow > hard ? 'landed too hard' : flipShort > deg(55) + short ? (flipShort > deg(200) ? (a.rollTo ? 'landed on its side' : 'landed on its back') : a.rollTo ? 'short of the roll' : 'short of the flip') : `short of the ${halvesOf(a) * 180}`;
@@ -3569,8 +3696,13 @@ async function start() {
     }
   };
 
+  /** Whether the skier, fallen, gets up again where it lies (`riseHere`), rather than the run ending there. */
+  let risesHere = false;
   /** Goes limp: the body goes on as it was going, turning as it was turning, from where its joints were. */
   const fall = (why: string) => {
+    // (Out on the open mountain, up again where it lies, `riseHere`: kilometres off, a fall that ended the run was the end of the outing.)
+    risesHere = outOpen();
+    if (sledding) hopOff();
     poseOwed();
     const bodies = skier.bodies(), now = bodies.map((b) => b.joints()), going = along(ride.way, here);
     crash = {
@@ -3592,9 +3724,9 @@ async function start() {
     if (!quiet && !flyingDemo) dropFlow();
     // (Being sent back to the piste, the off-piste clock run out: fallen first, the run is over, not gone on with from the piste.)
     if (!quiet && !flyingDemo) backOnto = null;
-    tell(`Crashed: ${why}`, `A new run in a moment, or ${document.body.classList.contains('mouse') ? 'click' : 'tap'}`, true, 1e9);
+    tell(risesHere ? 'Down in the snow' : `Crashed: ${why}`, risesHere ? `${why} · up again in a moment` : `A new run in a moment, or ${document.body.classList.contains('mouse') ? 'click' : 'tap'}`, true, 1e9);
     // (Not a fall on the way back up, off the cart or on the land turned inside out: the run's own end stays what the sheet says.)
-    if (mode === 'ride' && !flyingDemo && !quiet && !carting && !inside) runOver = { what: 'Crashed', why: why.charAt(0).toUpperCase() + why.slice(1), bad: true, drop: Number(downEl.textContent) || 0, time: ride.time };
+    if (mode === 'ride' && !flyingDemo && !quiet && !carting && !inside && !risesHere) runOver = { what: 'Crashed', why: why.charAt(0).toUpperCase() + why.slice(1), bad: true, drop: Number(downEl.textContent) || 0, time: ride.time };
     reflect();
   };
 
@@ -3614,7 +3746,9 @@ async function start() {
   };
   /** The skier back at the top, going a little. */
   const resetRide = () => {
-    runOver = null; fromTop = true; toldFor = null;
+    if (sledding) hopOff();
+    if (land.open && !carting) cart.group.visible = false;
+    runOver = null; fromTop = true; toldFor = null; risesHere = false; sledAsked = false; heliAsked = false;
     // (Down the run's own way, on a run that parts: the demo run flown down it, and each run begun at its top. Or the piste chosen's.)
     land.setWay?.(startWay());
     leaveFoot();
@@ -3708,8 +3842,11 @@ async function start() {
       snowAt: base.snowAt && ((x, z) => base.snowAt!(x - ox, z - oz)),
       treeNear: base.treeNear && ((x, z, r) => { const t = base.treeNear!(x - ox, z - oz, r); return t && { ...t, x: t.x + ox, z: t.z + oz }; }),
       roam: base.roam && ((x, z) => base.roam!(x - ox, z - oz)),
+      lands: base.lands && ((x, z) => base.lands!(x - ox, z - oz)),
+      tilesCome: base.tilesCome && ((x, z) => base.tilesCome!(x - ox, z - oz)),
       frame: (x, z, hint) => base.frame(x - ox, z - oz, hint),
       at: (s_, left) => { const a = base.at(s_, left); return { ...a, x: a.x + ox, z: a.z + oz }; },
+      onRoad: base.onRoad && ((x, z) => base.onRoad!(x - ox, z - oz)),
       keepAbout: (x, z) => base.keepAbout(x - ox, z - oz),
       lod: base.lod && ((x, z, detail) => base.lod!(x - ox, z - oz, detail)),
       lodStats: base.lodStats && (() => base.lodStats!()),
@@ -3872,6 +4009,334 @@ async function start() {
     reflect();
   };
 
+  // ---------------------------------------------------------------- out on the open mountain: up again, the sled, the parachute
+  /** The way the snow falls at a point, level; or `else_`, where it hardly does. */
+  const fallLine = (x: number, z: number, else_: Vector3) => {
+    const [gx, gz] = slopeAt(x, z, 3);
+    return Math.hypot(gx, gz) > 0.04 ? new Vector3(-gx, 0, -gz).normalize() : else_.clone().setY(0).normalize();
+  };
+  /** The nearest place to a point that can be stood at, no further off than `most` metres: ground that has come, clear of trees, not too steep nor bare; none, `null`. */
+  const spotNear = (x: number, z: number, most: number): Vector3 | null => {
+    for (let r = 0; r <= most; r += 3) for (let i = 0, n = r ? Math.ceil(r * 1.5) : 1; i < n; i++) {
+      const px = x + r * Math.cos((TURN * i) / n), pz = z + r * Math.sin((TURN * i) / n);
+      if (land.roam && !land.roam(px, pz)) continue;
+      if (land.treeNear?.(px, pz, 1.6) || (land.snowAt && land.snowAt(px, pz) < 0.6)) continue;
+      const [gx, gz] = slopeAt(px, pz, 2);
+      if (Math.hypot(gx, gz) < 0.85) return new Vector3(px, ground(px, pz), pz);
+    }
+    return null;
+  };
+  /** Stood on the snow at a point anywhere on the mountain, going `dir`: the run going on, its time, points and tracks kept, and whether it is timed. */
+  const standIn = (x: number, z: number, dir: Vector3, speed: number) => {
+    const time = ride.time, timed = fromTop, off = offPisteFor;
+    resetRide();
+    ride.time = time; fromTop = timed; offPisteFor = off;
+    ride.x = x; ride.z = z;
+    here = land.frame(x, z);
+    ride.down = here.s; ride.left = here.left;
+    ride.way = Math.atan2(dir.dot(runLeft(here)), dir.dot(runDir(here)));
+    ride.facing = chestTo(ride.way);
+    ride.speed = speed;
+    ride.y = ground(x, z); ride.vy = risingHere();
+    stood = { x, z };
+  };
+  /** Fallen out on the open mountain and lain still: up again there, facing on the way it was going, or down the snow, or as near there as can be stood. */
+  const riseHere = () => {
+    const at = fallenAt(), eye = camera.position.clone(), look = at.clone(), was = along(ride.way, here);
+    const spot = spotNear(at.x, at.z, 45) ?? new Vector3(stood.x, 0, stood.z), down = fallLine(spot.x, spot.z, was);
+    // (The way it was going, unless that was up the snow: turned about to go down it, the view swung over its head.)
+    const dir = was.dot(down) > -0.1 ? was.clone().add(down).setY(0).normalize() : down, turned = was.dot(dir) < 0.3;
+    standIn(spot.x, spot.z, dir, 2);
+    levelTilt();
+    clearSpray();
+    pushOff();
+    if (turned) placed = false; else handOver(eye, look, dir);
+    tell('Up again', 'go on from here', false, 2);
+    reflect();
+  };
+  /**
+   * The rocket sled, on call (asked: "there could be some kind of helpers to explore the world like the rocket sled available on
+   * call"): out on the open mountain, *Sled* (or `G`) has the skier brake to a stop, and the cart of the run's end comes down beside it
+   * under its parachute; driven then wherever the skier steers, up the mountain as readily as down, trees and stones only turning it
+   * aside, until it is hopped off again. A run it has been called on is not timed.
+   */
+  let sledding = false, sledAsked = false, heliAsked = false;
+  const SLED = { push: 11, tuck: 5, from: 17, to: 31 };
+  const canSled = () => roaming() && !foot && !cat && !crash && !quiet && !trip;
+  const callSled = () => {
+    if (sledding) { hopOff(); tell('Off the sled', 'call it again whenever you like', false, 2.5); return; }
+    if (cat?.by === 'heli') return;
+    heliAsked = false;
+    if (sledAsked) { sledAsked = false; tell('The sled sent away', '', false, 1.5); return; }
+    if (!canSled()) { if (land.open && mode === 'ride' && !offPisteOn) tell('No sled', 'allow Off piste in the menu first', true, 2.5); return; }
+    sledAsked = true;
+    tell('The sled is on its way', 'coming to a stop for it', false, 4);
+  };
+  /** The sled left where it is, standing on the snow; the skier going on. */
+  const hopOff = () => {
+    sledding = false; cartPush = 0; cart.set(0, 0);
+    rider.updateMatrixWorld(true);
+    scene.attach(cart.group);
+  };
+  /** Called, and the skier come to a stop for it: brought down. */
+  const stepSled = () => {
+    if (!sledAsked) return;
+    if (!canSled()) { sledAsked = false; return; }
+    if (!air && ride.speed < 0.8) { sledAsked = false; WAYS.sled.begin(); }
+  };
+  const beginSled = () => {
+    const { on, begun, side } = takenFor(), up = along(ride.way, here).setY(0).normalize(), across = up.clone().cross(UP);
+    const by = (k: number) => { const p = on.clone().addScaledVector(across, k * 3.2).addScaledVector(up, 1.5); return p.setY(ground(p.x, p.z)); };
+    // (On the side a tree does not stand in.)
+    const k = [-side, side].find((q) => { const p = by(q); return !land.treeNear?.(p.x, p.z, 1.2) && (!land.roam || land.roam(p.x, p.z)); }) ?? -side;
+    cart.size(who === 'person' ? 2.3 : 3.4, who === 'person' ? 1 : 1.5);
+    scene.add(cart.group); cart.group.visible = true; cart.set(0, 0);
+    cat = { ...begun, by: 'sled', ...NONE, cart: { on, spot: by(k), up, side: -k, high: 40 }, takes: CART_T.lands, gather: [CART_T.lands, CART_T.lands + 0.5] };
+  };
+  const finishSled = (c: Catapult): Now => {
+    const k = c.cart!, eye = camera.position.clone(), look = c.eye.look.clone();
+    standIn(k.spot.x, k.spot.z, k.up, 3);
+    fromTop = false; sledding = true;
+    rider.add(cart.group); cart.group.visible = true;
+    cart.group.position.set(0, 0, 0); cart.group.quaternion.identity(); cart.group.scale.setScalar(1);
+    cat = null;
+    levelTilt();
+    tell('Rocket sled', `drive anywhere · tuck for more push · ${document.body.classList.contains('mouse') ? 'G' : 'Hop off'} to ski on`, false, 5);
+    handOver(eye, look, k.up);
+    return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski: ride.way, skid: 0, tuck: 0, brake: 0 };
+  };
+  /**
+   * The helicopter (asked: "also add a helicopter the player can use to fly around the world (and drop to ski from)"): out on the open
+   * mountain, *Fly* (or `V`) has the skier brake to a stop, and it comes in and sets down beside it (`slopeHeli.ts`). Flown then as the
+   * skier is steered: on and back, turned to either side, and up and down (`W` and `S`, or *Up* and *Down*); let go of, it comes to a
+   * hover. It keeps itself off the ground, rising to what it is flown at, and goes only as fast as the ground ahead has come
+   * (`HELI_FLY.waits`). Close over the snow it is stepped off; from higher, jumped out of, to come down under a parachute where the
+   * jump goes, or the nearest snow there that can be stood on. A run it has been called on is not timed.
+   */
+  interface HeliTake {
+    on: Vector3; spot: Vector3; at: Vector3; v: Vector3; way: number; tilt: number; roll: number; side: number;
+    /** Close enough over the snow to step off; where it is stepped off to; and jumping. */
+    low: boolean; off: Vector3 | null; jump: boolean; eye: Vector3; look: Vector3; edge: number;
+  }
+  const HELI_T = { lands: 3.6, board: 4.4, up: 5.6 };
+  const HELI_FLY = { fast: 64, waits: 26, back: 14, climb: 16, sink: 13, turn: 1.05, clear: 9, low: 4.5, ceiling: 2600, ahead: [0.6, 1.2, 2, 3], edge: 2500 };
+  const heliLift = { up: false, down: false };
+  /** It, left by the skier: flying off on its own for some seconds, and gone. */
+  let heliGoing: { at: Vector3; v: Vector3; way: number; t: number } | null = null;
+  const flyingHeli = () => cat?.by === 'heli' && !cat.fly && cat.t > HELI_T.board;
+  const heliDir = (way: number) => new Vector3(Math.sin(way), 0, Math.cos(way));
+  const heliTurn = (h: { way: number; tilt: number; roll: number }) => new Quaternion().setFromAxisAngle(UP, h.way).multiply(new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), h.tilt)).multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), h.roll));
+  /** The snow under it, the highest about where its skids are; and no lower than the sea. */
+  const heliFloor = (x: number, z: number) => Math.max(0, ground(x, z), ground(x + 1.6, z), ground(x - 1.6, z), ground(x, z + 1.6), ground(x, z - 1.6));
+  const callHeli = () => {
+    if (cat?.by === 'heli') { if (flyingHeli()) leaveHeli(cat); return; }
+    if (heliAsked) { heliAsked = false; tell('The helicopter sent away', '', false, 1.5); return; }
+    if (!canSled()) { if (land.open && mode === 'ride' && !offPisteOn) tell('No helicopter', 'allow Off piste in the menu first', true, 2.5); return; }
+    if (sledding) hopOff();
+    sledAsked = false; heliAsked = true;
+    tell('The helicopter is on its way', 'coming to a stop for it', false, 4);
+  };
+  const stepHeliAsked = () => {
+    if (!heliAsked) return;
+    if (!canSled()) { heliAsked = false; return; }
+    if (!air && ride.speed < 0.8) { heliAsked = false; WAYS.heli.begin(); }
+  };
+  const beginHeli = () => {
+    const { on, begun, side } = takenFor(), up = along(ride.way, here).setY(0).normalize(), across = up.clone().cross(UP);
+    const by = (k: number, out: number) => { const p = on.clone().addScaledVector(across, k * out); return p.setY(heliFloor(p.x, p.z)); };
+    // (Beside the skier, on the side and as far off as there is no tree in the way of it.)
+    const spot = [3.4, 6, 9].flatMap((o) => [by(side, o), by(-side, o)]).find((p) => !land.treeNear?.(p.x, p.z, 2.4)) ?? by(side, 3.4);
+    heliGoing = null; heliLift.up = heliLift.down = false;
+    cat = { ...begun, by: 'heli', ...NONE, takes: HELI_T.lands, gather: [HELI_T.lands, HELI_T.board],
+      heli: { on, spot, at: spot.clone().setY(spot.y + 60), v: new Vector3(), way: Math.atan2(up.x, up.z), tilt: 0, roll: 0, side, low: true, off: null, jump: false, eye: new Vector3(), look: new Vector3(), edge: 0 } };
+  };
+  /** What is asked of it: turned, on or back, up or down, each -1 to 1. */
+  const heliAsk = () => {
+    const k = want.keys, by = aim.on ? aim : stickHeld === null && tilting() ? tilt : stick;
+    const x = (k.right ? 1 : 0) - (k.left ? 1 : 0) || by.x, y = (k.up ? 1 : 0) - (k.down ? 1 : 0) || by.y;
+    return { x: clamp(x, -1, 1), y: clamp(y, -1, 1), rise: (heliLift.up || skateHeld ? 1 : 0) - (heliLift.down || want.brakeKey || want.brakeTouch ? 1 : 0) };
+  };
+  /** It a step on: in out of the sky and down beside the skier; then, the skier on it, up off the snow, and flown. */
+  const flyHeli = (c: Catapult, dt: number) => {
+    const h = c.heli!, F = HELI_FLY, t = c.t;
+    if (c.fly || dt <= 0) return;
+    if (t < HELI_T.board) {
+      const k = 1 - smooth(t / HELI_T.lands), dir = heliDir(h.way);
+      h.at.copy(h.spot).addScaledVector(dir, -85 * k).addScaledVector(UP, 48 * k ** 1.5);
+      h.at.y = Math.max(h.at.y, heliFloor(h.at.x, h.at.z) + 9 * smooth(k * 6));
+      h.tilt = -0.16 * Math.sin(Math.PI * smooth(t / HELI_T.lands));
+      return;
+    }
+    const a = heliAsk(), dir = heliDir(h.way), v = h.v;
+    // (Slower over ground still coming, a little way ahead of it, so that it is there to be seen, and to land on.)
+    const on = Math.max(12, Math.hypot(v.x, v.z)) * 6, come = !land.tilesCome || !land.lands?.(h.at.x + dir.x * on, h.at.z + dir.z * on) || land.tilesCome(h.at.x + dir.x * on, h.at.z + dir.z * on);
+    const top = come ? F.fast : F.waits, going = dir.clone().multiplyScalar(a.y > 0 ? a.y * top : a.y * F.back);
+    h.way -= a.x * F.turn * dt;
+    const k = 1 - Math.exp(-(a.y ? 0.75 : 0.95) * dt);
+    v.x += (going.x - v.x) * k; v.z += (going.z - v.z) * k;
+    // (The edge of all the land there is: brought to a stop short of it.)
+    if (land.bounds) {
+      const [x0, z0, x1, z1] = land.bounds, e = F.edge, out = (h.at.x < x0 + e && v.x < 0) || (h.at.x > x1 - e && v.x > 0), outZ = (h.at.z < z0 + e && v.z < 0) || (h.at.z > z1 - e && v.z > 0);
+      if (out) v.x *= Math.exp(-3 * dt);
+      if (outZ) v.z *= Math.exp(-3 * dt);
+      if ((out || outZ) && t > h.edge) { h.edge = t + 6; tell('The edge of the map', 'turn back', false, 2.5); }
+    }
+    const speed = Math.hypot(v.x, v.z), floor = heliFloor(h.at.x, h.at.z), clear = F.clear * smooth((speed - 3) / 12);
+    let vy = t < HELI_T.up ? 5 : a.rise > 0 ? F.climb * Math.min(1, (F.ceiling - h.at.y) / 60) : a.rise * F.sink * Math.min(1, Math.max(0.08, (h.at.y - floor) / 14));
+    // (What is ahead of it risen to in time; and where even that would not do, slowed, as before a wall.)
+    let need = 0;
+    for (const s of F.ahead) need = Math.max(need, (heliFloor(h.at.x + v.x * s, h.at.z + v.z * s) + clear - h.at.y) / s);
+    if (need > vy) vy = Math.min(need, 34);
+    if (need > 22) { const slow = Math.exp(-Math.min(3, (need - 22) / 10) * dt); v.x *= slow; v.z *= slow; }
+    v.y += (vy - v.y) * (1 - Math.exp(-(need > 0 ? 6 : 2.4) * dt));
+    h.at.addScaledVector(v, dt);
+    const least = heliFloor(h.at.x, h.at.z) + (ground(h.at.x, h.at.z) < 0.6 ? 6 : 0);
+    if (h.at.y < least) { h.at.y = least; v.y = Math.max(0, v.y); }
+    h.low = h.at.y - least < F.low;
+    // (Nose down going on, up as it slows; leaned into its turns.)
+    const push = v.dot(dir) / F.fast;
+    h.tilt += (clamp(0.1 * push + 0.2 * (a.y - push), -0.24, 0.26) - h.tilt) * (1 - Math.exp(-2.2 * dt));
+    h.roll += (a.x * (0.1 + 0.3 * Math.min(1, speed / 30)) - h.roll) * (1 - Math.exp(-2.6 * dt));
+    // (Snow blown up from under it, close over it.)
+    const high = h.at.y - least;
+    if (high < 14 && !under) for (let i = Math.floor(dt * 26 * (1 - high / 14) + sprayRng.next()); i > 0; i--) {
+      const b = sprayRng.range(0, TURN), out = new Vector3(Math.cos(b), 0, Math.sin(b)), from = onSnow(h.at.clone().addScaledVector(out, sprayRng.range(3, 7)));
+      throwPuff(from, out.multiplyScalar(sprayRng.range(5, 10)).addScaledVector(UP, sprayRng.range(0.4, 1.6)), sprayRng.range(2, 4), 1.6);
+    }
+  };
+  /** The skier on it: stepped over to it from where it stood, and standing on it. */
+  const rideHeli = (c: Catapult) => {
+    const h = c.heli!, u = smooth((c.t - HELI_T.lands) / (HELI_T.board - HELI_T.lands)), mid = middleOf(), turn = heliTurn(h);
+    heli.place(h.at, turn, who !== 'person');
+    const to = heli.stand(), feet = h.on.clone().lerp(to, u).addScaledVector(UP, 0.7 * Math.sin(Math.PI * u));
+    rider.quaternion.copy(uprightTo(heliDir(h.way))).slerp(turn, u);
+    rider.position.copy(feet);
+    rider.updateMatrixWorld(true);
+    skier.ride({ s: 0, ski: 0, tuck: 0.12, brake: 0, tall: 0.2, flickL: 0, flickR: 0 });
+    return feet.addScaledVector(UP, mid);
+  };
+  /** Stepped off, close over the snow; or jumped out of: where it would come down found, and nothing in its way there. */
+  const leaveHeli = (c: Catapult) => {
+    const h = c.heli!, dir = heliDir(h.way), mid = middleOf();
+    if (c.fly || h.off) return;
+    if (h.low) {
+      if (Math.hypot(h.v.x, h.v.z) > 6) { tell('Too fast to step off', 'slow down, or go higher to jump', true, 2); return; }
+      const by = heli.stand(), spot = spotNear(by.x, by.z, 9);
+      if (spot) h.off = spot; else tell('Not here', 'nowhere to stand: fly on a little', true, 2.2);
+      return;
+    }
+    const from = heli.stand().addScaledVector(UP, mid);
+    for (const carried of [1, 0.6, 0.3, 0.08]) {
+      let low = ground(from.x, from.z) + mid, jump = new Jump(from, h.v, dir, low, carried);
+      for (let k = 0; k < 4; k++) { low = ground(jump.falls.x, jump.falls.z) + mid; if (from.y - low < 2.5) break; jump = new Jump(from, h.v, dir, low, carried); }
+      if (from.y - low < 2.5) continue;
+      const spot = spotNear(jump.falls.x, jump.falls.z, 60);
+      if (!spot || (land.tilesCome && !land.tilesCome(spot.x, spot.z))) continue;
+      jump.to.copy(spot).addScaledVector(UP, mid);
+      let free = true;
+      for (let t = 0.3; t < jump.total - 1.2 && free; t += 0.2) { const p = jump.at(t); free = p.y - mid > ground(p.x, p.z) + 1.5; }
+      if (!free) continue;
+      c.landing.copy(spot); c.downhill.copy(fallLine(spot.x, spot.z, dir));
+      c.drop = { fly: jump, from, wait: 0, next: 0, set: true };
+      h.jump = true;
+      heliGoing = { at: h.at.clone(), v: h.v.clone(), way: h.way, t: 0 };
+      tell('Out!', '', false, 1.2);
+      return;
+    }
+    tell('No jumping here', 'nothing below to land on: fly on a little', true, 2.2);
+  };
+  const finishHeli = (c: Catapult): Now => {
+    const h = c.heli!, eye = camera.position.clone(), look = c.eye.look.clone(), dir = fallLine(h.off!.x, h.off!.z, heliDir(h.way));
+    heliGoing = { at: h.at.clone(), v: h.v.clone(), way: h.way, t: 0 };
+    standIn(h.off!.x, h.off!.z, dir, 2);
+    fromTop = false; cat = null;
+    ride.sink = 0.4;
+    levelTilt(); clearSpray(); pushOff();
+    tell('Off the helicopter', 'the mountain is yours · not timed', false, 3);
+    handOver(eye, look, dir);
+    return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski: ride.way, skid: 0, tuck: 0, brake: 0 };
+  };
+  /** Every frame: put where it is, its rotor turned, heard; and once left, off up and away, and gone. */
+  const stepHeli = (dt: number) => {
+    const h = cat?.by === 'heli' && !cat.fly ? cat.heli! : null, g = h ? null : heliGoing;
+    if (h) heli.place(h.at, heliTurn(h), who !== 'person');
+    else if (g) {
+      g.t += dt;
+      const dir = heliDir(g.way);
+      g.v.addScaledVector(dir, 9 * dt); g.v.y += (11 - g.v.y) * (1 - Math.exp(-1.2 * dt));
+      g.at.addScaledVector(g.v, dt);
+      g.at.y = Math.max(g.at.y, heliFloor(g.at.x, g.at.z) + Math.min(12, g.t * 6));
+      heli.place(g.at, heliTurn({ way: g.way, tilt: 0.14 * smooth(g.t), roll: 0 }), who !== 'person');
+      if (g.t > 12) { heliGoing = null; heli.hide(); }
+    } else if (heli.group.visible) heli.hide();
+    heli.step(dt);
+    const near = heli.group.visible && dt > 0 && soundHeard() ? 1 / (1 + (heli.group.position.distanceTo(camera.position) / 45) ** 2) : 0;
+    heli.hear(near, h ? clamp(Math.hypot(h.v.x, h.v.z) / 60 + Math.max(0, h.v.y) / 30, 0, 1) : 0.6);
+  };
+  /** The view of it: off to the side as it comes in and is got onto, then after it as it is flown, looking on ahead past it. */
+  const heliShot = (c: Catapult, dt: number) => {
+    const h = c.heli!, e = c.eye, dir = heliDir(h.way), across = dir.clone().cross(UP).multiplyScalar(h.side), big = (who === 'person' ? 1 : 1.35) * Math.max(0.7, distance), sling = who === 'person' ? 0 : 2.6;
+    if (c.t < HELI_T.board) {
+      const want = h.on.clone().addScaledVector(across, -9).addScaledVector(dir, -13).addScaledVector(UP, 4.2);
+      standCamera(want, 2, h.on.clone().addScaledVector(UP, 1));
+      e.at.copy(e.start).lerp(want, smooth(c.t / 1.2));
+      e.look.lerp(h.on.clone().lerp(h.at, 0.55).addScaledVector(UP, 1.5), ease(dt, 5) * turnIn(c));
+      camera.position.copy(e.at);
+      h.eye.copy(camera.position).sub(h.at); h.look.copy(e.look).sub(h.at);
+      return h.on.clone();
+    }
+    // (Kept along with it, eased about it and not after it, as the flights are: it goes far faster than a view could follow.)
+    const fast = Math.hypot(h.v.x, h.v.z) / HELI_FLY.fast, chase = dir.clone().multiplyScalar(-(16 + 6 * fast) * big).addScaledVector(UP, (6.4 - 1.2 * fast) * big + sling), ahead_ = dir.clone().multiplyScalar(16).addScaledVector(UP, 1.2 + sling);
+    // (Turned about it, and never through it.)
+    const flat = h.eye.clone().setY(0), swung = turnTo(Math.atan2(flat.x, flat.z), Math.atan2(chase.x, chase.z), ease(dt, 2.6)), far = flat.length() + (Math.hypot(chase.x, chase.z) - flat.length()) * ease(dt, 2);
+    h.eye.set(Math.sin(swung) * far, h.eye.y + (chase.y - h.eye.y) * ease(dt, 2), Math.cos(swung) * far);
+    h.look.lerp(ahead_, ease(dt, 3));
+    e.look.copy(h.at).add(h.look);
+    camera.position.copy(h.at).add(h.eye);
+    e.at.copy(camera.position);
+    const g = ground(h.at.x, h.at.z);
+    return h.at.y - g > 30 ? h.at.clone().setY(g) : h.at.clone();
+  };
+  const heliNow = () => ({ asked: heliAsked, flying: flyingHeli(), going: !!heliGoing, ...(cat?.heli ? { t: +cat.t.toFixed(1), at: cat.heli.at.toArray().map(Math.round), over: +(cat.heli.at.y - ground(cat.heli.at.x, cat.heli.at.z)).toFixed(1), speed: +Math.hypot(cat.heli.v.x, cat.heli.v.z).toFixed(1), low: cat.heli.low, way: +cat.heli.way.toFixed(2), jump: cat.heli.jump } : {}) });
+
+  /**
+   * A parachute drop to a point of the map (asked: "also player could decide either on marked run start or a parachute drop to a point
+   * on the map?"): the run begun again, but from the sky over that point, falling, the canopy opened once the ground there has come
+   * (`wait`, seconds at the most), and down onto the nearest snow that can be stood on. Not timed.
+   */
+  const SKYDIVE = { wait: 20, most: 150, again: 1 };
+  /** What stops a drop at a point, in a few words, as far as the coarse ground can say; or nothing. */
+  const noDrop = (x: number, z: number): string => {
+    if (!land.open || !land.lands) return 'only on the open mountain';
+    if (!land.lands(x, z)) return 'nothing to land on there';
+    return ground(x, z) < 1.5 ? 'that is the sea' : '';
+  };
+  const dropAt = (x: number, z: number) => {
+    restart();
+    fromTop = false;
+    const dir = fallLine(x, z, runDir(land.frame(x, z)));
+    standIn(x, z, dir, 0);
+    fromTop = false;
+    const landing = new Vector3(x, ground(x, z), z), fly = new Drop(landing.clone().addScaledVector(UP, middleOf()), dir), from = fly.at(0);
+    camera.position.copy(from).addScaledVector(dir, -19).addScaledVector(UP, 5);
+    cat = { ...endingFrom(ride.down, from), by: 'drop', ...NONE, landing, downhill: dir, takes: 0, gather: [0, 0.001], drop: { fly, from, wait: 0, next: 0, set: false } };
+    cat.eye.look.copy(from);
+  };
+  /** Falling, before the canopy: whether the ground has come, and the place to come down onto then found; or, never come, back to the top. */
+  const stepDrop = (c: Catapult, dt: number) => {
+    const d = c.drop!;
+    d.wait += dt;
+    if (!d.set && (!land.roam || land.tilesCome?.(c.landing.x, c.landing.z))) {
+      // (None yet: the ground about it is still coming, and is looked over again in a second.)
+      const spot = d.wait >= d.next ? spotNear(c.landing.x, c.landing.z, SKYDIVE.most) : null;
+      if (d.wait >= d.next) d.next = d.wait + SKYDIVE.again;
+      if (spot) { c.landing.copy(spot); c.downhill.copy(fallLine(spot.x, spot.z, c.downhill)); d.set = true; }
+    }
+    // (Brought over the place found by the time the canopy opens.)
+    if (d.set) d.fly.to.lerp(c.landing.clone().addScaledVector(UP, middleOf()), c.flown > d.fly.free ? 1 : ease(dt, 3));
+    return !d.set && d.wait > SKYDIVE.wait;
+  };
+
   // ---------------------------------------------------------------- the run's end: five ways back to the top, the throw and the parachute
   /**
    * A run over, riding (asked: "When player controlled run reaches end or the player falls show a 5 second countdown after which a new
@@ -3908,12 +4373,12 @@ async function start() {
    * groomed slope, which has no top to ride back to, of the five others) (`__slope.ending` chooses).
    */
   const robot = new RobotArm(), chute = new Parachute(), whirl = new Tornado(), blast = new Blast(new Rng('blast')), saucer = new Saucer(), snowman = new Snowman(new Rng('snowman')), plane = new Plane(), iceJump = new IceJump(new Rng('ice jump'));
-  const folding = new Folding(powderMap, snowMap), cart = new RocketCart();
+  const folding = new Folding(powderMap, snowMap), cart = new RocketCart(), heli = new Helicopter();
   const armRng = new Rng('robot arm'), whirlRng = new Rng('whirlwind'), blastRng = new Rng('blast at'), saucerRng = new Rng('saucer flight'), snowmanRng = new Rng('snowman at');
   const endRng = new Rng('run end');
-  scene.add(robot.group, chute.group, whirl.group, blast.group, saucer.group, snowman.group, folding.group, cart.group, plane.group, iceJump.group);
+  scene.add(robot.group, chute.group, whirl.group, blast.group, saucer.group, snowman.group, folding.group, cart.group, plane.group, iceJump.group, heli.group);
   /** The ways a run may end; and, not dealt, the land turned back the right way up once the run is ridden back to its top. */
-  type Ending = 'arm' | 'whirlwind' | 'blast' | 'saucer' | 'snowman' | 'invert' | 'cart' | 'plane' | 'ice' | 'revert';
+  type Ending = 'arm' | 'whirlwind' | 'blast' | 'saucer' | 'snowman' | 'invert' | 'cart' | 'plane' | 'ice' | 'revert' | 'sled' | 'drop' | 'heli';
   const ENDINGS: Ending[] = ['arm', 'whirlwind', 'blast', 'saucer', 'snowman', 'invert', 'cart', 'plane', 'ice'];
   /** Whether a way back is ridden back up the run to its top: not on the groomed slope, which has no top to come back to. */
   const needsTop = (e: Ending | 'random' | null) => e === 'invert' || e === 'cart';
@@ -4093,16 +4558,18 @@ async function start() {
   interface Catapult {
     t: number; by: Ending;
     arm: ArmTake | null; whirl: WhirlTake | null; blast: BlastTake | null; saucer: SaucerTake | null; snowman: SnowmanTake | null; plane: PlaneTake | null; ice: IceTake | null; flip: FlipTake | null; cart: CartTake | null;
+    heli: HeliTake | null;
+    drop: { fly: Drop | Jump; from: Vector3; wait: number; next: number; set: boolean } | null;
     takes: number; gather: [number, number];
     from: Record<string, Vector3>[] | null; held: boolean;
-    fly: Throw | null; flown: number; letGo: Quaternion; landing: Vector3; downhill: Vector3; down: number; at: Vector3;
+    fly: Flight | null; flown: number; letGo: Quaternion; landing: Vector3; downhill: Vector3; down: number; at: Vector3;
     spun: { flip: number; spin: number } | null; tumble: { flip: number; spin: number };
     eye: { start: Vector3; look: Vector3; at: Vector3; off: Vector3; rel: Vector3; side: number; fov: number; started: boolean };
     shake: number;
     /** How long since it was let go. */
     loose: number;
   }
-  const NONE = { arm: null, whirl: null, blast: null, saucer: null, snowman: null, flip: null, cart: null, plane: null, ice: null };
+  const NONE = { arm: null, whirl: null, blast: null, saucer: null, snowman: null, flip: null, cart: null, plane: null, ice: null, drop: null, heli: null };
   let cat: Catapult | null = null;
   /** The parachute left on the snow at the top as the run begins, spent, for a while: where it came down, how long since, how big. */
   let spent: { riser: Vector3; up: Vector3; t: number; radius: number; reach: number; behind: Vector3 } | null = null;
@@ -4127,7 +4594,7 @@ async function start() {
   /** What it takes, where it lies or stands: a fallen horse and its rider both, from between them. */
   const takenAt = () => (crash ? crash.dolls.reduce((p, d) => p.add(d.doll.middle()), new Vector3()).divideScalar(crash.dolls.length) : rider.position.clone());
   /** What every run's end begins with, `down` the run with its middle at `at`: where the run begins and the way down it; the view as it is. */
-  const endingFrom = (down: number, at: Vector3): Omit<Catapult, 'by' | 'arm' | 'whirl' | 'blast' | 'saucer' | 'snowman' | 'plane' | 'ice' | 'flip' | 'cart' | 'takes' | 'gather'> => {
+  const endingFrom = (down: number, at: Vector3): Omit<Catapult, 'by' | 'arm' | 'whirl' | 'blast' | 'saucer' | 'snowman' | 'plane' | 'ice' | 'flip' | 'cart' | 'drop' | 'heli' | 'takes' | 'gather'> => {
     // (Out of bounds, the nearest snow of the marked piste instead of the top, `backOnto`.)
     const top = backOnto ? wayOf(backOnto.way).at(backOnto.s, backOnto.left) : land.at(0, 0);
     // (Riding off to another run, its top, where it lies: `trip`.)
@@ -4503,6 +4970,7 @@ async function start() {
     hideAsk();
     cat = null; spent = null;
     robot.hide(); chute.hide(); whirl.hide(); blast.hide(); saucer.hide(); snowman.hide(); plane.hide(); iceJump.hide();
+    if (!heliGoing) heli.hide();
     chooseEnding();
   };
 
@@ -4781,7 +5249,8 @@ async function start() {
     } else if (was < CART_T.lands) {
       snowBurst(k.spot, 2.6, 90, 3);
       // (Let go of on the far side of the cart from the skier: let fall behind it, it lay over the skier getting on.)
-      spent = { riser, up: UP.clone(), t: 0, radius: 3.4, reach: 3.2, behind: k.spot.clone().sub(k.on).setY(0).normalize() };
+      // (The sled's gone as it lands, in the snow thrown up: driven off at once, the view behind it was full of the canopy.)
+      if (c.by === 'sled') chute.hide(); else spent = { riser, up: UP.clone(), t: 0, radius: 3.4, reach: 3.2, behind: k.spot.clone().sub(k.on).setY(0).normalize() };
     }
     if (t >= CART_T.lit && was < CART_T.lit) thump = 0.25;
     cart.set(0.7 * smooth((t - CART_T.lit) / 0.3), dt);
@@ -4825,10 +5294,11 @@ async function start() {
   // (Its push dying away from 12 to 20 metres a second, 43 to 72 km/h: asked, an iPad's thumb being no fine steering, "it just shoots when
   // I try to steer": pushed on as hard at any speed, it was up to a hundred kilometres an hour in some six seconds, and every nudge of the
   // stick swung it across the whole piste, to the poles. Steeper going, where its weight holds it back, it settles lower still.)
-  const cartThrust = () => (carting && !ride.ended ? (8 + 4 * Math.max(0, ask.y) - 4 * Math.max(0, -ask.y)) * (1 - smooth((ride.speed - 12) / 8)) : 0);
+  // (On the sled, called to go about the mountain on, harder and faster: up its faces, and across kilometres of it.)
+  const cartThrust = () => (sledding ? (SLED.push + SLED.tuck * ask.y) * (1 - smooth((ride.speed - SLED.from) / (SLED.to - SLED.from))) * (1 - ride.brake) : carting && !ride.ended ? (8 + 4 * Math.max(0, ask.y) - 4 * Math.max(0, -ask.y)) * (1 - smooth((ride.speed - 12) / 8)) : 0);
   /** The cart a step on as it is driven: its flame as hard as it pushes, and smoke out of its nozzle, the more the harder. */
   const stepCart = (dt: number) => {
-    if (!carting) return;
+    if (!carting && !sledding) return;
     cart.set(cartPush, dt);
     if (dt <= 0 || cartPush < 0.05 || air) return;
     rider.updateMatrixWorld(true);
@@ -4908,6 +5378,19 @@ async function start() {
     cart: {
       begin: () => beginCart(), step: (c, dt, was) => cartStep(c, dt, was), hold: (c) => boardCart(c), lets: () => false, ends: (c) => (c.t >= CART_T.done ? finishCart(c) : null),
       shot: (c, dt) => cartShot(c, dt), fov: 55, tumbling: false, coming: 'A cart coming down', holding: 'Getting on the cart', launch: 1,
+    },
+    sled: {
+      begin: () => beginSled(), step: (c, dt, was) => cartStep(c, dt, was), hold: (c) => boardCart(c), lets: () => false, ends: (c) => (c.t >= CART_T.done ? finishSled(c) : null),
+      shot: (c, dt) => cartShot(c, dt), fov: 55, tumbling: false, coming: 'The sled coming down', holding: 'Getting on the sled', launch: 1,
+    },
+    heli: {
+      begin: () => beginHeli(), step: (c, dt) => flyHeli(c, dt), hold: (c) => rideHeli(c), lets: (c) => !!c.heli!.jump, ends: (c) => (c.heli!.off ? finishHeli(c) : null),
+      shot: (c, dt) => heliShot(c, dt), fov: 60, tumbling: true, coming: 'The helicopter coming in', holding: 'Flying', launch: 1,
+    },
+    drop: {
+      begin: () => {}, step: () => {}, lets: () => true, tumbling: true, coming: 'Out of the plane', holding: 'Falling', launch: 1, fov: 60,
+      hold: (c) => { rider.quaternion.copy(uprightTo(c.downhill)); rider.position.copy(c.drop!.from).addScaledVector(UP, -middleOf()); rider.updateMatrixWorld(true); skier.air(kicking(c.t)); return c.drop!.from.clone(); },
+      shot: (c) => c.drop!.from.clone(),
     },
     revert: {
       begin: () => beginRevert(), step: (c, dt, was) => flipStep(c, dt, was), hold: (c) => standFlip(c), lets: () => false, ends: (c) => (c.t >= FLIP_T.done ? finishRevert(c) : null),
@@ -5011,6 +5494,7 @@ async function start() {
   const beginEnding = () => {
     // (On foot, as in a village come into at the foot of the run, nothing ends until it is left.)
     if (foot) return;
+    if (crash && risesHere) { riseHere(); return; }
     // (At the foot of a run that ends in a village: into it on foot first, once a run; the way back up asked once it is left, `leaveTown`.)
     if (townNow() && !townLeft && !crash && mode === 'ride' && !flyingDemo && !quiet && ride.ended) { enterTown(); return; }
     if (inside) { beginRevert(); return; }
@@ -5023,7 +5507,7 @@ async function start() {
   };
   /** Let go, from `from`, flying back up the mountain: the throw to the top of the run worked out, and the view to be carried along after it. */
   const throwFrom = (c: Catapult, from: Vector3) => {
-    c.fly = new Throw(from.clone(), c.landing.clone().addScaledVector(UP, middleOf()), c.downhill.clone().negate());
+    c.fly = c.drop?.fly ?? new Throw(from.clone(), c.landing.clone().addScaledVector(UP, middleOf()), c.downhill.clone().negate());
     c.letGo.copy(rider.quaternion);
     c.flown = 0; c.loose = 0;
     c.eye.off.copy(camera.position).sub(from);
@@ -5090,7 +5574,8 @@ async function start() {
       // view following it was flung away in a single frame.)
       c.loose += dt;
       const pace = way.launch + (1 - way.launch) * smooth(c.loose / 0.8);
-      c.flown = Math.min(fly.total, c.flown + dt * pace);
+      if (c.drop && dt > 0 && stepDrop(c, dt)) { restart(); tell('No drop there', 'nowhere to come down: back at the top', true, 4); return riding; }
+      c.flown = Math.min(c.drop && !c.drop.set ? fly.free - 0.5 : fly.total, c.flown + dt * pace);
       const ft = c.flown, opening = fly.free - 0.45, v = fly.velocity(ft);
       middle = fly.at(ft);
       speed = v.length();
@@ -5132,7 +5617,12 @@ async function start() {
       if (ft >= fly.total) {
         const ride0 = { riser: rider.localToWorld(ch.riser.clone()), up: canopy.clone().sub(rider.localToWorld(ch.riser.clone())).normalize(), radius: ch.radius, reach: ch.reach };
         const eye = camera.position.clone(), look = c.eye.look.clone(), onto = backOnto, wasShow = showEnding;
-        if (onto) resumeAt(onto); else restart();
+        if (c.drop) {
+          standIn(c.landing.x, c.landing.z, c.downhill, 3);
+          fromTop = false; ride.time = 0;
+          endCatapult(); levelTilt(); clearSpray(); pushOff();
+          tell('Down', 'the mountain is yours · not timed', false, 3);
+        } else if (onto) resumeAt(onto); else restart();
         if (wasShow) showBack = 1.4;
         ride.sink = 0.6;
         spent = { ...ride0, t: 0, behind: c.downhill.clone().negate() };
@@ -5424,6 +5914,7 @@ async function start() {
     a.v.y -= G * dt;
     a.v.addScaledVector(a.v, -0.004 * v * dt);
     ride.x += a.v.x * dt; ride.y += a.v.y * dt; ride.z += a.v.z * dt;
+    heldInBore(dt);
     keepOn();
     ride.time += dt;
     // (Flown out of the ice tunnel's mouth, its first moments, before the kicker's lip (`a.t` short of nothing), in the bank behind it,
@@ -5589,7 +6080,7 @@ async function start() {
     // go, their tails sliding out, so that the turn comes round quicker than a carve can, flatter on the snow and less leant, scraping
     // and throwing snow and losing speed as it does.
     ride.skid += (smooth((Math.abs(ask.x) - SKID_FROM) / (0.97 - SKID_FROM)) * (1 - ride.brake) - ride.skid) * ease(dt, 5);
-    const turning = -carveOf(ask.x) * clamp(ride.speed / 9, 0.5, 1.2) * (carting ? 12 / Math.max(12, ride.speed) : 1) * (1 - 0.35 * ride.tuck) * (1 - ride.brake) * (1 + 0.6 * ride.skid) * Math.max(0.5, 1 + g.turn);
+    const turning = -carveOf(ask.x) * clamp(ride.speed / 9, 0.5, 1.2) * (carting || sledding ? 12 / Math.max(12, ride.speed) : 1) * (1 - 0.35 * ride.tuck) * (1 - ride.brake) * (1 + 0.6 * ride.skid) * Math.max(0.5, 1 + g.turn);
     const pivot = Math.sign(turning) * SKID_TURN * ride.skid;
     // (Steered freely, all the way round, and back up the run the way it came (asked: "allow the player to steer freely, also to go
     // back uphill where they came from"): it was held to within some hundred and ten degrees of straight down the run.)
@@ -5625,8 +6116,8 @@ async function start() {
     cartPush += ((push ? push / 15 : 0) - cartPush) * ease(dt, 6);
     ride.shove = Math.max(0, ride.shove - dt);
     // (Skis found that float in deep snow: its hold on them less; that push on from slow; that grate less over the stones.)
-    const stones = stonesNow(dt), deep = deepNow(dt) * (1 - Math.min(0.9, g.powder)), lift = carting || ride.ended ? 0 : g.accel * ACCEL_PUSH * Math.max(0, 1 - ride.speed / 25) * (1 - ride.brake);
-    const pull = lift + push + shoveNow() + boostNow(dt) + skateNow(dt, G * rise * level + DEEP.friction * deep * into) - G * rise * level - (0.04 + STONES.grip * (1 - Math.min(0.6, g.stones / 30)) * stones * smooth(ride.speed / STONES.slow) + DEEP.friction * deep) * into - (drag + (carting ? 0.006 : 0) + DEEP.drag * deep) * ride.speed ** 2 - 0.05 * Math.abs(turning) * ride.speed - 7 * ride.brake - (stopping ? 6 * ride.brake : 0) - 6 * Math.abs(Math.sin(pivot)) - (g180 ? g180.slow * sideOn : 0);
+    const stones = stonesNow(dt), deep = deepNow(dt) * (1 - Math.min(0.9, g.powder)), lift = carting || sledding || ride.ended ? 0 : g.accel * ACCEL_PUSH * Math.max(0, 1 - ride.speed / 25) * (1 - ride.brake);
+    const pull = lift + push + shoveNow() + boostNow(dt) + skateNow(dt, G * rise * level + DEEP.friction * deep * into) - G * rise * level - (0.04 + STONES.grip * (outOpen() ? OPEN.grip : 1) * (1 - Math.min(0.6, g.stones / 30)) * stones * smooth(ride.speed / STONES.slow) + DEEP.friction * deep) * into - (drag + (carting || sledding ? 0.006 : 0) + DEEP.drag * deep) * ride.speed ** 2 - 0.05 * Math.abs(turning) * ride.speed - 7 * ride.brake - (stopping || sledAsked ? 6 * ride.brake : 0) - 6 * Math.abs(Math.sin(pivot)) - (g180 ? g180.slow * sideOn : 0);
     ride.speed = Math.max(0, ride.speed + pull * dt);
     // (Its speed run out going up an arena's pipe, turned round where it stands to come back down its face, as a halfpipe's wall turns a
     // skier. Elsewhere it stops, as it always did; on the snow up to the great one too, which it had turned round on as well, and the
@@ -5634,7 +6125,7 @@ async function start() {
     if (ride.speed < 0.4 && rise > 0.05 && inArena() && arenaRaise(ride.x, ride.z) > 0.05) ride.way = wrapAngle(ride.way + Math.PI);
     ride.x += go.x * ride.speed * level * dt; ride.z += go.z * ride.speed * level * dt;
     ride.time += dt;
-    if (intoTree(go) || intoRock(go) || intoHouse(go)) return stepFallen(dt);
+    if (!heldInBore(dt) && (intoTree(go) || intoRock(go) || intoHouse(go))) return stepFallen(dt);
     // On the snow as high as the snow is where it went; unless the snow falls away faster than the skier's weight can bring it down
     // after it (by more than the snow gives underfoot), and the skier leaves it, rising as it was over its last step (up a kicker's
     // ramp, off its lip). (Judged where it went, before it is kept on the path: moved back in from an edge, onto snow higher or lower,
@@ -5658,7 +6149,7 @@ async function start() {
     // rising as it was; and where it turns over nearly as fast as that, it springs off the crest as a skier does off a roller, the
     // harder the sharper (`KNOLL`). A moment after landing, before it does again. (Held to the snow, it took a crest of less than sixty
     // metres across at 90 km/h to throw a skier; the runs, along the fall of the land, have few.)
-    if (!carting && !g180 && ride.out < 0.01 && arenaRaise(ride.x, ride.z) < 0.01 && ride.speed > KNOLL.speed && (ride.time > knollAfter || knollAfter - ride.time > KNOLL.after)) {
+    if (!carting && !sledding && !g180 && ride.out < 0.01 && arenaRaise(ride.x, ride.z) < 0.01 && ride.speed > KNOLL.speed && (ride.time > knollAfter || knollAfter - ride.time > KNOLL.after)) {
       // (The least it turns over at any of those times: a crest turns over all the way along, a knob only for a moment, and taken at
       // the most, every knob was a crest and the skier hopped off each, a step's height, and was slowed.)
       let pull = Infinity;
@@ -5725,7 +6216,7 @@ async function start() {
     // (Upright to the snow under it, smoothed over half a metre, as skis bridge what is smaller. In a ground 180: sprung up off it in a
     // pop; tipped onto the tips or the tails in a butter, the pressed ends kept on the snow and the body carried round about them.)
     // (Sunk into deep snow off the piste, `DEEP`.)
-    const stand = new Vector3(ride.x, ride.y + (carting ? CART_DECK : 0) - sunkNow(), ride.z);
+    const stand = new Vector3(ride.x, ride.y + (carting || sledding ? CART_DECK : 0) - sunkNow(), ride.z);
     if (ride.turn180 && g180) {
       stand.addScaledVector(UP, g180.lift);
       if (g180.press) {
@@ -5737,9 +6228,10 @@ async function start() {
     standAt(stand, normalAt(ride.x, ride.z, 0.5), ride.facing, here, (g180?.pitch ?? 0) + (who === 'person' ? 0 : DEEP.horsePitch * powderNow()));
     keepPose(dt);
     // Taken onto the stones too fast, thrown (`STONES`).
-    if (ride.overStones > STONES.catch && ride.speed > STONES.fast + g.stones / 3.6 && !ride.ended) { ride.overStones = 0; fall('caught an edge on the stones'); }
+    if (ride.overStones > (outOpen() ? OPEN.catch : STONES.catch) && ride.speed > (outOpen() ? OPEN.fast : STONES.fast) + g.stones / 3.6 && !ride.ended) { ride.overStones = 0; fall('caught an edge on the stones'); }
     // At the foot of a world's run: brought to a stop there.
-    if (!ride.ended && ride.down > land.length - 30 && !freeOnTrail()) { ride.ended = true; if (inside) tell('Back at the top', 'the world turning the right way up', false, 1e9); else if (carting) tell('At the top', 'a new run in a moment', false, 1e9); else {
+    // (Out on the open mountain, only on the run's own snow there: a skier elsewhere may be level with it a kilometre off.)
+    if (!ride.ended && !sledding && ride.down > land.length - 30 && !freeOnTrail() && !(roaming() && (ride.down > land.length + 20 || Math.abs(ride.left) > land.half))) { ride.ended = true; if (inside) tell('Back at the top', 'the world turning the right way up', false, 1e9); else if (carting) tell('At the top', 'a new run in a moment', false, 1e9); else {
         // (Every gate ridden through, paid before the points are said; and the medal its time wins.)
         if (!flyingDemo && !quiet) { sweepGates(); const m = mode === 'ride' ? medalSaid() : { medal: 0, said: '' }; runOver = { what: 'The foot of the run', why: m.said, bad: false, drop: begunFall(), time: ride.time, timeSaid: bestTimeSaid(), medal: m.medal }; if (m.medal) gunSound.hear('medal'); }
         tell('The foot of the run', `${begunFall().toFixed(0)} m vertical in ${ride.time.toFixed(0)} s · ${score.toLocaleString('en')} points${bestBefore > 0 && score > bestBefore ? ' · new best!' : ''}`, false, 1e9);
@@ -5761,7 +6253,7 @@ async function start() {
     if (!playing) return document.body.classList.contains('mouse') ? 'Paused · Space to go on' : 'Paused';
     if (menuOpen) return 'Paused · menu open';
     if (asking) return 'Choosing the way back';
-    if (cat?.fly) return cat.flown >= cat.fly.free - 0.45 ? 'Under the parachute' : backOnto ? 'Thrown back onto the piste' : 'Thrown back to the top';
+    if (cat?.fly) return cat.flown >= cat.fly.free - 0.45 ? 'Under the parachute' : cat.by === 'drop' ? 'Falling' : backOnto ? 'Thrown back onto the piste' : 'Thrown back to the top';
     if (cat?.held) return WAYS[cat.by].holding;
     if (cat && !crash) return WAYS[cat.by].coming;
     if (ride.turn180) return `${G180[ride.turn180.kind].name}…`;
@@ -6190,7 +6682,7 @@ async function start() {
       spots.forEach((p, s) => lay(watchTracks[s], j, onSnow(p), now.way, fs[i].air ? 0 : halfOf(now.skid), f, now.deep ?? 0));
     }
     kicks = was;
-    for (const m of watchTracks) { m.geometry.getAttribute('position').needsUpdate = true; m.geometry.getAttribute('color').needsUpdate = true; m.geometry.getAttribute('normal').needsUpdate = true; }
+    for (const m of watchTracks) { m.geometry.getAttribute('position').needsUpdate = true; m.geometry.getAttribute('color').needsUpdate = true; m.geometry.getAttribute('normal').needsUpdate = true; m.geometry.getAttribute('aDeep').needsUpdate = true; }
   };
   // ---------------------------------------------------------------- riding: the tricks done for the rider
   /**
@@ -6455,7 +6947,7 @@ async function start() {
     // (Too fast for the kicker ahead: braked down to it, and no trick chosen off it until it is slow enough.)
     const checking = !quiet && tooFast();
     if (checking && checkingFor && checkingFor !== toldFor) { toldFor = checkingFor; tell('Speed check', 'too fast for the kicker ahead', false, 1.2); }
-    if (checking || stopping) want.brake = true;
+    if (checking || stopping || sledAsked || heliAsked) want.brake = true;
     if (crash) { rideTrick = null; return; }
     if (air) {
       if (rideTrick && !rideTrick.air) rideTrick.air = air;
@@ -6532,26 +7024,34 @@ async function start() {
   // it was made as the first shot was fired.)
   // Off the piste allowed, or kept between the poles as the runs were (asked: "in menu there could be an option to toggle between out of
   // piste allowed or not"): kept in this browser; `?offpiste=0` or `1`.
-  const pisteButtons = (['Allowed', 'Not allowed'] as const).map((label, k) => button('pisteSeg', label, () => setOffPiste(k === 0), k ? 'Kept between the poles, turned back at them' : `Out past the poles, as far as the run's snow goes: back between them within ${OFF_PISTE.most} seconds, or thrown back onto the piste`));
+  const pisteButtons = (['Allowed', 'Not allowed'] as const).map((label, k) => button('pisteSeg', label, () => setOffPiste(k === 0), k ? 'Kept between the poles, turned back at them' : lyngen ? 'Out past the poles, anywhere on the mountain' : `Out past the poles, as far as the run's snow goes: back between them within ${OFF_PISTE.most} seconds, or thrown back onto the piste`));
   const setOffPiste = (on: boolean) => {
     offPisteOn = on;
     keep('offpiste', on ? '1' : '0');
     pisteButtons.forEach((b, k) => b.classList.toggle('on', (k === 0) === on));
   };
-  // Which of the two games this is, the resort or the light one (`light`), and the way to the other: its page, where the game is as
-  // built (`resort.html` and `light.html`, beside the page the site opens on, which offers the two), or this page asked the other
-  // way, where it is being worked on. Kept as the opening page keeps it, so that it says which was played last.
-  (['The resort', 'The old runs'] as const).forEach((label, k) => {
+  // Which of the games this is, the resort, the light one (`light`) or the Lyngen Alps (`lyngen`), and the way to the others: each its
+  // page, where the game is as built (`resort.html`, `light.html` and, in a folder of its own, `lyngen/`, beside the page the site opens on, which offers
+  // them), or this page asked another way, where it is being worked on. Kept as the opening page keeps it, so that it says which was
+  // played last.
+  const version = light ? 'light' : lyngen ? 'lyngen' : 'resort';
+  ([['resort', 'The resort', 'The whole mountain, loaded once: six pistes down to the village of Threewaters'],
+    ['light', 'The old runs', 'The light game: six of the runs there were before the resort, each fetched as it is chosen, no village; quicker to open, and easier on a phone'],
+    ['lyngen', 'Lyngen Alps', 'Real land: from the summit of Rørnestinden to Lyngseidet, by the fjord, in the far north of Norway']] as const).forEach(([id, label, title]) => {
     const b = button('versionSeg', label, () => {
-      if ((k === 1) === light) return;
-      try { localStorage.setItem('slope.version', k ? 'light' : 'resort'); } catch { /* (not kept) */ }
-      const built = /(resort|light)\.html$/.test(location.pathname), q = new URLSearchParams(location.search);
-      q.delete('light'); q.delete('world');
-      if (!built && k) q.set('light', '1');
-      location.href = `${built ? (k ? 'light.html' : 'resort.html') : location.pathname}${q.size ? `?${q}` : ''}`;
-    }, k ? 'The light game: six of the runs there were before the resort, each fetched as it is chosen, no village; quicker to open, and easier on a phone' : 'The whole mountain, loaded once: six pistes down to the village of Threewaters');
-    b.classList.toggle('on', (k === 1) === light);
+      if (id === version) return;
+      try { localStorage.setItem('slope.version', id); } catch { /* (not kept) */ }
+      const inFolder = /\/lyngen\/(index\.html)?$/.test(location.pathname), built = inFolder || /(resort|light)\.html$/.test(location.pathname), q = new URLSearchParams(location.search);
+      q.delete('light'); q.delete('lyngen'); q.delete('world');
+      if (!built && id !== 'resort') q.set(id, '1');
+      location.href = `${built ? `${inFolder ? '../' : ''}${id === 'lyngen' ? 'lyngen/' : `${id}.html`}` : location.pathname}${q.size ? `?${q}` : ''}`;
+    }, title);
+    b.classList.toggle('on', id === version);
   });
+  // (The survey the land is cut from asks to be named wherever it is shown: CC BY 4.0.)
+  for (const el of document.querySelectorAll<HTMLElement>('.land-credit')) el.hidden = !lyngen;
+  // (Only where the mountain is open: drawn simply, as on a phone, its fine ground is not fetched, and there is nowhere to be dropped.)
+  $('dropNote').hidden = $('roamTip').hidden = !lyngen || snowLook !== 'game' || !gameTrees;
   // The weather (`WEATHER`): as it comes, or one of them always.
   {
     const kinds = ['any', 'clear', 'evening', 'snow', 'white', 'night'] as const;
@@ -6951,6 +7451,27 @@ async function start() {
   skateButton.addEventListener('pointerdown', (e) => { e.preventDefault(); skateButton.setPointerCapture(e.pointerId); holdSkate(true); });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) skateButton.addEventListener(ev, () => holdSkate(false));
   skateButton.addEventListener('contextmenu', (e) => e.preventDefault());
+  // (The sled, called or hopped off: `callSled`. Only where the mountain is open.)
+  const sledButton = $('sled');
+  sledButton.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') return; e.preventDefault(); callSled(); });
+  sledButton.addEventListener('click', (e) => { if ((e as PointerEvent).pointerType === 'mouse' || e.detail === 0) { callSled(); sledButton.blur(); } });
+  let sledSaid = '', heliSaid = '';
+  const heliButton = $('heli');
+  heliButton.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') return; e.preventDefault(); callHeli(); });
+  heliButton.addEventListener('click', (e) => { if ((e as PointerEvent).pointerType === 'mouse' || e.detail === 0) { callHeli(); heliButton.blur(); } });
+  const showSled = () => {
+    const says = !land.open || mode !== 'ride' || !offPisteOn ? '' : cat?.by === 'heli' || heliAsked ? '' : sledding ? 'Hop off' : 'Sled';
+    if (says !== sledSaid) { sledSaid = says; sledButton.hidden = !says; if (says) say(sledButton, says); }
+    const on = sledAsked || sledding;
+    if (sledButton.classList.contains('on') !== on) sledButton.classList.toggle('on', on);
+    // (The helicopter's: called; sent away again while it comes; and, flown, stepped off or jumped out of. Up and down are the two held
+    // buttons there are, the skating's and the brake's, named so while it is flown.)
+    const flies = flyingHeli(), calls = !land.open || mode !== 'ride' || !offPisteOn || sledAsked ? '' : flies ? (cat!.heli!.low ? 'Step off' : 'Jump') : cat?.by === 'heli' ? '' : 'Fly';
+    if (calls !== heliSaid) { heliSaid = calls; heliButton.hidden = !calls; if (calls) say(heliButton, calls); }
+    if (heliButton.classList.contains('on') !== (heliAsked || flies)) heliButton.classList.toggle('on', heliAsked || flies);
+    say(skateButton, flies ? 'Up' : 'Skate'); say(brakeButton, flies ? 'Down' : 'Brake');
+    if (document.body.classList.contains('flying') !== flies) document.body.classList.toggle('flying', flies);
+  };
   // (Braking, held, by touch (asked: on a phone there was no way to brake): as skating is held, by the finger kept on it.)
   const brakeButton = $('brake');
   const holdBrake = (on: boolean) => { want.brakeTouch = on; brakeButton.classList.toggle('on', on); };
@@ -7288,6 +7809,8 @@ async function start() {
    * seconds of being asked to, for pressed by chance (as it was, with a checkbox or a slider in hand) it threw a good run away.
    */
   let restartAsked = 0;
+  /** Whether a click is to be let be, not taken for beginning again: up again in a moment, the sled coming down, or under the parachute. */
+  const onOuting = () => (crash ? risesHere : cat?.by === 'sled' || cat?.by === 'drop' || cat?.by === 'heli');
   const askRestart = () => {
     // (Over, too, once the way back has the skier, which is no longer a fall: Enter then had asked to be pressed again, as mid-run.)
     if (crash || ride.ended || cat || performance.now() < restartAsked) { restartAsked = 0; restart(); return; }
@@ -7328,6 +7851,10 @@ async function start() {
     if (mode === 'ride' && e.key === 'Shift') { want.brakeKey = true; return; }
     if (mode === 'ride' && foot && e.key.toLowerCase() === 'c' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat) dodgeNow(); e.preventDefault(); return; }
     if (mode === 'ride' && e.key.toLowerCase() === 'x' && !(e.target instanceof HTMLInputElement)) { if (!menuOpen && playing) start180(); e.preventDefault(); return; }
+    if (mode === 'ride' && land.open && e.key.toLowerCase() === 'g' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat && !menuOpen && playing) callSled(); e.preventDefault(); return; }
+    if (mode === 'ride' && land.open && e.key.toLowerCase() === 'v' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat && !menuOpen && playing) callHeli(); e.preventDefault(); return; }
+    // (Flying, W and S are up and down, and not the views they are riding.)
+    if (flyingHeli() && (e.code === 'KeyW' || e.code === 'KeyS')) { heliLift[e.code === 'KeyW' ? 'up' : 'down'] = true; e.preventDefault(); return; }
     if (mode === 'ride' && e.key.toLowerCase() === 'z' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat) holdSkate(true); e.preventDefault(); return; }
     if (mode === 'ride' && e.key === 'Enter' && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLInputElement) && !menuOpen) { if (!e.repeat) askRestart(); e.preventDefault(); return; }
     // (Carrying arms, Space attacks, held as the button is, in place of pausing; the arms aiming themselves, Q and E, or Tab, lock on
@@ -7347,11 +7874,11 @@ async function start() {
     if (k === ' ') { togglePause(); e.preventDefault(); } else if (k === 'r') setMode(mode === 'ride' ? 'watch' : 'ride'); else if (k === 'h') setMenu(!menuOpen); else if (k === 'm') $('openMap').click(); else if (k === 'n') setMini(!miniOn); else if (k === 'i') setInfo(!infoOn); else if (v && !e.repeat) setView(v[1]);
     else if (k === 'o' && orcsOn) { wakeSound(); setDemoKind('orcs'); setMode('watch'); }
   });
-  window.addEventListener('keyup', (e) => { if (e.key === ' ') attackUp(); if (ARROWS[e.key]) want.keys[ARROWS[e.key]] = false; if (WASD[e.code]) want.keys[WASD[e.code]] = false; if (e.key === 'Shift') want.brakeKey = false; if (e.key.toLowerCase() === 'z') holdSkate(false); });
+  window.addEventListener('keyup', (e) => { if (e.code === 'KeyW') heliLift.up = false; if (e.code === 'KeyS') heliLift.down = false; if (e.key === ' ') attackUp(); if (ARROWS[e.key]) want.keys[ARROWS[e.key]] = false; if (WASD[e.code]) want.keys[WASD[e.code]] = false; if (e.key === 'Shift') want.brakeKey = false; if (e.key.toLowerCase() === 'z') holdSkate(false); });
   // (The window left, as another is clicked or the page put aside: every key and button let go of, and the ride paused, said so, for
   // it went on alone, straight on down the run, with no one at it.)
   window.addEventListener('blur', () => {
-    holdSkate(false); holdBrake(false);
+    holdSkate(false); holdBrake(false); heliLift.up = heliLift.down = false;
     for (const k of Object.keys(want.keys) as (keyof typeof want.keys)[]) want.keys[k] = false;
     want.brakeKey = false; letGo(); letAimGo();
     // (And the trigger, held as the window was left: it had gone on firing when the game went on.)
@@ -7436,7 +7963,7 @@ async function start() {
     // (Not on a phone or a tablet with its strip, whose thumbs are on the picture now, the stick coming to the left one (asked, of runs
     // begun again by themselves: "I had the instant reset still happen on silent warden ending"): a thumb steering as the run ended
     // threw the whole way back away. There *Next run*, on the sheet at the foot, begins it at once.)
-    if (e.pointerType !== 'mouse' && mode === 'ride' && !menuOpen && cat && cat.t > 0.4 && !touchHud) { restart(); return; }
+    if (e.pointerType !== 'mouse' && mode === 'ride' && !menuOpen && cat && cat.t > 0.4 && !touchHud && !onOuting()) { restart(); return; }
     // (On foot, the mouse its own: the left button attacking (or, with nothing carried, walking after the pointer), the right walking
     // after it; a tap with nothing carried walks to where it is.)
     if (footMouse(e)) {
@@ -7461,6 +7988,7 @@ async function start() {
     }
     if (!aiming(e) || e.button !== 0 || e.ctrlKey) return;
     // (Fallen and lain still, too, as the fall says: "or click". It had begun again only once a way back was chosen.)
+    if (onOuting()) return;
     if (cat || (crash && atRest())) { restart(); return; }
     // (Held onto while the button is down, so that the brake, or the trigger, is not let go of where the pointer crosses a control.)
     // (With the tommy gun, the button is its trigger, and Shift brakes.)
@@ -9218,7 +9746,7 @@ async function start() {
       }
       return;
     }
-    if (!cave || foot || mode !== 'ride' || air || crash || cat || carting || inside || flyingDemo || trip?.started) { stopping = shortOf = false; return; }
+    if (!cave || foot || mode !== 'ride' || air || crash || cat || carting || inside || flyingDemo || sledding || trip?.started) { stopping = shortOf = false; return; }
     if (leftCamp) { const q = toCave(ride); if (leftCamp !== cave || !cave.inCamp(q.x, q.z, 30)) leftCamp = null; else { stopping = shortOf = false; return; } }
     // (Braking from as far back as it takes to stop in the camp, if the way it goes leads into it: not riding on past beside it.)
     const p = toCave(ride), was = stopping, go = along(ride.way, here), reach = 3 + ride.speed ** 2 / 14;
@@ -10082,7 +10610,7 @@ async function start() {
   const bounties = (): { done: string[]; paid: string[] } => { try { const o = JSON.parse(kept('bounties') ?? ''); return { done: o.done ?? [], paid: o.paid ?? [] }; } catch { return { done: [], paid: [] }; } };
   // (Each piste's own, on a land that carries several: kept under the land's name, every piste of the resort had the one set of
   // bounties, The Spire's, and the five others' could never be done. In the light game, which has no village to claim them in, none.)
-  const bountyDone = (what: 'chest' | 'boss' | 'escape' | 'captive') => { if (light || foot?.crypt) return; const b = bounties(), key = `${pisteNow()}:${what}`; if (!b.done.includes(key)) { b.done.push(key); keep('bounties', JSON.stringify(b)); tell('A bounty done', `claim it at the notice board in ${townName()}`, false, 3); } };
+  const bountyDone = (what: 'chest' | 'boss' | 'escape' | 'captive') => { if (noVillage || foot?.crypt) return; const b = bounties(), key = `${pisteNow()}:${what}`; if (!b.done.includes(key)) { b.done.push(key); keep('bounties', JSON.stringify(b)); tell('A bounty done', `claim it at the notice board in ${townName()}`, false, 3); } };
   const BOUNTY: Record<'chest' | 'boss' | 'escape' | 'captive', { pay: number; say: (where: string) => string }> = {
     captive: { pay: 50, say: (w) => `Bring out whoever is held in the dungeon ${w}` },
     chest: { pay: 60, say: (w) => `Open the chest at the bottom of the dungeon ${w}` },
@@ -11533,7 +12061,16 @@ async function start() {
   let runMap: RunMap | null = null;
   try { const text = await mapText; runMap = text ? readRunMap(text) : null; } catch (e) { console.warn(e); }
   const choose = $('choose');
+  /** A point of the map in the scene: the run's top is where the land's own middle is. */
+  const mapToScene = (x: number, z: number): [number, number] => { const top = topOf.get(land), o = land.group.position; return [x - (top?.x ?? 0) + o.x, z - (top?.z ?? 0) + o.z]; };
   const mapView = new RunMapView($('runMap'), $('runList'), choose, runMap, runs, {
+    // (A point clicked off the runs: what is there, and down to it by parachute.)
+    drop: () => (land.open ? {
+      about: (x, z) => { const [a, b] = mapToScene(x, z); return { no: noDrop(a, b), high: Math.round(ground(a, b)) }; },
+      go: (x, z) => { const [a, b] = mapToScene(x, z); heldRide = false; playing = true; if (!offPisteOn) setOffPiste(true); chosen(); setMode('ride'); dropAt(a, b); },
+    } : null),
+    // (And all of the peninsula, asked: "can we include in our lyngen world the whole peninsula north of lynseidet".)
+    ...(lyngen ? { more: { names: ['The runs', 'The whole peninsula'] as [string, string], read: async () => { const r = await fetch(`${slices}lyngen-map-all.json`); return r.ok ? readRunMap(await r.text()) : null; } } } : {}),
     ride: (id) => rideOn(id),
     best: (id) => keptOf('best', id),
     // (The best time kept there and the medal it won, and the times to beat.)
@@ -11882,7 +12419,9 @@ async function start() {
     if (hit(8) && $('choose').hidden) setMenu(!menuOpen);
     if (hit(0) && !tutorialEl.hidden) closeTutorial();
     else if (riding) {
-      if ((hit(0) || hit(7)) && (crash || ride.ended)) askRestart();
+      if (hit(10)) callSled();
+      if (hit(11)) callHeli();
+      if ((hit(0) || hit(7)) && ((crash && !risesHere) || ride.ended)) askRestart();
       else if (hit(0) || hit(7)) attackDown();
       if (let_(0) || let_(7)) attackUp();
       if (hit(1) && foot) dodgeNow();
@@ -11972,7 +12511,9 @@ async function start() {
       // (Or, the run to end in the whirlwind, ridden into it.)
       if (playing && !cat && !trip && ((crash && atRest()) || (ride.ended && ride.speed < 0.5) || riddenInto())) beginEnding();
       if (playing && !menuOpen) stepTravel();
-      if (playing && !menuOpen) stepLift();
+      if (playing && !menuOpen) { stepLift(); stepSled(); stepHeliAsked(); }
+      stepHeli(playing && !menuOpen ? dt : 0);
+      showSled();
       if (cat) at = stepCatapult(playing && !menuOpen ? dt : 0, at);
       stepSpent(playing && !menuOpen ? dt : 0);
       stepWhirlwind(playing && !menuOpen ? dt : 0);
@@ -11982,8 +12523,9 @@ async function start() {
       stepGates(playing && !menuOpen);
       stepFlow(playing && !menuOpen ? dt : 0);
       const onSnow = !air && !crash && !cat && !foot;
-      if (playing && onSnow) layRide(at);
-      else if (!onSnow) rideBreak = true;
+      // (No tracks on a tunnel's floor.)
+      if (playing && onSnow && !inBore) layRide(at);
+      else if (!onSnow || inBore) rideBreak = true;
       stepSpray(playing && !menuOpen ? dt : 0, playing && onSnow ? at : null, !!air);
       // (Heard: the skis, the wind, a jump's end and a fall; on foot, the steps. Nothing of a skier carried off, or one stood on foot.)
       const heardDt = playing && !menuOpen ? dt : 0;
@@ -12021,6 +12563,8 @@ async function start() {
     const where = cat ? cat.at.clone() : focus();
     land.keepAbout(where.x, where.z);
     stepCave(dt, now / 1000);
+    // (In a tunnel, the eye kept inside it, and the day dimmed as in a cave.)
+    if (land.eyeIn) caveDark = Math.max(caveDark, 0.88 * land.eyeIn(camera.position));
     rideTrackGroup.visible = (mode === 'ride' || tracksWatched) && !under;
     gloom(dt);
     torch(now / 1000);
@@ -12302,6 +12846,7 @@ async function start() {
       return { here: +(land.snowAt?.(ride.x, ride.z) ?? 1).toFixed(3), stones: +ride.stones.toFixed(2), over: +ride.overStones.toFixed(1), piste: +(onBare / Math.max(1, on)).toFixed(4), beyond: +(offBare / Math.max(1, off)).toFixed(4) };
     },
     // (Off the piste: whether it is allowed and may be now, how long the skier has been out past the poles, and where they are.)
+    tiles: () => land.tileStats?.() ?? null,
     offPiste: () => ({ allowed: offPisteOn, now: offPisteOk(), for: +offPisteFor.toFixed(2), edges: land.edges(ride.down), reach: reachAt(ride.down), left: +ride.left.toFixed(1), village: inVillage() }),
     // (The trigger, held or let go, as the button is, and pulled once as a click does.)
     trigger: (on: boolean) => { firing = on; if (on) { shotClock = SHOT; pull(); } },
@@ -12390,6 +12935,7 @@ async function start() {
     onWay: (w: number, down: number, left = 0) => { land.setWay?.(w); putAt(down, left); placeKickers(ride.down); ride.y = ground(ride.x, ride.z); ride.vy = risingHere(); placed = false; },
     put: (o: Partial<typeof ride>) => { Object.assign(ride, o); if (o.down !== undefined || o.left !== undefined) { putAt(ride.down, ride.left); placeKickers(ride.down); ride.y = ground(ride.x, ride.z); ride.vy = risingHere(); } placed = false; },
     // (The snow's height at a point of the run, with what is raised on it: the arena's pipe, a kicker.)
+    heightAt: (x: number, z: number) => ground(x, z),
     groundAt: (down: number, left: number) => { const p = land.at(down, left); return ground(p.x, p.z); },
     /** Where the finish marks stand (the middle of each way's), for a script to look at them: `lookAt` from above them. */
     finish: () => land.group.children.filter((c) => c.name === 'finish').map((c) => new Box3().setFromObject(c).getCenter(new Vector3()).toArray()),
@@ -12545,6 +13091,10 @@ async function start() {
     // (The way back as the player has it, or to set it; whether it is being asked, and to answer.)
     backBy: (w?: BackBy) => { if (w) setBackBy(w); return backBy; }, asking: () => asking, takeWay: (w: Dealt | 'random', remember = false) => { rememberWay.checked = remember; takeWay(w); },
     carting: () => !!carting,
+    // (The sled called, or hopped off; and a drop to a point of the scene, or why not.)
+    heli: () => { callHeli(); return heliNow(); }, heliNow: () => heliNow(), lift: (up: number) => { heliLift.up = up > 0; heliLift.down = up < 0; },
+    sled: () => { callSled(); return { on: sledding, asked: sledAsked }; }, sledding: () => sledding, timed: () => fromTop, fallen: () => crash && { why: crash.why, rises: risesHere },
+    drop: (x: number, z: number) => { const no = noDrop(x, z); if (!no) dropAt(x, z); return no || 'dropping'; }, tumble: (why = 'made to') => fall(why),
     inside: () => inside && { pivot: +inside.pivot.toFixed(1), reversed: inside.reversed, front: fold && (fold.front === Infinity ? 'all' : +fold.front.toFixed(0)) },
     whirl: () => ({ shown: whirl.group.visible, strength: +whirl.strength.toFixed(2), at: whirl.base.toArray().map((v) => +v.toFixed(1)), height: +whirl.height().toFixed(0) }),
     // (Riding, the run's end: how long since the arm began to rise, whether it has the skier, and how far into its flight, of how long.)

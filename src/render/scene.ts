@@ -21,7 +21,7 @@ export interface CardSet {
   /** Whole firs with snow on them: the card's own green and white, the colours given only setting one apart from another. */
   snowed?: boolean;
   /** What is painted on the cards. */
-  kind: 'grass' | 'flower' | 'fern' | 'herb' | 'reed' | 'leaf' | 'needle' | 'pine' | 'fir' | 'tree' | 'thrift' | 'marram' | 'gorse' | 'bloom';
+  kind: 'grass' | 'flower' | 'fern' | 'herb' | 'reed' | 'leaf' | 'needle' | 'pine' | 'fir' | 'tree' | 'twig' | 'birch' | 'thrift' | 'marram' | 'gorse' | 'bloom';
   /** A tuft is three upright sheets crossed, standing on its base; a card is one sheet about its middle. */
   shape: 'tuft' | 'card';
   /** Whether the cards cast shadows. */

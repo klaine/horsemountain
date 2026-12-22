@@ -11,6 +11,9 @@ self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((names) => Promise.all(names.filter((n) => n !== KEPT && n.startsWith('grand-horse-mountain-')).map((n) => caches.delete(n)))).then(() => self.clients.claim()));
 });
 
+/** Whether an address is a tile's of the land, named by what is in it (`?v=`), so that one kept is never old. */
+const tileOf = (url) => url.origin === location.origin && url.pathname.includes('/slopes/') && url.pathname.endsWith('.bin');
+
 const keep = async (request, response) => {
   // (Only what came whole: not a part of a file, nor an error.)
   if (!response || (response.status !== 200 && response.type !== 'opaque')) return;
@@ -26,6 +29,11 @@ const keep = async (request, response) => {
     const slices = (await cache.keys()).filter((k) => { const u = new URL(k.url); return u.pathname.includes('/slopes/') && u.pathname.endsWith('.json'); });
     while (slices.length > 6) await cache.delete(slices.shift());
   }
+  // (And the land's fine tiles, some ten kilobytes each: as many as cover a land once, those kept longest let go of first.)
+  if (tileOf(url)) {
+    const tiles = (await cache.keys()).filter((k) => tileOf(new URL(k.url)));
+    while (tiles.length > 700) await cache.delete(tiles.shift());
+  }
 };
 
 self.addEventListener('fetch', (e) => {
@@ -35,7 +43,7 @@ self.addEventListener('fetch', (e) => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
   const named = url.origin === location.origin && url.pathname.endsWith('/play.js') && url.search.startsWith('?v=');
   e.respondWith((async () => {
-    if (named) { const had = await caches.match(request); if (had) return had; }
+    if (named || tileOf(url)) { const had = await caches.match(request); if (had) return had; }
     try {
       const response = await fetch(request);
       e.waitUntil(keep(request, response.clone()).catch(() => {}));

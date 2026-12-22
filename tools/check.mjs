@@ -10,7 +10,7 @@
 //   errors   that the page threw nothing and its graphics refused nothing, switching pistes and flying the demos, and did not fall
 //            back to drawing more simply.
 //
-//   npm run check                     (node tools/check.mjs: the built pages, resort.html and light.html, served from the repository)
+//   npm run check                     (node tools/check.mjs: the built pages, resort.html, light.html and lyngen/, served from the repository)
 //   npm run check -- --game light     (one of the two)
 //   npm run check -- --only demo      (one or more of demo, medals, gates, finale, by commas)
 //   npm run check -- --heap           (says what holds the memory once a game is open: the largest things held, and by what
@@ -36,7 +36,7 @@ const args = process.argv.slice(2), flag = (name) => args.includes(`--${name}`),
 if (flag('help') || flag('h')) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0); }
 const only = valueOf('only')?.split(',') ?? ['demo', 'medals', 'gates', 'finale'];
 /** The two games as built, and the slopes of each: the resort's pistes and the groomed slope, and the light game's six runs. */
-const GAMES = { resort: ['g2', 'g2-2', 'g2-3', 'g2-4', 'g2-5', 'g2-6', 'groomed'], light: ['w2', 'w2-3', 'w2-10', 'w2-2', 'w2-17', 'w2-41'] };
+const GAMES = { resort: ['g2', 'g2-2', 'g2-3', 'g2-4', 'g2-5', 'g2-6', 'groomed'], light: ['w2', 'w2-3', 'w2-10', 'w2-2', 'w2-17', 'w2-41'], lyngen: ['lyngen'] };
 const LANDS = valueOf('lands')?.split(',') ?? null;
 const SKIERS = flag('quick') ? [['mounted', 'pair']] : [['mounted', 'pair'], ['person', 'pair'], ['horse', 'four'], ['mounted', 'four']];
 
@@ -432,10 +432,10 @@ const checkGame = async (name, url, lands) => {
 const began = Date.now(), server = valueOf('url') ? null : await serve();
 try {
   if (valueOf('url')) await checkGame('the page', valueOf('url'), LANDS ?? GAMES.resort);
-  else for (const game of valueOf('game')?.split(',') ?? ['resort', 'light']) {
-    if (!GAMES[game]) { fail(`no game ${game}: resort or light`); continue; }
+  else for (const game of valueOf('game')?.split(',') ?? ['resort', 'light', 'lyngen']) {
+    if (!GAMES[game]) { fail(`no game ${game}: resort, light or lyngen`); continue; }
     const lands = LANDS ? GAMES[game].filter((l) => LANDS.includes(l)) : GAMES[game];
-    if (lands.length) await checkGame(game, `http://127.0.0.1:${server.address().port}/${game}.html`, lands);
+    if (lands.length) await checkGame(game, `http://127.0.0.1:${server.address().port}/${game === 'lyngen' ? 'lyngen/' : `${game}.html`}`, lands);
   }
 } finally {
   server?.close();

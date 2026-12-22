@@ -152,7 +152,7 @@ float4 track_fragment(TrackOut IN) : SV_Target {
     float berm = sign(tx) * smoothstep(0.50f, 0.74f, ax) * smoothstep(0.98f, 0.78f, ax) * (-0.62f - 0.25f * deep);
     float rail = sign(tx) * smoothstep(0.18f, 0.34f, ax) * smoothstep(0.50f, 0.34f, ax) * 0.26f * (1.0f - skid);
     float chatter = sin(dot(IN.worldPos.xz, float2(14.0f, 11.0f))) * 0.08f * skid;
-    float3 N = normalize(n0 - acr * ((trough + berm + rail + chatter) * 0.68f));
+    float3 N = normalize(n0 - acr * ((trough + berm + rail + chatter) * (0.68f + 0.6f * deep)));
 
     float3 P = IN.worldPos;
     float3 camPos = u.camPosTime.xyz;
@@ -176,9 +176,9 @@ float4 track_fragment(TrackOut IN) : SV_Target {
     float3 carvedCol = float3(0.64f, 0.71f, 0.81f);
     float3 scrapedCol = float3(0.76f, 0.81f, 0.87f);
     float3 trenchCol = float3(0.55f, 0.63f, 0.75f);
-    float sunSide = dot(L, acr) / max(dot(L, n0), 0.12f);
+    float sunSide = dot(L, acr) / max(dot(L, n0), 0.12f) * (1.0f + 1.2f * deep); /* (The deeper, the longer its rim's shade.) */
     float rimShade = smoothstep(-0.2f, 0.25f, tx * sign(sunSide) - (0.62f - abs(sunSide) * 0.62f)) * smoothstep(0.7f, 0.5f, ax) * smoothstep(0.04f, 0.4f, abs(sunSide));
-    float3 grooveAo = lerp(0.80f, 1.05f, smoothstep(0.32f, 0.78f, ax)) * lerp((float3)1.0f, float3(0.62f, 0.70f, 0.84f), rimShade * 0.75f);
+    float3 grooveAo = lerp(0.80f - 0.22f * deep, 1.05f, smoothstep(0.32f, 0.78f, ax)) * lerp((float3)1.0f, lerp(float3(0.62f, 0.70f, 0.84f), float3(0.42f, 0.52f, 0.70f), deep), rimShade * (0.75f + 0.2f * deep));
     float3 albedo = lerp(lerp(carvedCol, scrapedCol, skid), trenchCol, 0.55f * deep) * paint * grooveAo;
 
     float ndlRaw = dot(N, L);
