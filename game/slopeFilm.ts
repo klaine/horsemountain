@@ -3,6 +3,7 @@
  * done there"): as there, each picture drawn one after another at its own moment, however long it takes, and put into an MP4 by the
  * browser's own encoder (WebCodecs) and `mp4-muxer`; so that none is dropped by a slow machine. Where a browser has no such encoder
  * the replay is played through and what is seen recorded (`MediaRecorder`), at the pace it plays.
+ * Nothing is written on it (asked: "I dont think the credits need to be burned onto replay videos"): whose the land is, the game says.
  */
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 
@@ -14,8 +15,7 @@ export const SIZES: Size[] = [
 export interface Making {
   /** Seconds of film; and one picture of it drawn, at `at` seconds in, on the canvas given back. */
   length: number; draw(at: number, dt: number): HTMLCanvasElement;
-  /** Written small in the corner: whose the land is. */
-  credit: string; progress(k: number): void; stop: AbortSignal;
+  progress(k: number): void; stop: AbortSignal;
 }
 export interface Film { blob: Blob; ext: 'mp4' | 'webm' }
 
@@ -38,10 +38,6 @@ export const makeFilm = async (s: Size, m: Making): Promise<Film> => {
   const paint = (at: number, dt: number) => {
     // (Taken off the graphics' canvas at once, in the same breath as it is drawn: a moment later it may be empty.)
     g.drawImage(m.draw(at, dt), 0, 0, s.w, s.h);
-    if (!m.credit) return;
-    g.font = `${Math.round(s.h / 54)}px system-ui, sans-serif`; g.textAlign = 'right'; g.textBaseline = 'alphabetic';
-    g.fillStyle = 'rgba(0,0,0,.45)'; g.fillText(m.credit, s.w - s.h / 50 + 1, s.h - s.h / 50 + 1);
-    g.fillStyle = 'rgba(255,255,255,.8)'; g.fillText(m.credit, s.w - s.h / 50, s.h - s.h / 50);
   };
   const config = await configFor(s);
   return config ? encoded(s, m, config, sheet, paint) : recorded(s, m, sheet, paint);

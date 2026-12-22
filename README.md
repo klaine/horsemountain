@@ -49,12 +49,14 @@ drive anywhere, up as well as down, and hop off again; *Fly* (`V`) a helicopter,
 automatic with five gears, near 150 km/h on asphalt, 110 on packed snow, some 40 in deep snow, its horse left behind meanwhile (the left button or the up arrow is its gas, the right or the down arrow its brake, `Space`
 its handbrake, for sliding); and a
 click anywhere on the map drops you there by parachute. A run left for more than half a minute, or begun or helped in any of those
-ways, is not timed. The real roads are there, asphalt or packed snow, with their tunnels, and the marked footpaths trodden in the snow.
+ways, is not timed. The real roads are there, asphalt or packed snow, with their tunnels, and the marked footpaths trodden in the snow. Its forest stands where
+the real one does: spruce, pine or broadleaved, as tall and as thick as it is mapped, birch for the most part, with alder, aspen, rowan and willow in it.
 (On a phone the land is drawn simply, all of it there to be ridden, driven and flown over; `?snow=game&trees=game` asks for it in full.)
 
 Terrain and footpaths: contains data from [Kartverket](https://www.kartverket.no),
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), smoothed and cut for the piste. Roads: contains data under
-[NLOD](https://data.norge.no/nlod/en/2.0) made available by Statens vegvesen. How it is made: [`lyngen/README.md`](lyngen/README.md).
+[NLOD](https://data.norge.no/nlod/en/2.0) made available by Statens vegvesen. Forest and farmland: contains data under NLOD made available by [NIBIO](https://www.nibio.no). Glaciers: contains data under NLOD made available by [NVE](https://www.nve.no). Buildings: contains data from Kartverket's Matrikkelen, CC BY 4.0
+(SR16). How it is made: [`lyngen/README.md`](lyngen/README.md).
 
 The last minute ridden can be seen again at any time (`L`, or *Replay* in the menu): from the cinematic view, as it was played, from
 behind, beside or freely about it, slowed down or not. Pull the handles at the ends of the bar to cut it, and save what is between them as
@@ -407,7 +409,7 @@ it when they are brought down. (The light game has no village: its runs end at t
 begun has its own: clear half the time, and the first always; or snow falling out of a grey sky, the light flat and the far slopes gone
 into it; or a whiteout, a gale of snow with nothing seen past a hundred metres; or evening, the sun low and gold and the ridges' shadows long over the snow; or a night run, the moon where the sun was, stars, the
 village's windows and lamps lit, and a torch carried that lights the snow some tens of metres about. It changes what is seen, not how
-the snow rides (`?weather=clear`, `evening`, `snow`, `white`, `night` or `any`).
+the snow rides (`?weather=clear`, `evening`, `snow`, `white`, `night` or `any`). In Lyngen it is clear unless the menu is asked for something else.
 
 **A gamepad, a ghost, the day's dungeons, and no network.** A gamepad is taken up as it is plugged in: its left stick (or its
 cross) steers as the stick on the picture does, riding and on foot; A or the right trigger attacks, and begins a run again once it is

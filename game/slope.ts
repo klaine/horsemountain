@@ -68,12 +68,15 @@ import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
 import { initProcgen } from '../src/procgen/wasm';
 import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageCheer, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
 import { type Branch, DEEPER, type Frame, type GameLook, type Glade, groomedLand, type Land, type LandWay, type RidgeShade, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
+import { unpackWoods } from '../src/core/realWoods';
+import { unpackGround, unpackHouses } from '../src/core/realGround';
+import { housesDusk } from './slopeHouses';
 import { paintNearer } from './slopeTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
 import { Air } from './slopeAir';
 import { Ghost, ghostOf, ghostText } from './slopeGhost';
-import { type Eye, moodsOf, Replay } from './slopeReplay';
+import { type Eye, GOES_AT_MOST, moodsOf, Replay } from './slopeReplay';
 import { ReplayBar } from './slopeReplayBar';
 import { makeFilm, saveAs, type Size, SIZES } from './slopeFilm';
 import { gzipped, readReport, REPORT, type Report, reportText } from './slopeReport';
@@ -136,6 +139,17 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 /** Less motion asked for, by the device's own setting: the view not shaken, by blows or blasts (the picture's own animations, `game.html`). */
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const ease = (dt: number, rate: number) => 1 - Math.exp(-dt * rate);
+/**
+ * What eases (`rate`) after a thing that itself moves, from `was` to `now` in this `dt`, begun at `at`: where it comes to, the same however
+ * the time is cut into frames. (Eased after where the thing has come to by the frame's end, it hangs back by less the longer the frame: with
+ * frames uneven, as on a tablet with ground coming, a machine in a turn twitched in the picture, told of: "Helicopter jerks as i turn, cant
+ * make a nice video".)
+ */
+const trailing = (at: number, was: number, now: number, rate: number, dt: number) => {
+  if (dt <= 0) return at;
+  const lag = (now - was) / (rate * dt);
+  return now - lag + (at - was + lag) * Math.exp(-rate * dt);
+};
 const smooth = (t: number) => { const u = clamp(t, 0, 1); return u * u * (3 - 2 * u); };
 const TURN = 2 * Math.PI, deg = (d: number) => (d * Math.PI) / 180;
 /** A soft round blot on a tile of `size` that repeats: drawn again across each edge it crosses, so that the tile shows no seams. */
@@ -1307,7 +1321,12 @@ async function start() {
         : undefined;
       // (The real roads, where the land has them; not come, the land without them.)
       const roadFile = slice.world === 'lyngen' && query.get('roads') !== '0' ? await fetch(`${slices}${kind}-roads.json`).then((q) => (q.ok ? q.json() : null)).catch(() => null) : null;
-      made = await sliceLand(slice, snowMap, powderMap, snowLook === 'game' ? gameLookOf() : undefined, snowLook === 'game' && gameTrees ? Number(query.get('tex')) || 512 : undefined, (k) => loading.part(0.42 + 0.36 * k), rockKeepOff, slice.world === 'lyngen' ? gladeOf(ownZones) : undefined, query.get('tiles') === '0' ? undefined : slices, roadFile);
+      // (And the real forest, by which its trees stand; not come, by how high and how steep the ground is. `?forest=0` without.)
+      const forest = slice.world === 'lyngen' && query.get('forest') !== '0' ? await fetch(`${slices}${kind}-woods.bin`).then(async (q) => (q.ok && q.body ? unpackWoods(new Uint8Array(await new Response(q.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())) : null)).catch(() => null) : null;
+      // (Its real glaciers and fields, and its real buildings. Not come, snow as elsewhere, and none. `?ground=0`, `?houses=0` without.)
+      const packed = (what: string) => (slice!.world === 'lyngen' && query.get(what) !== '0' ? fetch(`${slices}${kind}-${what}.bin`).then(async (q) => (q.ok && q.body ? new Uint8Array(await new Response(q.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) : null)).catch(() => null) : null);
+      const [groundFile, houseFile] = await Promise.all([packed('ground'), packed('houses')]), dress = { ground: groundFile && unpackGround(groundFile), houses: houseFile && unpackHouses(houseFile) };
+      made = await sliceLand(slice, snowMap, powderMap, snowLook === 'game' ? gameLookOf() : undefined, snowLook === 'game' && gameTrees ? Number(query.get('tex')) || 512 : undefined, (k) => loading.part(0.42 + 0.36 * k), rockKeepOff, slice.world === 'lyngen' ? gladeOf(ownZones) : undefined, query.get('tiles') === '0' ? undefined : slices, roadFile, forest, dress);
       // (Called as the menu calls it: the slice names it for the nearest of the world's great peaks, which two runs far from any share.)
       took('land');
       if (where) Object.assign(made, { name: `${slice.worldName}, ${where}`, short: where });
@@ -2704,7 +2723,7 @@ async function start() {
     ride.x = t.x + n.x * (t.r + treeBody()); ride.z = t.z + n.z * (t.r + treeBody());
     if (into <= 0) return false;
     // (On the sled, only ever turned aside.)
-    if (!sledding && into > TREE.straight && ride.speed * into > (outOpen() ? OPEN.tree : TREE.hard)) { fall('ran into a tree'); return true; }
+    if (!sledding && into > TREE.straight && ride.speed * into > (outOpen() ? OPEN.tree : TREE.hard)) { fall(t.house ? 'ran into a house' : 'ran into a tree'); return true; }
     // (Slowed once for each tree, as it is run into, not for each moment against it.)
     if (!brushed || brushed.x !== t.x || brushed.z !== t.z || ride.time > brushed.until || ride.time < brushed.until - 5) {
       treeHits++;
@@ -3589,16 +3608,22 @@ async function start() {
    * either side of the one it goes are looked along, further the more it helps and the faster it goes, and the clearest of them that is
    * least out of the way is turned to, on top of what the rider asks, whose own steering says which side is liked. Not on the way to a
    * kicker, whose trick has the skis; nor in the demo.
+   * Little of it is to be seen (asked: "the movements should be subtle if possible while maintaining general direction steered by the
+   * player"): begun early and by a few degrees, harder only as a tree comes close; never far (`off`, degrees) from the way the rider was
+   * going by its own steering (`weaveMeant`), and gently back to that once by.
    */
-  let treeHelp = 3, weave = 0, weaveTo = 0, weaveAt = 0, weaveTrees: { x: number; z: number; r: number }[] = [];
-  const WEAVE = { gives: [0, 0.45, 0.65, 0.85, 1.05, 1.3], from: 2.5, step: 5 * (Math.PI / 180), ways: 10 };
+  let weaveMeant = 0, treeHelp = 3, weave = 0, weaveTo = 0, weaveAt = 0, weaveTrees: { x: number; z: number; r: number }[] = [];
+  const WEAVE = { gives: [0, 0.45, 0.65, 0.85, 1.05, 1.3], from: 2.5, step: 3 * (Math.PI / 180), ways: 15, off: [0, 12, 17, 22, 28, 36] };
   const weaveNow = (dt: number, asks: number): number => {
-    let to = 0;
+    let to = 0, near = 0;
+    const turn = wrapAngle;
+    // (What the rider meant: the way it goes while it steers, and otherwise that, let slowly go of for where the slope takes it.)
+    weaveMeant = ride.time < weaveAt ? ride.way : weaveMeant + turn(ride.way - weaveMeant) * ease(dt, Math.abs(asks) > 0.12 ? 7 : 0.35);
     if (treeHelp > 0 && mode === 'ride' && !quiet && !flyingDemo && !want.auto && !rideTrick && !air && !crash && !cat && !foot && !carting && !sledding && !inBore && !ride.ended && ride.speed > WEAVE.from && land.treesAbout) {
-      const L = clamp(ride.speed * (0.8 + 0.22 * treeHelp), 8, 48);
+      const L = clamp(ride.speed * (1 + 0.28 * treeHelp), 9, 56);
       if (Math.abs(ride.time - weaveAt) > 0.1) { weaveAt = ride.time; weaveTrees = land.treesAbout(ride.x, ride.z, L + 4); }
       if (weaveTrees.length) {
-        const on = along(ride.way, here).setY(0).normalize(), left = along(ride.way + Math.PI / 2, here).setY(0).normalize(), room = treeBody() + 0.25 + 0.17 * treeHelp;
+        const on = along(ride.way, here).setY(0).normalize(), left = along(ride.way + Math.PI / 2, here).setY(0).normalize(), room = treeBody() + 0.25 + 0.11 * treeHelp;
         const risk = (way: number) => {
           const c = Math.cos(way), s = Math.sin(way);
           let worst = 0;
@@ -3608,19 +3633,20 @@ async function start() {
           }
           return worst;
         };
-        const straight = risk(0);
+        const straight = risk(0), back = turn(weaveMeant - ride.way), most = WEAVE.off[treeHelp] * (Math.PI / 180);
+        near = straight;
         if (straight > 0.02) {
           let best = straight, way = 0;
           for (let k = 1; k <= WEAVE.ways; k++) for (const s of [-1, 1]) {
-            const w = s * k * WEAVE.step, cost = risk(w) + 0.25 * Math.abs(w) + 0.12 * Math.abs(w - weaveTo) + 0.15 * asks * w;
+            const w = s * k * WEAVE.step, out = Math.abs(w - back), cost = risk(w) + 0.2 * Math.abs(w) + 0.12 * Math.abs(w - weaveTo) + 0.25 * asks * w + 0.22 * out + (straight < 0.6 ? 2 * Math.max(0, out - most) : 0);
             if (cost < best) { best = cost; way = w; }
           }
           to = way;
-        }
+        } else if (Math.abs(asks) < 0.12 && Math.abs(back) > 0.03 && risk(back) <= 0.02) to = clamp(back, -0.2, 0.2) * 0.6;
       }
     }
     weaveTo = to;
-    weave += (clamp(-to / 0.45, -1, 1) * WEAVE.gives[treeHelp] - weave) * ease(dt, 10);
+    weave += (clamp(-to / 0.45, -1, 1) * WEAVE.gives[treeHelp] * (0.5 + 0.5 * smooth(near / 0.6)) - weave) * ease(dt, 4 + 6 * smooth(near / 0.6));
     if (Math.abs(weave) < 1e-3) weave = 0;
     return weave;
   };
@@ -3638,7 +3664,7 @@ async function start() {
     const pushed = 0.62 + 0.38 * smooth((ride.held - 0.35) / 0.9);
     const tx = keyed ? ((keys.right ? 1 : 0) - (keys.left ? 1 : 0)) * pushed : want.x, ty = keyed ? (keys.up ? 1 : 0) - (keys.down ? 1 : 0) : want.y;
     const help = weaveNow(dt, tx);
-    ask.x += ((help ? clamp(tx * (1 - 0.14 * treeHelp * Math.min(1, Math.abs(help))) + help, -1, 1) : tx) - ask.x) * ease(dt, 8);
+    ask.x += ((help ? clamp(tx * (1 - 0.08 * treeHelp * Math.min(1, Math.abs(help))) + help, -1, 1) : tx) - ask.x) * ease(dt, 8);
     ask.y += (ty - ask.y) * ease(dt, 8);
     ride.tuck += (Math.max(0, ask.y) - ride.tuck) * ease(dt, 4);
     ride.tall += (Math.max(0, -ask.y) - ride.tall) * ease(dt, 4);
@@ -3985,7 +4011,7 @@ async function start() {
       frame: (x, z, hint) => base.frame(x - ox, z - oz, hint),
       at: (s_, left) => { const a = base.at(s_, left); return { ...a, x: a.x + ox, z: a.z + oz }; },
       onRoad: base.onRoad && ((x, z) => base.onRoad!(x - ox, z - oz)),
-      keepAbout: (x, z) => base.keepAbout(x - ox, z - oz),
+      keepAbout: (x, z, high) => base.keepAbout(x - ox, z - oz, high),
       lod: base.lod && ((x, z, detail) => base.lod!(x - ox, z - oz, detail)),
       lodStats: base.lodStats && (() => base.lodStats!()),
       trees: base.trees && ((eye, seconds) => base.trees!(out(eye), seconds)),
@@ -4252,12 +4278,12 @@ async function start() {
    * jump goes, or the nearest snow there that can be stood on. A run it has been called on is not timed.
    */
   interface HeliTake {
-    on: Vector3; spot: Vector3; at: Vector3; v: Vector3; way: number; tilt: number; roll: number; side: number;
+    on: Vector3; spot: Vector3; at: Vector3; v: Vector3; way: number; /** How fast it comes round, radians a second; and which way it stood when last seen. */ turn: number; seen: number; tilt: number; roll: number; side: number;
     /** Close enough over the snow to step off; where it is stepped off to; and jumping. */
     low: boolean; off: Vector3 | null; jump: boolean; eye: Vector3; look: Vector3; edge: number;
   }
   const HELI_T = { lands: 3.6, board: 4.4, up: 5.6 };
-  const HELI_FLY = { fast: 64, waits: 26, back: 14, climb: 16, sink: 13, turn: 1.05, clear: 9, low: 4.5, ceiling: 2600, ahead: [0.6, 1.2, 2, 3], edge: 2500 };
+  const HELI_FLY = { fast: 64, waits: 26, back: 14, climb: 16, sink: 13, turn: 1.05, answers: 5, clear: 9, low: 4.5, ceiling: 2600, ahead: [0.6, 1.2, 2, 3], edge: 2500 };
   /**
    * Up and down as asked by the keys; and by the mouse alone (asked: "the helicopter should have also descent button, somehow throttle,
    * ascent and descent usable from mouse alone also"): its left button held is up, its right down, `mouse`. And the throttle its wheel
@@ -4292,7 +4318,7 @@ async function start() {
     const spot = [3.4, 6, 9].flatMap((o) => [by(side, o), by(-side, o)]).find((p) => !land.treeNear?.(p.x, p.z, 2.4)) ?? by(side, 3.4);
     heliGoing = null; heliLift.up = heliLift.down = false; heliLift.mouse = heliLift.throttle = 0;
     cat = { ...begun, by: 'heli', ...NONE, takes: HELI_T.lands, gather: [HELI_T.lands, HELI_T.board],
-      heli: { on, spot, at: spot.clone().setY(spot.y + 60), v: new Vector3(), way: Math.atan2(up.x, up.z), tilt: 0, roll: 0, side, low: true, off: null, jump: false, eye: new Vector3(), look: new Vector3(), edge: 0 } };
+      heli: { on, spot, at: spot.clone().setY(spot.y + 60), v: new Vector3(), way: Math.atan2(up.x, up.z), turn: 0, seen: Math.atan2(up.x, up.z), tilt: 0, roll: 0, side, low: true, off: null, jump: false, eye: new Vector3(), look: new Vector3(), edge: 0 } };
   };
   /** What is asked of it: turned, on or back, up or down, each -1 to 1. */
   const heliAsk = () => {
@@ -4318,7 +4344,10 @@ async function start() {
     // (Slower over ground still coming, a little way ahead of it, so that it is there to be seen, and to land on.)
     const on = Math.max(12, Math.hypot(v.x, v.z)) * 6, come = !land.tilesCome || !land.lands?.(h.at.x + dir.x * on, h.at.z + dir.z * on) || land.tilesCome(h.at.x + dir.x * on, h.at.z + dir.z * on);
     const top = come ? F.fast : F.waits, going = dir.clone().multiplyScalar(a.y > 0 ? a.y * top : a.y * F.back);
-    h.way -= a.x * F.turn * dt;
+    // (Into a turn and out of it over a third of a second or so, not all at once.)
+    const turns = -a.x * F.turn, late = 1 - Math.exp(-F.answers * dt);
+    h.way += turns * dt + ((h.turn - turns) * late) / F.answers;
+    h.turn += (turns - h.turn) * late;
     const k = 1 - Math.exp(-(a.y ? 0.75 : 0.95) * dt);
     v.x += (going.x - v.x) * k; v.z += (going.z - v.z) * k;
     // (The edge of all the land there is: brought to a stop short of it.)
@@ -4431,15 +4460,17 @@ async function start() {
       e.at.copy(e.start).lerp(want, smooth(c.t / 1.2));
       e.look.lerp(h.on.clone().lerp(h.at, 0.55).addScaledVector(UP, 1.5), ease(dt, 5) * turnIn(c));
       camera.position.copy(e.at);
-      h.eye.copy(camera.position).sub(h.at); h.look.copy(e.look).sub(h.at);
+      h.eye.copy(camera.position).sub(h.at); h.look.copy(e.look).sub(h.at); h.seen = h.way;
       return h.on.clone();
     }
     // (Kept along with it, eased about it and not after it, as the flights are: it goes far faster than a view could follow.)
     const fast = Math.hypot(h.v.x, h.v.z) / HELI_FLY.fast, chase = dir.clone().multiplyScalar(-(16 + 6 * fast) * big).addScaledVector(UP, (6.4 - 1.2 * fast) * big + sling), ahead_ = dir.clone().multiplyScalar(16).addScaledVector(UP, 1.2 + sling);
     // (Turned about it, and never through it.)
-    const flat = h.eye.clone().setY(0), swung = turnTo(Math.atan2(flat.x, flat.z), Math.atan2(chase.x, chase.z), ease(dt, 2.6)), far = flat.length() + (Math.hypot(chase.x, chase.z) - flat.length()) * ease(dt, 2);
+    const flat = h.eye.clone().setY(0), after = h.seen + Math.PI, stood = after + wrapAngle(Math.atan2(flat.x, flat.z) - after), swung = trailing(stood, after, after + h.way - h.seen, 2.6, dt), far = flat.length() + (Math.hypot(chase.x, chase.z) - flat.length()) * ease(dt, 2);
     h.eye.set(Math.sin(swung) * far, h.eye.y + (chase.y - h.eye.y) * ease(dt, 2), Math.cos(swung) * far);
-    h.look.lerp(ahead_, ease(dt, 3));
+    const from = heliDir(h.seen).multiplyScalar(16);
+    h.look.set(trailing(h.look.x, from.x, ahead_.x, 3, dt), h.look.y + (ahead_.y - h.look.y) * ease(dt, 3), trailing(h.look.z, from.z, ahead_.z, 3, dt));
+    h.seen = h.way;
     e.look.copy(h.at).add(h.look);
     camera.position.copy(h.at).add(h.eye);
     e.at.copy(camera.position);
@@ -6075,8 +6106,12 @@ async function start() {
     white: ['A whiteout', 'ride by the piste underfoot: little else is to be seen'],
     night: ['A night run', 'by the torch you carry, under the moon'],
   };
-  /** What was asked for: one of them, or as it comes (`'any'`); and what it is now. */
-  let weatherAsked: Weather | 'any' = (() => { const q = query.get('weather'); let k: string | null = null; try { k = localStorage.getItem('slope.weather'); } catch { /* (nothing kept) */ } return isWeather(q) ? q : q === 'any' ? 'any' : isWeather(k) ? k : 'any'; })();
+  /**
+   * What was asked for: one of them, or as it comes (`'any'`); and what it is now. Lyngen is clear until the menu says otherwise, and keeps
+   * a choice of its own (asked: "Keep the clear weather as default on lyngen, only change through menu").
+   */
+  const WEATHER_KEPT = lyngen ? 'weather.lyngen' : 'weather';
+  let weatherAsked: Weather | 'any' = (() => { const q = query.get('weather'); let k: string | null = null; try { k = localStorage.getItem(`slope.${WEATHER_KEPT}`); } catch { /* (nothing kept) */ } return isWeather(q) ? q : q === 'any' ? 'any' : isWeather(k) ? k : lyngen && k !== 'any' ? 'clear' : 'any'; })();
   let weather: Weather = weatherAsked === 'any' ? 'clear' : weatherAsked;
   /** The weather as it is drawn this frame, come round to `weather` over some seconds (`stepWeather`). */
   const wx = { sun: 1, sky: 1, over: 0, night: 0, low: 0, near: 1e6, far: 1e6, lit: 1, laid: null as Land | null };
@@ -6093,7 +6128,7 @@ async function start() {
     const near = Math.min(land.fog[0], w.near), far = Math.min(land.fog[1], w.far), at = wx.laid === land ? k : 1;
     wx.near = wx.near * Math.pow(near / wx.near, at); wx.far = wx.far * Math.pow(far / wx.far, at);
     wx.laid = land;
-    uOver.value = wx.over; uNight.value = wx.night;
+    uOver.value = wx.over; uNight.value = wx.night; housesDusk.value = Math.max(dusk, wx.night, wx.low * 0.5);
     uFogNear.value = wx.near; uFogFar.value = wx.far;
     sun.color.copy(SUN_COLOR).lerp(LOW_COLOR, wx.low).lerp(DUSK_COLOR, dusk * 0.8).lerp(MOON_COLOR, wx.night);
     // (The sky's light is the blue of a clear sky, which is what shadows on snow are; under an overcast one it is the cloud's grey.)
@@ -6115,7 +6150,7 @@ async function start() {
   let showWeather: () => void = () => {};
   const setWeather = (to: Weather | 'any', said = true) => {
     weatherAsked = to;
-    keep('weather', to);
+    keep(WEATHER_KEPT, to);
     if (to !== 'any' && to !== weather) { weather = to; if (said && !quiet) tell(...WEATHER_SAYS[to], true, 3); }
     showWeather();
   };
@@ -11692,14 +11727,20 @@ async function start() {
     if (Math.abs(timeScale - want) < 0.005 || !(on || slowJump) || mode !== 'ride') timeScale = want;
   };
   let shotNow: Shot | null = null, fovNow = FOV;
+  /** Where the shot had the eye and the look last, about what it films; and how large that was. */
+  const filmed: { eye: Vector3; look: Vector3; big: number | undefined } = { eye: new Vector3(), look: new Vector3(), big: undefined };
   /** The eye put where a shot has it: at once as it is cut to, else eased a little, over what the land's bumps do to it. */
   const film = (shot: Shot, tt: number, s: Subject, dt: number, pace: number) => {
-    if (shot !== shotNow) { shotNow = shot; placed = false; }
+    if (shot !== shotNow || s.big !== filmed.big) { shotNow = shot; placed = false; }
     const f = director.frame(shot, tt, s, camera.aspect), still = standsStill(shot.kind);
-    eyeOff.lerp(f.eye.sub(s.p), placed && !still ? ease(dt, pace) : 1);
+    // (In the replay, after a machine that turns as it goes: the same however the frames come, `trailing`.)
+    const toEye = f.eye.sub(s.p), toLook = f.look.sub(s.p), trails = (off: Vector3, was: Vector3, now: Vector3, rate: number) => off.set(trailing(off.x, was.x, now.x, rate, dt), trailing(off.y, was.y, now.y, rate, dt), trailing(off.z, was.z, now.z, rate, dt));
+    const machine = (s.big ?? 1) > 1 && placed;
+    if (machine && !still) trails(eyeOff, filmed.eye, toEye, pace); else eyeOff.lerp(toEye, placed && !still ? ease(dt, pace) : 1);
     camera.position.copy(s.p).add(eyeOff);
     camera.position.y = Math.max(camera.position.y, ground(camera.position.x, camera.position.z) + 0.35);
-    lookOff.lerp(f.look.sub(s.p), placed ? ease(dt, still ? 9 : pace * 1.5) : 1);
+    if (machine) trails(lookOff, filmed.look, toLook, still ? 9 : pace * 1.5); else lookOff.lerp(toLook, placed ? ease(dt, still ? 9 : pace * 1.5) : 1);
+    filmed.eye.copy(toEye); filmed.look.copy(toLook); filmed.big = s.big;
     if (f.up) camera.up.copy(f.up);
     camera.lookAt(s.p.clone().add(lookOff));
     camera.up.copy(UP);
@@ -12636,7 +12677,7 @@ async function start() {
    * land as it stands with the ride held, seen by the cinematic view's director, who here knows what is coming, or as it was seen, or
    * from where one likes; and all put back after.
    */
-  interface Kept { p: [number, number, number]; way: [number, number]; speed: number; air: boolean; plain: boolean; down: number; left: number; doing: string; shot: string }
+  interface Kept { p: [number, number, number]; way: [number, number]; speed: number; big: number; high: boolean; air: boolean; plain: boolean; down: number; left: number; doing: string; shot: string }
   const coarse = matchMedia('(pointer: coarse)').matches;
   // (What is turned to the eye as it is drawn, each frame: turned to the replay's own eye.)
   const partsOf = (o: unknown, ...names: string[]) => names.map((n) => (o as Record<string, Object3D>)[n]);
@@ -12650,7 +12691,9 @@ async function start() {
       ...moodsOf(blast, ...booms.map((b) => b.blast), whirl, saucer, cart, sun)] as unknown as import('./slopeReplay').Mood[],
     60, coarse ? 20 : 30, coarse ? 32e6 : 110e6,
   );
-  const plainNow = () => !!foot || !!cat || under || !!inside || inBore || carting !== null;
+  /** The machine it goes about on, which the replay films as it does a skier, from further off: how much larger it is, and which way it goes. */
+  const machineNow = (): { big: number; way: Vector3 } | null => (flyingHeli() ? { big: 2.5, way: heliDir(cat!.heli!.way) } : drivingBuggy() && !cat!.fly ? { big: 1.6, way: cat!.buggy!.drive.dir().setY(0).normalize() } : null);
+  const plainNow = () => !!foot || (!!cat && !machineNow()) || under || !!inside || inBore || carting !== null;
   const wasSo = { air: false, crash: false, foot: false, cat: '', trees: 0, slain: 0, weather: '' as string, view: '' as string };
   let replayOf: Land | null = null;
   happened = (what, more) => { if (mode === 'ride' && replayOf === land && !replay.playing) replay.note(what, focus(), more); };
@@ -12668,8 +12711,8 @@ async function start() {
     if (weather !== wasSo.weather) { wasSo.weather = weather; noted(`weather: ${weather}`); }
     if (view !== wasSo.view) { wasSo.view = view; noted(`view: ${view}`); }
     replay.step(dt, { p: camera.position, q: camera.quaternion, fov: camera.fov }, () => {
-      const p = cat ? cat.at : focus(), w = along(at.way, land.frame(p.x, p.z, at.down));
-      return { p: [p.x, p.y, p.z], way: [w.x, w.z], speed: at.speed, air: !!air && air.kind !== 'hop', plain: plainNow(), down: at.down, left: at.left, doing: doingNow(), shot: view === 'cinema' && shotNow ? shotNow.kind : view };
+      const p = cat ? cat.at : focus(), m = machineNow(), w = m?.way ?? along(at.way, land.frame(p.x, p.z, at.down));
+      return { big: m?.big ?? 1, high: !!m && p.y - ground(p.x, p.z) > 14, p: [p.x, p.y, p.z], way: [w.x, w.z], speed: at.speed, air: !!air && air.kind !== 'hop', plain: plainNow(), down: at.down, left: at.left, doing: doingNow(), shot: view === 'cinema' && shotNow ? shotNow.kind : view };
     });
   };
   let replayTrack: Track | null = null, replayShots: Shot[] = [], replayFrom = 0, replayEye: Eye | null = null, stopFilm: AbortController | null = null;
@@ -12683,10 +12726,11 @@ async function start() {
       at: (tt, out) => {
         let lo = 0, hi = last;
         while (lo < hi) { const m = (lo + hi + 1) >> 1; if (s[m].t <= tt) lo = m; else hi = m - 1; }
-        const x = s[lo], y = s[Math.min(last, lo + 1)], k = y.t > x.t ? clamp((tt - x.t) / (y.t - x.t), 0, 1) : 0, far = Math.hypot(y.state.p[0] - x.state.p[0], y.state.p[2] - x.state.p[2]) > 6;
+        const x = s[lo], y = s[Math.min(last, lo + 1)], k = y.t > x.t ? clamp((tt - x.t) / (y.t - x.t), 0, 1) : 0, far = Math.hypot(y.state.p[0] - x.state.p[0], y.state.p[2] - x.state.p[2]) > 6 + GOES_AT_MOST * (y.t - x.t);
         out.p.copy(a.fromArray(x.state.p)); if (!far) out.p.lerp(b.fromArray(y.state.p), k);
         out.way.set(x.state.way[0], 0, x.state.way[1]); if (!far) out.way.lerp(b.set(y.state.way[0], 0, y.state.way[1]), k);
         out.speed = x.state.speed + (y.state.speed - x.state.speed) * k;
+        out.big = x.state.big; out.high = x.state.high;
         return out;
       },
     };
@@ -12713,7 +12757,7 @@ async function start() {
     camera.updateMatrixWorld();
     replay.face(T, camera.quaternion);
     const seconds = performance.now() / 1000;
-    land.keepAbout(s.p.x, s.p.z);
+    land.keepAbout(s.p.x, s.p.z, s.p.y - ground(s.p.x, s.p.z));
     land.lod?.(camera.position.x, camera.position.z, terrainLod);
     land.trees?.(camera.position, seconds);
     stepAloft(dt);
@@ -12768,8 +12812,6 @@ async function start() {
     heldFrames = 0; then = performance.now();
     canvas.focus({ preventScroll: true });
   };
-  /** Whose land it is, written in a film's corner: Lyngen's heights are Kartverket's, to be named wherever they are shown. */
-  const creditOf = () => (land.open ? 'Terrain © Kartverket (CC BY 4.0) · Roads: Statens vegvesen (NLOD)' : '');
   const filmReplay = async (id: Size['id']) => {
     if (filming || !replayBar.open) return null;
     const size = SIZES.find((x) => x.id === id)!, a = replayBar.a, length = replayBar.b - replayBar.a;
@@ -12782,7 +12824,7 @@ async function start() {
       // (The woods and the near snow about where it begins given a moment to come, so that they do not in the film's first second.)
       for (let i = 0; i < 20; i++) { drawReplay(a, 1 / 30, i === 0); await new Promise((r) => setTimeout(r, 15)); }
       const made = await makeFilm(size, {
-        length, credit: creditOf(), stop: stopFilm.signal,
+        length, stop: stopFilm.signal,
         draw: (at, dt) => { drawReplay(Math.min(a + at, replayBar.b), dt, at === 0); return canvas; },
         progress: (k) => { const gone = (performance.now() - from) / 1000; replayBar.making(`Making the ${id} video: ${Math.round(k * 100)}%${k > 0.05 ? `, ${Math.max(1, Math.round((gone / k) * (1 - k)))} s left` : ''}`, k); },
       });
@@ -13243,7 +13285,7 @@ async function start() {
     stepRunEnd();
     // (Where the skier is: on its skis, lain in the snow, or in the arm's hands or thrown.)
     const where = cat ? cat.at.clone() : focus();
-    land.keepAbout(where.x, where.z);
+    land.keepAbout(where.x, where.z, where.y - ground(where.x, where.z));
     stepCave(dt, now / 1000);
     // (In a tunnel, the eye kept inside it, and the day dimmed as in a cave.)
     if (land.eyeIn) caveDark = Math.max(caveDark, 0.88 * land.eyeIn(camera.position));

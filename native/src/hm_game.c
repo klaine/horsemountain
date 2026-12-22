@@ -1231,33 +1231,42 @@ static bool resolve_tree(hm_game *g, hm_hit_info h, hm_vec3 go, float dt) {
     return false;
 }
 
-/* Steered between the trees by itself (`weaveNow` in `slope.ts`), on top of what is asked: -1 left .. +1 right. */
+/* Steered between the trees by itself (`weaveNow` in `slope.ts`), on top of what is asked: -1 left .. +1 right. Early and by little, harder only
+   as a tree comes close, never far from the way the rider meant (`weave_meant`), and gently back to that once by. */
 static float weave_now(hm_game *g, float asks, bool may, float body_r, float dt) {
     static const float GIVES[6] = { 0.0f, 0.45f, 0.65f, 0.85f, 1.05f, 1.3f };
     hm_skier *sk = &g->skier;
     int help = g->tree_help < 0 ? 0 : (g->tree_help > 5 ? 5 : g->tree_help);
-    float to = 0.0f;
+    static const float OFF[6] = { 0.0f, 12.0f, 17.0f, 22.0f, 28.0f, 36.0f };
+    float to = 0.0f, near_by = 0.0f;
+    g->weave_meant = wrap_angle(g->weave_meant + wrap_angle(sk->heading - g->weave_meant) * ease_rate(dt, fabsf(asks) > 0.12f ? 7.0f : 0.35f));
     g->weave_wait -= dt;
     if (may && help > 0 && sk->speed > 2.5f) {
-        float reach = hm_clampf(sk->speed * (0.8f + 0.22f * (float)help), 8.0f, 48.0f);
+        float reach = hm_clampf(sk->speed * (1.0f + 0.28f * (float)help), 9.0f, 56.0f);
         if (g->weave_wait <= 0.0f) { g->weave_wait = 0.1f; g->weave_count = hm_world_trees_about(&g->world, sk->x, sk->z, reach + 4.0f, g->weave_trees, 64); }
-        float room = body_r + 0.25f + 0.17f * (float)help, best = 0.0f, sh = sinf(sk->heading), ch = cosf(sk->heading);
-        for (int k = 0; k <= 20; k++) {
-            float w = (float)((k + 1) / 2) * ((k & 1) ? 1.0f : -1.0f) * (5.0f * (float)M_PI / 180.0f), c = cosf(w), s = sinf(w), worst = 0.0f;
+        float back = wrap_angle(g->weave_meant - sk->heading), most = OFF[help] * (float)M_PI / 180.0f, back_risk = 0.0f;
+        float room = body_r + 0.25f + 0.11f * (float)help, best = 0.0f, sh = sinf(sk->heading), ch = cosf(sk->heading);
+        /* (The last of them, where it goes straight on clear: whether the way back is clear too.) */
+        for (int k = 0; k <= 31; k++) {
+            float w = k == 31 ? back : (float)((k + 1) / 2) * ((k & 1) ? 1.0f : -1.0f) * (3.0f * (float)M_PI / 180.0f), c = cosf(w), s = sinf(w), worst = 0.0f;
             for (int i = 0; i < g->weave_count; i++) {
                 float dx = g->weave_trees[i].x - sk->x, dz = g->weave_trees[i].z - sk->z;
                 float f = dx * sh + dz * ch, l = dx * ch - dz * sh, far = f * c + l * s, off = fabsf(l * c - f * s), clear = g->weave_trees[i].y + room;
                 if (far > 0.0f && far < reach && off < clear) worst = fmaxf(worst, (1.0f - far / reach) * (0.35f + 0.65f * (1.0f - off / clear)));
             }
-            if (k == 0) { best = worst; if (worst <= 0.02f) break; continue; }
-            float cost = worst + 0.25f * fabsf(w) + 0.12f * fabsf(w - g->weave_to) + 0.15f * asks * w;
+            if (k == 0) { best = near_by = worst; if (worst <= 0.02f) k = 30; continue; }
+            if (k == 31) { back_risk = worst; break; }
+            float out = fabsf(w - back), cost = worst + 0.2f * fabsf(w) + 0.12f * fabsf(w - g->weave_to) + 0.25f * asks * w + 0.22f * out + (near_by < 0.6f ? 2.0f * fmaxf(0.0f, out - most) : 0.0f);
             if (cost < best) { best = cost; to = w; }
         }
+        if (g->weave_count && near_by <= 0.02f && fabsf(asks) < 0.12f && fabsf(back) > 0.03f && back_risk <= 0.02f) to = hm_clampf(back, -0.2f, 0.2f) * 0.6f;
     }
     g->weave_to = to;
-    g->weave += (hm_clampf(-to / 0.45f, -1.0f, 1.0f) * GIVES[help] - g->weave) * ease_rate(dt, 10.0f);
+    float hard = hm_clampf(near_by / 0.6f, 0.0f, 1.0f);
+    hard = hard * hard * (3.0f - 2.0f * hard);
+    g->weave += (hm_clampf(-to / 0.45f, -1.0f, 1.0f) * GIVES[help] * (0.5f + 0.5f * hard) - g->weave) * ease_rate(dt, 4.0f + 6.0f * hard);
     if (fabsf(g->weave) < 1e-3f) { g->weave = 0.0f; return asks; }
-    return hm_clampf(asks * (1.0f - 0.14f * (float)help * fminf(1.0f, fabsf(g->weave))) + g->weave, -1.0f, 1.0f);
+    return hm_clampf(asks * (1.0f - 0.08f * (float)help * fminf(1.0f, fabsf(g->weave))) + g->weave, -1.0f, 1.0f);
 }
 
 /* Exact `chestTo(way)` (`slope.ts` L3376): human chest stays turned downhill (0.5), horse follows skis (0.95). */

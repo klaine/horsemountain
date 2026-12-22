@@ -63,6 +63,11 @@ export interface WoodsGround {
    * top: said for Lyngen alone. None, the woods as they were.
    */
   birches?: boolean;
+  /**
+   * What the real forest is about a point, where the land's is mapped (`src/core/realWoods.ts`): what it is mostly of, how high its tallest
+   * stand and how much their crowns cover, 0 to 1; null, no forest. Given, the trees stand by it and by nothing else.
+   */
+  mapped?(x: number, z: number): { of: 'spruce' | 'pine' | 'leaved'; tall: number; crowns: number } | null;
   /** How much thinner than a wood the trees stand at a point, 0 (none) to 1 (as thick): on a run skied between them. */
   thin?(x: number, z: number): number;
   /**
@@ -89,15 +94,27 @@ export interface Woods {
   /**
    * The trees of a piece of ground that has come (its least corner, and how far across), stood on it a step at a time: which they are, for
    * what goes into them, and how to let go of them. None where the woods always stand. (`afar`: only looked at, from past where the
-   * shadows at their feet and the shrubs are drawn: the painted trees alone.)
+   * shadows at their feet and the shrubs are drawn: the painted trees alone, and this share of them, each the larger the fewer there are.)
    */
-  plant(x0: number, z0: number, size: number, afar: boolean): Generator<void, { trees: { x: number; z: number; tall: number }[]; show(on: boolean): void; dispose(): void }>;
+  plant(x0: number, z0: number, size: number, afar: number | false): Generator<void, { trees: { x: number; z: number; tall: number }[]; show(on: boolean): void; dispose(): void }>;
 }
 
 // ---------------------------------------------------------------- where they stand (`treesIn`, `woodDepth` in the game's `dress.ts`)
 
 /** A tree of the world: where it stands, what it is, how tall and stout, and a number of its own. */
-export interface WorldTree { x: number; z: number; kind: 'spruce' | 'pine' | 'birch' | 'alder'; tall: number; girth: number; own: number }
+export interface WorldTree { x: number; z: number; kind: 'spruce' | 'pine' | keyof typeof BARE; tall: number; girth: number; own: number }
+/** Those bare in winter: how light their twigs are and of what colour, seen far off, by a birch's; and how broad a crown is for its height. */
+export const BARE = {
+  birch: { twigs: [1, 1, 1], broad: 0.76 }, alder: { twigs: [0.72, 0.72, 0.72], broad: 0.76 }, aspen: { twigs: [0.84, 0.88, 0.76], broad: 0.5 },
+  rowan: { twigs: [0.92, 0.74, 0.7], broad: 0.66 }, willow: { twigs: [1.04, 0.9, 0.64], broad: 1.15 },
+} as const;
+export const bareOf = (kind: WorldTree['kind']) => (kind === 'spruce' || kind === 'pine' ? null : BARE[kind]);
+/**
+ * What the map does not tell apart, only "leaved" (asked: "If we miss tree species, create such"): birch is nearly all of it here, and what
+ * else stands among it goes by the ground: how often, and up to what height, metres; aspen in stands of its own where the trees are tall,
+ * rowan one by one, willow where they are low and by the water.
+ */
+const AMONG = { aspen: { share: 0.55, stands: [0.56, 0.64], over: 8, up: 260 }, rowan: { share: 0.05, up: 330 }, willow: { share: 0.05, low: 0.16, under: 6, up: 420 } } as const;
 
 /**
  * How far a point lies inside the world's woods, in metres: more than nothing in a wood (how far in from its edge), less than nothing
@@ -148,6 +165,29 @@ export function treesIn(x0: number, z0: number, size: number, g: WoodsGround, de
     for (let pair = 0; pair < 2; pair++) {
       const o = pair * 10, x = (i + 0.1 + 0.8 * hash(i, j, 1 + o)) * CELL, z = (j + 0.1 + 0.8 * hash(i, j, 2 + o)) * CELL;
       if (x < x0 || x >= x0 + size || z < z0 || z >= z0 + size || x < bx0 || x > bx1 || z < bz0 || z > bz1 || g.keepOff(x, z)) continue;
+      if (g.mapped) {
+        // (Asked at a point a little off its own, or the map's squares would show along a wood's edges.)
+        const m = g.mapped(x + 14 * (hash(i, j, 11 + o) - 0.5), z + 14 * (hash(i, j, 12 + o) - 0.5));
+        if (!m) continue;
+        // (Up to two to a cell, some four hundred to the hectare, which is what the middle of its woods have.)
+        const chance = pair ? 0.6 * smooth((m.crowns - 0.4) / 0.6) : 0.14 + 0.82 * smooth(m.crowns / 0.75);
+        if (hash(i, j, 3 + o) > chance * (g.thin?.(x, z) ?? 1)) continue;
+        const y = g.worldHeight(g.heightAt(x, z));
+        if (!(y >= 1.5) || g.steepAt(x, z) > 1.3) continue;
+        // (What a square is mostly of is most of what is in it; birch comes in everywhere here. Alder low down by the sea.)
+        const s = hash(i, j, 6 + o), other = hash(i, j, 8 + o), leaved = m.of === 'leaved' || other < (m.of === 'pine' ? 0.25 : 0.06);
+        const kind: WorldTree['kind'] = !leaved ? (m.of as 'spruce' | 'pine') : hash(i, j, 9 + o) < BIRCHES.alders * (1 - smooth((y - BIRCHES.alder[0]) / (BIRCHES.alder[1] - BIRCHES.alder[0]))) ? 'alder' : 'birch';
+        let tree: WorldTree['kind'] = kind;
+        if (kind === 'birch') {
+          const r = hash(i, j, 13 + o), aspens = m.tall > AMONG.aspen.over && y < AMONG.aspen.up ? AMONG.aspen.share * smooth((fbm2(x * 0.011 + 71, z * 0.011 + seed * 0.01, 3) - AMONG.aspen.stands[0]) / (AMONG.aspen.stands[1] - AMONG.aspen.stands[0])) : 0;
+          const rowans = y < AMONG.rowan.up ? AMONG.rowan.share : 0, willows = y < AMONG.willow.up ? (m.tall < AMONG.willow.under || y < 12 ? AMONG.willow.low : AMONG.willow.share) : 0;
+          tree = r < aspens ? 'aspen' : r < aspens + rowans ? 'rowan' : r < aspens + rowans + willows ? 'willow' : 'birch';
+        }
+        // (Its tallest as tall as it says, the rest down to six tenths of that; a willow never much over a man's height or two.)
+        const most = tree === 'willow' ? 5 : tree === 'rowan' ? 9 : tree === 'aspen' ? 19 : leaved ? 15 : 24;
+        out.push({ x, z, kind: tree, tall: Math.min(most, Math.max(2.5, m.tall * (0.6 + 0.42 * s))), girth: leaved ? 0.14 + 0.08 * s : 0.18 + 0.1 * s, own: hash(i, j, 7 + o) });
+        continue;
+      }
       const cv = g.coverAt(x, z), y = g.worldHeight(g.heightAt(x, z)), deep = depthAt(x, z);
       const dense = fbm2(x * 0.012 + seed * 0.01, z * 0.012, 3);
       const open = cv === COVER.pasture ? 1 : cv === COVER.moor ? 0.6 : cv === COVER.fields ? 0.2 : 0;
@@ -282,7 +322,8 @@ function farTrees(trees: WorldTree[], heightAt: (x: number, z: number) => number
     // (Its needles' green and its snow's white are the card's, `snowed`: this only sets one tree a little apart from the next.)
     const c: Colour = [c0[0] * k, c0[1] * k, c0[2] * k];
     tag.begin();
-    if (t.kind === 'birch' || t.kind === 'alder') { const a = t.kind === 'alder' ? 0.72 * k : k; planting.farBirch(t.x, y - 0.3, t.z, t.tall * 0.76, t.tall * 1.06, t.own * 6.283, [a, a, a]); }
+    const bare = bareOf(t.kind);
+    if (bare) planting.farBirch(t.x, y - 0.3, t.z, t.tall * bare.broad, t.tall * 1.06, t.own * 6.283, [bare.twigs[0] * k, bare.twigs[1] * k, bare.twigs[2] * k]);
     else planting.farTree(true, t.x, y - 0.5, t.z, t.tall * 0.42, t.tall, t.own * 6.283, c);
     tag.end(t.x, y, t.z, t.own);
   }
@@ -325,13 +366,14 @@ function kitOf(texSize: number, half = HALF) {
 }
 
 /** Cards of a planting made into meshes, each kind's painting made once; trees' cards at the level they are drawn at, with the kit's materials. */
-function cardsOf(k: NonNullable<typeof kit>, sets: CardSet[], level: TreeLevel): InstancedMesh[] {
+/** (`block`, how large a piece of ground each mesh of them has, metres, if not as its kind has.) */
+function cardsOf(k: NonNullable<typeof kit>, sets: CardSet[], level: TreeLevel, block?: number): InstancedMesh[] {
   const out: InstancedMesh[] = [];
   for (const set of sets) {
     let t = k.painted.get(set.kind);
     if (!t) k.painted.set(set.kind, (t = paintCards(set.kind)));
     // (Sprigs only for trees grown whole, and cached materials reused directly without constructing throwaway TSL graphs per block.)
-    for (const m of makeCards(set, t, level, { sprigs: level === 'whole', materials: k.cards })) out.push(m);
+    for (const m of makeCards(set, t, level, { sprigs: level === 'whole', materials: k.cards, ...(block ? { block } : {}) })) out.push(m);
   }
   return out;
 }
@@ -417,7 +459,8 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
   };
   /** The painted trees of some, the shadows at their feet and the shrubs by them, each given as it is made. */
   function* stand(all: WorldTree[], afar = false): Generator<InstancedMesh> {
-  for (const m of cardsOf(k, farTrees(all, footAt), 'painted')) { m.castShadow = false; yield m; }
+  // (Far off, a square's all in one: cut in nine as near by, the far woods were six hundred more calls to draw what one in nine does.)
+  for (const m of cardsOf(k, farTrees(all, footAt), 'painted', afar ? 1e6 : undefined)) { m.castShadow = false; yield m; }
   if (afar) return;
   // Grounded soft contact-shadow discs under every tree trunk so distant evergreens outside the directional shadow box still read as
   // anchored to the snow instead of floating on white. Tilted to each tree's local slope; in blocks, so that those out of sight are not
@@ -435,7 +478,7 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
       const gz = (g.heightAt(t.x, t.z + 1.5) - g.heightAt(t.x, t.z - 1.5)) / 3;
       n.set(-gx, 1, -gz).normalize();
       q.setFromUnitVectors(up, n);
-      const r = t.tall * (t.kind === 'birch' || t.kind === 'alder' ? 0.34 : 0.48);
+      const r = t.tall * (bareOf(t.kind) ? 0.34 : 0.48);
       m4.compose(p.set(t.x, y + 0.06, t.z), q, sc.set(r, 1, r));
       blobs.setMatrixAt(i, m4);
     });
@@ -613,13 +656,15 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
       vegetationUniforms.uTime.value = seconds;
     },
     *plant(px, pz, size, afar) {
-      const trees: WorldTree[] = [], mine: InstancedMesh[] = [], [ax, az, bx, bz] = g.box, QUARTER = size / 4;
+      const trees: WorldTree[] = [], mine: InstancedMesh[] = [], [ax, az, bx, bz] = g.box, QUARTER = size / 4, share = afar || 1, larger = share ** -0.35;
+      // (Those left out passed over before anything is asked of the ground: the same ones each time.)
+      const some = share < 1 ? { ...g, keepOff: (x: number, z: number) => { const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453; return s - Math.floor(s) > share || g.keepOff(x, z); } } : g;
       let done = false;
       const letGoOf = () => { drop(mine); const held = new Set(mine); for (let i = standing.length - 1; i >= 0; i--) if (held.has(standing[i])) standing.splice(i, 1); };
       try {
         // (Those of the land about the run stand there already.)
-        for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) { for (const t of treesIn(px + i * QUARTER, pz + j * QUARTER, QUARTER, g, depthAt)) if (t.x < ax || t.x > bx || t.z < az || t.z > bz) trees.push(t); yield; }
-        for (const m of stand(trees, afar)) { m.visible = false; mine.push(m); group.add(m); yield; }
+        for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) { for (const t of treesIn(px + i * QUARTER, pz + j * QUARTER, QUARTER, some, depthAt)) if (t.x < ax || t.x > bx || t.z < az || t.z > bz) trees.push(share < 1 ? { ...t, tall: t.tall * larger } : t); yield; }
+        for (const m of stand(trees, afar !== false)) { m.visible = false; mine.push(m); group.add(m); yield; }
         done = true;
       } finally { if (!done) letGoOf(); }
       return { trees, show: (on) => { for (const m of mine) { m.visible = on; if (on) standing.push(m); } }, dispose: letGoOf };

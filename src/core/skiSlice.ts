@@ -92,7 +92,9 @@ export interface SkiSlice {
  * is in them, so that no old one is taken for a new.
  */
 /** (`down`, `west` and `north`, on a land whose tiles reach past its far land: how many rows there are, and how many columns and rows lie before the far land's least corner.) */
-export interface TileSet { folder: string; cell: number; squares: number; margin: number; across: number; down?: number; west?: number; north?: number; has: string; v: string }
+export interface TileSet { folder: string; cell: number; squares: number; margin: number; across: number; down?: number; west?: number; north?: number; has: string; v: string;
+  /** The same tiles at half their step (`packFine`), for close about the eye: their files `f` before the name, what is in them told by `v`; which of them there are, and which there are at a quarter too, over that (`m`). */
+  fine?: { v: string; has: string; metre: string } }
 /** The least step a tile's heights are kept in, metres. */
 export const TILE_STEP = 0.05;
 
@@ -122,6 +124,43 @@ export function unpackTile(b: Uint8Array, n: number): Float32Array {
     q[k] = (d + (i && j ? l + u - q[k - n - 1] : l + u)) & 0xffff;
     out[k] = base + q[k] * TILE_STEP;
   }
+  return out;
+}
+
+/** The step what a tile at half the step has over the tile is kept in, metres: less than that of snow is nothing. */
+export const FINE_STEP = 0.1;
+/** Heights at half their step, by a smooth curve through the four about each new point: what the ground most likely does between them. */
+export function halved(d: Float32Array, nx: number, nz: number): Float32Array {
+  const mx = nx * 2 - 1, mz = nz * 2 - 1, out = new Float32Array(mx * mz);
+  // (By a hole in the ground, straight between the two either side.)
+  const mid = (a: number, b: number, c: number, e: number) => (a === a && e === e ? (9 * (b + c) - a - e) / 16 : (b + c) / 2);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i, o = 2 * j * mx + 2 * i;
+    out[o] = d[k];
+    if (i < nx - 1) out[o + 1] = i && i < nx - 2 ? mid(d[k - 1], d[k], d[k + 1], d[k + 2]) : (d[k] + d[k + 1]) / 2;
+  }
+  for (let j = 1; j < mz; j += 2) for (let i = 0; i < mx; i++) {
+    const k = j * mx + i, b = out[k - mx], c = out[k + mx];
+    out[k] = j > 1 && j < mz - 2 ? mid(out[k - 3 * mx], b, c, out[k + 3 * mx]) : (b + c) / 2;
+  }
+  return out;
+}
+/** The ground at half a grid's step packed, before it is compressed: at each point, by how many steps it differs from what that grid would have it be (`halved`), the low halves first. */
+export function packFine(fine: Float32Array, of: Float32Array, nx: number, nz: number): Uint8Array {
+  const by = halved(of, nx, nz), m = by.length, out = new Uint8Array(2 * m);
+  if (fine.length !== m) throw new Error('not at half the step of its tile');
+  for (let k = 0; k < m; k++) {
+    const d = Math.round((fine[k] - by[k]) / FINE_STEP), z = ((d << 1) ^ (d >> 31)) & 0xffff;
+    if (Math.abs(d) > 32767) throw new Error('a tile further from its coarser one than its steps can say');
+    out[k] = z & 255; out[m + k] = z >> 8;
+  }
+  return out;
+}
+/** And unpacked, from the grid it is told by; or an error, if it is not of that grid's size. */
+export function unpackFine(b: Uint8Array, of: Float32Array, nx: number, nz: number): Float32Array {
+  const out = halved(of, nx, nz), m = out.length;
+  if (b.length !== 2 * m) throw new Error('not a tile at half the step');
+  for (let k = 0; k < m; k++) { const z = b[k] | (b[m + k] << 8); if (z) out[k] += ((z >>> 1) ^ -(z & 1)) * FINE_STEP; }
   return out;
 }
 

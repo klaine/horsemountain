@@ -13,7 +13,7 @@ import { Vector3 } from 'three';
 import type { Rng } from '../src/core/rng';
 
 /** Where the skier is at a moment: its place, which way it goes (level), how fast. */
-export interface Moment { p: Vector3; way: Vector3; speed: number }
+export interface Moment { p: Vector3; way: Vector3; speed: number; /** In a machine: how much larger than a skier what is filmed is (none, a skier); and whether it is high over the land, so that a camera set down hangs level with it. */ big?: number; high?: boolean }
 /** Where it is from moment to moment, `from` to `to`; and when it is in the air. */
 export interface Track { from: number; to: number; at(t: number, out: Moment): Moment; airs: [number, number][] }
 /** What stands about: the snow's height, and the trees' feet within so far of a place. */
@@ -45,7 +45,7 @@ const SIZES: ShotKind[][] = [['wide', 'top'], ['arc', 'crane', 'chase', 'tele'],
 export const standsStill = (kind: ShotKind) => SET_DOWN.has(kind);
 
 /** The skier as a camera follows it: its place, and that smoothed over a second, so that each bump of the snow does not shake the view. */
-export interface Subject { p: Vector3; m: Vector3; way: Vector3; speed: number }
+export interface Subject { p: Vector3; m: Vector3; way: Vector3; speed: number; big?: number; high?: boolean }
 const spare: Moment = { p: new Vector3(), way: new Vector3(), speed: 0 };
 export const subjectOf = (track: Track, t: number): Subject => {
   const now = track.at(clamp(t, track.from, track.to), { p: new Vector3(), way: new Vector3(), speed: 0 }), m = new Vector3(), way = new Vector3();
@@ -60,7 +60,7 @@ export const subjectOf = (track: Track, t: number): Subject => {
   m.divideScalar(n || 1);
   if (way.setY(0).lengthSq() < 1e-6) way.copy(now.way).setY(0);
   if (way.lengthSq() < 1e-6) way.set(0, 0, 1);
-  return { p: now.p, m, way: way.normalize(), speed: now.speed };
+  return { p: now.p, m, way: way.normalize(), speed: now.speed, big: now.big, high: now.high };
 };
 
 export class Director {
@@ -84,7 +84,7 @@ export class Director {
   /** Where the camera of a shot is at `t`. */
   frame(shot: Shot, t: number, s: Subject, aspect = 1.7): Framing {
     const k = clamp((t - shot.t0) / Math.max(0.1, shot.t1 - shot.t0), 0, 1), e = smooth(k), d = s.way, l = leftOf(d), side = shot.side;
-    const eye = new Vector3(), look = s.p.clone().lerp(s.m, 0.55).addScaledVector(UP, 0.95);
+    const eye = new Vector3(), look = s.p.clone().lerp(s.m, 0.55).addScaledVector(UP, 0.95), big = s.big ?? 1, middle = look.clone();
     let fov = 45, roll = 0, third = 0.26, sky = 0.1, over = 0.5, up: Vector3 | null = null, shake = 0;
     const about = (deg: number, far: number, high: number) => { const a = (deg * Math.PI) / 180; eye.copy(s.m).addScaledVector(d, Math.cos(a) * far).addScaledVector(l, side * Math.sin(a) * far).addScaledVector(UP, high); };
     // (Along with the skier, the way it is seen from given as degrees from ahead of it: 180 is from behind. Each moves of its own accord
@@ -106,13 +106,15 @@ export class Director {
         const far = Math.max(1, eye.distanceTo(s.p));
         // (Set down, it follows with its lens: so many metres of the picture kept about the skier, between so narrow and so wide.)
         const [most, narrow, wide] = ({ pass: [3.1, 20, 56], tele: [5.2, 7, 34], wide: [17, 24, 42], side: [3.8, 15, 42], lip: [4.6, 24, 58], landing: [3.8, 12, 48], under: [4.4, 26, 66] } as Record<string, number[]>)[shot.kind];
-        fov = clamp((2 * Math.atan((shot.keep ?? most) / far) * 180) / Math.PI, narrow, wide);
+        fov = clamp((2 * Math.atan(((shot.keep ?? most) * big) / far) * 180) / Math.PI, narrow, wide);
         if (shot.kind === 'wide') { sky = 0.42; third = 0.34; }
         if (shot.kind === 'tele') { third = 0.12; shake = 0.25; }
         if (shot.kind === 'pass') { shake = 0.6; third = 0.18; }
         if (shot.kind === 'under') { third = 0; sky = -0.05; }
       }
     }
+    // (A machine, from as much further off as it is larger.)
+    if (big > 1 && !SET_DOWN.has(shot.kind)) { eye.sub(s.m).multiplyScalar(big).add(s.m); look.sub(middle).multiplyScalar(big).add(middle); }
     if (!SET_DOWN.has(shot.kind)) this.lift(eye, look, over);
     // (Off the middle: looked a little past the skier on the side it goes to, as much of that as goes across the picture; and a little
     // over it, for the mountains behind.)
@@ -157,8 +159,8 @@ export class Director {
     if (!SET_DOWN.has(kind)) return shot;
     const by = (t: number) => subjectOf(track, t), len = t1 - t0;
     const down = (s: Subject, ahead: number, aside: number, up: number) => {
-      const eye = s.p.clone().addScaledVector(s.way, ahead).addScaledVector(leftOf(s.way), side * aside);
-      eye.y = this.stage.ground(eye.x, eye.z) + up;
+      const big = s.big ?? 1, eye = s.p.clone().addScaledVector(s.way, ahead * big).addScaledVector(leftOf(s.way), side * aside * big), snow = this.stage.ground(eye.x, eye.z) + up;
+      eye.y = s.high ? Math.max(snow, s.p.y - 1 + up) : snow;
       return eye;
     };
     if (kind === 'pass') shot.eye = down(by(t0 + len * 0.62), 0, mix(2.8, 4.4, shot.a), mix(0.45, 0.9, shot.b));
@@ -179,17 +181,17 @@ export class Director {
 
   /** How poor a shot would be: what hides the skier in it, and how like it is to the one before. */
   private cost(shot: Shot, track: Track, last: Shot | null): number {
-    let hid = 0, far = 0;
+    let hid = 0, far = 0, big = 1;
     const n = 6;
     for (let i = 0; i <= n; i++) {
       const t = mix(shot.t0, shot.t1, i / n), s = subjectOf(track, t), f = this.frame(shot, t, s), see = s.p.clone().addScaledVector(UP, 0.9);
       hid += this.hidden(f.eye, see) / (n + 1);
-      far = Math.max(far, f.eye.distanceTo(s.p));
+      far = Math.max(far, f.eye.distanceTo(s.p)); big = Math.max(big, s.big ?? 1);
       // (Ridden over by the skier it was set down before.)
-      if (SET_DOWN.has(shot.kind) && shot.kind !== 'under' && f.eye.distanceTo(see) < 1.6) hid += 0.4;
+      if (SET_DOWN.has(shot.kind) && shot.kind !== 'under' && f.eye.distanceTo(see) < 1.6 * big) hid += 0.4;
     }
     // (From over it nothing ever hides the skier: taken for that alone, it was near every other shot.)
-    let cost = 3 * hid + (far > 140 ? 2 : 0) + (shot.kind === 'top' ? 0.9 : 0);
+    let cost = 3 * hid + (far > 140 * big ? 2 : 0) + (shot.kind === 'top' ? 0.9 : 0);
     if (last) {
       if (last.kind === shot.kind) cost += 1.2;
       if (SIZE[last.kind] !== undefined && SIZE[last.kind] === SIZE[shot.kind]) cost += 0.35;

@@ -15,20 +15,24 @@
  *   npx tsx lyngen/tools/lyngen.ts [--plan] [--picture <folder>]     (`--plan`: only plan the pistes, and write no slice)
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { readLayer } from './forest';
+import { groundOf, housesOf } from './dressing';
+import { packGround, packHouses } from '../../src/core/realGround';
 import { type RoadLine, readRoads, readTrails, writeRoads } from './roads';
-import { deg, sampler, survey } from './survey';
+import { deg, readTiff, sampler, survey } from './survey';
 
 /** The roads once read (`roads`). */
 const keptRoads: { read?: RoadLine[] } = {};
 import { follow, png, terrace } from '../../tools/bench';
 import { GRADES, type GradeName, planPiste } from '../../tools/piste';
 import { smoothed, RUN, SLICE, sliceFrom, type SkiRun, type SliceLand } from '../../src/core/skiRun';
-import { type Grid, gridAt, packTile, type SkiSlice, type TileSet, unpackTile, writeSlice } from '../../src/core/skiSlice';
+import { type Grid, gridAt, halved, packFine, packTile, unpackFine, type SkiSlice, type TileSet, unpackTile, writeSlice } from '../../src/core/skiSlice';
 import { HeightField, smoothLine } from '../../src/core/terrain';
 import { type MapRun, writeRunMap } from '../../src/core/runMap';
 import { COVER } from '../../src/core/world';
+import { forestShare, packWoods, type RealWoods, TREES } from '../../src/core/realWoods';
 
 const args = process.argv.slice(2), at = args.indexOf('--picture'), folder = at >= 0 ? args[at + 1] : undefined, planOnly = args.includes('--plan');
 
@@ -47,6 +51,10 @@ const PEAKS_NORTH: typeof PEAKS = [
   ['Jiehkkevárri', -10158, 12400], ['Store Fornestinden', -9041, 1587],
 ];
 const TOWNS_NORTH: [string, 'village' | 'town', number, number][] = [['Lyngseidet', 'village', 2137, -604], ['Koppangen', 'village', 2411, -12127], ['Svensby', 'village', -14391, -9016], ['Jægervatnet', 'village', -13375, -16657], ['Sør-Lenangen', 'village', -7552, -27031], ['Nord-Lenangen', 'village', -2254, -38851], ['Russelva', 'village', -1331, -41790], ['Furuflaten', 'village', 890, 14607]];
+/** A sheet that has land on it and is not here: its tiles are left as they are at four metres. */
+class Missing extends Error {}
+/** The sheets at two metres read last, `twoAt`. */
+const sheets2 = new Map<string, ReturnType<typeof readTiff> | null>();
 /** How far the mountains round about reach from the middle of the runs, and the land at four metres from a run, metres. */
 const FAR = 6400, NEAR = 500;
 /**
@@ -98,14 +106,30 @@ const country = (x: number, z: number) => {
 const fourAt = (x: number, z: number) => { const g = s.four, e = 8; return x > g.x0 + e && z > g.z0 + e && x < g.x0 + (g.nx - 1) * 4 - e && z < g.z0 + (g.nz - 1) * 4 - e ? sampler(g, x, z) : sampler(z < -1280 ? s.north : s.south, x, z); };
 /** The sea lies at nought in the survey (a metre under, here and there, where it was flown at low water). */
 const isSea = (v: number) => v < 0.4;
+/**
+ * The forest as it is mapped (`terrain/lyngen/forest/`, NIBIO's SR16 for Troms, from kart8.nibio.no): a square's tree, the height of its
+ * tallest and its crowns' cover. (Where it has a tree but no height, a twentieth of it, a birch wood's of the treeline.)
+ */
+const forest: RealWoods = (() => {
+  const [E, N] = [700896, 7726696], size = BLOCKS.cell * BLOCKS.squares, box = { west: E - FAR - BLOCKS.west * size - 400, east: E + FAR + BLOCKS.east * size + 400, north: N + FAR + BLOCKS.north * size + 400, south: N - FAR - BLOCKS.south * size - 400 };
+  const [kind, tall, crown] = ['TRESLAG', 'OHOYDE', 'KRONEDEK'].map((k) => readLayer(`terrain/lyngen/forest/sr16_55_SRR${k}.tif`, box)), n = kind.nx * kind.ny;
+  const trees = new Uint8Array(n), crowns = new Uint8Array(n);
+  for (let k = 0; k < n; k++) {
+    const of = kind.data[k];
+    if (!(of >= TREES.spruce && of <= TREES.leaved)) continue;
+    const high = tall.data[k] > 0 ? tall.data[k] / 10 : 5, over = crown.data[k] >= 0 ? crown.data[k] : 30;
+    trees[k] = (of << 6) | Math.max(1, Math.min(63, Math.round(high * 2))); crowns[k] = Math.min(15, Math.round(over * 0.15));
+  }
+  return { x0: kind.east - E, z0: N - kind.north, cell: kind.cell, nx: kind.nx, nz: kind.ny, trees, crowns };
+})();
 const coverAt = (x: number, z: number, land = country, e = 16): number => {
   const y = land(x, z), steep = deg(Math.atan(Math.hypot(land(x + e, z) - land(x - e, z), land(x, z + e) - land(x, z - e)) / (2 * e)));
   if (isSea(y)) return COVER.sea;
   if (y < 2.5) return COVER.shore;
+  if (forestShare(forest, x, z, e) >= 0.4) return COVER.forest;
   if (steep > 38) return COVER.rock;
-  // (The fields lie along the shore, where it is level; the woods' edge is ragged, by a slow wave of the ground's own.)
+  // (The fields lie along the shore, where it is level.)
   if (y < 45 && steep < 7) return COVER.pasture;
-  if (y < WOODS + 50 * Math.sin(x / 170 + Math.sin(z / 230)) * Math.sin(z / 190)) return COVER.forest;
   return y < 750 ? COVER.moor : COVER.snow;
 };
 
@@ -141,6 +165,23 @@ function pisteOf(id: string): SkiRun {
   throw new Error(`${id}: no way down from within 480 m of ${o.top} to ${o.foot} as a ${o.grade}`);
 }
 
+/**
+ * Its glaciers, its fields and its buildings (`dressing.ts`), each file read by the game beside the land, over the same squares as the
+ * forest's: written with the land, or by themselves over the land as it is written (`npm run lyngen -- --dressing`, a quarter of a minute).
+ */
+function dressing() {
+  const at: [number, number] = [700896, 7726696], size = BLOCKS.cell * BLOCKS.squares, x0 = -FAR - BLOCKS.west * size, z0 = -FAR - BLOCKS.north * size, cell = 16;
+  const g = groundOf('terrain/lyngen', at, { x0, z0, cell, nx: Math.round((2 * FAR + (BLOCKS.west + BLOCKS.east) * size) / cell) + 1, nz: Math.round((2 * FAR + (BLOCKS.north + BLOCKS.south) * size) / cell) + 1 }, fourAt), ground = gzipSync(packGround(g.ground), { level: 9 });
+  writeFileSync(`${OUT}/lyngen-ground.bin`, ground);
+  said(`${OUT}/lyngen-ground.bin: ${g.ground.nx} by ${g.ground.nz} at ${cell} m, ${(ground.length / 1e6).toFixed(2)} MB; ${g.glaciers} glaciers, ${g.ice.toFixed(1)} km2, ${(100 * g.broken).toFixed(0)}% of it broken up; ${g.fields} fields, ${g.farmed.toFixed(1)} km2`);
+  const lines = Object.keys(PISTES).map((id) => (JSON.parse(readFileSync(`${OUT}/${id}.json`, 'utf8')) as { run: { points: [number, number][] } }).run.points);
+  const onPiste = (x: number, z: number, r: number) => lines.some((l) => l.some((p) => Math.abs(p[0] - x) < r + 30 && Math.hypot(p[0] - x, p[1] - z) < r + 14));
+  const h = housesOf('terrain/lyngen', at, fourAt, roads(), onPiste, g.field), houses = gzipSync(packHouses(h.houses), { level: 9 });
+  writeFileSync(`${OUT}/lyngen-houses.bin`, houses);
+  said(`${OUT}/lyngen-houses.bin: ${h.houses.length} buildings of ${h.read} read, ${(houses.length / 1e3).toFixed(0)} kB; left out: ${Object.entries(h.left).map(([k, n]) => `${k} ${n}`).join(', ')}`);
+}
+if (args.includes('--dressing')) { dressing(); process.exit(0); }
+
 const runs = Object.keys(PISTES).map((id) => ({ id, run: pisteOf(id) }));
 if (folder) picture(`${folder}/lyngen-runs.png`, [0, -200], 2600, 4);
 
@@ -160,7 +201,7 @@ if (!planOnly) {
     const natural = sliceFrom(land, run, { x: mid(xs), z: mid(zs), far: FAR }, NEAR), slice = terrace(natural, { from: 0, most: 6, half: 14, bank: 16 }, [], graded(natural.run.heights, GRADES[PISTES[id].grade].least));
     sharpened(slice);
     slice.wide = beyond(slice.far);
-    Object.assign(slice, ridden(slice.far));
+    Object.assign(slice, ridden(slice.far, slice.near, slice.snow));
     const text = writeSlice(slice), hs = slice.run.heights, broad = slice.run.piste.map(([r, l]) => l - r), per = Math.round(20 / RUN.step);
     let climb = 0;
     for (let k = per; k < hs.length; k++) climb = Math.max(climb, hs[k] - hs[k - per]);
@@ -172,6 +213,10 @@ if (!planOnly) {
   }
   writeFileSync(`${OUT}/lyngen-roads.json`, writeRoads(roads()));
   said(`${OUT}/lyngen-roads.json: ${roads().length} roads, ${(['E', 'F', 'K', 'P', 'S', 'G', 'T'] as const).map((k) => `${k} ${(roads().filter((r) => r.kind === k).reduce((n, r) => n + lengthOf(r), 0) / 1000).toFixed(1)}`).join(', ')} km; tunnels ${roads().filter((r) => r.tunnel).map((r) => `${lengthOf(r).toFixed(0)}${r.closed ? ' (shut)' : ''}`).join(', ')} m; asphalt ${(roads().filter((r) => r.paved).reduce((n, r) => n + lengthOf(r), 0) / 1000).toFixed(1)} km`);
+  const wood = gzipSync(packWoods(forest), { level: 9 });
+  writeFileSync(`${OUT}/lyngen-woods.bin`, wood);
+  said(`${OUT}/lyngen-woods.bin: ${forest.nx} by ${forest.nz} at ${forest.cell} m, ${(wood.length / 1e6).toFixed(2)} MB, forest on ${(100 * forest.trees.reduce((n, t) => n + (t ? 1 : 0), 0) / forest.trees.length).toFixed(0)}%`);
+  dressing();
   writeMap(mapRuns);
   writeWholeMap(mapRuns);
   // (`--sheet <file>`: that map once more from finer heights, to be drawn large, `drawInkWorld`; not the game's.)
@@ -257,8 +302,87 @@ function tilesOf(o: { name: string; cell: number; squares: number; margin: numbe
   return { folder: TILES.folder, cell, squares, margin, across, down, west: o.west, north: o.north, has: Buffer.from(has).toString('base64'), v: all.digest('hex').slice(0, 10) };
 }
 
+/**
+ * The survey at two metres (asked: "Fine terrain could be streamed for the vicinity?", and "2m everywhere"), in sheets of eight tiles by
+ * eight and sixteen metres more on every side, a point of each on every point of the tiles: `terrain/lyngen/two/dtm2_r<row>c<column>.tif`,
+ * from the tiles' own north-west corner. Read as they are come to; the last few kept.
+ */
+function twoAt(x: number, z: number, corner: { x0: number; z0: number }): number {
+  const size = 8 * TILES.squares * TILES.cell, R = Math.max(0, Math.floor((z - corner.z0) / size)), C = Math.max(0, Math.floor((x - corner.x0) / size)), key = `r${R}c${C}`;
+  let t = sheets2.get(key);
+  if (t === undefined) {
+    if (sheets2.size > 9) sheets2.delete(sheets2.keys().next().value!);
+    // (None where there is no tile: the sea.)
+    const file = `terrain/lyngen/two/dtm2_${key}.tif`;
+    sheets2.set(key, (t = existsSync(file) ? readTiff(file) : null));
+    if (t && (t.cell !== 2 || t.east - 700896 !== corner.x0 + C * size - 16 || 7726696 - t.north !== corner.z0 + R * size - 16)) throw new Error(`dtm2_${key}: not where it should lie`);
+  }
+  if (!t) { if (isSea(fourAt(x, z))) return 0; throw new Missing(); }
+  const i = Math.max(0, Math.min(t.nx - 1, Math.round((x - (t.east - 700896)) / 2))), j = Math.max(0, Math.min(t.ny - 1, Math.round((z - (7726696 - t.north)) / 2))), y = t.data[j * t.nx + i];
+  if (!(y > -50 && y < 2500)) throw new Error(`dtm2_${key}: a height of ${y} m`);
+  return y;
+}
+/**
+ * Each tile at two metres, beside it: what the survey has there over the tile. Within the survey at a metre, from that, as the tiles are
+ * (`snowOn`); and there at a metre too (asked: "1m where we have it already, 2m elsewhere"), what that has over the one at two.
+ */
+function finer(set: TileSet, far: Grid, near: Grid, snow: Grid): NonNullable<TileSet['fine']> {
+  const { across, squares, margin } = set, size = squares * set.cell, n = squares + 1 + 2 * margin, m = 2 * n - 1, to = `${OUT}/${TILES.folder}`, bits = Buffer.from(set.has, 'base64'), all = createHash('sha256');
+  const corner = { x0: far.x0 - (set.west ?? 0) * size, z0: far.z0 - (set.north ?? 0) * size };
+  for (const f of readdirSync(to)) if (/^[fm]\d+-\d+\.bin$/.test(f)) unlinkSync(`${to}/${f}`);
+  const has = new Uint8Array(bits.length), metre = new Uint8Array(bits.length), inside = (x: number, z: number) => Math.min(x - s.near.x0, z - s.near.z0, s.near.x0 + s.near.nx - 1 - x, s.near.z0 + s.near.nz - 1 - z) - 8;
+  let bytes1 = 0, count1 = 0, without = 0;
+  let bytes = 0, count = 0, most = 0, off = 0, points = 0;
+  for (let r = 0; r < set.down!; r++) for (let c = 0; c < across; c++) {
+    const k = r * across + c;
+    if (!((bits[k >> 3] >> (k & 7)) & 1)) continue;
+    const of = unpackTile(gunzipSync(readFileSync(`${to}/${r}-${c}.bin`)), n), data = new Float32Array(m * m), x0 = corner.x0 + c * size - margin * set.cell, z0 = corner.z0 + r * size - margin * set.cell;
+    try { for (let j = 0; j < m; j++) for (let i = 0; i < m; i++) {
+      const x = x0 + 2 * i, z = z0 + 2 * j, u = Math.max(0, Math.min(1, inside(x, z) / 100)), y = u < 1 ? twoAt(x, z, corner) : 1;
+      if (isSea(y)) continue;
+      data[j * m + i] = (u < 1 ? (y + SLICE.depth) * (1 - u) : 0) + (u > 0 ? snowOn(x, z) * u : 0);
+    } } catch (e) { if (!(e instanceof Missing)) throw e; without++; continue; }
+    const packed = packFine(data, of, n, n), back = unpackFine(packed, of, n, n), file = gzipSync(packed, { level: 9 });
+    for (let q = 0; q < data.length; q++) { most = Math.max(most, Math.abs(back[q] - data[q])); off += Math.abs(packed[q] ? 1 : 0); points++; }
+    writeFileSync(`${to}/f${r}-${c}.bin`, file);
+    has[k >> 3] |= 1 << (k & 7); all.update(packed); bytes += file.length; count++;
+    const w = 2 * (m - 1);
+    if (Math.min(inside(x0, z0), inside(x0 + w, z0 + w)) < 100) continue;
+    const q1 = 2 * m - 1, one = new Float32Array(q1 * q1);
+    for (let j = 0; j < q1; j++) for (let i = 0; i < q1; i++) one[j * q1 + i] = snowOn(x0 + i, z0 + j);
+    const packed1 = packFine(one, back, m, m), file1 = gzipSync(packed1, { level: 9 });
+    writeFileSync(`${to}/m${r}-${c}.bin`, file1);
+    metre[k >> 3] |= 1 << (k & 7); all.update(packed1); bytes1 += file1.length; count1++;
+  }
+  said(`${to}/m*: ${count1} at a metre, ${(bytes1 / 1e6).toFixed(1)} MB, ${(bytes1 / count1 / 1e3).toFixed(1)} kB each`);
+  said(`${to}/f*: ${count}, ${(bytes / 1e6).toFixed(1)} MB, ${(bytes / count / 1e3).toFixed(1)} kB each, at most ${most.toFixed(3)} m from what they were, ${((100 * off) / points).toFixed(0)}% of points told${without ? `; ${without} left out, their sheets not in terrain/lyngen/two` : ''}`);
+  if (most > 0.06) throw new Error('the finer tiles do not say what the land is');
+  all.update(aboutRun(near, snow, to));
+  return { v: all.digest('hex').slice(0, 10), has: Buffer.from(has).toString('base64'), metre: Buffer.from(metre).toString('base64') };
+}
+
+/**
+ * And the land about the run, which its slice holds at four metres: what the survey has at two over that, `near.bin`; let go of toward the
+ * run's own snow, a hole and the edge, as what is sharp in it is (`sharpened`), so that it meets each of them.
+ */
+function aboutRun(g: Grid, snow: Grid, to: string): Uint8Array {
+  const by = halved(g.data, g.nx, g.nz), mx = 2 * g.nx - 1, mz = 2 * g.nz - 1, more = new Float32Array(mx * mz), away = new Float32Array(g.nx * g.nz);
+  for (let j = 0, k = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++, k++) { const v = gridAt(snow, g.x0 + i * g.cell, g.z0 + j * g.cell); away[k] = v === v || Number.isNaN(g.data[k]) || !i || !j || i === g.nx - 1 || j === g.nz - 1 ? 0 : 1e6; }
+  const at = (i: number, j: number) => (i < 0 || j < 0 || i >= g.nx || j >= g.nz ? 1e6 : away[j * g.nx + i]), c = g.cell, c2 = c * Math.SQRT2;
+  for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) away[j * g.nx + i] = Math.min(at(i, j), at(i - 1, j) + c, at(i, j - 1) + c, at(i - 1, j - 1) + c2, at(i + 1, j - 1) + c2);
+  for (let j = g.nz - 1; j >= 0; j--) for (let i = g.nx - 1; i >= 0; i--) away[j * g.nx + i] = Math.min(at(i, j), at(i + 1, j) + c, at(i, j + 1) + c, at(i + 1, j + 1) + c2, at(i - 1, j + 1) + c2);
+  for (let j = 0; j < mz; j++) for (let i = 0; i < mx; i++) {
+    const k = j * mx + i, u = Math.max(0, Math.min(1, (away[(j >> 1) * g.nx + (i >> 1)] - 12) / 28));
+    if (u > 0 && by[k] > 0) more[k] = (snowOn(g.x0 + i * c / 2, g.z0 + j * c / 2) - by[k]) * u;
+  }
+  const packed = packFine(more, new Float32Array(g.nx * g.nz), g.nx, g.nz), file = gzipSync(packed, { level: 9 });
+  writeFileSync(`${to}/near.bin`, file);
+  said(`${to}/near.bin: the land about the run at two metres, ${(file.length / 1e6).toFixed(1)} MB, at most ${more.reduce((m, v) => Math.max(m, Math.abs(v)), 0).toFixed(1)} m from what its slice has`);
+  return packed;
+}
+
 /** The tiles at four metres over all of the land that is ridden, and the blocks under those past the far land. */
-function ridden(far: Grid): { tiles: TileSet; blocks: TileSet } {
+function ridden(far: Grid, near: Grid, snow: Grid): { tiles: TileSet; blocks: TileSet } {
   const n = ((far.nx - 1) * far.cell) / (BLOCKS.cell * BLOCKS.squares), across = BLOCKS.west + n + BLOCKS.east, down = BLOCKS.north + n + BLOCKS.south, over = (r: number, c: number) => r >= BLOCKS.north && r < BLOCKS.north + n && c >= BLOCKS.west && c < BLOCKS.west + n;
   if (!Number.isInteger(n) || far.nx !== far.nz) throw new Error('the far land is not so many whole blocks across');
   const x1 = far.x0 + (far.nx - 1) * far.cell, z1 = far.z0 + (far.nz - 1) * far.cell;
@@ -271,6 +395,7 @@ function ridden(far: Grid): { tiles: TileSet; blocks: TileSet } {
     return isSea(y) ? 0 : y;
   };
   const tiles = tilesOf({ name: '', ...TILES, across: across * PER, down: down * PER, west: BLOCKS.west * PER, north: BLOCKS.north * PER }, far.x0, far.z0, (r, c) => { const p = Math.floor(r / PER), q = Math.floor(c / PER); return over(p, q) || blockAt(p, q); }, snowOn);
+  tiles.fine = finer(tiles, far, near, snow);
   return { tiles, blocks: tilesOf({ name: 'b', ...BLOCKS, across, down }, far.x0, far.z0, blockAt, block) };
 }
 

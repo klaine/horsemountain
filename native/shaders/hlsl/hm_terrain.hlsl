@@ -304,11 +304,12 @@ static float ledgeAt(float3 S, float waver, float tread) {
 
 /* `stands`, capturing `tw`, `lod1`, `ledged` (and `ledgeAt`'s `waver` and `tread`); Metal's `level(lod1)` is
  * `SampleLevel`, which is also what lets it be sampled in the ray-march's loop */
-static float stands(float3 S, float3 tw, float lod1, float ledged, float waver, float tread) {
+static float stands(float3 S, float3 from, float3 tw, float lod1, float ledged, float waver, float tread) {
     float hSum = 0.0f;
-    if (tw.x > 0.0f) hSum += cragMap.SampleLevel(sWrap, S.zy * K1, lod1).a * tw.x;
-    if (tw.y > 0.0f) hSum += cragMap.SampleLevel(sWrap, S.xz * K1, lod1).a * tw.y;
-    if (tw.z > 0.0f) hSum += cragMap.SampleLevel(sWrap, S.xy * K1, lod1).a * tw.z;
+    float3 F = S + from;
+    if (tw.x > 0.0f) hSum += cragMap.SampleLevel(sWrap, F.zy * K1, lod1).a * tw.x;
+    if (tw.y > 0.0f) hSum += cragMap.SampleLevel(sWrap, F.xz * K1, lod1).a * tw.y;
+    if (tw.z > 0.0f) hSum += cragMap.SampleLevel(sWrap, F.xy * K1, lod1).a * tw.z;
     return hSum * (1.0f - ledged) + ledgeAt(S, waver, tread) * ledged;
 }
 
@@ -472,6 +473,16 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
                      * 0.24f * fade(0.03f, 0.09f, grain);
         float tread = clamp(lie * lie, 0.15f, 0.6f);
 
+        /* Another part of the picture for every stretch of a few metres, one going over into the next, so that no block of it stands again
+         * and again across a face (`partA`, `partB`, `share2` of `cragOf`): read twice only where two meet, the way down in the greater. */
+        float parted = farNoise(float2(P.x + P.y * 0.7f, P.z - P.y * 0.6f) / 17.0f + 41.3f) * 7.0f
+                     + farNoise(float2(P.x - P.y * 0.5f, P.z + P.y * 0.8f) / 2.9f + 5.9f) * 0.6f;
+        float partK = floor(parted);
+        float3 partA = float3(farHash(float2(partK, 3.0f)), farHash(float2(partK, 19.0f)), farHash(float2(partK, 41.0f))) * TILE;
+        float3 partB = float3(farHash(float2(partK + 1.0f, 3.0f)), farHash(float2(partK + 1.0f, 19.0f)), farHash(float2(partK + 1.0f, 41.0f))) * TILE;
+        float share2 = smoothstep(0.36f, 0.64f, parted - partK);
+        float3 part = share2 < 0.5f ? partA : partB;
+
         /* `ledgeAt` and `stands` are the functions above, given `tw`, `lod1`, `ledged`, `waver` and `tread` */
 
         /* Triplanar Parallax Occlusion Raymarching (20 steps / 44m Standard; 32 steps / 85m Ultra+!) */
@@ -486,7 +497,7 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
             float invSteps = 1.0f / float(steps);
             float sunk = 0.0f, lastS = 0.0f, over = 1.0f, into = 0.0f;
             [loop] for (int st = 0; st < steps; st++) {
-                float gap = (1.0f - stands(P + reach * sunk, tw, lod1, ledged, waver, tread)) - sunk;
+                float gap = (1.0f - stands(P + reach * sunk, part, tw, lod1, ledged, waver, tread)) - sunk;
                 if (gap <= 0.0f) { into = -gap; break; }
                 lastS = sunk;
                 over = gap;
@@ -503,13 +514,13 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
                     static const float ks[8] = { 0.06f, 0.14f, 0.24f, 0.36f, 0.50f, 0.65f, 0.80f, 0.94f };
                     [unroll] for (int si = 0; si < 8; si++) {
                         float t = sunk * ks[si];
-                        cragSun = min(cragSun, smoothstep(-0.08f, -0.01f, (1.0f - stands(at + outSun * t, tw, lod1, ledged, waver, tread)) - (sunk - t)));
+                        cragSun = min(cragSun, smoothstep(-0.08f, -0.01f, (1.0f - stands(at + outSun * t, part, tw, lod1, ledged, waver, tread)) - (sunk - t)));
                     }
                 } else {
                     static const float ks[5] = { 0.08f, 0.20f, 0.38f, 0.60f, 0.85f };
                     [unroll] for (int si = 0; si < 5; si++) {
                         float t = sunk * ks[si];
-                        cragSun = min(cragSun, smoothstep(-0.09f, -0.01f, (1.0f - stands(at + outSun * t, tw, lod1, ledged, waver, tread)) - (sunk - t)));
+                        cragSun = min(cragSun, smoothstep(-0.09f, -0.01f, (1.0f - stands(at + outSun * t, part, tw, lod1, ledged, waver, tread)) - (sunk - t)));
                     }
                 }
             }
@@ -539,33 +550,39 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
         float4 m1 = (float4)0.0f, m2 = (float4)0.0f;
         float3 grainy = (float3)0.0f;
         if (tw.x > 0.0f) {
-            m1 += cragMap.SampleGrad(sWrap, at.zy * K1, dPx.zy * K1, dPy.zy * K1) * tw.x;
             m2 += cragMap.SampleGrad(sWrap, at.zy * K2 + 0.37f, dPx.zy * K2, dPy.zy * K2) * tw.x;
             float3 gn = cragNorm.SampleGrad(sWrap, at.zy * K2 + 0.37f, dPx.zy * K2, dPy.zy * K2).xyz * 2.0f - 1.0f;
             float2 tl = (gn.xy / max(gn.z, 0.25f)) * (0.16f * K2 * 512.0f / 24.0f);
             grainy += float3(0.0f, tl.y, tl.x) * tw.x;
         }
         if (tw.y > 0.0f) {
-            m1 += cragMap.SampleGrad(sWrap, at.xz * K1, dPx.xz * K1, dPy.xz * K1) * tw.y;
             m2 += cragMap.SampleGrad(sWrap, at.xz * K2 + 0.37f, dPx.xz * K2, dPy.xz * K2) * tw.y;
             float3 gn = cragNorm.SampleGrad(sWrap, at.xz * K2 + 0.37f, dPx.xz * K2, dPy.xz * K2).xyz * 2.0f - 1.0f;
             float2 tl = (gn.xy / max(gn.z, 0.25f)) * (0.16f * K2 * 512.0f / 24.0f);
             grainy += float3(tl.x, 0.0f, tl.y) * tw.y;
         }
         if (tw.z > 0.0f) {
-            m1 += cragMap.SampleGrad(sWrap, at.xy * K1, dPx.xy * K1, dPy.xy * K1) * tw.z;
             m2 += cragMap.SampleGrad(sWrap, at.xy * K2 + 0.37f, dPx.xy * K2, dPy.xy * K2) * tw.z;
             float3 gn = cragNorm.SampleGrad(sWrap, at.xy * K2 + 0.37f, dPx.xy * K2, dPy.xy * K2).xyz * 2.0f - 1.0f;
             float2 tl = (gn.xy / max(gn.z, 0.25f)) * (0.16f * K2 * 512.0f / 24.0f);
             grainy += float3(tl.x, tl.y, 0.0f) * tw.z;
         }
 
+        float dGrad = max(grain * 1.5f, 0.03f);
+        float3 ahead = (float3)0.0f;
+        [loop] for (int two = 0; two < 2; two++) {
+            float much = two ? share2 : 1.0f - share2;
+            if (much > 0.004f) {
+                float3 from = two ? partB : partA, F = at + from;
+                if (tw.x > 0.0f) m1 += cragMap.SampleGrad(sWrap, F.zy * K1, dPx.zy * K1, dPy.zy * K1) * (tw.x * much);
+                if (tw.y > 0.0f) m1 += cragMap.SampleGrad(sWrap, F.xz * K1, dPx.xz * K1, dPy.xz * K1) * (tw.y * much);
+                if (tw.z > 0.0f) m1 += cragMap.SampleGrad(sWrap, F.xy * K1, dPx.xy * K1, dPy.xy * K1) * (tw.z * much);
+                ahead += float3(stands(at + float3(dGrad, 0, 0), from, tw, lod1, ledged, waver, tread), stands(at + float3(0, dGrad, 0), from, tw, lod1, ledged, waver, tread), stands(at + float3(0, 0, dGrad), from, tw, lod1, ledged, waver, tread)) * much;
+            }
+        }
         float h0 = m1.a * (1.0f - ledged) + ledgeAt(at, waver, tread) * ledged;
         float seen = fade(0.3f, 1.0f, grain);
-        float dGrad = max(grain * 1.5f, 0.03f);
-        float3 gVec = (float3(stands(at + float3(dGrad, 0, 0), tw, lod1, ledged, waver, tread),
-                              stands(at + float3(0, dGrad, 0), tw, lod1, ledged, waver, tread),
-                              stands(at + float3(0, 0, dGrad), tw, lod1, ledged, waver, tread)) - h0) / dGrad;
+        float3 gVec = (ahead - h0) / dGrad;
         float3 shaped = normalize(tn - (gVec - tn * dot(gVec, tn)) * (broken * DEPTH * 1.4f * seen));
         float3 underN = normalize(n0 + (normalize(shaped + grainy) - tn));
 
@@ -586,7 +603,7 @@ float4 terrain_fragment(TerrainOut IN) : SV_Target {
         /* Snow dust lodged on upward-facing rock ledges & block tops */
         float lodged = smoothstep(0.20f, 0.42f, cragNormal.y - underN.y) * smoothstep(0.3f, 0.85f, side)
                      * weight * smoothstep(0.3f, 0.5f, h0)
-                     * smoothstep(0.3f, 0.55f, farNoise(float2(along / 5.3f, P.y / 3.1f) + 13.9f));
+                     * smoothstep(0.44f, 0.62f, farNoise(float2(along / 5.3f, P.y / 3.1f) + 13.9f) * 0.5f + farNoise(float2(along / 23.0f, P.y / 14.0f) + 27.1f) * 0.5f);
         cragCol = lerp(cragCol, SNOW_COL * 0.93f, lodged * 0.9f);
         cragRough = lerp(0.95f, 0.70f, lodged);
     }

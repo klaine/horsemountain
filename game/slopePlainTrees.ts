@@ -20,7 +20,7 @@ import { attribute, float, Fn, fwidth, mix, normalize, positionGeometry, positio
 import { Rng } from '../src/core/rng';
 import { growTreeWasm, HM_PROC_CARD_FLOATS, HM_PROC_VERT_FLOATS } from '../src/procgen/wasm';
 import { paintCards } from '../src/render/vegetation';
-import { treesIn, woodDepth, type Woods, type WoodsGround, type WorldTree } from './slopeTrees';
+import { bareOf, treesIn, woodDepth, type Woods, type WoodsGround, type WorldTree } from './slopeTrees';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
@@ -102,14 +102,17 @@ function atlasOf(): Texture {
 const GROWN: { kind: WorldTree['kind']; tall: number; seed: number }[] = [
   { kind: 'birch', tall: 7, seed: 11 }, { kind: 'birch', tall: 8, seed: 23 }, { kind: 'birch', tall: 6, seed: 37 },
   { kind: 'alder', tall: 8, seed: 41 }, { kind: 'spruce', tall: 11, seed: 53 }, { kind: 'spruce', tall: 12, seed: 67 }, { kind: 'pine', tall: 12, seed: 71 },
+  { kind: 'aspen', tall: 12, seed: 83 }, { kind: 'rowan', tall: 7, seed: 97 }, { kind: 'willow', tall: 4, seed: 101 },
 ];
-const grownAs = (t: WorldTree) => (t.kind === 'birch' ? Math.floor(t.own * 2.999) : t.kind === 'alder' ? 3 : t.kind === 'spruce' ? 4 + Math.floor(t.own * 1.999) : 6);
+const grownAs = (t: WorldTree) => (t.kind === 'birch' ? Math.floor(t.own * 2.999) : t.kind === 'alder' ? 3 : t.kind === 'spruce' ? 4 + Math.floor(t.own * 1.999) : t.kind === 'pine' ? 6 : t.kind === 'aspen' ? 7 : t.kind === 'rowan' ? 8 : 9);
+/** The bark of those that are not birch, white in the light. */
+const BARKS: Partial<Record<WorldTree['kind'], number[]>> = { alder: [0.2, 0.18, 0.17], aspen: [0.3, 0.33, 0.26], rowan: [0.24, 0.21, 0.19], willow: [0.24, 0.21, 0.16] };
 let shapes: BufferGeometry[] | null = null;
 function shapesOf(): BufferGeometry[] {
   return (shapes ??= GROWN.map((g) => {
-    const res = growTreeWasm(g.seed, g.kind, 0, 0, 0, g.tall, 0.18, 0.5, 0.25, true), bare = g.kind === 'birch' || g.kind === 'alder';
+    const res = growTreeWasm(g.seed, g.kind, 0, 0, 0, g.tall, 0.18, 0.5, 0.25, true), bare = bareOf(g.kind);
     const pos: number[] = [], nor: number[] = [], col: number[] = [], uvs: number[] = [], k1 = 1 / g.tall;
-    const bark = bare ? (g.kind === 'alder' ? [0.2, 0.18, 0.17] : [0.4, 0.385, 0.38]) : [0.12, 0.085, 0.065];
+    const bark = bare ? (BARKS[g.kind] ?? [0.4, 0.385, 0.38]) : [0.12, 0.085, 0.065];
     for (let i = 0; i < res.woodCount; i++) {
       const o = i * HM_PROC_VERT_FLOATS, w = res.wood, up = Math.max(0, w[o + 4]), snow = up > 0.45 ? 0.8 : 0;
       pos.push(w[o] * k1, w[o + 1] * k1, w[o + 2] * k1); nor.push(w[o + 3], w[o + 4], w[o + 5]);
@@ -125,8 +128,8 @@ function shapesOf(): BufferGeometry[] {
         // (Lit as parts of one crown, about its middle.)
         n.set(p.x - cv[o + 16], (p.y - g.tall * 0.45) * 0.5 + 0.35 * g.tall, p.z - cv[o + 18]).normalize();
         pos.push(p.x * k1, p.y * k1, p.z * k1); nor.push(n.x, n.y, n.z);
-        const t = bare ? (g.kind === 'alder' ? 0.72 : 0.95) : 0.85 + 0.3 * ((i * 0.618) % 1);
-        col.push(t, t, t);
+        const t = 0.85 + 0.3 * ((i * 0.618) % 1), tint = g.kind !== 'alder' && bare ? bare.twigs.map((c) => 0.95 * c) : bare ? bare.twigs : [t, t, t];
+        col.push(tint[0], tint[1], tint[2]);
         uvs.push(u0 + (a + 0.5) * 0.5, 0.5 + (0.5 - b) * 0.5);
       }
     }
@@ -182,7 +185,7 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
     const n = trees.length, a = new Float32Array(n * 4), b = new Float32Array(n * 4), lo = new Vector3(Infinity, Infinity, Infinity), hi = new Vector3(-Infinity, -Infinity, -Infinity);
     // (Ranked by a number of their own, so that those that go first are from all over the block.)
     trees.map((t) => [(t.own * 97.31) % 1, t] as const).sort((p, q) => p[0] - q[0]).forEach(([, t], i) => {
-      const y = g.heightAt(t.x, t.z) - buried - (share < 1 ? 1 : 0.15), bare = t.kind === 'birch' || t.kind === 'alder';
+      const y = g.heightAt(t.x, t.z) - buried - (share < 1 ? 1 : 0.15), bare = bareOf(t.kind);
       a.set([t.x, y, t.z, t.tall * (bare ? 1.06 : 1)], i * 4);
       b.set([Math.floor(((t.own * 31.7) % 1) * (bare ? 2.999 : 3.999)), bare ? 1 : 0, (i / n) * share, t.own], i * 4);
       lo.min(new Vector3(t.x, y, t.z)); hi.max(new Vector3(t.x, y + t.tall, t.z));
@@ -244,15 +247,15 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
     dispose() { for (const b of blocks) b.geo.dispose(); for (const m of grown) m.dispose(); sheet.dispose(); real.dispose(); },
     // A tile's trees: all of them on the ground ridden on; further off a share, as past the land about a run that has no tiles.
     *plant(px, pz, size, afar) {
-      const trees: WorldTree[] = [], quarter = size / 4, mine: Block[] = [];
-      const keepOff = (x: number, z: number) => (x >= x0 && x <= x1 && z >= z0 && z <= z1) || (afar && chance(x, z) > ON_SHARE) || g.keepOff(x, z);
+      const trees: WorldTree[] = [], quarter = size / 4, mine: Block[] = [], share = afar ? Math.min(afar, ON_SHARE) : 1;
+      const keepOff = (x: number, z: number) => (x >= x0 && x <= x1 && z >= z0 && z <= z1) || chance(x, z) > share || g.keepOff(x, z);
       let done = false;
       const letGo = () => { for (const b of mine) { hide(b); b.geo.dispose(); } near.delete(own); last.set(0, -1e5, 0); };
       let own = new Map<number, WorldTree[]>();
       try {
         for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) { trees.push(...treesIn(px + i * quarter, pz + j * quarter, quarter, { ...g, keepOff }, depth)); yield; }
         own = lotsOf(trees);
-        for (const t of own.values()) mine.push(blockOf(t, afar ? ON_SHARE : 1));
+        for (const t of own.values()) mine.push(blockOf(t, share));
         yield;
         done = true;
       } finally { if (!done) letGo(); }

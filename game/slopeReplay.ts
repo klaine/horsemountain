@@ -36,6 +36,8 @@ export type Event = Found;
 
 const KEY = 1;
 const FULL = 32767;
+/** How fast anything goes, metres a second, and some over: what is further off than that a moment later was put there, not gone there. (By a length alone, a helicopter went from moment to moment in leaps wherever a frame had been slow.) */
+export const GOES_AT_MOST = 100;
 type Parts = { toArray?(a: number[] | Float32Array, i: number): unknown; fromArray?(a: ArrayLike<number>, i: number): unknown };
 const sizeOf = (v: unknown): number => (typeof v === 'number' ? 1 : v && typeof v === 'object' ? ('w' in v || 'isQuaternion' in v ? 4 : 'z' in v || 'isColor' in v ? 3 : 'y' in v ? 2 : 0) : 0);
 /** Every number of its own a thing of the game draws with (its uniforms), whatever it calls them. */
@@ -298,7 +300,7 @@ export class Replay<S> {
     out.p.set(a.eye[0], a.eye[1], a.eye[2]); out.q.set(a.eye[3], a.eye[4], a.eye[5], a.eye[6]); out.fov = a.eye[7];
     const to = spareP.set(b.eye[0], b.eye[1], b.eye[2]), turn = spareQ.set(b.eye[3], b.eye[4], b.eye[5], b.eye[6]);
     // (Not across a cut.)
-    if (to.distanceTo(out.p) < 4 && Math.abs(turn.dot(out.q)) > 0.97) { out.p.lerp(to, k); out.q.slerp(turn, k); out.fov += (b.eye[7] - out.fov) * k; }
+    if (to.distanceTo(out.p) < 4 + GOES_AT_MOST * (b.t - a.t) && Math.abs(turn.dot(out.q)) > 0.97) { out.p.lerp(to, k); out.q.slerp(turn, k); out.fov += (b.eye[7] - out.fov) * k; }
     return out;
   }
 
@@ -317,7 +319,7 @@ export class Replay<S> {
     if (b) {
       b.placed.forEach((c, x) => {
         const n = c.now, d = b.places, j = x * 6;
-        if (Math.abs(d[j] - n[0]) + Math.abs(d[j + 1] - n[1]) + Math.abs(d[j + 2] - n[2]) > 6) { this.put(c); return; }
+        if (Math.abs(d[j] - n[0]) + Math.abs(d[j + 1] - n[1]) + Math.abs(d[j + 2] - n[2]) > 6 + 1.75 * GOES_AT_MOST * (b.t - a.t)) { this.put(c); return; }
         c.o.position.set(n[0] + (d[j] - n[0]) * k, n[1] + (d[j + 1] - n[1]) * k, n[2] + (d[j + 2] - n[2]) * k);
         c.o.scale.set(n[3] + (d[j + 3] - n[3]) * k, n[4] + (d[j + 4] - n[4]) * k, n[5] + (d[j + 5] - n[5]) * k);
       });

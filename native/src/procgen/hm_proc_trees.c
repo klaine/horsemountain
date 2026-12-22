@@ -258,28 +258,43 @@ static void grow_pine_limb(hm_proc_tree_out *out, hm_prng *rng,
  * their upper two thirds, and at the limbs' ends and along them sprays of fine twigs, a card each (`kind` 3). There are few of
  * those, a bare crown being mostly air: a birch is a third of a spruce's work to draw. `detail` over a half grows it whole; under, with
  * fewer limbs, each of three sides, and fewer, broader sprays. The bark is one picture for both, white; an alder's is tinted grey by its points.
+ * And the others that stand among them there (asked: "If we miss tree species, create such"): aspen, one straight grey-green stem, bare far
+ * up; rowan, a stem or three with limbs swept steeply up, its twigs reddish; and willow, low and broad, many stems leaning out, its twigs yellow.
  */
-static void grow_bare_tree(uint32_t seed, bool alder, float ox, float oy, float oz, float H, float girth, float own,
+typedef struct {
+    float bark[3], twig[3];
+    int stems[2];
+    float lean[2], thick, crook, rise[2];
+    /* How far a limb bends as it goes, up or down; how dark it is by its stem; where up the stem they begin, and how many and how long. */
+    float bend, dark, first, many, reach;
+} bare_habit;
+static const bare_habit BARE[] = {
+    /* birch  */ { { 0.96f, 0.95f, 0.93f }, { 1.0f, 0.96f, 0.98f }, { 2, 4 }, { 0.12f, 0.42f }, 0.50f, 0.15f, { 0.55f, 1.0f }, -0.24f, 0.46f, 0.38f, 1.0f, 1.0f },
+    /* alder  */ { { 0.50f, 0.50f, 0.46f }, { 0.80f, 0.84f, 0.80f }, { 1, 2 }, { 0.02f, 0.12f }, 0.62f, 0.05f, { 0.55f, 1.0f }, 0.06f, 0.8f, 0.38f, 1.0f, 1.0f },
+    /* aspen  */ { { 0.66f, 0.72f, 0.58f }, { 0.86f, 0.88f, 0.78f }, { 1, 1 }, { 0.02f, 0.10f }, 0.72f, 0.05f, { 0.45f, 0.85f }, 0.10f, 0.78f, 0.52f, 1.15f, 0.82f },
+    /* rowan  */ { { 0.56f, 0.52f, 0.48f }, { 0.98f, 0.76f, 0.70f }, { 1, 3 }, { 0.05f, 0.20f }, 0.55f, 0.07f, { 0.85f, 1.2f }, 0.14f, 0.75f, 0.30f, 0.9f, 1.05f },
+    /* willow */ { { 0.52f, 0.48f, 0.40f }, { 1.08f, 0.92f, 0.62f }, { 4, 6 }, { 0.40f, 0.80f }, 0.42f, 0.16f, { 0.6f, 1.1f }, 0.05f, 0.85f, 0.22f, 0.6f, 1.15f },
+};
+static void grow_bare_tree(uint32_t seed, const bare_habit *is, float ox, float oy, float oz, float H, float girth, float own,
                            bool whole, float inv_s, bool apply_winter_snow, hm_proc_tree_out *out) {
     hm_prng rng = { seed ? seed : 0x51A7u };
-    const float br = alder ? 0.50f : 0.96f, bg = alder ? 0.50f : 0.95f, bb = alder ? 0.46f : 0.93f;
-    const float tr = alder ? 0.80f : 1.0f, tg = alder ? 0.84f : 0.96f, tb = alder ? 0.80f : 0.98f;
-    int stems = alder ? hm_prng_int(&rng, 1, 2) : hm_prng_int(&rng, 2, 4);
+    const float br = is->bark[0], bg = is->bark[1], bb = is->bark[2], tr = is->twig[0], tg = is->twig[1], tb = is->twig[2];
+    int stems = hm_prng_int(&rng, is->stems[0], is->stems[1]);
     if (!whole && stems > 3) stems = 3;
     hm_vec3 heart = hm_v3(ox, oy + H * 0.5f * inv_s, oz);
     float az0 = hm_prng_range(&rng, 0.0f, 6.2831853f);
     for (int s = 0; s < stems; s++) {
         float az = az0 + 6.2831853f * ((float)s + hm_prng_range(&rng, -0.25f, 0.25f)) / (float)stems;
-        float lean = (alder ? hm_prng_range(&rng, 0.02f, 0.12f) : hm_prng_range(&rng, 0.12f, 0.42f)) * (stems == 1 ? 0.4f : 1.0f);
+        float lean = hm_prng_range(&rng, is->lean[0], is->lean[1]) * (stems == 1 ? 0.4f : 1.0f);
         float tall = H * (s == 0 ? 1.0f : hm_prng_range(&rng, 0.68f, 0.96f)) * inv_s;
-        float thick = girth * (alder ? 0.62f : 0.50f) * (s == 0 ? 1.0f : 0.78f) * inv_s;
+        float thick = girth * is->thick * (s == 0 ? 1.0f : 0.78f) * inv_s;
         enum { N = 7 };
         hm_vec3 pts[N]; float rads[N];
         int count = whole ? N : 5;
         hm_vec3 p = hm_v3(ox + cosf(az) * 0.10f * inv_s, oy - 0.4f * inv_s, oz + sinf(az) * 0.10f * inv_s);
         /* Out first and then up, as snow that has lain on a birch when young leaves it bent, and crooked from joint to joint. */
         hm_vec3 d = hm_v3_norm(hm_v3(cosf(az) * lean * 1.6f, 1.0f, sinf(az) * lean * 1.6f));
-        float step = (tall + 0.4f * inv_s) / (float)(count - 1), wob = alder ? 0.05f : 0.15f;
+        float step = (tall + 0.4f * inv_s) / (float)(count - 1), wob = is->crook;
         for (int k = 0; k < count; k++) {
             float t = (float)k / (float)(count - 1);
             pts[k] = p;
@@ -290,26 +305,26 @@ static void grow_bare_tree(uint32_t seed, bool alder, float ox, float oy, float 
         lay_limb_textured(&out->wood, pts, rads, count, whole ? 7 : 4, br, bg, bb, hm_prng_range(&rng, 0.0f, 3.0f), inv_s,
                           false, 0.0f, 3, 0.0f, 0.9f, 0.7f, rng.s, HM_MAT_BARK_BIRCH);
 
-        int limbs = (int)((whole ? 9.0f : 5.0f) * (s == 0 ? 1.0f : 0.72f) * (0.75f + 0.35f * own) + 0.5f);
+        int limbs = (int)((whole ? 9.0f : 5.0f) * (s == 0 ? 1.0f : 0.72f) * (0.75f + 0.35f * own) * is->many + 0.5f);
         for (int b = 0; b < limbs; b++) {
-            float t = 0.38f + 0.58f * (((float)b + hm_prng_range(&rng, 0.1f, 0.9f)) / (float)limbs);
+            float t = is->first + (0.96f - is->first) * (((float)b + hm_prng_range(&rng, 0.1f, 0.9f)) / (float)limbs);
             float g = fminf((float)count - 1.0001f, t * (float)(count - 1));
             int i = (int)g; float f = g - (float)i;
             hm_vec3 from = hm_v3_add(hm_v3_scale(pts[i], 1.0f - f), hm_v3_scale(pts[i + 1], f));
             float r = (rads[i] * (1.0f - f) + rads[i + 1] * f) * 0.5f;
-            float a = az + 2.39996f * (float)b + hm_prng_range(&rng, -0.4f, 0.4f), rise = hm_prng_range(&rng, 0.55f, 1.0f);
-            float len = H * inv_s * hm_prng_range(&rng, 0.17f, 0.30f) * (1.15f - 0.7f * t);
+            float a = az + 2.39996f * (float)b + hm_prng_range(&rng, -0.4f, 0.4f), rise = hm_prng_range(&rng, is->rise[0], is->rise[1]);
+            float len = H * inv_s * hm_prng_range(&rng, 0.17f, 0.30f) * (1.15f - 0.7f * t) * is->reach;
             hm_vec3 w = hm_v3(cosf(a) * cosf(rise), sinf(rise), sinf(a) * cosf(rise));
             hm_vec3 lp[4]; float lr[4];
             int ln = whole ? 4 : 3;
             for (int k = 0; k < ln; k++) {
                 float u = (float)k / (float)(ln - 1);
                 /* A birch's limbs arch over and hang at their ends; an alder's go on up. */
-                lp[k] = hm_v3_add(from, hm_v3_add(hm_v3_scale(w, len * u), hm_v3(hm_prng_range(&rng, -0.05f, 0.05f) * len * u, (alder ? 0.06f : -0.24f) * len * u * u, hm_prng_range(&rng, -0.05f, 0.05f) * len * u)));
+                lp[k] = hm_v3_add(from, hm_v3_add(hm_v3_scale(w, len * u), hm_v3(hm_prng_range(&rng, -0.05f, 0.05f) * len * u, is->bend * len * u * u, hm_prng_range(&rng, -0.05f, 0.05f) * len * u)));
                 lr[k] = r * (1.0f - 0.78f * u) + 0.003f * inv_s;
             }
             /* (The limbs darker than the stems: young birch wood is brown before it is white.) */
-            float dark = alder ? 0.8f : 0.46f;
+            float dark = is->dark;
             lay_limb_textured(&out->wood, lp, lr, ln, whole ? 4 : 3, br * dark, bg * dark * 0.92f, bb * dark * 0.86f, 0.0f, inv_s,
                               false, 0.0f, 3, 0.0f, 0.8f, 0.85f, rng.s, HM_MAT_BARK_BIRCH);
             /* (Two to a limb, not three, and smaller: asked, "the leaved trees are a tad too thick bushy".) */
@@ -347,8 +362,8 @@ void hm_proc_grow_tree(uint32_t seed,
     float H = fmaxf(tall, 2.0f);
     float inv_s = unit_normalize ? (1.0f / H) : 1.0f;
     bool whole = detail > 0.5f;
-    if (is_pine == HM_TREE_BIRCH || is_pine == HM_TREE_ALDER) {
-        grow_bare_tree(seed, is_pine == HM_TREE_ALDER, ox, oy, oz, H, girth, own, whole, inv_s, apply_winter_snow, out);
+    if (is_pine >= HM_TREE_BIRCH && is_pine <= HM_TREE_WILLOW) {
+        grow_bare_tree(seed, &BARE[is_pine - HM_TREE_BIRCH], ox, oy, oz, H, girth, own, whole, inv_s, apply_winter_snow, out);
         return;
     }
     hm_prng rng = { seed ? seed : 0x51A7u };

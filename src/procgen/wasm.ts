@@ -236,7 +236,7 @@ export function fineRockWasm(heights: Float32Array, held: Uint8Array | null, nx:
 }
 
 /** What a tree is, by the number the shared generator knows it by (`HM_TREE_*` in `hm_proc_trees.h`). */
-export const TREE_KINDS = { spruce: 0, pine: 1, birch: 2, alder: 3 } as const;
+export const TREE_KINDS = { spruce: 0, pine: 1, birch: 2, alder: 3, aspen: 4, rowan: 5, willow: 6 } as const;
 
 /** Grow one tree using the shared C11 `hm_proc_trees.c` generator. */
 export function growTreeWasm(

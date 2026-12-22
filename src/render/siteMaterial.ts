@@ -1,6 +1,7 @@
-import { Color, DataTexture, FloatType, NearestFilter, RGBAFormat, Vector2, Vector3, Vector4 } from 'three';
+import { Color, DataTexture, FloatType, NearestFilter, RGBAFormat, type Texture, Vector2, Vector3, Vector4 } from 'three';
 import { MeshStandardNodeMaterial, PhysicalLightingModel } from 'three/webgpu';
 import * as TSL from 'three/tsl';
+import { ICE_ABOVE } from '../core/realGround';
 import { TextureSet } from './textures';
 import type { PaveFrame } from './scene';
 
@@ -1343,7 +1344,8 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
   })().toVar();
   const bermAo: N = mix(1, mix(0.89, 1.05, bermOut.x), edgeFade).toVar();
   const pisteCol: N = lane.mul(0.05).add(0.975).add(ridges.mul(0.015)).mul(mix(vec3(1), vec3(0.94, 0.97, 1.02), skiedWear.mul(0.55)));
-  const snowColour: N = vec3(...SNOW).mul(mix(0.94, 1.04, macro)).mul(mix(vec3(1), pisteCol, groomed));
+  const marks: N = markedGround(vec3(...SNOW).mul(mix(0.94, 1.04, macro)), P, grain).toVar();
+  const snowColour: N = marks.rgb.mul(mix(vec3(1), pisteCol, groomed));
   // Sharpen the snow-to-rock border using the rock's own hollows so snow settles into crevices first and leaves a subtle contact
   // shadow along the lip where snow overhangs bare stone, instead of a soft grey crossfade.
   const snowCover: N = select(snowy.greaterThan(0.001).and(snowy.lessThan(0.999)), smoothstep(0.18, 0.82, snowy.add(one(crag.cavity).sub(0.35).mul(0.45))), snowy).toVar();
@@ -1415,7 +1417,7 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
   const snowWorldN: N = normalize(mix(snowBaseN, screeN, screeAmt)).toVar();
   m.normalNode = normalize(mix(transformNormalToView(crag.normal), transformNormalToView(snowWorldN), snowCover));
   const pisteRough: N = mix(mix(0.58, 0.42, skiedWear), 0.84, edgeZone.mul(0.7));
-  const snowRough: N = mix(mix(mix(0.76, 0.44, crust), pisteRough, groomed), 0.93, screeAmt);
+  const snowRough: N = mix(mix(mix(mix(0.76, 0.44, crust), 0.24, marks.a), pisteRough, groomed), 0.93, screeAmt);
   m.roughnessNode = mix(crag.rough, snowRough, snowCover);
   // Grazing-sun micro-horizon self-shadowing in leeward sastrugi troughs and corduroy valleys.
   const sunDir: N = paveUniforms.uSun as N;
@@ -1924,6 +1926,71 @@ export const farUniforms: { uFarWood: { value: Vector3 }; uFarGrass: { value: Ve
   uFarRing: uniform(new Vector3(0, 0, 0)) as N,
 };
 
+/**
+ * The woods painted on the far land where no tree is drawn (asked: "The forests could be streamed also to the whole game area as per what is
+ * visible or so an in suitable lod"): each tree a spot (`spots`, `across` metres to the picture), where a map says there is wood (`near`, and
+ * past it `past`; each with how a place is found in it, its scale and then its shift), coming in from so far to so far. Of a land that says
+ * where its woods are, and in the winter ground's own snow (`snow` of `makeFarMaterial`); none, nothing is painted (`setFarWoods`).
+ */
+export interface FarWoodsMap { map: Texture; at: [number, number, number, number] }
+const noWoods = (() => { const t = new DataTexture(new Uint8Array(4), 1, 1); t.needsUpdate = true; return t; })();
+const woodsOn = { spots: texture(noWoods) as N, near: texture(noWoods) as N, past: texture(noWoods) as N, nearAt: uniform(new Vector4()) as N, pastAt: uniform(new Vector4()) as N, across: uniform(1) as N, from: uniform(new Vector2(1e6, 2e6)) as N, tint: uniform(new Vector3()) as N };
+export function setFarWoods(w: { spots: Texture; across: number; near: FarWoodsMap; past: FarWoodsMap | null; from: readonly [number, number]; tint: [number, number, number] } | null): void {
+  woodsOn.spots.value = w?.spots ?? noWoods; woodsOn.near.value = w?.near.map ?? noWoods; woodsOn.past.value = w?.past?.map ?? noWoods;
+  woodsOn.nearAt.value.set(...(w?.near.at ?? [0, 0, 0, 0])); woodsOn.pastAt.value.set(...(w?.past?.at ?? [0, 0, 0, 0]));
+  woodsOn.across.value = w?.across ?? 1; woodsOn.from.value.set(...(w?.from ?? [1e6, 2e6])); woodsOn.tint.value.set(...(w?.tint ?? [0, 0, 0]));
+}
+/**
+ * A surveyed land's glaciers and fields (asked: "Can you find some kind of info on glaciers? Should we have different material for those?",
+ * "possible farmfields sources from real source could be nice"), told by one small picture of where they are (`src/core/realGround.ts`: how far
+ * inside its edge a point lies, and what it is like there), and laid into whatever snow the land has: the winter ground's, the far land's and
+ * the plain one's alike, so that they meet. None, nothing is laid (`setGroundMarks`).
+ *
+ * Glaciers are under snow in winter as all else is, a little bluer; where they fall over a brow, and at their feet, it is blown off and the ice
+ * broken: bare blue ice in patches, and crevasses across the way it flows, which is along the slope, one above another. Fields are level
+ * snow with the stubble's rows through it where it lies thin, tufts of grass where they are grazed, and dead grass along their edges.
+ */
+const marksOn = { map: texture(noWoods) as N, at: uniform(new Vector4()) as N };
+export function setGroundMarks(w: FarWoodsMap | null): void { marksOn.map.value = w?.map ?? noWoods; marksOn.at.value.set(...(w?.at ?? [0, 0, 0, 0])); }
+/** A snow's colour with them in it, and how far it is bare ice. (`grain`: how much of the ground a point of the picture takes up, metres.) */
+export const markedGround = (snow: N, P: N, grain: N): N => Fn(() => {
+  const out: N = vec4(snow, 0).toVar(), q: N = P.xz.mul(marksOn.at.xy).add(marksOn.at.zw).toVar();
+  const t: N = marksOn.map.sample(q).rg.mul(step(0, q.x).mul(step(q.x, 1)).mul(step(0, q.y)).mul(step(q.y, 1)).mul(step(1e-7, marksOn.at.x))).toVar();
+  // (All it is asked by worked out before it is asked anything: how it changes from point to point is not to be told inside a branch.)
+  const p: N = P.xz, inside: N = t.x.mul(255).sub(128).mul(0.5).toVar();
+  If(t.x.greaterThan(0.004), () => {
+    If(P.y.greaterThan(ICE_ABOVE), () => {
+      const wide: N = farNoise(p.mul(0.021)).toVar(), ice: N = smoothstep(-3, 9, inside.add(wide.sub(0.5).mul(14))).toVar(), broken: N = t.y.mul(ice).toVar();
+      const bare: N = smoothstep(0.62, 0.86, farNoise(p.mul(0.047).add(4.7)).mul(0.6).add(farNoise(vec2(P.y.mul(0.31), p.x.add(p.y).mul(0.05))).mul(0.25)).add(broken.mul(0.42))).mul(smoothstep(0.12, 0.5, broken)).toVar();
+      // The crevasses: along the slope, so many metres of height apart, wandering; each open here and shut there.
+      // (Each open in stretches of its own, some tens of metres, drawn in to a point at either end: running on, they were a map's contours.)
+      const c: N = P.y.add(wide.sub(0.5).mul(17)).add(farNoise(p.mul(0.083).add(2.2)).sub(0.5).mul(3.4)).div(5.6).toVar(), f: N = c.fract().sub(0.5).abs().toVar();
+      const open: N = smoothstep(0.52, 0.9, farNoise(p.mul(0.041).add(floor(c).mul(vec2(5.17, 3.71)))).add(broken.mul(0.14))).mul(smoothstep(0.2, 0.6, broken)).mul(0.13).toVar(), soft: N = clamp(grain.mul(0.055), 0.012, 0.5);
+      const rift: N = smoothstep(open.add(soft), open.sub(soft).max(0), f).mul(smoothstep(0, 0.02, open)).mul(clamp(open.mul(2.4).div(soft), 0, 1)).toVar();
+      const lit: N = mix(vec3(0.42, 0.64, 0.76), vec3(0.62, 0.79, 0.87), farNoise(p.mul(0.21)));
+      out.assign(vec4(mix(mix(mix(snow, snow.mul(vec3(0.93, 0.985, 1.02)), ice.mul(0.8)), lit, bare.mul(0.8)), vec3(0.075, 0.23, 0.34), rift.mul(0.85)), max(bare.mul(0.8), rift.mul(0.4))));
+    }).Else(() => {
+      const on: N = smoothstep(-0.6, 0.6, inside).toVar(), tilled: N = step(0.5, t.y), which: N = t.y.mul(9.1).toVar(), thin: N = farNoise(p.mul(0.034).add(which)).mul(0.65).add(farNoise(p.mul(0.19)).mul(0.35)).toVar();
+      const row: N = p.x.mul(cos(which)).add(p.y.mul(sin(which))).div(0.8).toVar(), seen: N = one(smoothstep(0.12, 0.4, grain)).toVar();
+      // (From field to field more of it stands out of the snow or less, so that they are told apart from above.)
+      const much: N = farHash(vec2(floor(t.y.mul(255).add(0.5)), 5)).mul(0.75).add(0.25);
+      const rows: N = mix(float(0.55), smoothstep(0.3, 0.42, row.fract().sub(0.5).abs()).mul(farNoise(p.mul(3.1)).mul(0.7).add(0.3)), seen).mul(smoothstep(0.3, 0.58, thin)).mul(much);
+      const tufts: N = mix(float(0.12), smoothstep(0.66, 0.8, farNoise(p.mul(0.9).add(5.5))), one(smoothstep(0.4, 1.4, grain))).mul(smoothstep(0.35, 0.7, thin));
+      const verge: N = smoothstep(max(grain.mul(1.2), 2.2), 0.4, inside.abs()).mul(farNoise(p.mul(0.33).add(1.7)).mul(0.6).add(0.4)).mul(one(smoothstep(4, 14, grain)));
+      out.assign(vec4(mix(mix(snow, vec3(0.4, 0.31, 0.18), mix(tufts.mul(0.7), rows.mul(0.9), tilled).mul(on)), vec3(0.36, 0.31, 0.21), verge.mul(0.85)), 0));
+    });
+  });
+  return out;
+})();
+/** How much of a point of the far land is painted trees. */
+const farTreed = (P: N, up: N): N => {
+  const p: N = P.xz, q: N = p.mul(woodsOn.nearAt.xy).add(woodsOn.nearAt.zw).toVar(), inside: N = step(0, q.x).mul(step(q.x, 1)).mul(step(0, q.y)).mul(step(q.y, 1));
+  const wood: N = mix(woodsOn.past.sample(p.mul(woodsOn.pastAt.xy).add(woodsOn.pastAt.zw)).r, woodsOn.near.sample(q).r, inside), s: N = p.div(woodsOn.across);
+  // (Thicker and thinner over a kilometre or so, too: as one tone, a wood far off was grey snow.)
+  const trees: N = woodsOn.spots.sample(s).r.mul(woodsOn.spots.sample(s.div(9.7)).r.mul(0.5).add(0.75));
+  return smoothstep(0.3, 0.7, wood).mul(smoothstep(0.74, 0.86, up)).mul(smoothstep(woodsOn.from.x, woodsOn.from.y, length(P.sub(cameraPosition)))).mul(trees).mul(0.85);
+};
+
 const farHash: N = Fn(([p]: [N]) => {
   const q: N = fract(vec3(p.xyx).mul(0.1031)).toVar();
   q.addAssign(dot(q, q.yzx.add(33.33)));
@@ -2223,8 +2290,16 @@ const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown:
         const t: N = fract(up.add(sin(up.mul(1.31)).mul(0.55)).add(sin(up.mul(0.37).add(1.9)).mul(1.3)).div(-LEDGE));
         return min(t.div(tread), one(t).div(one(tread)));
       };
+      // Which part of its picture is laid here: another for every stretch of a few metres, one going over into the next (asked, of a face
+      // where the same block with the same dab of snow stood every five metres: "Quite repetitive pattern"). `partA` and `partB`, the two
+      // that meet at this point, `share2` how much of the second, none or all of it over most of the rock; so that what is read twice is
+      // only what lies where two meet. The way down into the rock is followed in the greater of the two.
+      const partOf = (k: N): N => vec3(farHash(vec2(k, 3)), farHash(vec2(k, 19)), farHash(vec2(k, 41))).mul(TILE);
+      const parted: N = farNoise(vec2(P.x.add(P.y.mul(0.7)), P.z.sub(P.y.mul(0.6))).div(17).add(41.3)).mul(7).add(farNoise(vec2(P.x.sub(P.y.mul(0.5)), P.z.add(P.y.mul(0.8))).div(2.9).add(5.9)).mul(0.6)).toVar();
+      const partA: N = partOf(floor(parted)).toVar(), partB: N = partOf(floor(parted).add(1)).toVar(), share2: N = smoothstep(0.36, 0.64, fract(parted)).toVar();
+      const part: N = mix(partA, partB, step(0.5, share2)).toVar();
       // How high the rock stands at a point: 1, at the ground as it is drawn; 0, at its deepest.
-      const stands = (S: N): N => planes(S, (uv2) => (texture(pic!.map, uv2.mul(K1), lod1) as N).a, float(0)).mul(one(ledged)).add(ledgeAt(S).mul(ledged));
+      const stands = (S: N, from: N = part): N => planes(S.add(from), (uv2) => (texture(pic!.map, uv2.mul(K1), lod1) as N).a, float(0)).mul(one(ledged)).add(ledgeAt(S).mul(ledged));
       const sunk: N = float(0).toVar();
       if (pic && o.deep && o.away) {
         const near: N = one(smoothstep(26, 44, o.away)).toVar();
@@ -2313,14 +2388,23 @@ const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown:
         // The picture where the line of sight met the stone: its colour (its lichen and its rust with it), the larger read for its
         // slow changes and the smaller for its grain; how high it stands there; and the way it faces, which is how its height
         // changes about the point (three more reads of it, a little way along each of the world's ways), bent off the ground's own.
-        const m1: N = planes(at, (uv2, plane) => sharp(pic.map, uv2.mul(K1), plane, K1), vec4(0)).toVar(), m2: N = planes(at, (uv2, plane) => sharp(pic.map, uv2.mul(K2).add(0.37), plane, K2), vec4(0)).toVar();
+        // (Both parts of it that meet here, each as much as there is of it: a loop of two, so that the shader is written out once.)
+        const m1: N = vec4(0).toVar(), ahead: N = vec3(0).toVar(), d: N = max(grain.mul(1.5), 0.03).toVar();
+        Loop(2, ({ i }: { i: N }) => {
+          const second: N = float(i).toVar(), much: N = mix(one(share2), share2, second).toVar();
+          If(much.greaterThan(0.004), () => {
+            const from: N = mix(partA, partB, second).toVar();
+            m1.addAssign(planes(at.add(from), (uv2, plane) => sharp(pic.map, uv2.mul(K1), plane, K1), vec4(0)).mul(much));
+            ahead.addAssign(vec3(stands(at.add(vec3(d, 0, 0)), from), stands(at.add(vec3(0, d, 0)), from), stands(at.add(vec3(0, 0, d)), from)).mul(much));
+          });
+        });
+        const m2: N = planes(at, (uv2, plane) => sharp(pic.map, uv2.mul(K2).add(0.37), plane, K2), vec4(0)).toVar();
         const h0: N = m1.a.mul(one(ledged)).add(ledgeAt(at).mul(ledged)).toVar();
         standing = h0;
         // (Let go with distance as its blocks become smaller than a point of the picture: there the beds and the gullies are the rock.)
         seen = fade(0.3, 1);
         colour = colour.mul(mix(vec3(1), mix(m1.rgb, m2.rgb, 0.35).mul(1.4), mix(0.5, 1, seen)));
-        const d: N = max(grain.mul(1.5), 0.03).toVar();
-        const g: N = vec3(stands(at.add(vec3(d, 0, 0))), stands(at.add(vec3(0, d, 0))), stands(at.add(vec3(0, 0, d)))).sub(h0).div(d).toVar();
+        const g: N = ahead.sub(h0).div(d).toVar();
         // (A little more than it stands, for the light: a face a metre deep in five is lit nearly as a flat one, square to the sun.)
         const shaped: N = normalize(tn.sub(g.sub(tn.mul(dot(g, tn))).mul(broken.mul(DEPTH * 1.4).mul(seen)))).toVar();
         // (Its grain from the picture's own record of how it faces, read small: so much to a point of that as the grain is deep.)
@@ -2351,7 +2435,8 @@ const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown:
         // Snow lodged where the rock turns its face up more than the ground itself does, on its ledges and the tops of its blocks,
         // not down in its clefts. (Wherever the rock faced up at all, the snow lay over every swell of a gentle slope in whorls.)
         const lodged: N = smoothstep(0.2, 0.42, normal.y.sub(o.under.y)).mul(o.dust).mul(smoothstep(0.3, 0.85, side)).mul(o.weight).mul(pic ? smoothstep(0.3, 0.5, standing) : float(1))
-          .mul(smoothstep(0.3, 0.55, farNoise(vec2(along.div(5.3), P.y.div(3.1)).add(13.9)))).toVar();
+          // (In places, some large and some small, and most of a face bare: on every block alike it was a pattern of dabs.)
+          .mul(smoothstep(0.44, 0.62, farNoise(vec2(along.div(5.3), P.y.div(3.1)).add(13.9)).mul(0.5).add(farNoise(vec2(along.div(23), P.y.div(14)).add(27.1)).mul(0.5)))).toVar();
         colour = mix(colour, vec3(...SNOW).mul(0.93), lodged.mul(0.9));
         rough = mix(rough, 0.7, lodged);
       }
@@ -2538,16 +2623,21 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
   const torn: N = cragged ? farNoise(fq.mul(0.62).add(7.7)).sub(0.5).mul(0.15).mul(one(smoothstep(0.5, 1.4, grain))).add(farNoise(fq.mul(1.9).add(2.1)).sub(0.5).mul(0.09).mul(one(smoothstep(0.16, 0.45, grain)))).add(fine.sub(0.5).mul(0.14)).toVar() : float(0);
   const lies: N = snowN.y.add(torn), more: N = farUniforms.uFarMore as N, holds: N = lodged.mul(-0.4).add(cragged ? 0.575 : 0.5).sub(more).toVar();
   const lowSnow: N = (farUniforms.uFarSnow as N).mul(smoothstep(float(cragged ? 0.6 : 0.5).sub(more), float(cragged ? 0.68 : 0.78).sub(more), lies)).mul(one(wood.mul(mix(0.85, 0.42, deep)))).mul(mix(smoothstep(0.25, 0.55, broad.add(fine.sub(0.5).mul(0.4)).add(max(hollow, 0).mul(0.5)).add(0.15)), 1, deep));
-  const snow: N = max(smoothstep(0, 0.08, high.sub(0.6).add(hollow.mul(0.22)).add(ragged.mul(0.35))).mul(smoothstep(holds, holds.add(cragged ? 0.07 : 0.22), lies)), lowSnow).toVar();
+  const wooded: N = o.snow ? farTreed(P, n0.y).toVar() : float(0);
+  const lain: N = max(smoothstep(0, 0.08, high.sub(0.6).add(hollow.mul(0.22)).add(ragged.mul(0.35))).mul(smoothstep(holds, holds.add(cragged ? 0.07 : 0.22), lies)), lowSnow).toVar();
+  // (Not told as snow where trees are painted on it: they neither shine nor glow.)
+  const snow: N = o.snow ? lain.mul(one(wooded)).toVar() : lain;
   // (`snow`: as the winter ground's own snow, `makeSnowMaterial`, in colour and in sheen, for land that the far land meets and runs
   // on from, as the game's does. Its own is whiter than white, and matt: where the two met, the far land's was the brighter, by some
   // twenty to forty of the picture's 255 levels on the same ground in the same light, the most on slopes turned from the sun.)
-  land = mix(land, o.snow ? vec3(...SNOW) : vec3(1.3, 1.34, 1.42), snow);
+  const marks: N = o.snow ? markedGround(vec3(...SNOW), P, grain).toVar() : null;
+  land = mix(land, o.snow ? marks.rgb : vec3(1.3, 1.34, 1.42), lain);
+  if (o.snow) land = mix(land, woodsOn.tint, wooded);
   // Water, where the sheet says there is some (in the field other materials use for moss): a lake in a valley floor far below, dark,
   // taking the sky's colour, and bright where the sun is on it.
   const water: N = smoothstep(0.5, 0.9, f.x).toVar();
   m.colorNode = vec4(mix(land.mul(mix(gullied, 1, snow.mul(0.7))), uFallback.mul(vec3(0.16, 0.24, 0.3)).add(vec3(0.012, 0.02, 0.028)), water), 1);
-  m.roughnessNode = mix(o.snow ? mix(1, 0.66, snow) : float(1), 0.16, water);
+  m.roughnessNode = mix(o.snow ? mix(1, mix(0.66, 0.3, marks.a), snow) : float(1), 0.16, water);
   m.normalNode = transformNormalToView(normalize(mix(cragged ? mix(faceN, snowN, snow) : faceN, vec3(0, 1, 0), water)));
   // (The sun is kept off what the land between it and the sun shades: the sheet says how far each point lies in that shadow, in the
   // field other materials use for damp. Sheets that do not reckon it say none.)

@@ -313,7 +313,7 @@ typedef struct {
     bool tricks_by_hand;  /* Pure manual aerial tricks vs browser auto-planned kicker tricks */
     float trick_wildness; /* 0..1 Mild -> Wild trick pool bias (`wildInput` in `slope.ts`) */
     int  tree_help;       /* How much the skier steers clear of trees by itself, 0..5 (`treeHelp` in `slope.ts`) */
-    float weave, weave_to, weave_wait;  /* That steering now, the way it is making for, and until the trees about are looked for again */
+    float weave, weave_to, weave_wait, weave_meant;  /* That steering now, the way it is making for, and until the trees about are looked for again */
     hm_vec3 weave_trees[64]; int weave_count;
     float brushed_x, brushed_z, brushed_for; /* The tree last run into, slowed for once (`brushed`) */
     bool off_piste_on;    /* Allow off-piste roaming vs edge turnback between poles (`offPisteOn`) */
