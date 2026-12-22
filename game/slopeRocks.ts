@@ -1,4 +1,4 @@
-import { BufferGeometry, Group, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three';
+import { BufferGeometry, DynamicDrawUsage, Group, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { Rng } from '../src/core/rng';
@@ -8,7 +8,7 @@ import { snowGlints, snowLit } from '../src/render/siteMaterial';
 /**
  * Instanced 3D snow-capped alpine boulders and rocky outcrops placed along steep snow/rock borders and off-piste flanks.
  * Breaks up the 2.5D heightfield silhouette with frost-shattered angular granite blocks whose upward-facing surfaces carry a crisp
- * snow cap matching the mountain snow (`SNOW`) and glinting in direct sun. Drawn in three instanced calls with shadow casting.
+ * snow cap matching the mountain snow (`SNOW`) and glinting in direct sun. Drawn in three instanced calls, those about the eye only, with shadow casting.
  */
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -65,8 +65,12 @@ export interface RockGround {
   buried?: number;
 }
 
-/** Scatters instanced snow-capped boulders across rocky off-piste borders and hillsides; returns a group with shared material. */
-export function sliceRocks(g: RockGround): Group {
+/** How far off boulders are drawn, over how much of that they shrink away, how far the eye goes before they are gathered anew, and the squares they are kept in, metres. */
+const REACH = 900, FADE = 220, MOVED = 24, LOT = 150;
+const lotOf = (x: number, z: number) => (Math.floor(x / LOT) + 4096) * 8192 + Math.floor(z / LOT) + 4096;
+
+/** Scatters instanced snow-capped boulders across rocky off-piste borders and hillsides; `update` draws those about the eye. */
+export function sliceRocks(g: RockGround): { group: Group; update(eye: { x: number; y: number; z: number }): void } {
   const group = new Group();
   group.name = 'boulders';
   const rng = new Rng(`boulders/${g.seed}`);
@@ -111,17 +115,39 @@ export function sliceRocks(g: RockGround): Group {
     }
   }
 
+  // Only those about the eye are drawn, gathered anew as it goes: all of a resort's had been, four thousand of them wherever they lay and
+  // whichever way was looked, two thirds of all the triangles of a picture, and again for each of the sun's shadows. The last of them
+  // shrink into the snow, so that none is seen to come or go: a boulder there is two or three points of the picture high.
   const mat = boulderMaterial();
-  buckets.forEach((list, k) => {
-    if (!list.length) return;
-    const geo = makeBoulderGeometry(`boulder/${k}`);
-    const mesh = new InstancedMesh(geo, mat, list.length);
-    list.forEach((m, i) => mesh.setMatrixAt(i, m));
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.name = `boulders ${k}`;
-    mesh.computeBoundingSphere();
+  const kinds = buckets.filter((l) => l.length).map((list, k) => {
+    const at = new Float32Array(list.length * 16), lots = new Map<number, number[]>();
+    list.forEach((m, i) => { m.toArray(at, i * 16); const key = lotOf(m.elements[12], m.elements[14]), had = lots.get(key); if (had) had.push(i); else lots.set(key, [i]); });
+    const mesh = new InstancedMesh(makeBoulderGeometry(`boulder/${k}`), mat, list.length);
+    mesh.instanceMatrix.setUsage(DynamicDrawUsage);
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    mesh.name = `boulders ${k}`; mesh.frustumCulled = false; mesh.count = 0; mesh.visible = false;
     group.add(mesh);
+    return { mesh, at, lots };
   });
-  return group;
+  const last = new Vector3(0, -1e6, 0);
+  return {
+    group,
+    update(eye) {
+      if (Math.hypot(eye.x - last.x, eye.z - last.z) < MOVED) return;
+      last.copy(eye);
+      const c = Math.ceil(REACH / LOT);
+      for (const { mesh, at, lots } of kinds) {
+        const to = mesh.instanceMatrix.array as Float32Array;
+        let n = 0;
+        for (let i = -c; i <= c; i++) for (let j = -c; j <= c; j++) for (const k of lots.get(lotOf(eye.x + i * LOT, eye.z + j * LOT)) ?? []) {
+          const o = k * 16, left = Math.min(1, (REACH - Math.hypot(at[o + 12] - eye.x, at[o + 14] - eye.z)) / FADE);
+          if (left <= 0) continue;
+          to.set(at.subarray(o, o + 16), n * 16);
+          if (left < 1) for (const e of [0, 1, 2, 4, 5, 6, 8, 9, 10]) to[n * 16 + e] *= left;
+          n++;
+        }
+        mesh.count = n; mesh.visible = n > 0; mesh.instanceMatrix.needsUpdate = true;
+      }
+    },
+  };
 }

@@ -26,7 +26,7 @@ import { bareOf, treesIn, woodDepth, type Woods, type WoodsGround, type WorldTre
 type N = any;
 
 /** To where the trees grown stand, each its own way between the two; and how large the blocks of the painted ones are, metres. */
-const NEAR = [38, 58], BLOCK = 128;
+const NEAR = [38, 58], BLOCK = 256;
 // (`?whole=20`: from where on they are pictured, metres, to look at the same tree both ways, as in the detailed woods.)
 { const w = typeof location === 'undefined' ? 0 : Number(new URLSearchParams(location.search).get('whole')); if (w > 0) { NEAR[0] = w; NEAR[1] = w * 1.4; } }
 /** From where to where fewer are drawn, and how many of them at the end of it; and, where the land has its woods painted on it, from where to where they go. */

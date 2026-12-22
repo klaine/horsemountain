@@ -1805,8 +1805,9 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   }
 
   // Instanced 3D snow-capped boulders along steep rock/snow borders and off-piste flanks to break up the 2.5D heightfield silhouette.
+  let boulders: ReturnType<typeof sliceRocks> | undefined;
   if (asked) {
-    const boulders = sliceRocks({
+    boulders = sliceRocks({
       buried: DEEPER * 0.8,
       box: [nearBox[0], nearBox[1], nearBox[2], nearBox[3]],
       heightAt: height,
@@ -1816,7 +1817,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       nearPiste: (x, z) => nearestNow(x, z).out,
       seed: slice.world,
     });
-    group.add(boulders);
+    group.add(boulders.group);
   }
 
   if (houses) group.add(houses.group);
@@ -1929,7 +1930,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     // shore, with the snow ending above it (asked: "because it is winter in this game, the snow line can go all the way down to coast
     // all over the map"). Snow then, down to the sea.)
     farWoods: slice.tiles ? -1 : woodsUp ? (woodsUp - 60) / 600 : undefined,
-    trees: woodsGrown || houses ? (eye, seconds) => { woodsGrown?.update(eye, seconds); houses?.update(eye); } : undefined,
+    trees: woodsGrown || houses || boulders ? (eye, seconds) => { woodsGrown?.update(eye, seconds); houses?.update(eye); boulders?.update(eye); } : undefined,
     dispose: () => {
       // (Every shape it made, and the materials of its own; not those every land shares, the game's snow and far land and the poles'
       // paint, nor the pictures of snow, but its own copy of one. The poles' shape is shared too, but let go of with the rest, as
