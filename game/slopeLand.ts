@@ -1476,26 +1476,18 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     };
     /** Whether a square of the country is left out, the near ground lying over all of it. */
     const farOut = (i: number, j: number) => covered(far, i, j, sunk ? pastBand : inNear);
-    /** The country, whole. */
-    const wholeCountry = (): Object3D => {
-      const farB = new MeshBuilder(far.nx * far.nz), fid = new Int32Array(far.nx * far.nz);
-      for (let j = 0; j < far.nz; j++) for (let i = 0; i < far.nx; i++) fid[j * far.nx + i] = farPoint(farB, i, j);
-      for (let j = 0; j < far.nz - 1; j++) for (let i = 0; i < far.nx - 1; i++) {
-        if (farOut(i, j)) continue;
-        const a = fid[j * far.nx + i], b = fid[j * far.nx + i + 1], c = fid[(j + 1) * far.nx + i], d = fid[(j + 1) * far.nx + i + 1];
-        farB.addTriangle(a, c, b); farB.addTriangle(b, c, d);
-      }
-      return lit(farB, look.far);
-    };
     /**
-     * Or, on a land that has finer tiles, in pieces as large as they are, each hidden while its tile is drawn: so that the country is
+     * The country, in pieces drawn only where they are in view (whole, it was over half of all the triangles of a frame of the resort, whichever
+     * way was looked); on a land that has finer tiles as large as they are, each hidden while its tile is drawn: so that the country is
      * always there, whether its tiles have come or not; and drawn, as it had not been, only where it is in view. A skirt hangs from each,
      * the deeper the steeper it is there: the two stand apart by some metres on a cliff, and what lay between was sky.
      */
     const pieces: (Piece | null)[] = [];
     const steepOf = (x: number, z: number) => Math.hypot(countryAt(x + 8, z) - countryAt(x - 8, z), countryAt(x, z + 8) - countryAt(x, z - 8)) / 16 || 0;
     const countryPieces = (): Object3D => {
-      const all = new Group(), per = Math.round((slice.tiles!.squares * slice.tiles!.cell) / far.cell);
+      const all = new Group(), per = slice.tiles ? Math.round((slice.tiles.squares * slice.tiles.cell) / far.cell) : FIT_SMALL;
+      // (Past its edge, where it is no whole number of pieces across, as high as at it.)
+      const high = (i: number, j: number) => farY(Math.min(i, far.nx - 1), Math.min(j, far.nz - 1));
       if (per !== FIT_SMALL) throw new Error('the tiles are not as large as the pieces of the country under them');
       const across = Math.ceil((far.nx - 1) / per), heaps = new Map<number, Heap>();
       for (let j0 = 0; j0 < far.nz - 1; j0 += per) for (let i0 = 0; i0 < far.nx - 1; i0 += per) {
@@ -1505,7 +1497,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         const B = heap.builder, ids = new Map<number, number>();
         const vertex = (i: number, j: number) => { const k = j * far.nx + i; let v = ids.get(k); if (v === undefined) ids.set(k, (v = farPoint(B, i, j))); return v; };
         const hung = (i: number, j: number) => farPoint(B, i, j, 4 + 18 * steepOf(far.x0 + i * far.cell, far.z0 + j * far.cell));
-        const any = fitSmall(i0, j0, COUNTRY_WITHIN, farY, (i, j) => i < far.nx - 1 && j < far.nz - 1 && !farOut(i, j), (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
+        const any = fitSmall(i0, j0, slice.tiles ? COUNTRY_WITHIN : FIT_WITHIN, high, (i, j) => i < far.nx - 1 && j < far.nz - 1 && !farOut(i, j), (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
           const a = vertex(ai, aj), b = vertex(bi, bj), c = hung(ai, aj), d = hung(bi, bj);
           B.addTriangle(a, b, c); B.addTriangle(b, d, c); B.addTriangle(a, c, b); B.addTriangle(b, c, d);
         });
@@ -1619,7 +1611,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       }
       if (any) about.add(lit(B, look.far));
     }
-    const country = slice.tiles ? countryPieces() : wholeCountry();
+    const country = countryPieces();
     country.name = 'country';
     const parts: Object3D[] = [about, country];
     if (wide) parts.push(beyond(wide, (B) => lit(B, look.far)));
