@@ -76,20 +76,29 @@ const recorded = async (s: Size, m: Making, sheet: HTMLCanvasElement, paint: (at
   paint(0, 1 / 30);
   const recorder = new MediaRecorder(sheet.captureStream(30), { mimeType: type, videoBitsPerSecond: s.rate }), parts: Blob[] = [];
   recorder.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
-  const done = new Promise<void>((ok, no) => { recorder.onstop = () => ok(); recorder.onerror = () => no(new Error('the recording failed')); });
+  // (A film cut short by a fault is said to have failed, not saved; and out of sight, where nothing is drawn, it waits.)
+  let failed = false, from = performance.now(), last = 0;
+  const done = new Promise<void>((ok) => { recorder.onstop = () => ok(); recorder.onerror = () => { failed = true; ok(); }; });
   recorder.start(1000);
-  const from = performance.now();
-  let last = 0;
   try {
     for (;;) {
       if (m.stop.aborted) throw stopped();
+      if (failed) throw new Error('the recording failed');
+      if (document.hidden) {
+        const gone = performance.now();
+        recorder.pause();
+        while (document.hidden && !m.stop.aborted) await new Promise((r) => setTimeout(r, 200));
+        recorder.resume(); from += performance.now() - gone;
+        continue;
+      }
       const at = Math.min(m.length, (performance.now() - from) / 1000);
       paint(at, Math.max(1 / 120, at - last)); last = at;
       m.progress(at / m.length);
       if (at >= m.length) break;
       await new Promise((r) => requestAnimationFrame(r));
     }
-  } finally { if (recorder.state !== 'inactive') recorder.stop(); await done.catch(() => {}); }
+  } finally { if (recorder.state !== 'inactive') recorder.stop(); await done; }
+  if (failed || !parts.length) throw new Error('the recording failed');
   return { blob: new Blob(parts, { type: type.split(';')[0] }), ext: type.startsWith('video/mp4') ? 'mp4' : 'webm' };
 };
 

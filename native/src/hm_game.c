@@ -2681,6 +2681,13 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                         skier_take_off(g, hm_v3(sk->vx, sk->vy - G * sdt, sk->vz), nose, sk->pop, false, eff_barrel);
                     } else {
                         sk->vy = hm_clampf((g1 - sk->y) / sdt, -sk->speed, sk->speed);
+                        /* Off a kicker, rising no faster than the snow has over the last fifth of a second: an edge a hand high is taken up by
+                           the knees, not skied as a wall straight up (`stepRide`). */
+                        if (sk->vy > 0.0f && bump_now < 0.01f) {
+                            float back = fmaxf(1.0f, sk->speed * 0.2f);
+                            float had = (g1 - ground_with_kickers(g, sk->x - go.x * back, sk->z - go.z * back)) / back * sk->speed * level;
+                            sk->vy = fminf(sk->vy, fmaxf(0.0f, had));
+                        }
                         sk->y = g1;
                         sk->out_bump = bump_now;
 

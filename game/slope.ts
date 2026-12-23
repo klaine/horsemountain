@@ -3923,6 +3923,8 @@ async function start() {
     ride.x = p.x; ride.z = p.z;
     here = land.frame(p.x, p.z, down);
     ride.down = here.s; ride.left = here.left;
+    // (Out of any tunnel it was in, before the ground is asked for: it had been that tunnel's floor.)
+    inBore = !!land.goIn?.(p.x, p.z, Infinity);
     ride.y = ground(p.x, p.z);
     ride.vy = risingHere();
   };
@@ -4324,13 +4326,15 @@ async function start() {
     if (cat?.by === 'buggy') return;
     if (heliAsked) { heliAsked = false; tell('The helicopter sent away', '', false, 1.5); return; }
     if (!canSled()) { if (land.open && mode === 'ride' && !offPisteOn) tell('No helicopter', 'allow Off piste in the menu first', true, 2.5); return; }
+    // (Flown out of a tunnel, the ground had stayed its floor, all over the map: `Land.goIn` is asked of one on the snow only.)
+    if (inBore) { tell('Not in the tunnel', 'come out of it first', true, 2.2); return; }
     if (sledding) hopOff();
     sledAsked = buggyAsked = false; heliAsked = true;
     tell('The helicopter is on its way', 'coming to a stop for it', false, 4);
   };
   const stepHeliAsked = () => {
     if (!heliAsked) return;
-    if (!canSled()) { heliAsked = false; return; }
+    if (!canSled() || inBore) { heliAsked = false; return; }
     if (!air && ride.speed < 0.8) { heliAsked = false; WAYS.heli.begin(); }
   };
   const beginHeli = () => {
@@ -4375,8 +4379,9 @@ async function start() {
     // (The edge of all the land there is: brought to a stop short of it.)
     if (land.bounds) {
       const [x0, z0, x1, z1] = land.bounds, e = F.edge, out = (h.at.x < x0 + e && v.x < 0) || (h.at.x > x1 - e && v.x > 0), outZ = (h.at.z < z0 + e && v.z < 0) || (h.at.z > z1 - e && v.z > 0);
-      if (out) v.x *= Math.exp(-3 * dt);
-      if (outZ) v.z *= Math.exp(-3 * dt);
+      // (All the way: its engine pulling on, it had gone on out at forty kilometres an hour.)
+      if (out) { v.x *= Math.exp(-3 * dt); if (going.x * v.x > 0) v.x -= (going.x - v.x) * k; }
+      if (outZ) { v.z *= Math.exp(-3 * dt); if (going.z * v.z > 0) v.z -= (going.z - v.z) * k; }
       if ((out || outZ) && t > h.edge) { h.edge = t + 6; tell('The edge of the map', 'turn back', false, 2.5); }
     }
     const speed = Math.hypot(v.x, v.z), floor = heliFloor(h.at.x, h.at.z), clear = F.clear * smooth((speed - 3) / 12);
@@ -6619,6 +6624,14 @@ async function start() {
       return stepAir(0);
     }
     ride.vy = clamp((g1 - ride.y) / dt, -ride.speed, ride.speed);
+    // (Off a kicker, rising no faster than the snow has over the last fifth of a second: what is steeper is an edge a hand high, a
+    // road's bank, a knob, which the knees take up. Reported: "the jump over the road is surprising and way too exaggerated for the speed
+    // and how high the jump goes. Ive seen similar also on some minor looking bumps elsewhere": climbed in one step, it was a wall skied
+    // straight up, and the skier was thrown up as fast as it was going, four metres at thirty kilometres an hour.)
+    if (ride.vy > 0 && bumpAt(ride.x, ride.z) < 0.01 && arenaRaise(ride.x, ride.z) < 0.01) {
+      const back = Math.max(1, ride.speed * 0.2);
+      ride.vy = Math.min(ride.vy, Math.max(0, ((g1 - ground(ride.x - go.x * back, ride.z - go.z * back)) / back) * ride.speed * level));
+    }
     keepOn();
     ride.y = ground(ride.x, ride.z);
     ride.out = bumpAt(ride.x, ride.z);
@@ -7964,17 +7977,19 @@ async function start() {
   heliButton.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') return; e.preventDefault(); callHeli(); });
   heliButton.addEventListener('click', (e) => { if ((e as PointerEvent).pointerType === 'mouse' || e.detail === 0) { callHeli(); heliButton.blur(); } });
   const showSled = () => {
-    const says = !land.open || mode !== 'ride' || !offPisteOn ? '' : cat?.by === 'heli' || cat?.by === 'buggy' || heliAsked || buggyAsked ? '' : sledding ? 'Hop off' : 'Sled';
+    // (None of them while none would come: down under the canopy, fallen, on foot.)
+    const none = !land.open || mode !== 'ride' || !offPisteOn || (!canSled() && !sledding && !flyingHeli() && !drivingBuggy());
+    const says = none ? '' : cat?.by === 'heli' || cat?.by === 'buggy' || heliAsked || buggyAsked ? '' : sledding ? 'Hop off' : 'Sled';
     if (says !== sledSaid) { sledSaid = says; sledButton.hidden = !says; if (says) say(sledButton, says); }
     const on = sledAsked || sledding;
     if (sledButton.classList.contains('on') !== on) sledButton.classList.toggle('on', on);
     // (The helicopter's: called; sent away again while it comes; and, flown, stepped off or jumped out of. Up and down are the two held
     // buttons there are, the skating's and the brake's, named so while it is flown.)
-    const flies = flyingHeli(), calls = !land.open || mode !== 'ride' || !offPisteOn || sledAsked || buggyAsked || cat?.by === 'buggy' ? '' : flies ? (cat!.heli!.low ? 'Step off' : 'Jump') : cat?.by === 'heli' ? '' : 'Fly';
+    const flies = flyingHeli(), calls = none || sledAsked || buggyAsked || cat?.by === 'buggy' ? '' : flies ? (cat!.heli!.low ? 'Step off' : 'Jump') : cat?.by === 'heli' ? '' : 'Fly';
     if (calls !== heliSaid) { heliSaid = calls; heliButton.hidden = !calls; if (calls) say(heliButton, calls); }
     if (heliButton.classList.contains('on') !== (heliAsked || flies)) heliButton.classList.toggle('on', heliAsked || flies);
     // (And the buggy's: its gas and brake the same two held buttons.)
-    const drives = drivingBuggy(), rolls = !land.open || mode !== 'ride' || !offPisteOn || sledAsked || heliAsked || cat?.by === 'heli' ? '' : drives ? 'Get off' : cat?.by === 'buggy' ? '' : 'Buggy';
+    const drives = drivingBuggy(), rolls = none || sledAsked || heliAsked || cat?.by === 'heli' ? '' : drives ? 'Get off' : cat?.by === 'buggy' ? '' : 'Buggy';
     if (rolls !== buggySaid) { buggySaid = rolls; buggyButton.hidden = !rolls; if (rolls) say(buggyButton, rolls); }
     if (buggyButton.classList.contains('on') !== (buggyAsked || drives)) buggyButton.classList.toggle('on', buggyAsked || drives);
     say(skateButton, flies ? 'Up' : drives ? 'Gas' : 'Skate'); say(brakeButton, flies ? 'Down' : 'Brake');
@@ -8101,6 +8116,10 @@ async function start() {
     // (No way back to the piste kept, nor the plane asked for, from the ride before: kept over a turn of watching, the next fall or
     // the next run's end put the skier back where that ride had been sent.)
     backOnto = null; liftAsked = false;
+    // (Nor anything it rode: watched from the buggy the horse had stayed hidden, and from the sled the demo's skier went down on it.)
+    if (sledding) hopOff();
+    cart.group.visible = false; sledAsked = heliAsked = buggyAsked = false; heliGoing = null; buggyLeft = null; inBore = false;
+    atWheelNow(false); buggy.hide(); quietMachines();
     endCatapult();
     letAimGo();
     if (m === 'ride') {
@@ -8135,6 +8154,7 @@ async function start() {
     runOver = null;
     mode = m;
     // (Back to watching: the demo run for the skier there is now, flown if a new skier was chosen while riding.)
+    showSled();
     if (m === 'watch') { seat(); void useDemo(); }
     clearSpray();
     setView(viewFor[m]);
@@ -8344,7 +8364,8 @@ async function start() {
   const onOuting = () => (crash ? risesHere : cat?.by === 'sled' || cat?.by === 'drop' || cat?.by === 'heli' || cat?.by === 'buggy');
   const askRestart = () => {
     // (Over, too, once the way back has the skier, which is no longer a fall: Enter then had asked to be pressed again, as mid-run.)
-    if (crash || ride.ended || cat || performance.now() < restartAsked) { restartAsked = 0; restart(); return; }
+    // (Nor out on the mountain, flying, driving or up again in a moment: it threw one back to the top from miles off at one press.)
+    if (((crash || cat) && !onOuting()) || ride.ended || performance.now() < restartAsked) { restartAsked = 0; restart(); return; }
     restartAsked = performance.now() + 2000;
     tell('Enter again to start over', 'from the top of the run', false, 2);
   };
@@ -8414,13 +8435,22 @@ async function start() {
   window.addEventListener('keyup', (e) => { if (e.key === ' ') buggyAsk.slide = false; if (e.code === 'KeyW') heliLift.up = false; if (e.code === 'KeyS') heliLift.down = false; if (e.key === ' ') attackUp(); if (ARROWS[e.key]) want.keys[ARROWS[e.key]] = false; if (WASD[e.code]) want.keys[WASD[e.code]] = false; if (e.key === 'Shift') want.brakeKey = false; if (e.key.toLowerCase() === 'z') holdSkate(false); });
   // (The window left, as another is clicked or the page put aside: every key and button let go of, and the ride paused, said so, for
   // it went on alone, straight on down the run, with no one at it.)
-  window.addEventListener('blur', () => {
+  const letAllGo = () => {
     holdSkate(false); holdBrake(false); heliLift.up = heliLift.down = false; heliLift.mouse = 0; buggyAsk.mouse = 0; buggyAsk.slide = false;
     for (const k of Object.keys(want.keys) as (keyof typeof want.keys)[]) want.keys[k] = false;
     want.brakeKey = false; letGo(); letAimGo();
     // (And the trigger, held as the window was left: it had gone on firing when the game went on.)
     firing = false;
-    if (mode === 'ride' && playing && !menuOpen && $('choose').hidden && !cat && !trip) togglePause();
+  };
+  window.addEventListener('blur', () => {
+    letAllGo();
+    // (Flown or driven, too: the helicopter went on by its throttle.)
+    if (mode === 'ride' && playing && !menuOpen && $('choose').hidden && (!cat || cat.by === 'heli' || cat.by === 'buggy') && !trip) togglePause();
+  });
+  // (Put out of sight, no more frames are drawn, and every sound stayed as loud as at the last: the rotor, the wind.)
+  let hushedAway = false;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hushedAway = soundHeard(); hush(); } else if (hushedAway) { hushedAway = false; wakeSound(); }
   });
 
   // Riding by mouse or touchpad (asked: "make better controls for desktop/laptop users, current is for touch screens. Mouse / touchpad
@@ -12825,8 +12855,12 @@ async function start() {
     drawReplay(replayBar.t, replayBar.playing ? Math.max(dt, 1e-3) : 1 / 60, replayBar.jumped);
     replayBar.jumped = false;
   };
+  /** The rotor and the engine heard no more: what quiets them is stepped with the ride. */
+  const quietMachines = () => { heli.hear(0, 0); buggy.hear(0, null, 0); };
   const openReplay = () => {
     if (replayBar.open) return;
+    // (A key held as it is opened is let go of under it, where the ride does not hear of it.)
+    letAllGo(); quietMachines();
     if (replay.length < 2 || replayOf !== land) { tell('Nothing to replay yet', 'ride a little first', false, 2.5); $('replaySays').textContent = 'Nothing to replay yet: ride a little first.'; return; }
     setMenu(false);
     if (mode === 'ride' && playing) { playing = false; pausedByPlayer = true; reflect(); }
@@ -12855,16 +12889,16 @@ async function start() {
   const filmReplay = async (id: Size['id']) => {
     if (filming || !replayBar.open) return null;
     const size = SIZES.find((x) => x.id === id)!, a = replayBar.a, length = replayBar.b - replayBar.a;
-    stopFilm = new AbortController();
+    const stop = (stopFilm = new AbortController()).signal;
     filming = true;
     replayBar.making(`Making the ${id} video`, 0);
     const from = performance.now();
     try {
       renderer.setPixelRatio(1); renderer.setSize(size.w, size.h, false); camera.aspect = size.w / size.h; camera.updateProjectionMatrix();
       // (The woods and the near snow about where it begins given a moment to come, so that they do not in the film's first second.)
-      for (let i = 0; i < 20; i++) { drawReplay(a, 1 / 30, i === 0); await new Promise((r) => setTimeout(r, 15)); }
+      for (let i = 0; i < 20; i++) { if (stop.aborted) throw new DOMException('stopped', 'AbortError'); drawReplay(a, 1 / 30, i === 0); await new Promise((r) => setTimeout(r, 15)); }
       const made = await makeFilm(size, {
-        length, stop: stopFilm.signal,
+        length, stop,
         draw: (at, dt) => { drawReplay(Math.min(a + at, replayBar.b), dt, at === 0); return canvas; },
         progress: (k) => { const gone = (performance.now() - from) / 1000; replayBar.making(`Making the ${id} video: ${Math.round(k * 100)}%${k > 0.05 ? `, ${Math.max(1, Math.round((gone / k) * (1 - k)))} s left` : ''}`, k); },
       });
@@ -12873,9 +12907,9 @@ async function start() {
       replayBar.told(`Saved, ${(made.blob.size / 1e6).toFixed(1)} MB (no sound)`);
       return made;
     } catch (e) {
-      const stop = (e as Error)?.name === 'AbortError';
-      replayBar.told(stop ? 'Stopped: no video saved' : `The video could not be made: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
-      if (!stop) console.warn(e);
+      const stopped = (e as Error)?.name === 'AbortError';
+      replayBar.told(stopped ? 'Stopped: no video saved' : `The video could not be made: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
+      if (!stopped) console.warn(e);
       return null;
     } finally { filming = false; stopFilm = null; applyRatio(); replayBar.making(null); replayBar.jumped = true; replayDrawn = ''; }
   };
@@ -12911,9 +12945,13 @@ async function start() {
     zoom: (by) => { orbit.far = clamp(orbit.far * by, 3, 120); },
     report: async (said, how) => {
       try {
-        const r = reportOf(said), packed = await gzipped(r), text = reportText(r, packed);
+        const r = reportOf(said), packing = gzipped(r);
+        // (Begun at once, with what is still being packed to come: Safari lets nothing be copied but in the tap itself.)
+        const copying = how !== 'save' && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write
+          ? navigator.clipboard.write([new ClipboardItem({ 'text/plain': packing.then((p) => new Blob([reportText(r, p)], { type: 'text/plain' })) })]).then(() => true, () => false) : null;
+        const packed = await packing, text = reportText(r, packed);
         if (how === 'save') { saveAs(new Blob([packed as BlobPart], { type: 'application/gzip' }), `ghm-report-${r.made.slice(0, 19).replace(/[T:]/g, '-')}.json.gz`); return `Saved, ${(packed.length / 1024).toFixed(1)} kB.`; }
-        await navigator.clipboard.writeText(text);
+        if (!(await copying)) await navigator.clipboard.writeText(text);
         return `Copied: ${r.events.length} events over ${r.length.toFixed(1)} s, ${(text.length / 1024).toFixed(1)} kB of text. Paste it to the developer.`;
       } catch (e) { return `Not copied (${String((e as Error)?.message ?? e).slice(0, 80)}): save it as a file instead.`; }
     },
