@@ -7,6 +7,7 @@
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CylinderGeometry, DoubleSide, Group, Mesh, MeshStandardMaterial, SRGBColorSpace,
 } from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Land } from './slopeLand';
 
 /** How far short of the run's length the ride is brought to a stop (the page's `land.length - 30`). */
@@ -56,20 +57,26 @@ export function finishMarks(way: Pick<Land, 'length' | 'at' | 'edges'>, height: 
     geo.setIndex(index); geo.computeVertexNormals();
     const mat = new MeshStandardMaterial({ color, roughness: 0.55, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
     const m = new Mesh(geo, mat);
-    m.name = 'finish paint'; m.receiveShadow = true; m.frustumCulled = false;
+    m.name = 'finish paint'; m.receiveShadow = true; m.userData.seenTo = 2000;
     group.add(m); disposables.push(geo, mat);
   };
   // (A wide blue band with a thin white one just before it, so that it reads from far up the run.)
   band(s0, s0 + 1.8, BLUE, 0.05);
   band(s0 - 1.1, s0 - 0.5, 0xf4f7ff, 0.05);
   // The foot of the run's own edge: a line of blue along each side of the piste across the stopping stretch, dashed.
+  // (Joined into one, as the poles and the pennants are below: forty things a finish had been drawn one by one.)
+  const joined = (parts: BufferGeometry[], mat: MeshStandardMaterial, casts = false, seenTo = 0) => {
+    if (!parts.length) return;
+    const geo = mergeGeometries(parts), m = new Mesh(geo, mat);
+    for (const p of parts) p.dispose();
+    m.castShadow = casts; if (seenTo) m.userData.seenTo = seenTo;
+    group.add(m); disposables.push(geo);
+  };
+  const dashes: BufferGeometry[] = [], poles: BufferGeometry[] = [], pennants: BufferGeometry[] = [], posts: BufferGeometry[] = [];
   for (const side of [-1, 1]) for (let s = s0 + 2; s < way.length - 2; s += 5) {
     const a = way.at(s, edge(side, s) - side * 0.6), b = way.at(s + 2.5, edge(side, s + 2.5) - side * 0.6);
     const ax = (a.x + b.x) / 2, az = (a.z + b.z) / 2, len = Math.hypot(b.x - a.x, b.z - a.z);
-    const geo = new BoxGeometry(0.35, 0.04, len), mat = new MeshStandardMaterial({ color: BLUE, roughness: 0.6 });
-    const m = new Mesh(geo, mat);
-    m.position.set(ax, height(ax, az) + 0.04, az); m.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
-    group.add(m); disposables.push(geo, mat);
+    dashes.push(new BoxGeometry(0.35, 0.04, len).rotateY(Math.atan2(b.x - a.x, b.z - a.z)).translate(ax, height(ax, az) + 0.04, az));
   }
 
   // The flags: a pole at each edge every six metres from the line to the run's end, each with a blue pennant streaming down the run.
@@ -78,12 +85,12 @@ export function finishMarks(way: Pick<Land, 'length' | 'at' | 'edges'>, height: 
   disposables.push(pole, pennant, wood, cloth);
   for (const side of [-1, 1]) for (let s = s0 + 6; s <= way.length; s += 6) {
     const p = way.at(s, edge(side, s));
-    const g = new Group(), a = new Mesh(pole, wood), b = new Mesh(pennant, cloth);
-    a.castShadow = true; g.add(a, b);
-    g.position.set(p.x, height(p.x, p.z), p.z);
-    g.rotation.y = Math.atan2(p.dx, p.dz);
-    group.add(g);
+    const turn = Math.atan2(p.dx, p.dz), y = height(p.x, p.z);
+    poles.push(pole.clone().rotateY(turn).translate(p.x, y, p.z));
+    pennants.push(pennant.clone().rotateY(turn).translate(p.x, y, p.z));
   }
+  joined(poles, wood, true, 500);
+  joined(pennants, cloth, false, 900);
 
   // The gate over the line: two tall posts a metre and a half outside the piste's edges, a banner between them facing up the run.
   const left = way.at(s0, hi + 1.8), right = way.at(s0, lo - 1.8), mid = way.at(s0, (hi + lo) / 2);
@@ -92,12 +99,15 @@ export function finishMarks(way: Pick<Land, 'length' | 'at' | 'edges'>, height: 
   const board = new BoxGeometry(width, H, 0.06), blue = new MeshStandardMaterial({ color: BLUE, roughness: 0.6 });
   disposables.push(post, face, front, back, board, blue);
   for (const p of [left, right]) {
-    const m = new Mesh(post, blue);
-    m.position.set(p.x, height(p.x, p.z), p.z); m.castShadow = true;
-    group.add(m);
+    posts.push(post.clone().translate(p.x, height(p.x, p.z), p.z));
   }
+  joined(posts, blue, true, 1500);
+  joined(dashes, blue, false, 700);
   // (Its faces along its own +z, turned up the run, as the fork sign's are; the banner's span along the line between the posts.)
-  const gate = new Mesh(board, [back, back, back, back, front, back]);
+  // (Its four edges, its face and its back: three things to draw, not six.)
+  board.clearGroups(); board.addGroup(0, 24, 0); board.addGroup(24, 6, 1); board.addGroup(30, 6, 0);
+  const gate = new Mesh(board, [back, front]);
+  gate.userData.seenTo = 2400;
   gate.position.set((left.x + right.x) / 2, Math.max(height(left.x, left.z), height(right.x, right.z)) + 5.6, (left.z + right.z) / 2);
   gate.rotation.y = Math.atan2(-mid.dx, -mid.dz);
   gate.castShadow = true;

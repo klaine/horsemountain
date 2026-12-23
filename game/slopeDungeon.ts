@@ -1349,7 +1349,8 @@ export class Cave {
   /** The chest's place in the land, and how far open it is. */
   readonly chest = { at: new Vector3(), open: 0, opened: false };
   private readonly frame = new Group();
-  private readonly inner = new Group();
+  /** All there is within the mountain. */
+  readonly inner = new Group();
   private readonly layout: Layout;
   private readonly torches: Torch[] = [];
   private readonly posts: Post[] = [];

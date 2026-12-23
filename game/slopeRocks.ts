@@ -67,6 +67,8 @@ export interface RockGround {
 
 /** How far off boulders are drawn, over how much of that they shrink away, how far the eye goes before they are gathered anew, and the squares they are kept in, metres. */
 const REACH = 900, FADE = 220, MOVED = 24, LOT = 150;
+/** From how far off a boulder still casts its shadow, metres: the sun's shadows are drawn to a hundred and fifty, and one stands uphill of its own by at most as much again. */
+const CASTS = 300;
 const lotOf = (x: number, z: number) => (Math.floor(x / LOT) + 4096) * 8192 + Math.floor(z / LOT) + 4096;
 
 /** Scatters instanced snow-capped boulders across rocky off-piste borders and hillsides; `update` draws those about the eye. */
@@ -126,6 +128,11 @@ export function sliceRocks(g: RockGround): { group: Group; update(eye: { x: numb
     mesh.instanceMatrix.setUsage(DynamicDrawUsage);
     mesh.castShadow = true; mesh.receiveShadow = true;
     mesh.name = `boulders ${k}`; mesh.frustumCulled = false; mesh.count = 0; mesh.visible = false;
+    // (Into the shadows' picture only those near enough to cast one there, which stand first, `update`: all nine hundred metres of them had been
+    // drawn for each of the sun's two, twice what they are in the picture itself. Never one alone where there are more, which three.js takes for another kind of thing.)
+    let all = 0;
+    mesh.onBeforeShadow = () => { all = mesh.count; mesh.count = Math.min(all, Math.max(2, mesh.userData.casts as number)); };
+    mesh.onAfterShadow = () => { mesh.count = all; };
     group.add(mesh);
     return { mesh, at, lots };
   });
@@ -140,13 +147,18 @@ export function sliceRocks(g: RockGround): { group: Group; update(eye: { x: numb
       for (const { mesh, at, lots } of kinds) {
         const to = mesh.instanceMatrix.array as Float32Array;
         let n = 0;
-        for (let i = -c; i <= c; i++) for (let j = -c; j <= c; j++) for (const k of lots.get(lotOf(eye.x + i * LOT, eye.z + j * LOT)) ?? []) {
-          const o = k * 16, left = Math.min(1, (REACH - Math.hypot(at[o + 12] - eye.x, at[o + 14] - eye.z)) / FADE);
-          if (left <= 0) continue;
+        const far: number[] = [];
+        const stand = (o: number, left: number) => {
           to.set(at.subarray(o, o + 16), n * 16);
           if (left < 1) for (const e of [0, 1, 2, 4, 5, 6, 8, 9, 10]) to[n * 16 + e] *= left;
           n++;
+        };
+        for (let i = -c; i <= c; i++) for (let j = -c; j <= c; j++) for (const k of lots.get(lotOf(eye.x + i * LOT, eye.z + j * LOT)) ?? []) {
+          const o = k * 16, off = Math.hypot(at[o + 12] - eye.x, at[o + 14] - eye.z);
+          if (off < CASTS) stand(o, 1); else if (off < REACH) far.push(o, Math.min(1, (REACH - off) / FADE));
         }
+        mesh.userData.casts = n;
+        for (let i = 0; i < far.length; i += 2) stand(far[i], far[i + 1]);
         mesh.count = n; mesh.visible = n > 0; mesh.instanceMatrix.needsUpdate = true;
       }
     },

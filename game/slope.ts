@@ -107,6 +107,7 @@ import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, typ
 import { PROP_KINDS, Props } from './slopeProps';
 import { forkSign } from './slopeSign';
 import { FINISH_BEFORE, finishMarks } from './slopeFinish';
+import { Smalls } from './slopeSmall';
 import { Deeps, planDeeps } from './slopeDeeps';
 import { horseCadence, horseWalk, Walker } from './slopeFoot';
 import { MiniMap } from './slopeMini';
@@ -12484,6 +12485,17 @@ async function start() {
   let warmWaiters: (() => void)[] = [];
   const warmedSoon = (most = 7000) => new Promise<void>((r) => { warmWaiters.push(r); setTimeout(r, most); });
   /** Everything there is shown, and drawn wherever it is (not passed over as out of sight); and how to put it all back as it was. */
+  /** What of a land is not drawn from where it is too small to be seen (`Smalls`): its finishes, its caves without their dungeons, its village. */
+  const smallsOf = new WeakMap<Land, Smalls>();
+  const smallsSeen = () => {
+    let s = smallsOf.get(land);
+    if (!s) {
+      const caves = [(land as CaveLand).cave, ...((land as Land & { caves?: (Cave | undefined)[] }).caves ?? []), (land as TrailLand).forgotten?.cave];
+      s = new Smalls(land.group.children.filter((c) => c.name === 'finish' || c.name === 'cave' || c.name === 'town'), new Set(caves.flatMap((c) => (c ? [c.inner] : []))));
+      smallsOf.set(land, s);
+    }
+    s.update(camera.position, camera.fov);
+  };
   const showEverything = (): (() => void) => {
     const undo: (() => void)[] = [];
     for (const o of warmWith) if (!o.parent) { scene.add(o); undo.push(() => o.removeFromParent()); }
@@ -12491,10 +12503,12 @@ async function start() {
     scene.traverse((o) => {
       // (Not what has no shape yet: made when it is first wanted, it is drawn then.)
       if ((o as Mesh).isMesh && !(o as Mesh).geometry.getAttribute('position')) return;
-      if (o.visible && !o.frustumCulled) return;
+      // (Nor left out for being small where it is, `smallsSeen`: made with the rest, not at a jolt as it is come up to.)
+      const mask = o.layers.mask;
+      if (o.visible && !o.frustumCulled && mask) return;
       const shown = o.visible, culled = o.frustumCulled;
-      o.visible = true; o.frustumCulled = false;
-      undo.push(() => { o.visible = shown; o.frustumCulled = culled; });
+      o.visible = true; o.frustumCulled = false; if (!mask) o.layers.mask = 1;
+      undo.push(() => { o.visible = shown; o.frustumCulled = culled; o.layers.mask = mask; });
     });
     return () => { for (let i = undo.length - 1; i >= 0; i--) undo[i](); };
   };
@@ -12864,6 +12878,7 @@ async function start() {
     land.keepAbout(s.p.x, s.p.z, s.p.y - ground(s.p.x, s.p.z));
     land.lod?.(camera.position.x, camera.position.z, terrainLod);
     land.trees?.(camera.position, seconds);
+    smallsSeen();
     stepAloft(dt);
     placeSunShadow(s.p.clone().addScaledVector(camera.getWorldDirection(new Vector3()).setY(0).normalize(), 14));
     if (blurNow() > 0) {
@@ -13420,6 +13435,7 @@ async function start() {
     // (What is drawn about the eye chosen by where it now is, the view placed: at a cut it had been by where it was, for a picture.)
     land.lod?.(camera.position.x, camera.position.z, terrainLod);
     land.trees?.(camera.position, now / 1000);
+    smallsSeen();
     keepReplay(realDt, at);
     // (After the view is placed: the ice is turned to the eye where it now is.)
     stepAloft((mode === 'watch' ? playing && !scrubbing : playing && !menuOpen) ? dt : 0);
@@ -13689,6 +13705,8 @@ async function start() {
     },
     // (Off the piste: whether it is allowed and may be now, how long the skier has been out past the poles, and where they are.)
     tiles: () => land.tileStats?.() ?? null,
+    // (How many of the finishes', caves' and village's pieces are too small to be drawn from here, and of how many.)
+    smalls: () => smallsOf.get(land)?.told ?? null,
     offPiste: () => ({ allowed: offPisteOn, now: offPisteOk(), for: +offPisteFor.toFixed(2), edges: land.edges(ride.down), reach: reachAt(ride.down), left: +ride.left.toFixed(1), village: inVillage() }),
     // (The trigger, held or let go, as the button is, and pulled once as a click does.)
     trigger: (on: boolean) => { firing = on; if (on) { shotClock = SHOT; pull(); } },
