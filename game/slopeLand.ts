@@ -32,6 +32,46 @@ import { plainWoods, SPOTS, treeSpots, WOODS_PAINTED } from './slopePlainTrees';
 import { sliceWoods, type Woods, type WoodsGround } from './slopeTrees';
 import { boulderMaterial, sliceRocks } from './slopeRocks';
 
+/** How many pieces of the country each way lie in one mesh (`Heap`). */
+const HEAPED = 5;
+/** A piece of the land that is drawn or not by itself, whatever else lies in its mesh. */
+interface Piece { show(on: boolean): void }
+/**
+ * Pieces of land in one mesh, each hidden by itself where finer land lies over it: its triangles left out of what is drawn. (A mesh to each had
+ * been half of all that was asked of the graphics card in a frame of Lyngen, some of them five hundred triangles.)
+ */
+class Heap {
+  builder = new MeshBuilder(4096);
+  private readonly spans: { from: number; to: number; on: boolean }[] = [];
+  private from = 0;
+  private mesh: Mesh | null = null;
+  private all: Uint16Array | Uint32Array | null = null;
+  private stale = false;
+  /** What has been laid in it since the last, as a piece. */
+  piece(): Piece {
+    const span = { from: this.from, to: (this.from = this.builder.indexCount), on: true };
+    this.spans.push(span);
+    return { show: (on) => { if (span.on === on) return; span.on = on; if (this.mesh) { this.stale = true; this.mesh.visible = this.spans.some((s) => s.on && s.to > s.from); } } };
+  }
+  laid(made: (B: MeshBuilder) => Mesh): Mesh {
+    const mesh = (this.mesh = made(this.builder)), geometry = mesh.geometry;
+    // (Its points are the mesh's now: not to be kept twice.)
+    this.builder = null!;
+    // (What is drawn is put together anew as it is next drawn, however many of its pieces have come and gone since.)
+    this.stale = this.spans.some((s) => !s.on);
+    mesh.onBeforeRender = () => {
+      if (!this.stale) return;
+      this.stale = false;
+      const index = geometry.index!, out = index.array as Uint16Array | Uint32Array;
+      this.all ??= out.slice();
+      let n = 0;
+      for (const s of this.spans) if (s.on) { out.set(this.all.subarray(s.from, s.to), n); n += s.to - s.from; }
+      geometry.setDrawRange(0, n); index.needsUpdate = true;
+    };
+    return mesh;
+  }
+}
+
 /** Where a point lies against the run: how far along it (`s`), how far to its left (`left`), and which way the run goes there. */
 export interface Frame { s: number; left: number; dx: number; dz: number }
 
@@ -1452,31 +1492,34 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
      * always there, whether its tiles have come or not; and drawn, as it had not been, only where it is in view. A skirt hangs from each,
      * the deeper the steeper it is there: the two stand apart by some metres on a cliff, and what lay between was sky.
      */
-    const pieces: (Object3D | null)[] = [];
+    const pieces: (Piece | null)[] = [];
     const steepOf = (x: number, z: number) => Math.hypot(countryAt(x + 8, z) - countryAt(x - 8, z), countryAt(x, z + 8) - countryAt(x, z - 8)) / 16 || 0;
     const countryPieces = (): Object3D => {
       const all = new Group(), per = Math.round((slice.tiles!.squares * slice.tiles!.cell) / far.cell);
       if (per !== FIT_SMALL) throw new Error('the tiles are not as large as the pieces of the country under them');
+      const across = Math.ceil((far.nx - 1) / per), heaps = new Map<number, Heap>();
       for (let j0 = 0; j0 < far.nz - 1; j0 += per) for (let i0 = 0; i0 < far.nx - 1; i0 += per) {
-        const B = new MeshBuilder(1024), ids = new Map<number, number>();
+        const at = Math.floor(j0 / per / HEAPED) * across + Math.floor(i0 / per / HEAPED);
+        let heap = heaps.get(at);
+        if (!heap) heaps.set(at, (heap = new Heap()));
+        const B = heap.builder, ids = new Map<number, number>();
         const vertex = (i: number, j: number) => { const k = j * far.nx + i; let v = ids.get(k); if (v === undefined) ids.set(k, (v = farPoint(B, i, j))); return v; };
         const hung = (i: number, j: number) => farPoint(B, i, j, 4 + 18 * steepOf(far.x0 + i * far.cell, far.z0 + j * far.cell));
         const any = fitSmall(i0, j0, COUNTRY_WITHIN, farY, (i, j) => i < far.nx - 1 && j < far.nz - 1 && !farOut(i, j), (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
           const a = vertex(ai, aj), b = vertex(bi, bj), c = hung(ai, aj), d = hung(bi, bj);
           B.addTriangle(a, b, c); B.addTriangle(b, d, c); B.addTriangle(a, c, b); B.addTriangle(b, c, d);
         });
-        const piece = any ? lit(B, look.far) : null;
-        if (piece) all.add(piece);
-        pieces.push(piece);
+        pieces.push(any ? heap.piece() : null);
       }
+      for (const heap of heaps.values()) if (heap.builder.indexCount) all.add(heap.laid((B) => lit(B, look.far)));
       return all;
     };
     /**
      * The mountains beyond the country (`SkiSlice.wide`), as its sheet is, with as few triangles as show their shape from where they are
      * seen, six kilometres off and more; in tiles, each drawn only where it is in view.
      */
-    const under = new Map<number, Object3D>();
-    const beyond = (w: Grid, made: (B: MeshBuilder) => Object3D): Object3D => {
+    const under = new Map<number, Piece>();
+    const beyond = (w: Grid, made: (B: MeshBuilder) => Mesh): Object3D => {
       const all = new Group(), W = (i: number, j: number) => w.data[j * w.nx + i], e = w.cell, on = Math.round(e / far.cell);
       all.name = 'beyond';
       // (Next to the country, whose land is not kept again here, a slope is taken from the country's own.)
@@ -1497,8 +1540,13 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) own.push([i0 + i * per, j0 + j * per, true]);
         if (own.some(([i, j]) => isBlock(i / per, j / per))) cuts.push(...own); else cuts.push([i0, j0, false]);
       }
+      const heaps = new Map<string, Heap>();
       for (const [i0, j0, small] of cuts) {
-        const B = new MeshBuilder(4096), ids = new Map<number, number>();
+        // (The small ones four to a mesh.)
+        const at = small ? `${Math.floor(i0 / per / 2)},${Math.floor(j0 / per / 2)}` : `${i0},${j0},whole`;
+        let heap = heaps.get(at);
+        if (!heap) heaps.set(at, (heap = new Heap()));
+        const B = heap.builder, ids = new Map<number, number>();
         const point = (i: number, j: number, y: number, dx = 0, dz = 0) => {
           const h = H(i, j), k = worldSlope(h), gx = (k * (H(i + 1, j) - H(i - 1, j))) / (2 * e), gz = (k * (H(i, j + 1) - H(i, j - 1))) / (2 * e), nl = Math.hypot(gx, 1, gz);
           const hollow = Math.min(1, Math.max(-1, (((H(i + 1, j) + H(i - 1, j) + H(i, j + 1) + H(i, j - 1)) / 4 - h) / e) * 9)), x = w.x0 + i * e + dx, z = w.z0 + j * e + dz;
@@ -1519,10 +1567,10 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
           }
         });
         if (!any) continue;
-        const piece = made(B);
-        all.add(piece);
+        const piece = heap.piece();
         if (small && isBlock(i0 / per, j0 / per)) under.set((j0 / per - bj) * bs!.across + i0 / per - bi, piece);
       }
+      for (const heap of heaps.values()) if (heap.builder.indexCount) all.add(heap.laid(made));
       return all;
     };
     const lit = (builder: MeshBuilder, material: Material) => {
@@ -1692,11 +1740,12 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
      * A block of the country past the far land (`SkiSlice.blocks`), as the far land's own is drawn and in the same pieces, each as large as
      * a tile and hidden while its tile is drawn: whichever of the two came first.
      */
-    const blockPieces = new Map<number, (Object3D | null)[]>(), tiled = new Set<number>(), blockGroup = new Group();
+    const blockPieces = new Map<number, Piece[]>(), tiled = new Set<number>(), blockGroup = new Group();
     blockGroup.name = 'blocks';
     parts.push(blockGroup);
     const block = function* (t: Tile): Generator<void, TileMade> {
-      const { cell: e, squares, margin: m, across } = slice.blocks!, n = squares + 1 + 2 * m, D = t.data!, per = FIT_SMALL, many = squares / per, own: (Object3D | null)[] = [], group = new Group();
+      const { cell: e, squares, margin: m, across } = slice.blocks!, n = squares + 1 + 2 * m, D = t.data!, per = FIT_SMALL, many = squares / per, own: Piece[] = [], heap = new Heap();
+      let mesh: Mesh | null = null;
       const H = (i: number, j: number) => D[(j + m) * n + i + m];
       const point = (B: MeshBuilder, i: number, j: number, drop = 0) => {
         const x = t.x0 + i * e, z = t.z0 + j * e, y = H(i, j), k = worldSlope(y), gx = (k * (H(i + 1, j) - H(i - 1, j))) / (2 * e), gz = (k * (H(i, j + 1) - H(i, j - 1))) / (2 * e), nl = Math.hypot(gx, 1, gz);
@@ -1704,45 +1753,45 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         return B.addVertex(x, y - drop, z, -gx / nl, 1 / nl, -gz / nl, x * 0.012, z * 0.012, 0.3, 0.3, 0.31, y < 0.5 ? 1 : 0, 0, hollow, Math.min(1.3, Math.max(0, (worldHeight(y) - 60) / 600)));
       };
       let done = false;
-      const letGo = () => group.traverse((o) => (o as Mesh).geometry?.dispose());
+      const letGo = () => mesh?.geometry.dispose();
       try {
         for (let q = 0; q < many; q++) {
           for (let p = 0; p < many; p++) {
-            const B = new MeshBuilder(1024), ids = new Map<number, number>();
+            const B = heap.builder, ids = new Map<number, number>();
             const vertex = (i: number, j: number) => { const k = j * n + i; let v = ids.get(k); if (v === undefined) ids.set(k, (v = point(B, i, j))); return v; };
             const hung = (i: number, j: number) => point(B, i, j, 6 + (18 * Math.hypot(H(i + 1, j) - H(i - 1, j), H(i, j + 1) - H(i, j - 1))) / (2 * e));
             fitSmall(p * per, q * per, COUNTRY_WITHIN, H, () => true, (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
               const a = vertex(ai, aj), b = vertex(bi, bj), c = hung(ai, aj), d = hung(bi, bj);
               B.addTriangle(a, b, c); B.addTriangle(b, d, c); B.addTriangle(a, c, b); B.addTriangle(b, c, d);
             });
-            const piece = lit(B, look.far);
-            piece.visible = !tiled.has((t.row * many + q) * across * many + t.column * many + p);
-            own.push(piece); group.add(piece);
+            own.push(heap.piece());
           }
           yield;
         }
+        mesh = heap.laid((B) => lit(B, look.far));
+        yield;
         done = true;
       } finally { if (!done) letGo(); }
-      const key = t.row * across + t.column;
+      const key = t.row * across + t.column, whole = mesh;
       return {
         // (By the tiles drawn as it is shown: some may have come, or gone, as it was being made.)
         show: (on) => {
-          if (!on) { group.removeFromParent(); return; }
-          own.forEach((p, k) => { if (p) p.visible = !tiled.has((t.row * many + Math.floor(k / many)) * across * many + t.column * many + (k % many)); });
-          blockPieces.set(key, own); blockGroup.add(group);
+          if (!on) { whole.removeFromParent(); return; }
+          own.forEach((p, k) => p.show(!tiled.has((t.row * many + Math.floor(k / many)) * across * many + t.column * many + (k % many))));
+          blockPieces.set(key, own); blockGroup.add(whole);
         },
-        dispose: () => { blockPieces.delete(key); group.removeFromParent(); letGo(); },
+        dispose: () => { blockPieces.delete(key); whole.removeFromParent(); letGo(); },
       };
     };
-    const blockCovered = (t: Tile, on: boolean) => { const p = under.get(t.row * slice.blocks!.across + t.column); if (p) p.visible = !on; };
+    const blockCovered = (t: Tile, on: boolean) => { const p = under.get(t.row * slice.blocks!.across + t.column); p?.show(!on); };
     const covers = (t: Tile, on: boolean) => {
       const { across, west = 0, north = 0, squares, cell } = slice.tiles!, c = t.column - west, r = t.row - north, wideOf = Math.round(((far.nx - 1) * far.cell) / (squares * cell));
-      if (c >= 0 && r >= 0 && c < wideOf && r < wideOf) { const p = pieces[r * wideOf + c]; if (p) p.visible = !on; return; }
+      if (c >= 0 && r >= 0 && c < wideOf && r < wideOf) { pieces[r * wideOf + c]?.show(!on); return; }
       const key = t.row * across + t.column, bs = slice.blocks;
       if (on) tiled.add(key); else tiled.delete(key);
       if (!bs) return;
       const many = across / bs.across, p = blockPieces.get(Math.floor(t.row / many) * bs.across + Math.floor(t.column / many))?.[(t.row % many) * many + (t.column % many)];
-      if (p) p.visible = !on;
+      p?.show(!on);
     };
     return { parts, runOf: (g) => lit(gridBuilder(g, () => 0, 1.5, true), look.snow), tile, covered: covers, block, blockCovered };
   }

@@ -64,6 +64,8 @@ export class MeshBuilder {
    */
   private detail = new Uint8Array(0);
   vertexCount = 0;
+  /** How many corners its triangles have so far: where in its index the next one goes. */
+  get indexCount(): number { return this.idx.length; }
 
   addVertex(
     px: number, py: number, pz: number,
