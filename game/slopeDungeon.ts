@@ -4237,6 +4237,8 @@ export class Cave {
     if (this.escape && !this.quake) this.quake = { t: 0, told: false, front: -100, rocks: [], next: 1.2, crush: 0, done: false, last: -1 };
   }
   /** The chest shut again, its gold within: a run begun again. */
+  /** Whoever rose in its last room laid to rest again, to rise when that is next come into. */
+  layAgain(): void { this.met.ghost = false; }
   shutChest(): void { this.chest.opened = false; this.chest.open = 0; this.lid.rotation.x = 0; this.glow.visible = false; this.resetPlot(); }
 
   /** Updates only interior/plug visibility from the eye position, for other caves on the same mountain without touching shared lights. */

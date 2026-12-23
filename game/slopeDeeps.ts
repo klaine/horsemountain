@@ -2577,7 +2577,11 @@ export class Deeps {
   }
   /** A step for a foe, as `walk` takes one on foot, from wherever along the line it is (about `y` high, if told). */
   walkFree(x: number, z: number, tx: number, tz: number, r: number, y?: number): [number, number] {
-    const s = this.nearS(x, z, y), w = this.walk(x, z, tx, tz, y ?? this.plan.floor[s], s, r);
+    const s = this.nearS(x, z, y), lift = this.carry;
+    // (A lift carries the one on foot, not them: all of them had stood on it with the player at once, striking the whole way.)
+    if (lift?.with) this.carry = null;
+    const w = this.walk(x, z, tx, tz, y ?? this.plan.floor[s], s, r);
+    this.carry = lift;
     return w.out === undefined ? [w.x, w.z] : [x, z];
   }
   /** The floor a foe stands on (about `y` high, if told). */
@@ -2614,6 +2618,7 @@ export class Deeps {
   restock() {
     for (const c of this.chests) { c.opened = false; c.open = 0; c.since = -1; c.lid.rotation.x = 0; }
     this.denLeft = null;
+    this.carry = null; this.stood = 0;
     this.seen.fill(0);
   }
   /** As far as it is seen from `s` along the line, either way: so far as the map has it. */

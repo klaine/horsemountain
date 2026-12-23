@@ -1230,9 +1230,10 @@ async function start() {
     // (The pack is declared further on: the first run is laid before that line is come to, when even looking at it throws.)
     let had: Pack | null = null;
     try { had = pack; } catch { /* (not yet) */ }
-    if (had) return had.maps().get(kind) ?? null;
+    // (Or one of a piste of its land, as were found before: the land is laid whole, under its first piste's name, and those had shown nothing.)
+    if (had) return had.maps().get(kind) ?? [...had.maps()].find(([run]) => hostOf(run as LandKind) === kind)?.[1] ?? null;
     if (query.get('pack') === '0') return null;
-    try { const items = (JSON.parse(localStorage.getItem('slope.pack') ?? 'null')?.items ?? []) as Item[]; return items.filter((i) => i.map?.run === kind).pop()?.map ?? null; } catch { return null; }
+    try { const items = (JSON.parse(localStorage.getItem('slope.pack') ?? 'null')?.items ?? []) as Item[]; return (items.filter((i) => i.map?.run === kind).pop() ?? items.filter((i) => i.map && hostOf(i.map.run as LandKind) === kind).pop())?.map ?? null; } catch { return null; }
   };
   /** A village, read once from beside the slices (`villageFile`); none where it could not be had. */
   const villages = new Map<string, Promise<Village | null>>();
@@ -3969,7 +3970,7 @@ async function start() {
     if (mapLaysOut === landKind && !trip?.swapped && mode === 'ride') { mapLaysOut = null; void setLand(runKind, true); return; }
     // (Every cave of the land, not only the one nearest: on a run that parts, one plundered and left by the deeps for the other had
     // stayed plundered, and still coming down, run after run; and a forgotten slope's with the run's own.)
-    for (const c of new Set([caveNow(), (land as CaveLand).cave, ...((land as Land & { caves?: (Cave | undefined)[] }).caves ?? []), (land as TrailLand).forgotten?.cave])) c?.shutChest();
+    for (const c of new Set([caveNow(), (land as CaveLand).cave, ...((land as Land & { caves?: (Cave | undefined)[] }).caves ?? []), (land as TrailLand).forgotten?.cave, (land as VillageLand).crypt])) c?.shutChest();
     bossDue = null;
     townLeft = false; closeTown(); stock = []; fished = 0;
     // (And the dusk slept into at the inn: day again, however the village was left.)
@@ -4742,7 +4743,11 @@ async function start() {
     return ground(x, z) < 1.5 ? 'that is the sea' : '';
   };
   const dropAt = (x: number, z: number) => {
+    // (A map just found lays the land anew as the run next begins from its top, not now: the drop had been lost to it.)
+    const lays = mapLaysOut;
+    mapLaysOut = null;
     restart();
+    mapLaysOut = lays;
     fromTop = false;
     const dir = fallLine(x, z, runDir(land.frame(x, z)));
     standIn(x, z, dir, 0);
@@ -8124,6 +8129,8 @@ async function start() {
     // (Nor anything it rode: watched from the buggy the horse had stayed hidden, and from the sled the demo's skier went down on it.)
     if (sledding) hopOff();
     cart.group.visible = false; sledAsked = heliAsked = buggyAsked = false; heliGoing = null; buggyLeft = null; inBore = false;
+    // (And out of any tunnel: its floor had stayed the ground, wherever the demo went.)
+    land.goIn?.(0, 0, Infinity);
     atWheelNow(false); buggy.hide(); quietMachines();
     endCatapult();
     letAimGo();
@@ -9756,6 +9763,7 @@ async function start() {
     if (health > 0) return;
     beaten = HEALTH.beaten;
     firing = false;
+    if (foot.town) closeTown();
     tell('Beaten', `${what} brought you down · a new run in a moment`, true, 1e9);
     if (!flyingDemo && !quiet) runOver = { what: 'Beaten in the cave', why: `${what} brought you down`, bad: true, drop: Number(downEl.textContent) || 0, time: ride.time };
   };
@@ -9835,12 +9843,14 @@ async function start() {
     return item;
   };
   /** The runs a map may be of: those with caves, where each is, the run ridden, and those mapped already. */
-  const mapsNow = (): Maps | undefined => (pack ? { runs: runs.filter((r) => r.cave && r.trail !== false).map((r) => ({ id: r.id, where: r.where ?? r.label })), here: landKind, had: new Set(pack.maps().keys()) } : undefined);
+  const mapsNow = (): Maps | undefined => (pack ? { runs: runs.filter((r) => r.cave && r.trail !== false && !r.of).map((r) => ({ id: r.id, where: r.where ?? r.label })), here: landKind, had: new Set(pack.maps().keys()) } : undefined);
   /**
    * A map found of the run ridden: that run, laid again with its forgotten slope when it next begins (`restart`), if it is the run
    * ridden then. (Kept as only that one had been found, a trip to another run begun since ended with the run left laid again over it.)
    */
   let mapLaysOut: LandKind | null = null;
+  /** The dungeon whose great one is up and about, if one is. */
+  let raisedIn: Cave | null = null;
   /** Something found come to the player: put in the pack (worn, or read, if it can be), said, and a chime. */
   const takeLoot = (item: Item) => {
     if (!pack) return;
@@ -10015,6 +10025,7 @@ async function start() {
       if (horde.about) clearGun!();
       endArena(true);
       firing = false;
+      wardRing.mesh.visible = false; windRings.count = 0;
       return;
     }
     if (watching && (t < huntAt - 0.01 || t > huntAt + 1)) clearGun!();
@@ -10253,7 +10264,7 @@ async function start() {
       if (t && (raid || raidAfter > 0)) { horde.within(going, townDen(t), { at: rider.position, down: now.down, left: now.left, v, reach: 0.9 }, struck, raid && raid.downed + horde.where().length < raid.of ? 9 : 0); stepRaid(); }
     } else if (foot && cave) {
       horde.within(going, den(cave), { at: rider.position, down: now.down, left: now.left, v, reach: 0.9 }, struck);
-      if (bossDue && horde.summon('barrow-king', bossDue.at.x, bossDue.at.z, bossDue.at.y, bossDue.title, bossDue.strong)) bossDue = null;
+      if (bossDue && horde.summon('barrow-king', bossDue.at.x, bossDue.at.z, bossDue.at.y, bossDue.title, bossDue.strong)) { bossDue = null; raisedIn = cave; }
     }
     else {
       const hg = { ground, at: land.at, edges: land.edges, length: land.length, ...hordeWays() }, quarry = { at: rider.position, down: now.down, left: now.left, v, reach: who === 'person' ? 0.9 : 1.5 };
@@ -10399,6 +10410,14 @@ async function start() {
   /** On foot no more, quietly: the skier back as it was on its skis (the rider back in the saddle), the rack bare. */
   const leaveFoot = () => {
     if (!foot) return;
+    horde.dodging = false;
+    // (Out of the village however it is left, by the menu too: its panel had stayed open over the demo, its dusk and its raid gone on, and the finish not been shown again.)
+    if (foot.town || foot.crypt) {
+      closeTown();
+      nightfall = false;
+      if (raid) { raid = null; const t = townNow(); if (t) t.indoors = false; }
+      for (const c of land.group.children) if (c.name === 'finish') c.visible = true;
+    }
     seeThrough.on.value = 0;
     seeThrough.room.value.set(0, 0, 0, 0);
     townInside = null;
@@ -10872,6 +10891,8 @@ async function start() {
     return take;
   };
   horde.onRecover = (at, gold) => { pack?.pay(gold); const s = overPictureAt(at.clone().addScaledVector(UP, 1)); if (s) popUp(s, `+${gold} gold`, 'trick', 'got it back'); gunSound.hear('ring'); };
+  // (A great one left so far behind that it is let go of: laid to rest again, to rise as its room is next come into. It had been lost until the run began again.)
+  horde.onLeft = () => { raisedIn?.layAgain(); raisedIn = null; };
   horde.onWhiff = (at) => dmgPop(at.clone().addScaledVector(UP, 1.6), 'missed', 'miss');
   horde.onPit = (at, kind) => { orcDowned(at, 'slain', kind); const s = overPictureAt(at.clone().addScaledVector(UP, 1)); if (s) popUp(s, 'Into the pit!', 'trick', 'knocked into the chasm'); gunSound.grunt(); };
   horde.onTrap = (at, down, kind) => { dmgPop(at.clone().addScaledVector(UP, 1.8), down ? 'skewered' : 'darts', 'hurt'); gunSound.hear('swish'); if (down) orcDowned(at, 'slain', kind); };
@@ -11034,6 +11055,8 @@ async function start() {
     Object.assign(f, { town: true, crypt: false, x: church.at.x + o.x, z: church.at.z + o.z, speed: 0, slide: undefined });
     f.y = land.height(f.x, f.z);
     town.forget();
+    // (Met already, as one stepped out of: it had taken the one coming up straight back in.)
+    church.met = true;
     tell('Back up the stair', 'out of the crypt, at the church door', false, 3);
     placed = false;
   };
@@ -11087,6 +11110,9 @@ async function start() {
     const move = up.multiplyScalar(sy).addScaledVector(right, sx);
     if (footPad.walk) { const g = footGround(footPad.ndc); if (g) footPad.to = g; }
     heal(dt);
+    // (Beaten, no step more: walked on to a bed or a cup of cider, it was healed, and the new run that was said never came.)
+    if (beaten) { move.set(0, 0, 0); footPad.to = null; }
+    horde.dodging = dodge.safe > 0;
     if (move.lengthSq() > 0.01) footPad.to = null;
     else if (footPad.to) { const d = new Vector3(footPad.to.x - f.x, 0, footPad.to.z - f.z), l = d.length(); if (l < 0.3) footPad.to = null; else move.copy(d.divideScalar(l)); }
     const amount = Math.min(1, move.length());
@@ -11245,7 +11271,9 @@ async function start() {
         return [{ title: `Temper the ${it.name} · ${done ? 'done all it can' : `${cost} gold`}`, line: t.say, can: !done && gold >= cost, take: () => { p.pay(-cost); p.improve(it.id, t.more); townSays.textContent = '"There. Try that against the dead."'; gunSound.hear('chop'); } }];
       });
       case 'trader': {
-        if (!stock.length) stock = [0, 1, 2].map((i) => rollLoot(stockRng.fork(`${Date.now()} ${i}`), i === 2 ? 'boss' : 'chest', p.read, `bought from Ylva's stall in ${townName()}`, orcsOn, mapsNow()));
+        // (Each rolled knowing the books among those before it: it had offered the same one twice.)
+        const books = new Set(p.read);
+        if (!stock.length) stock = [0, 1, 2].map((i) => { const it = rollLoot(stockRng.fork(`${Date.now()} ${i}`), i === 2 ? 'boss' : 'chest', books, `bought from Ylva's stall in ${townName()}`, orcsOn, mapsNow()); if (it.book) books.add(it.book); return it; });
         const sell = p.items.filter((it) => !it.book && !it.map && !Object.values(p.worn).includes(it.id));
         return [
           ...stock.map((it) => ({ title: `${it.name} · ${RARITY_PRICE[it.rarity]} gold`, line: `${kindOf(it)}: ${linesOf(it).slice(0, 2).join('; ')}`, can: gold >= RARITY_PRICE[it.rarity], take: () => { p.pay(-RARITY_PRICE[it.rarity]); stock = stock.filter((x) => x !== it); const on = p.add(it); if (it.map?.run === landKind) mapLaysOut = landKind; townSays.textContent = `"${on ? "It suits you. Wear it well." : "It's in your pack."}"`; } })),

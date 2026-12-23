@@ -169,6 +169,8 @@ export class Horde {
   private greatAt = -Infinity;
   /** Whether the one struck at in a den is out of the way of blows a moment (`slope.ts`, its dodge): each wind-up ending then misses. */
   dodging = false;
+  /** A great one on foot under the mountain let go of, too far behind. */
+  onLeft?: () => void;
   /** Told of a blow that fell on nothing, of one knocked into a pit, and of one knocked onto a trap's plate (and whether it fell). */
   onWhiff: ((at: Vector3, kind: FoeKind) => void) | null = null;
   onPit: ((at: Vector3, kind: FoeKind, who: number) => void) | null = null;
@@ -660,7 +662,9 @@ export class Horde {
       if (b.state === 'come') {
         b.reel = Math.max(0, b.reel - dt);
         const to = q.at, d = Math.hypot(to.x - b.p.x, to.z - b.p.z), reach = 0.75 + 0.35 * b.size;
-        if (d > 45) { this.letGo(b); continue; }
+        if (d > 45) { this.letGo(b); if (b.kind.titles) this.onLeft?.(); continue; }
+        // (On one floor with it: they had struck through the floor of a stair, and up at one in a room under the village.)
+        const level = Math.abs(to.y - b.p.y) < (b.role === 'archer' ? 6 : 2.5);
         // (Knocked back by a blow: carried on as far as the walls let it, into the pit if that is where it goes, onto a trap's plate.)
         if (b.kb.lengthSq() > 0.01) {
           const tx = b.p.x + b.kb.x * dt, tz = b.p.z + b.kb.z * dt, h = den.hazard?.(tx, tz, b.p.y) ?? null;
@@ -690,14 +694,14 @@ export class Horde {
         const archer = b.role === 'archer', shoots = archer && d > 4 && d < 11;
         // (Come up to it: it winds up, standing and turning to it, then lunges; still in reach at the end, it strikes; stepped out of
         // reach, or away (`dodging`), the blow falls on nothing.)
-        if ((archer ? shoots : d < reach + 0.15) && b.since > b.next && b.wind <= 0) { b.wind = b.windOf = (archer ? 0.85 : WIND[b.kind.name] ?? 0.6) * (b.phase === 2 ? 0.7 : 1); }
+        if (level && (archer ? shoots : d < reach + 0.15) && b.since > b.next && b.wind <= 0) { b.wind = b.windOf = (archer ? 0.85 : WIND[b.kind.name] ?? 0.6) * (b.phase === 2 ? 0.7 : 1); }
         if (b.wind > 0) {
           b.wind -= dt;
           if (b.wind <= 0) {
             b.wind = 0;
             b.next = b.since + (archer ? 2.2 : 1.6);
             if (archer) this.loose(b, to);
-            else if (d < reach + 0.6 && !this.dodging) strike(b.p.clone(), b.kind, this.foes.indexOf(b)); else this.onWhiff?.(b.p.clone(), b.kind);
+            else if (level && d < reach + 0.6 && !this.dodging) strike(b.p.clone(), b.kind, this.foes.indexOf(b)); else this.onWhiff?.(b.p.clone(), b.kind);
           }
         }
         // (A great one met as it comes near enough to be seen in the dark.)
