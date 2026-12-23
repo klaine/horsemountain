@@ -221,8 +221,8 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
   const still = (p: N): N => (Fn as N)(() => { const q = p.toVar(); (positionPrevious as N).assign(q); return q; })();
   const tops: N = uniformArray(shown.high, 'float');
   sheet.positionNode = still(at.xyz.add(side.mul(positionGeometry.x.mul(size).mul(wide))).add((vec3 as N)(0, positionGeometry.y.mul(size).mul(tops.element(as.x.add(0.5).toInt())), 0)));
-  // (Turned to the eye by little: of a grown tree's sprays half have their lit side to the eye wherever the sun is, and a sheet turned from it was near black.)
-  sheet.normalNode = transformNormalToView(varying(normalize(flat.mul(0.2).add(side.mul(positionGeometry.x.mul(1.1))).add(vec3(0, 0.9, 0)))));
+  // (Turned to the eye by little: of a grown tree's sprays half have their lit side to the eye wherever the sun is, and a sheet turned from it was near black. Turned more than this, it was a fifth lighter than the tree it gives way to on one side of the sun, and a seventh darker on the other.)
+  sheet.normalNode = transformNormalToView(varying(normalize(flat.mul(0.06).add(side.mul(positionGeometry.x.mul(1.1))).add(vec3(0, 0.9, 0)))));
   {
     // Which side of it is seen: the way to the eye, less how far the tree itself is turned (as `gather` turns those grown); and the picture on
     // either side of that, one going over into the other between them.
