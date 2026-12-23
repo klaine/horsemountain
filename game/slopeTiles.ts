@@ -38,7 +38,7 @@ export interface Tile {
   /** How it is drawn now. */
   kind: TileKind | null;
 }
-interface Kept extends Tile { has: boolean; fetching: AbortController | null; finer: AbortController | null; tries: number; after: number; made: TileMade | null }
+interface Kept extends Tile { has: boolean; fetching: AbortController | null; finer: AbortController | null; tries: number; after: number; /** When it may be made again, having failed to be. */ remake: number; made: TileMade | null }
 
 export interface Tiles {
   /** A frame of it, the eye at a point, so `high` over the ground: `share` of its reach, less on a device that is spared. */
@@ -70,7 +70,7 @@ export function streamTiles(set: TileSet, o: {
   const { across, squares, margin, cell } = set, down = set.down ?? across, west = set.west ?? 0, north = set.north ?? 0, REACHES = o.reach ?? REACH, size = squares * cell, n = squares + 1 + 2 * margin, bits = atob(set.has), half = o.fine && set.fine ? atob(set.fine.has) : '', metre = half ? atob(set.fine!.metre) : '';
   const tiles: Kept[] = Array.from({ length: across * down }, (_, k) => ({
     row: Math.floor(k / across), column: k % across, x0: o.x0 + ((k % across) - west) * size, z0: o.z0 + (Math.floor(k / across) - north) * size,
-    data: null, fine: null, by: 1, came: null, half: null, quarter: null, finer: null, has: ((bits.charCodeAt(k >> 3) >> (k & 7)) & 1) === 1, fetching: null, tries: 0, after: 0, kind: null, made: null,
+    data: null, fine: null, by: 1, came: null, half: null, quarter: null, finer: null, has: ((bits.charCodeAt(k >> 3) >> (k & 7)) & 1) === 1, fetching: null, tries: 0, after: 0, remake: 0, kind: null, made: null,
   }));
   let making: { t: Kept; kind: TileKind; steps: Generator<void, TileMade> } | null = null, gone = false, bytes = 0, longest = 0;
   let last: { x: number; z: number; now: number } | null = null, vx = 0, vz = 0;
@@ -167,7 +167,7 @@ export function streamTiles(set: TileSet, o: {
       const until = performance.now() + BUDGET;
       do {
         if (!making) {
-          const next = wanted.find((w) => w.t.data && w.t.kind !== kindOf(w) && now >= w.t.after);
+          const next = wanted.find((w) => w.t.data && w.t.kind !== kindOf(w) && now >= w.t.remake);
           if (!next) break;
           const kind = kindOf(next);
           making = { t: next.t, kind, steps: o.make(next.t, kind) };
@@ -176,7 +176,7 @@ export function streamTiles(set: TileSet, o: {
         let step: IteratorResult<void, TileMade>;
         // (One that cannot be made, for want of memory say, leaves what is there standing and is tried again in a while: it had been let go
         // of for nothing, and the ground there was a hole.)
-        try { step = making.steps.next(); } catch (e) { console.warn('a piece of the land could not be made', e); making = null; t.after = now + 5000; break; }
+        try { step = making.steps.next(); } catch (e) { console.warn('a piece of the land could not be made', e); making = null; t.remake = now + 5000; break; }
         longest = Math.max(longest, performance.now() - t0);
         if (step.done) {
           making = null;

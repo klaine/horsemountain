@@ -129,7 +129,8 @@ export function sliceRocks(g: RockGround): { group: Group; update(eye: { x: numb
     group.add(mesh);
     return { mesh, at, lots };
   });
-  const last = new Vector3(0, -1e6, 0);
+  // (Never gathered yet: far off across the land, by which it is told. Far down, the run's top being its nought, none lay there till one had ridden off.)
+  const last = new Vector3(Infinity, 0, 0);
   return {
     group,
     update(eye) {
