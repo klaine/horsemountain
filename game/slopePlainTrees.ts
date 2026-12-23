@@ -299,14 +299,20 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
       m.setColorAt(m.count - 1, C.setScalar(tone(t.own)));
     };
     for (const k of seen) for (const of of near) for (const t of of.get(k) ?? []) {
-      if (Math.abs(t.x - eye.x) > NEAR[1] || Math.abs(t.z - eye.z) > NEAR[1]) continue;
+      // (Across the land first: the ground asked only where one may stand.)
+      const reach = NEAR[0] + (NEAR[1] - NEAR[0]) * t.own, dx = t.x - eye.x, dz = t.z - eye.z;
+      if (dx * dx + dz * dz >= reach * reach) continue;
       const y = g.heightAt(t.x, t.z) - buried - 0.15, off = Math.hypot(t.x - eye.x, y - eye.y, t.z - eye.z);
-      if (off >= NEAR[0] + (NEAR[1] - NEAR[0]) * t.own) continue;
+      if (off >= reach) continue;
       if (off < CASTS) stand(t, y); else far.push([t, y]);
     }
     for (const m of grown) m.userData.casts = m.count;
     for (const [t, y] of far) stand(t, y);
-    for (const m of grown) { m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
+    for (const m of grown) { m.visible = m.count > 0;
+      if (!m.visible) continue;
+      // (Only those there are sent to the graphics card, not all there is room for.)
+      for (const [a, of] of [[m.instanceMatrix, 16], [m.instanceColor!, 3]] as const) { a.clearUpdateRanges(); a.addUpdateRange(0, m.count * of); a.needsUpdate = true; }
+    }
   };
   const shareAt = (d: number) => { const s = Math.min(1, Math.max(0, (d - THIN[0]) / (THIN[1] - THIN[0]))); return 1 - (1 - LEAST) * s * s * (3 - 2 * s); };
 
