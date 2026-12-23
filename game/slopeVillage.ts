@@ -1118,6 +1118,10 @@ export class VillageLook {
     }
     const s = this.smoke;
     if (!s) return;
+    // (Too far off to be seen, not worked out: it had been, two hundred puffs a frame, wherever on the mountain one was.)
+    const from = s.spots[0], seen = !!from && Math.hypot(eye.x - from.x, eye.y - from.y, eye.z - from.z) < SMOKE.seen;
+    s.mesh.visible = seen;
+    if (!seen) return;
     const m = this.smokeM, q = this.smokeQ, sc = this.smokeSc, p = this.smokeP;
     s.spots.forEach((at, i) => {
       for (let k = 0; k < SMOKE.puffs; k++) {
@@ -1561,7 +1565,7 @@ function lampGlass(at: [number, number, number][]): Group {
 }
 
 /** How the smoke rises: puffs to a column, how long each takes to rise, how high, how big it grows, which way it drifts. */
-const SMOKE = { puffs: 5, rise: 7, high: 7, size: [0.5, 2.4], drift: [1.6, -0.8] };
+const SMOKE = { /** From how far the village's smoke is seen, metres. */ seen: 1800, puffs: 5, rise: 7, high: 7, size: [0.5, 2.4], drift: [1.6, -0.8] };
 /** The smoke's puffs, soft grey-white, each its own faded, over the spots it rises from. */
 function smokeOf(spots: { x: number; y: number; z: number; w: number }[], into: Group) {
   const c = document.createElement('canvas');

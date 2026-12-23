@@ -824,7 +824,7 @@
     body.flying:not(.menu-open) #flight, body.driving:not(.menu-open) #flight { display: block; }
     body.driving #flight { min-width: 250px; text-align: center; font-variant-numeric: tabular-nums; background-image: linear-gradient(#e2b36b, #e2b36b); background-repeat: no-repeat; background-position: left bottom; background-size: calc(var(--revs, 0) * 100%) 3px; }
     /* (On a phone upright, clear of the stick: up under what is told.) */
-    @media (max-width: 640px) and (orientation: portrait) { body.driving #flight { left: 16px; bottom: auto; top: calc(132px + env(safe-area-inset-top, 0px)); transform: none; } }
+    @media (max-width: 640px) and (orientation: portrait) { body.driving #flight, body.flying #flight { left: 16px; bottom: auto; top: calc(132px + env(safe-area-inset-top, 0px)); transform: none; } }
     body.driving #flight.red { background-image: linear-gradient(#ff5a3c, #ff5a3c); }
     /* Braking by touch (asked: touch players could not brake: only Shift or a mouse button held did it): held, over the stick, where the
        thumb that steers reaches it; on a phone or a tablet only, the mouse brakes by its button. */
@@ -861,9 +861,21 @@
     @keyframes lootInHud { from { opacity: 0; translate: 0 -14px; scale: .94; } to { opacity: 1; translate: 0 0; scale: 1; } }
     body.hud #where { top: var(--under); }
     body.hud.info #told { top: calc(var(--under) + 78px); }
+    /* (What the flow is at, under what has just happened, on a phone upright, where both stand at the left.) */
+    @media (max-width: 640px) and (orientation: portrait) {
+      body.hud:has(#told.shown) #flow { top: calc(var(--under) + 66px); }
+      body.hud:has(#bosses .boss) #flow { top: calc(var(--under) + 44px); }
+      body.hud:has(#bosses .boss):has(#told.shown) #flow { top: calc(var(--under) + 110px); }
+      body.hud.info:has(#told.shown) #flow { top: calc(var(--under) + 144px); }
+    }
     /* (The run as a rail: its top, its kickers as brass ticks, the cave, its foot; how far down it the skier is. The minimap, tapped.) */
     body.hud #rail:not([hidden]) { display: block; position: fixed; top: var(--under); right: var(--gutter-r); z-index: 2; width: 30px; height: min(300px, 36dvh); padding: 0;
       border: 0; border-radius: 15px; background: rgba(11, 10, 9, .5); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+    /* (On open land, down to the buggy's button and no further.) */
+    @media (orientation: portrait) {
+      body.hud:has(#buggy:not([hidden])) #rail:not([hidden]) { height: min(300px, 36dvh, calc(100dvh - var(--under) - 374px - env(safe-area-inset-bottom, 0px))); }
+      body.hud.autoaim:has(#buggy:not([hidden])) #rail:not([hidden]) { height: min(300px, 36dvh, calc(100dvh - var(--under) - 452px - env(safe-area-inset-bottom, 0px))); }
+    }
     #rail .track, #rail .done { position: absolute; left: 13.5px; top: 14px; width: 3px; border-radius: 2px; }
     #rail .track { bottom: 14px; background: rgba(232, 226, 214, .32); }
     #rail .done { height: calc((100% - 28px) * var(--at, 0)); background: var(--ink); }

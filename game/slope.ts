@@ -419,7 +419,8 @@ const loading = (() => {
       if (!opening) return counted ? part(sub, text ?? STAGES[i][2]) : busy(text ?? STAGES[i][2]);
       if (stage >= 0) times.push([STAGES[stage][0], Math.round(now - began)]);
       began = now; if (i > stage) { sub = 0; detailText = ''; } stage = Math.max(stage, i);
-      box.classList.remove('waiting');
+      // (`failed` too: the program come after the page had given it up, on a slow line, and opening after all.)
+      box.classList.remove('waiting', 'failed');
       say.textContent = text ?? STAGES[i][2];
       show();
       return paint();
@@ -1092,8 +1093,12 @@ async function start() {
   const letGoOf = (o: Object3D, keep?: (g: BufferGeometry) => boolean) => toLetGo.push(() => o.traverse((m) => { if (!(m as Mesh).isMesh) return; if (!keep?.((m as Mesh).geometry)) (m as Mesh).geometry.dispose(); (m as Mesh).dispose(); }));
   // The world's run drawn with the game's own materials for land, in their lighter winter forms (`GameLook`; *Snow*, `?snow=plain`
   // for the plain look the page had before). Their textures are painted when first wanted, at 512 (`?tex=` another size).
+  /** What the browser keeps of the player's choices; nothing, while something is only being tried (`unsaved`). */
+  let keepingNothing = false;
+  const keep = (k: string, v: string) => { if (keepingNothing) return; try { localStorage.setItem(`slope.${k}`, v); } catch { /* (not kept) */ } };
+  const kept = (k: string) => { try { return localStorage.getItem(`slope.${k}`); } catch { return null; } };
   type SnowLook = 'game' | 'plain';
-  let snowLook: SnowLook = query.get('snow') ? (query.get('snow') === 'plain' ? 'plain' : 'game') : safe.level >= 1 ? 'plain' : 'game', gameLook: GameLook | null = null;
+  let snowLook: SnowLook = query.get('snow') ? (query.get('snow') === 'plain' ? 'plain' : 'game') : safe.level >= 1 || kept('snow') === 'plain' ? 'plain' : 'game', gameLook: GameLook | null = null;
   // (The game's own trees on the land about the run, with its own materials, on a computer (`slopeTrees.ts`); the same woods drawn simply
   // on a phone or a tablet (`slopePlainTrees.ts`), where each point of the picture costs more. `?trees=game` or `?trees=plain`, either anywhere.)
   const treesAsked = query.get('trees'), gameTrees = treesAsked ? treesAsked !== 'plain' : matchMedia('(hover: hover) and (pointer: fine)').matches;
@@ -3961,7 +3966,7 @@ async function start() {
   /** The run again from the top, going a little. */
   const restart = () => {
     // (A map found of this run: laid again with its forgotten slope, which begins it again.)
-    if (mapLaysOut === landKind && !trip?.swapped && mode === 'ride') { mapLaysOut = null; void setLand(landKind, true); return; }
+    if (mapLaysOut === landKind && !trip?.swapped && mode === 'ride') { mapLaysOut = null; void setLand(runKind, true); return; }
     // (Every cave of the land, not only the one nearest: on a run that parts, one plundered and left by the deeps for the other had
     // stayed plundered, and still coming down, run after run; and a forgotten slope's with the run's own.)
     for (const c of new Set([caveNow(), (land as CaveLand).cave, ...((land as Land & { caves?: (Cave | undefined)[] }).caves ?? []), (land as TrailLand).forgotten?.cave])) c?.shutChest();
@@ -7841,7 +7846,7 @@ async function start() {
     if (tutorialEl.hidden) return;
     tutorialEl.hidden = true; tutorialSeen = true;
     try { localStorage.setItem('slope.tutorial', '1'); } catch { /* (not kept: said once a visit instead) */ }
-    if (tutorialHeld && mode === 'ride') playing = true;
+    if (tutorialHeld) playing = true;
     tutorialHeld = false;
     reflect();
   };
@@ -7879,7 +7884,7 @@ async function start() {
   // (Riding a world's run, another of them chosen here is ridden off to as on the map, `rideOn`.)
   const landButtons = landKinds.map(([label, k, title, detail]) => button('lands', label, () => { if (mode === 'ride' && k !== 'groomed' && landKind !== 'groomed' && hostOf(k) !== landKind) { setMenu(false); rideOn(k); } else void setLand(k); }, title, detail));
   const snowLooks: [string, SnowLook, string][] = [['Detailed', 'game', 'Snow, rock and far country in full detail'], ['Plain', 'plain', 'Plain snow and rock: lighter to draw']];
-  const snowButtons = snowLooks.map(([label, k, title]) => button('snows', label, () => { if (k !== snowLook) { snowLook = k; if (landKind !== 'groomed') void setLand(landKind, true); else reflect(); } }, title));
+  const snowButtons = snowLooks.map(([label, k, title]) => button('snows', label, () => { if (k !== snowLook) { snowLook = k; keep('snow', k); if (landKind !== 'groomed') void setLand(runKind, true); else reflect(); } }, title));
   let landSeq = 0;
   const setLand = async (kind: LandKind, again = false) => {
     const seq = ++landSeq;
@@ -8202,7 +8207,7 @@ async function start() {
   const seek = (x: number) => { const r = line.getBoundingClientRect(); t = clamp(((x - r.left) / r.width) * demo.length, 0, demo.length - 0.01); clearSpray(); };
   line.addEventListener('pointerdown', (e) => { scrubbing = true; line.setPointerCapture(e.pointerId); seek(e.clientX); });
   line.addEventListener('pointermove', (e) => { if (scrubbing) seek(e.clientX); });
-  line.addEventListener('pointerup', () => { scrubbing = false; });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) line.addEventListener(ev, () => { scrubbing = false; });
   line.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { t = clamp(t + (e.key === 'ArrowRight' ? 1 : -1), 0, demo.length - 0.01); clearSpray(); e.preventDefault(); } });
 
   // Riding by the stick at the lower left, under the thumb: where it is held against its middle, as far as its rim; to either side
@@ -8255,12 +8260,14 @@ async function start() {
   canvas.addEventListener('pointercancel', (e) => { if (stickHeld === e.pointerId) letGo(); });
   stickEl.addEventListener('pointerdown', (e) => { stickHeld = e.pointerId; stickEl.setPointerCapture(e.pointerId); holdStick(e); e.preventDefault(); });
   stickEl.addEventListener('pointermove', (e) => { if (stickHeld === e.pointerId) holdStick(e); });
-  stickEl.addEventListener('pointerup', letGo);
-  stickEl.addEventListener('pointercancel', letGo);
+  for (const ev of ['pointerup', 'pointercancel'] as const) stickEl.addEventListener(ev, (e) => { if (stickHeld === e.pointerId) letGo(); });
+  // (How wide it stands, nought put away: told as it changes, not asked of the page's layout every frame.)
+  let stickWide = stickEl.offsetWidth;
+  new ResizeObserver(() => { stickWide = stickEl.offsetWidth; }).observe(stickEl);
   const showStick = () => {
     // (Put away under a thumb, as the run ends or the way back is asked: let go of.)
-    if (stickHeld !== null && stickHeld !== PAD_HELD && !(stickEl.offsetWidth > 1)) letGo();
-    const half = stickEl.offsetWidth / 2 || 66, x = stickHeld !== null ? stick.x : ask.x, y = stickHeld !== null ? stick.y : tilting() ? ask.y : 0;
+    if (stickHeld !== null && stickHeld !== PAD_HELD && !(stickWide > 1)) letGo();
+    const half = stickWide / 2 || 66, x = stickHeld !== null ? stick.x : ask.x, y = stickHeld !== null ? stick.y : tilting() ? ask.y : 0;
     const to = `translate(${(x * half * 0.82).toFixed(1)}px, ${(-y * half * 0.82).toFixed(1)}px)`;
     if (to !== knobAt) { knobAt = to; knob.style.transform = to; }
   };
@@ -8414,7 +8421,9 @@ async function start() {
     // (Flying, W and S are up and down, and not the views they are riding.)
     if (flyingHeli() && (e.code === 'KeyW' || e.code === 'KeyS')) { heliLift[e.code === 'KeyW' ? 'up' : 'down'] = true; e.preventDefault(); return; }
     if (mode === 'ride' && e.key.toLowerCase() === 'z' && !(e.target instanceof HTMLInputElement)) { if (!e.repeat) holdSkate(true); e.preventDefault(); return; }
-    if (mode === 'ride' && e.key === 'Enter' && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLInputElement) && !menuOpen) { if (!e.repeat) askRestart(); e.preventDefault(); return; }
+    // (The menu's button keeps the keys' focus as the menu closes, as with Space above: Enter had opened it again, in place of a new run.)
+    if (mode === 'ride' && e.key === 'Enter' && !menuOpen && e.target instanceof HTMLButtonElement && e.target.id === 'menuButton') e.target.blur();
+    if (mode === 'ride' && e.key === 'Enter' && (!(e.target instanceof HTMLButtonElement) || e.target.id === 'menuButton') && !(e.target instanceof HTMLInputElement) && !menuOpen) { if (!e.repeat) askRestart(); e.preventDefault(); return; }
     // (Carrying arms, Space attacks, held as the button is, in place of pausing; the arms aiming themselves, Q and E, or Tab, lock on
     // the foe to the left or the right.)
     if (mode === 'ride' && armed() && !menuOpen && !(e.target instanceof HTMLInputElement)) {
@@ -9666,7 +9675,6 @@ async function start() {
     const n = Math.max(1, Math.ceil(need / ARM_BLOCK));
     while (armBarBlocks.children.length < n) armBarBlocks.appendChild(document.createElement('i'));
     while (armBarBlocks.children.length > n) armBarBlocks.lastElementChild!.remove();
-    [...armBarBlocks.children].forEach((b, i) => (b as HTMLElement).style.setProperty('--f', clamp(got / ARM_BLOCK - i, 0, 1).toFixed(3)));
     say(armBarNext, won ? by.arm.name : by.next!.name);
     say(armBarLeft, won ? 'Taken up' : `${by.left} more`);
     say(armBarNow, armNow().name);
@@ -9674,6 +9682,7 @@ async function start() {
     const told = won ? `${by.arm.name} taken up` : `${got} of ${need} orcs toward the ${by.next!.name.toLowerCase()}`;
     if (told !== armBarTold) {
       armBarTold = told;
+      for (let i = 0; i < n; i++) (armBarBlocks.children[i] as HTMLElement).style.setProperty('--f', clamp(got / ARM_BLOCK - i, 0, 1).toFixed(3));
       armBar.setAttribute('aria-valuemax', String(need));
       armBar.setAttribute('aria-valuenow', String(got));
       armBar.setAttribute('aria-label', told);
@@ -12471,10 +12480,7 @@ async function start() {
    * and the rest, which had been kept for good, as though chosen in the menu, by a link followed once); and the arms taken up for the
    * orc hunt, watched, which had turned *Orcs & weapons* on for good. Only what is chosen in the menu, or by its keys, is kept.
    */
-  let keepingNothing = false;
   const unsaved = (f: () => void) => { keepingNothing = true; try { f(); } finally { keepingNothing = false; } };
-  const keep = (k: string, v: string) => { if (keepingNothing) return; try { localStorage.setItem(`slope.${k}`, v); } catch { /* (not kept) */ } };
-  const kept = (k: string) => { try { return localStorage.getItem(`slope.${k}`); } catch { return null; } };
   // (What was found, had again as the page opens; `?pack=0` begins with nothing, not forgetting what is kept.)
   pack = new Pack((json) => { if (query.get('pack') !== '0') keep('pack', json); }, query.get('pack') === '0' ? null : kept('pack'));
   pack.onChange = regear;
@@ -12728,7 +12734,7 @@ async function start() {
   $('rideGroomed').onclick = () => rideOn('groomed');
   $('chooseClose').onclick = () => chosen();
   $('openMap').onclick = () => showMap();
-  choose.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; e.preventDefault(); if (mapView.carding) mapView.closeCard(); else chosen(); });
+  choose.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; e.preventDefault(); e.stopPropagation(); if (mapView.carding) mapView.closeCard(); else chosen(); });
   // (Timed from the third frame drawn, not from the page being ready, and held for twenty frames at the least: the first frames, which
   // make the shaders, can take seconds, and the title went by before anything was seen.)
   let introFrames = query.has('nointro') ? -1 : 0, introAt = 0;
@@ -13200,6 +13206,8 @@ async function start() {
     if (!g) {
       if (stickHeld === PAD_HELD) letGo();
       if (pad.brake) { pad.brake = false; want.brakeKey = false; }
+      if (pad.was[0] || pad.was[7]) attackUp();
+      if (pad.was[3]) holdSkate(false);
       pad.was = [];
       return;
     }
@@ -13221,14 +13229,15 @@ async function start() {
       if (hit(11)) callHeli();
       if ((hit(0) || hit(7)) && ((crash && !risesHere) || ride.ended)) askRestart();
       else if (hit(0) || hit(7)) attackDown();
-      if (let_(0) || let_(7)) attackUp();
       if (hit(1) && foot) dodgeNow();
       if (hit(2) && playing) start180();
       if (hit(3)) holdSkate(true);
-      if (let_(3)) holdSkate(false);
       if (rolling() && hit(4)) cycleLock(-1);
       if (rolling() && hit(5)) cycleLock(1);
     }
+    // (Let go of whatever is open: held as the menu was called and let go of in it, they had gone on by themselves after it.)
+    if (let_(0) || let_(7)) attackUp();
+    if (let_(3)) holdSkate(false);
     const brake = riding && (down(1) || down(6));
     if (brake !== pad.brake) { pad.brake = brake; want.brakeKey = brake; }
     pad.was = g.buttons.map((_, i) => down(i));
@@ -13269,7 +13278,7 @@ async function start() {
     stepIntro(now);
     if (drawnFrames >= 0 && ++drawnFrames > 2) { drawnFrames = -1; loading.done(); openedAt = performance.now(); }
     // (Not while the ride is held: its frames, mostly not drawn (`heldStill`), would read as room to spare.)
-    if (!(mode === 'ride' && (!playing || menuOpen))) adapt(now - then);
+    if (playing && !menuOpen) adapt(now - then);
     then = now;
     let at: Now;
     if (mode === 'watch') {

@@ -94,7 +94,8 @@ export class SnowSound {
         this.skates = gain();
         going(1.17).connect(blade).connect(this.skates).connect(bed);
       }
-      if (this.ctx.state === 'suspended') void this.ctx.resume();
+      // (Safari's engine has a state of its own, `interrupted`, after a call or a lock: left in it, the game was silent until opened again.)
+      if (this.ctx.state !== 'running' && this.ctx.state !== 'closed') void this.ctx.resume();
     } catch { /* (no sound where there is none to be had) */ }
   }
 

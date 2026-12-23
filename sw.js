@@ -19,15 +19,20 @@ const keep = async (request, response) => {
   if (!response || (response.status !== 200 && response.type !== 'opaque')) return;
   const cache = await caches.open(KEPT);
   await cache.put(request, response);
-  // (The program under a new name: the old ones let go of.)
+  // (The program under a new name: the old ones let go of, but one that a page kept still asks for: the resort opened since a game was made
+  // anew, and Lyngen not, Lyngen had found no program with no network.)
   const url = new URL(request.url);
   if (url.origin === location.origin && url.pathname.endsWith('/play.js') && url.search) {
-    for (const k of await cache.keys()) { const u = new URL(k.url); if (u.pathname === url.pathname && u.search !== url.search) await cache.delete(k); }
+    const keys = await cache.keys(), olds = keys.filter((k) => { const u = new URL(k.url); return u.pathname === url.pathname && u.search !== url.search; });
+    if (olds.length) {
+      const pages = (await Promise.all(keys.filter((k) => /(\/|\.html)$/.test(new URL(k.url).pathname)).map(async (k) => (await cache.match(k))?.text()))).join('\n');
+      for (const k of olds) if (!pages.includes(`play.js${new URL(k.url).search}`)) await cache.delete(k);
+    }
   }
-  // Keep cached slope slices bounded (at most 6 JSON slices) so mobile storage doesn't grow unboundedly.
+  // Keep cached slope slices bounded (at most 14 JSON files, as many as the three games have between them) so mobile storage doesn't grow unboundedly.
   if (url.origin === location.origin && url.pathname.includes('/slopes/') && url.pathname.endsWith('.json')) {
     const slices = (await cache.keys()).filter((k) => { const u = new URL(k.url); return u.pathname.includes('/slopes/') && u.pathname.endsWith('.json'); });
-    while (slices.length > 6) await cache.delete(slices.shift());
+    while (slices.length > 14) await cache.delete(slices.shift());
   }
   // (And the land's fine tiles, some ten kilobytes each: as many as cover a land once, those kept longest let go of first.)
   if (tileOf(url)) {
