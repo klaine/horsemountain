@@ -384,12 +384,24 @@ static void snap_dungeon_camera(hm_game *g) {
     g->fovy_deg = 38.0f;
 }
 
+static void skier_take_off(hm_game *g, hm_vec3 v, float nose, float pop, bool plain, bool want_roll);
+/* Thrown into the air by something other than the snow (out of the ice tunnel, off the giant ice jump): a flight of its own, going the way it is
+   thrown. It had flown on with the last jump's spin, clock and sideways speed. */
+static void flung(hm_game *g, float vx, float vy, float vz) {
+    hm_skier *sk = &g->skier;
+    sk->ask_x = sk->ask_y = 0.0f; sk->plan.active = false; sk->out_bump = 0.0f;
+    skier_take_off(g, hm_v3(vx, vy, vz), 0.0f, 0.0f, false, false);
+    sk->from_kicker = true;
+}
+
 void hm_game_enter_cave(hm_game *g) {
     if (g->dungeon.mode != HM_CAVE_NONE) {
         hm_dungeon_exit_to_slope(&g->dungeon, &g->slice,
                                  &g->skier.x, &g->skier.y, &g->skier.z,
                                  &g->skier.heading, &g->skier.speed, &g->skier.vy, &g->skier.airborne);
         g->skier.on_foot = false; g->skier.fallen = false; g->skier.facing = g->skier.heading; g->skier.ski_yaw = g->skier.heading; g->skier.ski_rel = 0.0f;
+        g->skier.tuck_amt = g->skier.tall_amt = 0.0f;
+        flung(g, sinf(g->skier.heading) * g->skier.speed, g->skier.vy, cosf(g->skier.heading) * g->skier.speed);
         hm_vec3 fwd0 = hm_v3(sinf(g->skier.heading), 0.0f, cosf(g->skier.heading));
         g->cam_ahead = fwd0; g->cam_travel = fwd0;
         g->cam_follow = hm_v3(g->skier.x, g->skier.y, g->skier.z);
@@ -502,6 +514,7 @@ static void trigger_crash(hm_game *g, const char *reason) {
     sk->fall_timer = 0.0f;
     sk->fall_roll = (sk->lean_angle >= 0.0f ? 1.0f : -1.0f) * 1.45f;
     sk->airborne = false;
+    sk->g180_active = false;
     sk->from_kicker = false;
     sk->vy = 0.0f;
     sk->land_impulse = 1.0f;
@@ -590,6 +603,8 @@ void hm_game_trigger_return(hm_game *g, int mode) {
         chosen = (g->ret.next_cycle % 7) + 1;
         g->ret.next_cycle = (g->ret.next_cycle + 1) % 7;
     }
+    /* (After the finish, a run begun again: it had stood at the top with its brakes on.) */
+    if (g->score.run_finished) hm_score_begin_run(&g->score, &g->world, g->active_run);
     int keep_cycle = g->ret.next_cycle;
     memset(&g->ret, 0, sizeof(g->ret));
     g->ret.next_cycle = keep_cycle;
@@ -761,6 +776,7 @@ static const hm_trick_entry HM_TRICK_POOL[] = {
     { HM_AIR_AIR,    8, 0, false, 0, 1.06f, 2.02f }, /* 1440 */
     { HM_AIR_AIR,    8, 0, true,  0, 1.08f, 2.08f }, /* Cork 1440 */
     { HM_AIR_AIR,    8, 2, true,  0, 1.10f, 2.12f }, /* Double cork 1440 */
+    { HM_AIR_AIR,    9, 0, false, 0, 1.12f, 2.30f }, /* 1620 */
     { HM_AIR_AIR,   10, 0, false, 0, 1.16f, 2.55f }, /* 1800 */
 };
 
@@ -891,7 +907,7 @@ static void pick_planned_trick(hm_game *g, int k_idx, float t_lip) {
     float air_tuck = (sk->ask_y > 0.3f) ? (est_air * 0.97f) : air_easy;
 
     /* Wildness: slider/setting when pure ski, or earned from Flow/Orcs when Orc Hunt is ON (`wildness()`) */
-    float w = g->combat.enabled ? hm_clampf((g->score.flow - 1.0f) / 5.0f + g->trick_wildness * 0.35f, 0.15f, 1.0f)
+    float w = g->combat.enabled ? hm_clampf((g->score.flow - 1.0f) / 2.2f + g->trick_wildness * 0.35f, 0.15f, 1.0f)
                                 : g->trick_wildness;
 
     const int n_pool = (int)(sizeof(HM_TRICK_POOL) / sizeof(HM_TRICK_POOL[0]));
@@ -902,10 +918,10 @@ static void pick_planned_trick(hm_game *g, int k_idx, float t_lip) {
         float avail = (e->kind == HM_AIR_FLIGHT || e->cork) ? air_tuck : air_easy;
         float need = e->need + (e->halves >= 4 ? 0.06f : 0.0f);
         bool time_ok = (need <= avail);
-        bool setup_ok = (!(e->kind == HM_AIR_FLIGHT || e->cork) || t_lip > 1.15f)
-                     && (e->kind != HM_AIR_FLIP || t_lip > 0.72f);
+        bool setup_ok = (!(e->kind == HM_AIR_FLIGHT || e->cork) || t_lip > 1.25f)
+                     && (e->kind != HM_AIR_FLIP || t_lip > 0.8f);
         if (time_ok && setup_ok) {
-            float dw = (e->wild - w) / 0.18f;
+            float dw = (e->wild - w) / 0.16f;
             weights[i] = expf(-dw * dw) + 0.002f;
             total_w += weights[i];
         } else {
@@ -1082,17 +1098,13 @@ static int compute_trick_points(const hm_skier *sk, float far_m) {
     int flips  = (int)floorf(fabsf(sk->air_flip_to) / TURN + 0.5f);
     int rolls  = (int)floorf(fabsf(sk->air_roll_to) / TURN + 0.5f);
     int style  = dominant_air_style(sk);
-    float base = 80.0f
-               + (float)halves * 130.0f
-               + (float)flips * 360.0f
-               + (float)rolls * 340.0f
-               + (sk->air_cork > 0.01f ? 220.0f : 0.0f)
-               + (style != 0 ? 150.0f : 0.0f)
-               + (sk->air_kind == HM_AIR_FLIGHT ? 120.0f : 0.0f)
-               + (sk->air_front ? 60.0f : 0.0f)
-               + (sk->air_from_switch ? 110.0f : 0.0f);
-    float air_mult = 0.7f + 0.45f * sk->air_time;
-    float pts = base * air_mult + far_m * 6.0f;
+    float grabbed = 0.0f;
+    for (int k = 0; k < 6; k++) grabbed += fminf(1.0f, sk->air_held[k]);
+    float base = 50.0f + 100.0f * (float)halves + 400.0f * (float)flips + 200.0f * (float)(flips > 1 ? flips - 1 : 0)
+               + 350.0f * (float)rolls + 200.0f * (float)(rolls > 1 ? rolls - 1 : 0)
+               + (sk->air_cork > 0.01f ? 150.0f : 0.0f) + 120.0f * fminf(1.5f, grabbed)
+               + (sk->air_from_switch ? 100.0f : 0.0f) + (sk->air_front ? 60.0f : 0.0f);
+    float pts = base * (1.0f + 0.5f * sk->air_time) + 3.0f * far_m;
     bool did_trick = (sk->air_spin_to != 0.0f || sk->air_flip_to != 0.0f || sk->air_roll_to != 0.0f || style != 0);
     if (sk->air_hand && did_trick) pts *= 1.5f; /* `HAND.pays = 1.5` */
     int rounded = ((int)roundf(pts / 10.0f)) * 10;
@@ -1105,6 +1117,13 @@ static void skier_take_off(hm_game *g, hm_vec3 v, float nose, float pop, bool pl
     const float TURN = 6.2831853f;
     const float FLIP_RATE = 1.3f, TRICK_END = 0.42f, SLOWEST = 0.2f, HOLD = 0.6f;
 
+    /* (In the midst of a ground 180: taken off as far round as it has come, as `takeOff` does.) */
+    if (sk->g180_active) {
+        sk->facing = wrap_angle(sk->facing + sk->g180_dir * (float)M_PI * sk->g180_rot);
+        if (sk->g180_rot > 0.5f) sk->riding_switch = !sk->riding_switch;
+        sk->g180_active = false;
+        sk->g180_rot = sk->g180_pitch = sk->g180_sink = 0.0f;
+    }
     if (!plain) soak_velocity(g, &v);
     if (!plain && sk->out_bump > 0.01f) {
         v.y += (g->combat.jump_mult - 1.0f) * 3.0f; /* gear pop bonus only when boots equipped! */
@@ -1180,6 +1199,8 @@ static void skier_take_off(hm_game *g, hm_vec3 v, float nose, float pop, bool pl
     format_trick_name(g, sk, sk->air_trick_name, sizeof(sk->air_trick_name));
 }
 
+/* `TREE` in `slope.ts`: thrown only going straight into one (`STRAIGHT`) faster than `HARD`; else on round it, slowed once by `SLOWS` at the most. */
+static const float TREE_HARD = 19.0f, TREE_STRAIGHT = 0.85f, TREE_SLOWS = 0.55f;
 static bool resolve_obstacle(hm_game *g, hm_hit_info h, hm_vec3 go) {
     if (!h.hit) return false;
     hm_skier *sk = &g->skier;
@@ -1188,7 +1209,7 @@ static bool resolve_obstacle(hm_game *g, hm_hit_info h, hm_vec3 go) {
     float into = -(go.x * h.nx + go.z * h.nz);
     if (into <= 0.0f) return false;
 
-    if (sk->grace_timer <= 0.0f && !g->demo_mode && sk->speed * into > 5.0f) {
+    if (sk->grace_timer <= 0.0f && !g->demo_mode && sk->speed * into > TREE_HARD) {
         trigger_crash(g, h.what);
         return true;
     }
@@ -1202,20 +1223,20 @@ static bool resolve_obstacle(hm_game *g, hm_hit_info h, hm_vec3 go) {
     return false;
 }
 
-/* `TREE` in `slope.ts`: thrown only going straight into one (`STRAIGHT`) faster than `HARD`; else on round it, slowed once by `SLOWS` at the most. */
-static const float TREE_HARD = 19.0f, TREE_STRAIGHT = 0.85f, TREE_SLOWS = 0.55f;
 static bool resolve_tree(hm_game *g, hm_hit_info h, hm_vec3 go, float dt) {
     g->brushed_for = fmaxf(0.0f, g->brushed_for - dt);
     if (!h.hit) return false;
     hm_skier *sk = &g->skier;
-    sk->x += h.nx * h.into;
-    sk->z += h.nz * h.into;
     float into = -(go.x * h.nx + go.z * h.nz);
-    if (into <= 0.0f) return false;
     if (sk->grace_timer <= 0.0f && !g->demo_mode && into > TREE_STRAIGHT && sk->speed * into > TREE_HARD) {
         trigger_crash(g, h.what);
         return true;
     }
+    /* (Between two trees closer than it is broad: held off the one it is against, it squeezes by the other, `intoTree`.) */
+    if (into > 0.0f && g->brushed_for > 0.45f && (g->brushed_x != h.tx || g->brushed_z != h.tz)) return false;
+    sk->x += h.nx * h.into;
+    sk->z += h.nz * h.into;
+    if (into <= 0.0f) return false;
     if (g->brushed_for <= 0.0f || g->brushed_x != h.tx || g->brushed_z != h.tz) sk->speed *= 1.0f - TREE_SLOWS * into * into;
     g->brushed_x = h.tx; g->brushed_z = h.tz; g->brushed_for = 0.6f;
     float sx = go.x + h.nx * into, sz = go.z + h.nz * into, share = sqrtf(sx * sx + sz * sz);
@@ -1243,7 +1264,7 @@ static float weave_now(hm_game *g, float asks, bool may, float body_r, float dt)
     g->weave_wait -= dt;
     if (may && help > 0 && sk->speed > 2.5f) {
         float reach = hm_clampf(sk->speed * (1.0f + 0.28f * (float)help), 9.0f, 56.0f);
-        if (g->weave_wait <= 0.0f) { g->weave_wait = 0.1f; g->weave_count = hm_world_trees_about(&g->world, sk->x, sk->z, reach + 4.0f, g->weave_trees, 64); }
+        if (g->weave_wait <= 0.0f) { g->weave_wait = 0.1f; g->weave_count = hm_world_trees_about(&g->world, sk->x + sinf(sk->heading) * reach * 0.5f, sk->z + cosf(sk->heading) * reach * 0.5f, reach * 0.5f + 6.0f, g->weave_trees, 256); }
         float back = wrap_angle(g->weave_meant - sk->heading), most = OFF[help] * (float)M_PI / 180.0f, back_risk = 0.0f;
         float room = body_r + 0.25f + 0.11f * (float)help, best = 0.0f, sh = sinf(sk->heading), ch = cosf(sk->heading);
         /* (The last of them, where it goes straight on clear: whether the way back is clear too.) */
@@ -1582,8 +1603,9 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
             hm_dungeon_exit_to_slope(&g->dungeon, &g->slice,
                                      &g->skier.x, &g->skier.y, &g->skier.z,
                                      &g->skier.heading, &g->skier.speed, &g->skier.vy, &g->skier.airborne);
-            g->skier.on_foot = false; g->skier.fallen = false; g->skier.from_kicker = true;
-            g->skier.ski_yaw = g->skier.heading;
+            g->skier.on_foot = false; g->skier.fallen = false;
+            g->skier.facing = g->skier.ski_yaw = g->skier.heading; g->skier.tuck_amt = g->skier.tall_amt = 0.0f;
+            flung(g, sinf(g->skier.heading) * g->skier.speed, g->skier.vy, cosf(g->skier.heading) * g->skier.speed);
             g->sfx.trick_chime = true;
         } else {
             float sh = g->dungeon.shake * 0.14f;
@@ -1640,7 +1662,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
     /* ==================== MODE B: OUTDOOR ALPINE MOUNTAIN & VILLAGE ==================== */
     hm_skier *sk = &g->skier;
     sk->land_impulse = 0.0f;
-    if (sk->grace_timer > 0.0f) sk->grace_timer = fmaxf(0.0f, sk->grace_timer - dt);
+    if (sk->grace_timer > 0.0f) sk->grace_timer = fmaxf(0.0f, sk->grace_timer - sim_dt);
     bool landed_this_frame = false;
     float landing_blow = 0.0f;
     float prev_down_s = sk->down_s;
@@ -1714,8 +1736,8 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
         bool keyed = in->left || in->right || in->forward || in->stand_tall;
         if (in->left != in->right) sk->held_turn += sim_dt;
         else sk->held_turn = 0.0f;
-        /* Exact `pushed = 0.62 + 0.38 * smooth((held - 0.35) / 0.9)` from `slope.ts` L3335 */
-        float pushed = 0.62f + 0.38f * smooth01((sk->held_turn - 0.35f) / 0.9f);
+        /* Exact `pushed = 0.62 + 0.38 * smooth((held - 0.5) / 1.3)` from `slope.ts` L3335 */
+        float pushed = 0.62f + 0.38f * smooth01((sk->held_turn - 0.5f) / 1.3f);
         if (keyed) {
             target_ask_x = ((in->right ? 1.0f : 0.0f) - (in->left ? 1.0f : 0.0f)) * pushed;
             target_ask_y = (in->forward ? 1.0f : 0.0f) - (in->stand_tall ? 1.0f : 0.0f);
@@ -1773,13 +1795,8 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     /* LAUNCH off the upturned table lip in a huge parabolic ski-jump V-flight! */
                     g->ret.phase = 2;
                     float launch_spd = 46.0f;
-                    sk->vx = sy * launch_spd;
-                    sk->vz = cy * launch_spd;
-                    sk->vy = 22.0f;
                     sk->speed = launch_spd;
-                    sk->airborne = true;
-                    sk->from_kicker = true;
-                    sk->air_time = 0.0f;
+                    flung(g, sy * launch_spd, 22.0f, cy * launch_spd);
                     sk->grace_timer = 6.0f;
                     g->sfx.trick_chime = true;
                     hm_score_banner(&g->score, "GIANT ICE JUMP LAUNCH!", "Soaring across Horse Mountain!", 3.2f);
@@ -2165,7 +2182,11 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
 
                 sub_tx = weave_now(g, sub_tx, !g->demo_mode && !sk->airborne && !sk->plan.active, (g->rider_kind == HM_RIDER_SKIER) ? 0.35f : 0.60f, sdt);
                 /* Exact `easeAsk` from `slope.ts` L3114-3117 */
-                sk->ask_x += (sub_tx - sk->ask_x) * ease_rate(sdt, 8.0f);
+                {
+                    /* (Quicker over from one edge to the other than out to the end of a turn, by hand.) */
+                    bool over = sub_tx * sk->ask_x < 0.0f && !g->demo_mode && !sk->plan.active;
+                    sk->ask_x += (sub_tx - sk->ask_x) * ease_rate(sdt, over ? 12.0f : 8.0f);
+                }
                 sk->ask_y += (sub_ty - sk->ask_y) * ease_rate(sdt, 8.0f);
                 sk->tuck_amt += (fmaxf(0.0f,  sk->ask_y) - sk->tuck_amt) * ease_rate(sdt, 4.0f);
                 sk->tall_amt += (fmaxf(0.0f, -sk->ask_y) - sk->tall_amt) * ease_rate(sdt, 4.0f);
@@ -2196,12 +2217,18 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     /* Mid-air tree / house crash check */
                     float body_r = (g->rider_kind == HM_RIDER_SKIER) ? 0.35f : 0.60f;
                     hm_hit_info th = hm_world_collide_tree(&g->world, sk->x, sk->z, body_r);
-                    if (th.hit && sk->y < hm_slice_height(&g->slice, sk->x, sk->z) + 5.0f && sk->speed > TREE_HARD && !g->demo_mode) {
-                        trigger_crash(g, "flew into a tree"); goto post_physics;
+                    if (th.hit && sk->y < hm_slice_height(&g->slice, sk->x, sk->z) + 5.0f && !g->demo_mode) {
+                        /* (Past a trunk only grazed, as on the snow.) */
+                        float w = -(sk->vx * th.nx + sk->vz * th.nz);
+                        if (w > TREE_HARD && w > TREE_STRAIGHT * sk->speed) { trigger_crash(g, "flew into a tree"); goto post_physics; }
                     }
                     hm_hit_info hh = hm_world_collide_house(&g->world, sk->x, sk->z, sk->y, body_r, false);
                     if (hh.hit && !g->demo_mode) {
-                        trigger_crash(g, "flew into a house"); goto post_physics;
+                        /* (Thrown going hard into its wall, or down on its roof; else along it.) */
+                        float w = -(sk->vx * hh.nx + sk->vz * hh.nz);
+                        if (w > TREE_HARD || hh.into > 1.5f) { trigger_crash(g, "flew into a house"); goto post_physics; }
+                        sk->x += hh.nx * hh.into; sk->z += hh.nz * hh.into;
+                        if (w > 0.0f) { sk->vx += hh.nx * w; sk->vz += hh.nz * w; }
                     }
 
                     float left = time_to_snow(g, hm_v3(sk->x, sk->y, sk->z), hm_v3(sk->vx, sk->vy, sk->vz));
@@ -2398,7 +2425,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                             sk->save_side = (lean_to < 0.0f) ? -1.0f : 1.0f;
                             sk->save_sat  = (fabsf(flip_left) > 0.21f) ? (flip_left > 0.0f ? 1.0f : -1.0f) : (too_hard ? 0.7f : 0.0f);
                         }
-                        float keep = (natural && landing_blow > heavy) ? 0.78f : (sketchy && off > 0.7f) ? 0.87f : (landing_blow > 9.0f ? 0.90f : 1.0f);
+                        float keep = (natural && landing_blow > heavy) ? 0.78f : (sketchy && off > 0.7f) ? 0.87f : g->demo_mode ? (landing_blow > 9.0f ? 0.90f : 1.0f) : stomped ? 1.0f : 1.0f - 0.1f * smooth01((landing_blow - 7.5f) / 4.0f);
                         sk->speed = hm_v3_len(along_v) * keep;
                         if (hypotf(along_v.x, along_v.z) > 0.4f) sk->heading = atan2f(along_v.x, along_v.z);
                         /* Exact `ride.vy = risingHere()` (`slope.ts` L3246, L3302): prevents phantom bounce off steep landings! */
@@ -2416,11 +2443,9 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                         if (sk->air_kind != HM_AIR_HOP) {
                             format_trick_name(g, sk, sk->air_trick_name, sizeof(sk->air_trick_name));
                             int base_pts = ((int)roundf((float)compute_trick_points(sk, far_m) * (stomped ? 1.15f : sketchy ? 0.6f : 1.0f) / 10.0f)) * 10;
-                            int mult = (int)floorf(g->score.flow + 0.01f);
-                            if (mult < 1) mult = 1;
-                            int total_pts = base_pts * mult;
+                            int total_pts = ((int)roundf((float)base_pts * fmaxf(1.0f, g->score.flow) / 10.0f)) * 10;
                             g->score.score += total_pts;
-                            if (!sketchy) g->score.flow = hm_clampf(g->score.flow + 0.65f, 1.0f, 8.0f); /* (a sketchy one keeps it going, and adds nothing) */
+                            if (!sketchy) g->score.flow = hm_clampf(g->score.flow + 0.5f, 1.0f, 4.0f); /* (a sketchy one keeps it going, and adds nothing) */
                             g->score.flow_timer = 10.0f;
                             g->score.trick_meter = hm_clampf(g->score.trick_meter + 0.14f, 0.0f, 1.0f);
                             g->score.tricks_landed++;
@@ -2616,6 +2641,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     float drag = (0.0065f + (0.0037f - 0.0065f) * sk->tuck_amt + (0.012f - 0.0065f) * sk->tall_amt)
                                / (top_mult * top_mult);
                     float pull = shove_push + skate_push
+                               - ((g->demo_mode || sk->plan.active) ? 0.0f : 2.5f * sk->slip) /* (edges washed out past their hold) */
                                - G * rise * level
                                - (0.04f + 0.5f * sk->stones * smooth01(sk->speed / 6.0f) + 0.12f * sk->deep) * into
                                - (drag + 0.005f * sk->deep) * sk->speed * sk->speed
@@ -2634,11 +2660,14 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
 
                     /* Obstacle collisions (trees, boulders, houses) */
                     float body_r = (g->rider_kind == HM_RIDER_SKIER) ? 0.35f : 0.60f;
+                    float went_x = sk->x, went_z = sk->z;
                     if (resolve_tree(g, hm_world_collide_tree(&g->world, sk->x, sk->z, body_r), go, sdt) ||
                         resolve_obstacle(g, hm_world_collide_boulder(&g->world, sk->x, sk->z, sk->y, body_r), go) ||
                         resolve_obstacle(g, hm_world_collide_house(&g->world, sk->x, sk->z, sk->y, body_r, false), go)) {
                         goto post_physics;
                     }
+                    /* (Put out of a tree or a wall, up the hill or down it: no rise it has skied, or it was thrown into the air by it.) */
+                    if (sk->x != went_x || sk->z != went_z) sk->y += ground_with_kickers(g, sk->x, sk->z) - ground_with_kickers(g, went_x, went_z);
 
                     /* Exact Ballistic Takeoff Check (`slope.ts` L5323-5358) at 120 Hz! */
                     float g1 = ground_with_kickers(g, sk->x, sk->z);

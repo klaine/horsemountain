@@ -93,11 +93,10 @@ void hm_score_reset_flow(hm_score_sys *sc) {
 }
 
 void hm_score_add_points(hm_score_sys *sc, int base_pts, float flow_boost, const char *label) {
-    int mult = (int)floorf(sc->flow + 0.01f);
-    if (mult < 1) mult = 1;
-    int pts = base_pts * mult;
+    /* (Paid by the flow as it stands, to the nearest ten, and four at the most: `FLOW` and `withFlow` in `slope.ts`.) */
+    int pts = ((int)roundf((float)base_pts * fmaxf(1.0f, sc->flow) / 10.0f)) * 10;
     sc->score += pts;
-    sc->flow = hm_clampf(sc->flow + flow_boost, 1.0f, 8.0f);
+    sc->flow = hm_clampf(sc->flow + flow_boost * 0.25f, 1.0f, 4.0f);
     sc->flow_timer = 10.0f; /* (`FLOW.hold` in `slope.ts`: from one gate to the next, and a little over) */
     sc->trick_meter = hm_clampf(sc->trick_meter + flow_boost * 0.14f, 0.0f, 1.0f);
     if (label && label[0]) {
@@ -194,7 +193,7 @@ void hm_score_step(hm_score_sys *sc,
     }
 
     if (sc->flow_timer > 0.0f) {
-        sc->flow_timer -= dt;
+        if (!airborne) sc->flow_timer -= dt; /* (not while it flies, as in the browser) */
     } else if (sc->flow > 1.0f) {
         sc->flow = fmaxf(1.0f, sc->flow - dt * 0.65f);
     }

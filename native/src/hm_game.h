@@ -314,7 +314,7 @@ typedef struct {
     float trick_wildness; /* 0..1 Mild -> Wild trick pool bias (`wildInput` in `slope.ts`) */
     int  tree_help;       /* How much the skier steers clear of trees by itself, 0..5 (`treeHelp` in `slope.ts`) */
     float weave, weave_to, weave_wait, weave_meant;  /* That steering now, the way it is making for, and until the trees about are looked for again */
-    hm_vec3 weave_trees[64]; int weave_count;
+    hm_vec3 weave_trees[256]; int weave_count;
     float brushed_x, brushed_z, brushed_for; /* The tree last run into, slowed for once (`brushed`) */
     bool off_piste_on;    /* Allow off-piste roaming vs edge turnback between poles (`offPisteOn`) */
     bool slow_mo_jumps;   /* Cinematic slow-motion kicker airs (`SLOWMO`) */

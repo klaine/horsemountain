@@ -132,7 +132,7 @@ export interface Houses {
   /** The squares in reach drawn, from where the eye is. */
   update(eye: Vector3): void;
   /** The nearest wall within `r` metres of a point, as a trunk that would keep one as far out of it (`Land.treeNear`). */
-  near(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number; house: true } | null;
+  near(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number; house: true; of: { x: number; z: number } } | null;
   about(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number }[];
   stats(): { houses: number; squares: number; triangles: number; MB: number };
   dispose(): void;
@@ -177,7 +177,7 @@ export function makeHouses(list: House[], [ox, oz]: readonly [number, number], s
         if (d >= least) continue;
         // (Out by a side: a trunk as thick as the house is there, straight in from it; off a corner, a thin one in the corner.)
         const [cu, cw, thick] = du > 0 && dw > 0 ? [Math.sign(u) * (l - 0.35), Math.sign(w) * (b - 0.35), 0.35] : du > dw ? [0, w, l] : [u, 0, b];
-        least = d; best = { x: h.x + cu * c - cw * s, z: h.z + cu * s + cw * c, r: thick, tall: h.tall * 1.3, house: true };
+        least = d; best = { x: h.x + cu * c - cw * s, z: h.z + cu * s + cw * c, r: thick, tall: h.tall * 1.3, house: true, of: h };
       }
       return best;
     },

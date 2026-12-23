@@ -2718,21 +2718,26 @@ async function start() {
     const t = land.treeNear?.(ride.x, ride.z, treeBody());
     if (!t) return false;
     // (Touched: no close shave, `shaveTrees`.)
+    const tx = t.of?.x ?? t.x, tz = t.of?.z ?? t.z;
     if (shaving && shaving.x === t.x && shaving.z === t.z) shaving.touched = true;
     const n = new Vector3(ride.x - t.x, 0, ride.z - t.z), d = n.length();
     if (d > 1e-3) n.divideScalar(d); else n.copy(go).setY(0).normalize().negate();
     const into = -(go.x * n.x + go.z * n.z);
-    ride.x = t.x + n.x * (t.r + treeBody()); ride.z = t.z + n.z * (t.r + treeBody());
-    if (into <= 0) return false;
     // (On the sled, only ever turned aside.)
     if (!sledding && into > TREE.straight && ride.speed * into > (outOpen() ? OPEN.tree : TREE.hard)) { fall(t.house ? 'ran into a house' : 'ran into a tree'); return true; }
-    // (Slowed once for each tree, as it is run into, not for each moment against it.)
-    if (!brushed || brushed.x !== t.x || brushed.z !== t.z || ride.time > brushed.until || ride.time < brushed.until - 5) {
+    // (Between two trees closer than it is broad: held off the one it is against, it squeezes by the other. It had been put out of each
+    // into the other and slowed by both at every step, and was stuck there.)
+    if (!t.house && into > 0 && brushed && (brushed.x !== tx || brushed.z !== tz) && brushed.until - ride.time > 0.45 && brushed.until - ride.time <= 0.6) return false;
+    ride.x = t.x + n.x * (t.r + treeBody()); ride.z = t.z + n.z * (t.r + treeBody());
+    if (into <= 0) return false;
+    // (Slowed once for each tree, as it is run into, not for each moment against it; and for each house, whose wall is asked for as a
+    // trunk level with the skier, another at every step along it: it had been stopped dead by brushing one.)
+    if (!brushed || brushed.x !== tx || brushed.z !== tz || ride.time > brushed.until || ride.time < brushed.until - 5) {
       treeHits++;
       ride.speed *= 1 - TREE.slows * into * into;
       if (ride.speed > 3) for (let i = 0; i < 8; i++) throwPuff(new Vector3(t.x + n.x * t.r, ride.y + sprayRng.range(0.3, 2.2), t.z + n.z * t.r), new Vector3(sprayRng.range(-1.6, 1.6), sprayRng.range(0, 1.4), sprayRng.range(-1.6, 1.6)), sprayRng.range(0.6, 1.4), 0.9);
     }
-    brushed = { x: t.x, z: t.z, until: ride.time + 0.6 };
+    brushed = { x: tx, z: tz, until: ride.time + 0.6 };
     // (And on round it: along its side as fast as it was going in, turned that way at some two radians a second; straight into the
     // middle of it, to the side it is steered to.)
     const side = go.clone().setY(0).addScaledVector(n, into);
@@ -3052,6 +3057,8 @@ async function start() {
     stood = { x: ride.x, z: ride.z };
     const turned = Math.atan2(f.dx * here.dz - f.dz * here.dx, f.dx * here.dx + f.dz * here.dz);
     ride.way = wrapAngle(ride.way - turned); ride.facing -= turned;
+    // (And the way the rider meant among the trees, `weaveNow`, which is by the run's own too: it had been left, and pulled the skier round.)
+    weaveMeant = wrapAngle(weaveMeant - turned);
     here = f; ride.down = f.s; ride.left = f.left;
     if (switched) tookWay();
   };
@@ -3544,7 +3551,8 @@ async function start() {
   const shaved = new Set<string>();
   const shaveTrees = () => {
     const riding = mode === 'ride' && !flyingDemo && !quiet && !foot && !cat && !crash && !air && !carting && !ride.ended;
-    const t = riding && ride.speed >= SHAVE.fast ? land.treeNear?.(ride.x, ride.z, treeBody() + SHAVE.near) ?? null : null;
+    // (Trees, not houses: along a long wall it had paid at every step.)
+    const by = riding && ride.speed >= SHAVE.fast ? land.treeNear?.(ride.x, ride.z, treeBody() + SHAVE.near) ?? null : null, t = by?.house ? null : by;
     if (shaving && (!t || t.x !== shaving.x || t.z !== shaving.z)) {
       // (Left behind, not touched and still on its skis: paid.)
       const key = `${shaving.x.toFixed(1)} ${shaving.z.toFixed(1)}`;
@@ -3663,10 +3671,12 @@ async function start() {
     // (An arrow key carves at first; held on, it pushes the turn out to the end of the range, into a skid, as the pointer does at
     // the edge of the ring.)
     ride.held = keys.left !== keys.right ? ride.held + dt : 0;
-    const pushed = 0.62 + 0.38 * smooth((ride.held - 0.35) / 0.9);
+    // (A while to carve in first: it had begun to skid within the second.)
+    const pushed = 0.62 + 0.38 * smooth((ride.held - 0.5) / 1.3);
     const tx = keyed ? ((keys.right ? 1 : 0) - (keys.left ? 1 : 0)) * pushed : want.x, ty = keyed ? (keys.up ? 1 : 0) - (keys.down ? 1 : 0) : want.y;
     const help = weaveNow(dt, tx);
-    ask.x += ((help ? clamp(tx * (1 - 0.08 * treeHelp * Math.min(1, Math.abs(help))) + help, -1, 1) : tx) - ask.x) * ease(dt, 8);
+    // (Quicker over from one edge to the other than out to the end of a turn, by hand.)
+    ask.x += ((help ? clamp(tx * (1 - 0.08 * treeHelp * Math.min(1, Math.abs(help))) + help, -1, 1) : tx) - ask.x) * ease(dt, tx * ask.x < 0 && !flyingDemo && !want.auto ? 12 : 8);
     ask.y += (ty - ask.y) * ease(dt, 8);
     ride.tuck += (Math.max(0, ask.y) - ride.tuck) * ease(dt, 4);
     ride.tall += (Math.max(0, -ask.y) - ride.tall) * ease(dt, 4);
@@ -3727,6 +3737,14 @@ async function start() {
    */
   const SPRING = { most: 1.1, fades: 1.2, gives: 3 };
   const takeOff = (v: Vector3, nose: number, pop: number, plain = false) => {
+    // (In the midst of a ground 180: taken off as far round as it has come, on round to the nearer end of it in the air. It had been held
+    // as it was, the body snapped back, and gone on with once down again.)
+    if (ride.turn180) {
+      const t = ride.turn180, round = shape180(t.kind, t.t / G180[t.kind].T).rot;
+      ride.facing += t.dir * Math.PI * round;
+      if (round > 0.5) ride.switch = !ride.switch;
+      ride.turn180 = null;
+    }
     const out = pipeThrow(v);
     if (!plain) soak(v);
     if (!plain && !out && ride.out > 0.01 && byHand() && !want.auto && !quiet && !planned) v.y += SPRING.most * clamp(SPRING.gives * (ride.coil - ride.tuck), 0, 1);
@@ -3818,7 +3836,7 @@ async function start() {
     const tooHard = blow > (natural ? heavy : LANDED.hard + g.landing), sketchy = !!saves && (off > LANDED.rough || tooHard), made_ = !!a.spinTo || !!a.flipTo || !!a.rollTo || STYLES.some((k) => a.held[k] > 0.25);
     const stomped = !sketchy && made_ && off < LANDED.stomp && blow < LANDED.soft + g.landing;
     lastLanded = sketchy ? 'sketchy' : stomped ? 'stomped' : 'landed';
-    ride.speed = along_.length() * (natural && blow > heavy ? OFF_DROP.keeps : sketchy && off > LANDED.rough ? LANDED.keeps : blow > 9 ? 0.9 : 1);
+    ride.speed = along_.length() * (natural && blow > heavy ? OFF_DROP.keeps : sketchy && off > LANDED.rough ? LANDED.keeps : flyingDemo ? (blow > 9 ? 0.9 : 1) : stomped ? 1 : 1 - 0.1 * smooth((blow - 7.5) / 4));
     if (sketchy) {
       // (Thrown to the side it was short of, or, down too hard, to the side it was leaning; a backflip short of round comes down over its
       // tips, a front flip sat back on its tails, as a blow does.)
@@ -3931,6 +3949,8 @@ async function start() {
     next180 = 0;
     // (No trick left over from the run before: one chosen for a kicker further down, kept, held back every trick before it.)
     rideTrick = null; planned = null;
+    // (Nor a way meant among other trees: up again where it fell, the run's clock goes on.)
+    weaveAt = Infinity; weave = weaveTo = 0;
   };
   /** What the tommy gun leaves about to be cleared away for a new run: its orcs, their blood and its rounds in flight (set where it is made). */
   let clearGun: (() => void) | null = null;
@@ -6334,12 +6354,25 @@ async function start() {
     // `burstOut`.)
     const inBank = a.t < 0;
     // (Flown into a tree, below its top: thrown, `TREE`.)
-    const tree = mode === 'ride' && !flyingDemo && !inBank ? land.treeNear?.(ride.x, ride.z, treeBody()) : null;
-    // (Through its upper boughs, on it goes; and past a trunk only grazed.)
-    if (tree && ride.y < ground(tree.x, tree.z) + tree.tall * TREE.low && ride.speed > (outOpen() ? OPEN.tree : TREE.hard)) { if (a.pipe?.open && !a.pipe.gone) chuteDown(); air = null; fall('flew into a tree'); return stepFallen(dt); }
-    // (And into a house of the village, below its roof's top.)
-    const house = mode === 'ride' && !flyingDemo ? (land as VillageLand).village?.wall(ride.x - land.group.position.x, ride.z - land.group.position.z, ride.y - land.group.position.y, treeBody()) : null;
-    if (house) { if (a.pipe?.open && !a.pipe.gone) chuteDown(); air = null; fall(`flew into ${house.what === 'ran into the church' ? 'the church' : 'a house'}`); return stepFallen(dt); }
+    // (Not on the step it takes off in, no time long: it has been kept out of them on the snow already.)
+    const flying = mode === 'ride' && !flyingDemo && dt > 0, tree = flying && !inBank ? land.treeNear?.(ride.x, ride.z, treeBody()) : null;
+    const thrownBy = (why: string) => { if (a.pipe?.open && !a.pipe.gone) chuteDown(); air = null; fall(why); return stepFallen(dt); };
+    /** How fast it goes into something whose side faces `nx, nz`, metres a second. */
+    const goesInto = (nx: number, nz: number) => -(a.v.x * nx + a.v.z * nz);
+    /** Out from a wall by `out`, no longer going into it. */
+    const offWall = (nx: number, nz: number, out: number) => { const w = goesInto(nx, nz); ride.x += nx * out; ride.z += nz * out; if (w > 0) { a.v.x += nx * w; a.v.z += nz * w; } };
+    if (tree && ride.y < ground(tree.x, tree.z) + tree.tall * TREE.low) {
+      const dx = ride.x - tree.x, dz = ride.z - tree.z, d = Math.hypot(dx, dz) || 1e-3, nx = dx / d, nz = dz / d, going = Math.hypot(a.v.x, a.v.z), w = goesInto(nx, nz), out = tree.r + treeBody() - d;
+      // (Through its upper boughs, on it goes; and past a trunk only grazed, as on the snow: any touch of one had been a fall in the air.)
+      if (tree.house ? w > TREE.hard || out > 1.5 : w > TREE.straight * going && w > (outOpen() ? OPEN.tree : TREE.hard)) return thrownBy(tree.house ? 'flew into a house' : 'flew into a tree');
+      if (tree.house) offWall(nx, nz, out);
+    }
+    // (And into a house of the village, below its roof's top: thrown going hard into its wall, or down on its roof; else along it.)
+    const house = flying ? (land as VillageLand).village?.wall(ride.x - land.group.position.x, ride.z - land.group.position.z, ride.y - land.group.position.y, treeBody()) : null;
+    if (house) {
+      if (goesInto(house.nx, house.nz) > TREE.hard || house.into > 1.5) return thrownBy(`flew into ${house.what === 'ran into the church' ? 'the church' : 'a house'}`);
+      offWall(house.nx, house.nz, house.into);
+    }
     if (a.pipe) pipeChute(a.pipe, a.v, dt);
     // Opening up to land, the last few tenths of a second before the snow, or once its turns are made (a moment after, if it holds a
     // grab); a tighter tuck turns it quicker, laid out or spread it turns slower.
@@ -6486,7 +6519,7 @@ async function start() {
     else { c.anchors = c.dolls.map((d) => d.doll.middle().clone()); c.settled = 0; }
     ride.time += dt;
     const at = fallenAt(), went = at.clone().sub(was), f = land.frame(at.x, at.z, ride.down);
-    return { down: f.s, left: f.left, speed: went.length() / dt, way: ride.way, ski: ride.way, skid: 0, tuck: 0, brake: 0 };
+    return { down: f.s, left: f.left, speed: dt > 0 ? went.length() / dt : 0, way: ride.way, ski: ride.way, skid: 0, tuck: 0, brake: 0 };
   };
   /** Where what has fallen is, for the view to follow: the first of its bodies (a horse, not the rider thrown from it). */
   const fallenAt = () => crash!.dolls[0].doll.middle().clone();
@@ -6560,7 +6593,8 @@ async function start() {
     ride.shove = Math.max(0, ride.shove - dt);
     // (Skis found that float in deep snow: its hold on them less; that push on from slow; that grate less over the stones.)
     const stones = stonesNow(dt), deep = deepNow(dt) * (1 - Math.min(0.9, g.powder)), lift = carting || sledding || ride.ended ? 0 : g.accel * ACCEL_PUSH * Math.max(0, 1 - ride.speed / 25) * (1 - ride.brake);
-    const pull = lift + push + shoveNow() + boostNow(dt) + skateNow(dt, G * rise * level + DEEP.friction * deep * into) - G * rise * level - (0.04 + STONES.grip * (outOpen() ? OPEN.grip : 1) * (1 - Math.min(0.6, g.stones / 30)) * stones * smooth(ride.speed / STONES.slow) + DEEP.friction * deep) * into - (drag + (carting || sledding ? 0.006 : 0) + DEEP.drag * deep) * ride.speed ** 2 - 0.05 * Math.abs(turning) * ride.speed - 7 * ride.brake - (stopping || sledAsked ? 6 * ride.brake : 0) - 6 * Math.abs(Math.sin(pivot)) - (g180 ? g180.slow * sideOn : 0);
+    // (Edges washed out past what they hold, `GRIP`, throw snow: some of its speed with it, by hand.)
+    const pull = lift + push - (flyingDemo || want.auto ? 0 : 2.5 * ride.slip) + shoveNow() + boostNow(dt) + skateNow(dt, G * rise * level + DEEP.friction * deep * into) - G * rise * level - (0.04 + STONES.grip * (outOpen() ? OPEN.grip : 1) * (1 - Math.min(0.6, g.stones / 30)) * stones * smooth(ride.speed / STONES.slow) + DEEP.friction * deep) * into - (drag + (carting || sledding ? 0.006 : 0) + DEEP.drag * deep) * ride.speed ** 2 - 0.05 * Math.abs(turning) * ride.speed - 7 * ride.brake - (stopping || sledAsked ? 6 * ride.brake : 0) - 6 * Math.abs(Math.sin(pivot)) - (g180 ? g180.slow * sideOn : 0);
     ride.speed = Math.max(0, ride.speed + pull * dt);
     // (Its speed run out going up an arena's pipe, turned round where it stands to come back down its face, as a halfpipe's wall turns a
     // skier. Elsewhere it stops, as it always did; on the snow up to the great one too, which it had turned round on as well, and the
@@ -6568,13 +6602,17 @@ async function start() {
     if (ride.speed < 0.4 && rise > 0.05 && inArena() && arenaRaise(ride.x, ride.z) > 0.05) ride.way = wrapAngle(ride.way + Math.PI);
     ride.x += go.x * ride.speed * level * dt; ride.z += go.z * ride.speed * level * dt;
     ride.time += dt;
+    const wentX = ride.x, wentZ = ride.z;
     if (!heldInBore(dt) && (intoTree(go, dt) || intoRock(go) || intoHouse(go))) return stepFallen(dt);
+    // (Put out of a tree or a wall, up the hill or down it: not a rise or a fall it has skied, or it was thrown into the air by it.)
+    if (ride.x !== wentX || ride.z !== wentZ) ride.y += ground(ride.x, ride.z) - ground(wentX, wentZ);
     // On the snow as high as the snow is where it went; unless the snow falls away faster than the skier's weight can bring it down
     // after it (by more than the snow gives underfoot), and the skier leaves it, rising as it was over its last step (up a kicker's
     // ramp, off its lip). (Judged where it went, before it is kept on the path: moved back in from an edge, onto snow higher or lower,
     // it would have seemed to rise or fall as fast as it was moved, and been thrown.)
     const g1 = ground(ride.x, ride.z), thrown = ride.y + ride.vy * dt - 0.5 * G * dt * dt;
-    if (g1 < thrown - 0.03) {
+    // (By as much for a step however long: a quick screen's are shorter, and had held to the snow what a slower one's left.)
+    if (g1 < thrown - 0.03 * Math.min(1, dt * 120)) {
       ride.y = thrown;
       keepOn();
       takeOff(go.clone().multiplyScalar(ride.speed * level).setY(ride.vy - G * dt), nose, ride.pop);

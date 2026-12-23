@@ -62,7 +62,8 @@ export interface Land {
    * The tree nearest a body `r` metres across its middle at (`x`, `z`) that it is into, if one is: where its trunk stands, how far out
    * from it its trunk and the dense lower boughs about it reach, and how tall it is. (Only off the piste: none stands on the run.)
    */
-  treeNear?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number; house?: boolean } | null;
+  /** The nearest tree, or house's wall, within `r` metres; `of`, the house itself, one and the same all along its walls. */
+  treeNear?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number; house?: boolean; of?: { x: number; z: number } } | null;
   /** The trees standing within `r` metres of a point, for steering between them. */
   treesAbout?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number }[];
   /** Where this land's own scene begins in the world it is cut from, metres east and south (for saying where in the world a place is). */
