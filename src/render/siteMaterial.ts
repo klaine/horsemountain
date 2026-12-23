@@ -1940,6 +1940,8 @@ export function setFarWoods(w: { spots: Texture; across: number; near: FarWoodsM
   woodsOn.nearAt.value.set(...(w?.near.at ?? [0, 0, 0, 0])); woodsOn.pastAt.value.set(...(w?.past?.at ?? [0, 0, 0, 0]));
   woodsOn.across.value = w?.across ?? 1; woodsOn.from.value.set(...(w?.from ?? [1e6, 2e6])); woodsOn.tint.value.set(...(w?.tint ?? [0, 0, 0]));
 }
+/** Those of one land no longer painted, if they are still the ones that are. */
+export function clearFarWoods(near: Texture): void { if (woodsOn.near.value === near) setFarWoods(null); }
 /**
  * A surveyed land's glaciers and fields (asked: "Can you find some kind of info on glaciers? Should we have different material for those?",
  * "possible farmfields sources from real source could be nice"), told by one small picture of where they are (`src/core/realGround.ts`: how far
@@ -1951,6 +1953,8 @@ export function setFarWoods(w: { spots: Texture; across: number; near: FarWoodsM
  * snow with the stubble's rows through it where it lies thin, tufts of grass where they are grazed, and dead grass along their edges.
  */
 const marksOn = { map: texture(noWoods) as N, at: uniform(new Vector4()) as N };
+/** (Let go of with its land, `clearGroundMarks`, if another's have not been laid since: a land laid again wiped the new one's.) */
+export function clearGroundMarks(map: Texture): void { if (marksOn.map.value === map) setGroundMarks(null); }
 export function setGroundMarks(w: FarWoodsMap | null): void { marksOn.map.value = w?.map ?? noWoods; marksOn.at.value.set(...(w?.at ?? [0, 0, 0, 0])); }
 /** A snow's colour with them in it, and how far it is bare ice. (`grain`: how much of the ground a point of the picture takes up, metres.) */
 export const markedGround = (snow: N, P: N, grain: N): N => Fn(() => {

@@ -135,6 +135,8 @@ export function streamTiles(set: TileSet, o: {
       const wanted: { t: Kept; d: number }[] = [];
       for (const t of tiles) {
         if (!t.has) continue;
+        // (Most lie far from here, and are nothing yet: passed over at once.)
+        if (!t.data && !t.fetching && (t.x0 > Math.max(x, px) + far || t.x0 + size < Math.min(x, px) - far || t.z0 > Math.max(z, pz) + far || t.z0 + size < Math.min(z, pz) - far)) continue;
         const d = Math.min(from(t, x, z), from(t, px, pz));
         if (d > far + REACHES.more) { if (t.data || t.fetching) letGo(t); continue; }
         if (t.fetching) fetching++;
@@ -165,12 +167,16 @@ export function streamTiles(set: TileSet, o: {
       const until = performance.now() + BUDGET;
       do {
         if (!making) {
-          const next = wanted.find((w) => w.t.data && w.t.kind !== kindOf(w));
+          const next = wanted.find((w) => w.t.data && w.t.kind !== kindOf(w) && now >= w.t.after);
           if (!next) break;
           const kind = kindOf(next);
           making = { t: next.t, kind, steps: o.make(next.t, kind) };
         }
-        const t0 = performance.now(), step = making.steps.next(), { t, kind } = making;
+        const t0 = performance.now(), { t, kind } = making;
+        let step: IteratorResult<void, TileMade>;
+        // (One that cannot be made, for want of memory say, leaves what is there standing and is tried again in a while: it had been let go
+        // of for nothing, and the ground there was a hole.)
+        try { step = making.steps.next(); } catch (e) { console.warn('a piece of the land could not be made', e); making = null; t.after = now + 5000; break; }
         longest = Math.max(longest, performance.now() - t0);
         if (step.done) {
           making = null;

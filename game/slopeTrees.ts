@@ -333,12 +333,12 @@ function farTrees(trees: WorldTree[], heightAt: (x: number, z: number) => number
 
 /**
  * What every slope's woods share, made once: which blocks of trees are grown (`treeGrownMap`, made before any material that draws trees
- * in levels; wide enough for any run's land about it); the barks, each drawn at one level or the other and drawn into a point at its
+ * in levels); the barks, each drawn at one level or the other and drawn into a point at its
  * tree's foot at the other (as the walk's are, `makeMaterials` in `dress.ts`); the painted cards; and the cards' materials, one of each
  * kind for each level and layer, which every block draws with. (`makeCards` makes its own for each block; each material made is put
  * together again before it is first drawn, at some milliseconds each, and a block came in with a jolt.)
  */
-const LOW = 32, HALF = 5120;
+const LOW = 32;
 let kit: { grown: ReturnType<typeof treeGrownMap>; moss: TextureSet; barks: Record<string, Material>; painted: Map<string, Texture>; cards: Map<string, Material>; active: unknown } | null = null;
 /** A bark's two materials, for trees whole and simple. */
 function addBark(barks: Record<string, Material>, name: string, bark: TextureSet, moss: TextureSet, o: { deep: number; hollow: number }): void {
@@ -355,9 +355,9 @@ function birchBark(k: NonNullable<typeof kit>, texSize: number): void {
   addBark(k.barks, 'barkBirch', generateTextureSet('barkBirch', texSize, 71), k.moss, { deep: 0.01, hollow: 0.2 });
   doneGenerating();
 }
-function kitOf(texSize: number, half = HALF) {
+function kitOf(texSize: number) {
   if (kit) return kit;
-  const grown = treeGrownMap(half, half, LOW);
+  const grown = treeGrownMap(LOW);
   const moss = generateTextureSet('moss', texSize / 2, 9), barks: Record<string, Material> = {};
   addBark(barks, 'barkPine', generateTextureSet('barkPine', texSize, 61), moss, { deep: 0.04, hollow: 0.35 });
   addBark(barks, 'barkFir', generateTextureSet('barkFir', texSize, 67), moss, { deep: 0.03, hollow: 0.6 });
@@ -433,8 +433,7 @@ const SHADED = 620, SHADE_LOT = 160, SHRUBS = 170;
 
 /** The woods of the land about a run; its textures `texSize` across. */
 export function sliceWoods(g: WoodsGround, texSize: number): Woods {
-  // (Wider where the woods are gone about in, to where the land ends: but for the far shores, past where any stand.)
-  const k = kitOf(texSize, g.roams ? 6656 : HALF), group = new Group();
+  const k = kitOf(texSize), group = new Group();
   if (g.birches) birchBark(k, texSize);
   group.name = 'woods';
   const cv = g.cover, far = g.coverPast, depthIn = woodDepth(cv.data, cv.nx, cv.nz, cv.x0, cv.z0, cv.cell), depthPast = far && woodDepth(far.data, far.nx, far.nz, far.x0, far.z0, far.cell);
@@ -619,10 +618,11 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
           let whole: [number, number, number] | null = null, simple: [number, number, number] | null = null;
           for (let j = Math.max(bj0, cj - r); j <= Math.min(bj1, cj + r); j++) for (let i = Math.max(bi0, ci - r); i <= Math.min(bi1, ci + r); i++) {
             const d = blockNear(i, j), key = blockKey(i, j);
-            // (Not before its ground has come: grown then, it was grown with no trees on it, and kept so.)
-            if (d < MID && g.roams && !g.roams.ready(i * LOW, j * LOW, LOW)) continue;
-            if (d < WHOLE && !nears.has(key) && (!whole || d < whole[2])) whole = [i, j, d];
-            if (d < MID && blockFar(i, j) > SIMPLE_FROM && !mids.has(key) && (!simple || d < simple[2])) simple = [i, j, d];
+            const near = d < WHOLE && !nears.has(key) && (!whole || d < whole[2]), mid = d < MID && blockFar(i, j) > SIMPLE_FROM && !mids.has(key) && (!simple || d < simple[2]);
+            // (Not before its ground has come: grown then, it was grown with no trees on it, and kept so. Asked last, and only of those wanted.)
+            if (!(near || mid) || (g.roams && !g.roams.ready(i * LOW, j * LOW, LOW))) continue;
+            if (near) whole = [i, j, d];
+            if (mid) simple = [i, j, d];
           }
           const next = whole ?? simple;
           if (!next) break;

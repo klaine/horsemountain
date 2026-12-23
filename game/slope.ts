@@ -13374,14 +13374,15 @@ async function start() {
     stepGhost();
     stepPeers(now);
     stepRidge(dt);
-    land.lod?.(camera.position.x, camera.position.z, terrainLod);
-    land.trees?.(camera.position, now / 1000);
     if (kickersOn) { placeKickers(at.down); flutter(now / 1000); }
     // (The village's smoke drifting, its windows and lamps as the light goes.)
     const look = (land as VillageLand).village;
     if (look) { villageDusk.value = Math.max(dusk, wx.night); look.update(realDt, now / 1000, villageEye.subVectors(camera.position, land.group.position), land.group.position); }
     if (mode === 'ride' && cat) placeCatapultView(dt); else if (mode === 'ride' && foot) (arrival ? placeArrivalView : placeIsoView)(dt); else placeView(at, dt);
     shiftView(dt);
+    // (What is drawn about the eye chosen by where it now is, the view placed: at a cut it had been by where it was, for a picture.)
+    land.lod?.(camera.position.x, camera.position.z, terrainLod);
+    land.trees?.(camera.position, now / 1000);
     keepReplay(realDt, at);
     // (After the view is placed: the ice is turned to the eye where it now is.)
     stepAloft((mode === 'watch' ? playing && !scrubbing : playing && !menuOpen) ? dt : 0);

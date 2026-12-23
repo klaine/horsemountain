@@ -167,22 +167,26 @@ export function makeHouses(list: House[], [ox, oz]: readonly [number, number], s
   const CELL = 48, cells = new Map<number, House[]>(), key = (i: number, j: number) => (i + 32768) * 65536 + j + 32768, turned = new Map(houses.map((h) => [h, [Math.cos(h.way), Math.sin(h.way)] as const]));
   for (const h of houses) { const k = key(Math.floor(h.x / CELL), Math.floor(h.z / CELL)), l = cells.get(k); if (l) l.push(h); else cells.set(k, [h]); }
   const round = function* (x: number, z: number, r: number) { for (let j = Math.floor((z - r) / CELL); j <= Math.floor((z + r) / CELL); j++) for (let i = Math.floor((x - r) / CELL); i <= Math.floor((x + r) / CELL); i++) yield* cells.get(key(i, j)) ?? []; };
+  let shown = 0;
   return {
     group,
-    update(from) { eye.value.copy(from); for (const s of squares) s.mesh.visible = Math.hypot(s.x - from.x, s.z - from.z) - s.round < s.within; },
+    update(from) { eye.value.copy(from); shown = 0; for (const s of squares) if ((s.mesh.visible = Math.hypot(s.x - from.x, s.z - from.z) - s.round < s.within)) shown++; },
     near(x, z, r) {
       let best: ReturnType<Houses['near']> = null, least = r;
       for (const h of round(x, z, r + 24)) {
-        const [c, s] = turned.get(h)!, u = (x - h.x) * c + (z - h.z) * s, w = -(x - h.x) * s + (z - h.z) * c, l = h.long / 2, b = h.broad / 2, du = Math.abs(u) - l, dw = Math.abs(w) - b, d = du > 0 && dw > 0 ? Math.hypot(du, dw) : Math.max(du, dw);
+        // (A church, and its tower at its west end, a box of its own: it was ridden through.)
+        for (let part = h.kind === HOUSE.church ? 1 : 0; part >= 0; part--) {
+        const [c, s] = turned.get(h)!, mid = part ? -0.6 * h.long : 0, u = (x - h.x) * c + (z - h.z) * s - mid, w = -(x - h.x) * s + (z - h.z) * c, l = part ? 0.12 * h.long : h.long / 2, b = part ? 0.24 * h.broad : h.broad / 2, du = Math.abs(u) - l, dw = Math.abs(w) - b, d = du > 0 && dw > 0 ? Math.hypot(du, dw) : Math.max(du, dw);
         if (d >= least) continue;
         // (Out by a side: a trunk as thick as the house is there, straight in from it; off a corner, a thin one in the corner.)
-        const [cu, cw, thick] = du > 0 && dw > 0 ? [Math.sign(u) * (l - 0.35), Math.sign(w) * (b - 0.35), 0.35] : du > dw ? [0, w, l] : [u, 0, b];
-        least = d; best = { x: h.x + cu * c - cw * s, z: h.z + cu * s + cw * c, r: thick, tall: h.tall * 1.3, house: true, of: h };
+        const [cu, cw, thick] = du > 0 && dw > 0 ? [Math.sign(u) * (l - 0.35), Math.sign(w) * (b - 0.35), 0.35] : du > dw ? [0, w, l] : [u, 0, b], on = cu + mid;
+        least = d; best = { x: h.x + on * c - cw * s, z: h.z + on * s + cw * c, r: thick, tall: h.tall * (part ? 2.4 : 1.3), house: true, of: h };
+        }
       }
       return best;
     },
-    about(x, z, r) { const out = []; for (const h of round(x, z, r + 24)) { const thick = Math.hypot(h.long, h.broad) / 2; if (Math.hypot(h.x - x, h.z - z) < r + thick) out.push({ x: h.x, z: h.z, r: thick, tall: h.tall * 1.3 }); } return out; },
-    stats: () => ({ houses: houses.length, squares: squares.filter((s) => s.mesh.visible).length, triangles: squares.reduce((n, s) => n + (s.mesh.visible ? (s.mesh.geometry.getAttribute('position').count / 3) * s.mesh.count : 0), 0), MB: +(squares.reduce((n, s) => n + s.mesh.count * 88, 0) / 1e6).toFixed(2) }),
+    about(x, z, r) { const out = []; for (const h of round(x, z, r + 24)) { const thick = Math.hypot(h.long, h.broad) / 2 + (h.kind === HOUSE.church ? 0.2 * h.long : 0); if (Math.hypot(h.x - x, h.z - z) < r + thick) out.push({ x: h.x, z: h.z, r: thick, tall: h.tall * 1.3 }); } return out; },
+    stats: () => ({ houses: houses.length, squares: shown, triangles: squares.reduce((n, s) => n + (s.mesh.visible ? (s.mesh.geometry.getAttribute('position').count / 3) * s.mesh.count : 0), 0), MB: +(squares.reduce((n, s) => n + s.mesh.count * 88, 0) / 1e6).toFixed(2) }),
     dispose() { for (const s of squares) { s.mesh.geometry.dispose(); s.mesh.dispose(); } for (const g of shapes.values()) g.dispose(); paints.near.dispose(); paints.far.dispose(); group.removeFromParent(); },
   };
 }

@@ -784,18 +784,18 @@ export type TreeLevel = 'whole' | 'simple' | 'painted';
  * the block is let go of. Made by the page, before any material that draws trees in levels; where none is made, every block counts as
  * grown.
  */
-let grown: { map: DataTexture; w: number; h: number; ox: number; oz: number; cell: number } | null = null;
-export function treeGrownMap(hx: number, hz: number, cell = 32): { set(bi: number, bj: number, level: 'whole' | 'simple', share: number): void; clear(): void; flush(): void } {
-  const ox = Math.ceil(hx / cell) + 1, oz = Math.ceil(hz / cell) + 1, w = 2 * ox, h = 2 * oz, data = new Uint8Array(w * h * 4);
-  const map = new DataTexture(data, w, h, RGBAFormat, UnsignedByteType);
+// (Sixty-four blocks each way, laid over the world again and again: only those about the eye are ever grown, a few hundred metres of it. It
+// had been as wide as the land, and then the land was made wider: past it, over most of Lyngen, no tree was ever drawn but as a card.)
+const GROWN = 64;
+let grown: { map: DataTexture; cell: number } | null = null;
+export function treeGrownMap(cell = 32): { set(bi: number, bj: number, level: 'whole' | 'simple', share: number): void; clear(): void; flush(): void } {
+  const data = new Uint8Array(GROWN * GROWN * 4), map = new DataTexture(data, GROWN, GROWN, RGBAFormat, UnsignedByteType);
   map.magFilter = map.minFilter = NearestFilter; map.generateMipmaps = false; map.needsUpdate = true;
-  grown = { map, w, h, ox, oz, cell };
+  grown = { map, cell };
   let dirty = false;
   return {
     set(bi, bj, level, share) {
-      const i = bi + ox, j = bj + oz;
-      if (i < 0 || j < 0 || i >= w || j >= h) return;
-      const k = (j * w + i) * 4 + (level === 'whole' ? 0 : 1), v = Math.round(255 * Math.min(1, Math.max(0, share)));
+      const k = ((bj & (GROWN - 1)) * GROWN + (bi & (GROWN - 1))) * 4 + (level === 'whole' ? 0 : 1), v = Math.round(255 * Math.min(1, Math.max(0, share)));
       if (data[k] !== v) { data[k] = v; dirty = true; }
     },
     clear() { data.fill(0); dirty = true; },
@@ -808,13 +808,14 @@ export function treeGrownMap(hx: number, hz: number, cell = 32): { set(bi: numbe
 export function treeShare(level: TreeLevel, tree: N): N {
   // (Measured along the ground, as the blocks of each level are chosen: flying over a wood, the trees under one stay whole, where measured
   // through the air they would have been drawn at a level whose blocks were never grown there.)
-  const dist: N = distance(cameraPosition.xz, tree.xz), own: N = tree.w, soft: N = treeLevels.uSoft as N;
+  // (From the eye as the woods are given it, in their own land's metres: a land laid beside another stands off from the world's middle.)
+  const dist: N = distance((leafEye as N).xz, tree.xz), own: N = tree.w, soft: N = treeLevels.uSoft as N;
   const near: N = mix((treeLevels.uNear as N).x, (treeLevels.uNear as N).y, own), far: N = mix((treeLevels.uFar as N).x, (treeLevels.uFar as N).y, own);
   const past: N = smoothstep(near.sub(soft), near.add(soft), dist), beyond: N = smoothstep(far.sub(soft), far.add(soft), dist);
   const whole: N = float(1).sub(past), simple: N = past.mul(float(1).sub(beyond));
   if (!grown) return level === 'whole' ? whole : level === 'simple' ? simple : beyond;
   // What is not grown yet goes to the next way out: whole to simple, simple to painted. (The three still add up to one tree.)
-  const g = grown, at: N = vec2(floor(tree.x.div(g.cell)).add(g.ox + 0.5).div(g.w), floor(tree.z.div(g.cell)).add(g.oz + 0.5).div(g.h));
+  const g = grown, at: N = floor(tree.xz.div(g.cell)).add(0.5).div(GROWN).fract();
   const has: N = (tex(g.map, at) as N).level(0), wholeNow: N = whole.mul(has.r), simpleNow: N = has.g.mul(simple.add(whole.mul(float(1).sub(has.r))));
   // (Each there whole by the middle of the change, the next come before the last has begun to go: both at half their size, a tree thinned out
   // and filled again as it was come to. Asked: "the tree models pop in annoyingly close and in radically changing the shape".)
@@ -949,7 +950,7 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       // at a distance of its own, a couple of metres nearer or farther than its neighbour: so there is
       // no ring on the ground where one kind of grass ends and the other begins, only a belt in which
       // some tufts are already blades and others not yet.
-      const dist: N = distance(cameraPosition, at.xyz);
+      const dist: N = distance(leafEye as N, at.xyz);
       const own: N = sin(dot(at.xz, vec2(127.1, 311.7))).mul(43758.5453).fract().toVar();
       const turn: N = dist.add(own.sub(0.5).mul(uBlade).mul(0.3));
       // (Leaves the same: sprigs shrink to nothing as they pass the sprig range, and the painted sprays grow from nothing to meet them.)
@@ -963,7 +964,7 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       // middle of the world instead: across the last few metres of the blade range whole tufts slid over the ground as the eye moved.)
       const p: N = mix(at.xyz, positionLocal, handOver).toVar();
       if (layer === 'facing') {
-        const away: N = normalize(vec2(cameraPosition.x.sub(at.x), cameraPosition.z.sub(at.z))), across: N = uv().x.sub(0.5).mul(at.w);
+        const away: N = normalize((leafEye as N).xz.sub(at.xz)), across: N = uv().x.sub(0.5).mul(at.w);
         p.x.assign(at.x.add(away.y.mul(across))); p.z.assign(at.z.sub(away.x.mul(across)));
       }
       if (options?.reach) p.assign(mix(p, at.xyz, smoothstep(options.reach * 0.6, options.reach, dist)));

@@ -17,7 +17,7 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { abs, cameraPosition, dFdx, dFdy, distance, length, float, mix, normalLocal, positionLocal, positionWorld, smoothstep, step, texture, uv, vec2, vec3 } from 'three/tsl';
-import { FAR_WOODS, glinting, markedGround, setFarWoods, setGroundMarks, snowGlints } from '../src/render/siteMaterial';
+import { clearFarWoods, clearGroundMarks, FAR_WOODS, glinting, markedGround, setFarWoods, setGroundMarks, snowGlints } from '../src/render/siteMaterial';
 import { type House, ICE_ABOVE, type RealGround } from '../src/core/realGround';
 import { type Houses, makeHouses } from './slopeHouses';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
@@ -422,6 +422,8 @@ function woodsPaint(powderMap: Texture, far: Grid, wide: Grid | null | undefined
   const p = positionLocal.xz, at = (t: Texture, g: Grid) => texture(t, p.sub(vec2(g.x0, g.z0)).div(g.cell).add(0.5).div(vec2(g.nx, g.nz))).r;
   const inside = (g: Grid) => { const q = p.sub(vec2(g.x0, g.z0)), w = (g.nx - 1) * g.cell, h = (g.nz - 1) * g.cell; return step(0, q.x).mul(step(q.x, w)).mul(step(0, q.y)).mul(step(q.y, h)); };
   return {
+    /** Given no longer, if nothing else has been since. */
+    take: () => clearFarWoods(near),
     fill: (cover: Uint8Array, beyond: Uint8Array | null) => { set(near, cover); if (past && beyond) set(past, beyond); },
     /** The same, given to the far land's own material, where that draws it. */
     give: () => {
@@ -1767,6 +1769,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       const line = glade.line(f.s), off = f.left - line, clear = glade.clear(f.s), room = Math.max(4, (off > 0 ? hi - line : line - lo) - clear);
       return Math.abs(off) < clear ? 0 : GLADE.few + (1 - GLADE.few) * smooth01((Math.abs(off) - clear) / room) ** 1.5;
     });
+    const groundAt = (x: number, z: number) => intoNear(x, z) > 0 || !!tiles?.ready(x, z);
     const ground: WoodsGround = {
       buried: DEEPER * 0.8,
       box: [nearBox[0], nearBox[1], nearBox[2], nearBox[3]], heightAt: height, worldHeight,
@@ -1786,7 +1789,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       } : undefined,
       roams: slice.tiles && files !== undefined ? {
         box: landBox(),
-        ready: (x, z, size) => [[x, z], [x + size, z], [x, z + size], [x + size, z + size]].every(([a, b]) => intoNear(a, b) > 0 || !!tiles?.ready(a, b)),
+        ready: (x, z, size) => groundAt(x, z) && groundAt(x + size, z) && groundAt(x, z + size) && groundAt(x + size, z + size),
       } : undefined,
       keepOff: (x, z) => !!roads?.at(x, z, 2.2) || !!houses?.near(x, z, 2.5) || inField(x, z) || !tiles && intoNear(x, z) <= 0 || !thin && (onSnow(x, z) || onSnow(x + 3, z) || onSnow(x - 3, z) || onSnow(x, z + 3) || onSnow(x, z - 3)),
       seed: [...slice.world].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) % 99991, sky: game?.sky ?? [0.5, 0.6, 0.75],
@@ -1937,8 +1940,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       // paint, nor the pictures of snow, but its own copy of one. The poles' shape is shared too, but let go of with the rest, as
       // the woods' cards are: it is made again on the graphics card when next drawn.)
       tiles?.dispose(); outWoods?.dispose(); houses?.dispose();
-      if (marksMap) { setGroundMarks(null); marksMap.map.dispose(); }
-      if (paintedFar) { setFarWoods(null); paintedFar.dispose(); }
+      if (marksMap) { clearGroundMarks(marksMap.map); marksMap.map.dispose(); }
+      if (paintedFar) { paintedFar.take(); paintedFar.dispose(); }
       under16?.dispose(); roads?.dispose(); simple?.dispose();
       woodsGrown?.dispose();
       const shared = new Set<Material>([POLE_PAINT, boulderMaterial(), ...(asked ? [asked.snow, asked.far, ...(asked.snowEdge ? [asked.snowEdge] : [])] : [])]);

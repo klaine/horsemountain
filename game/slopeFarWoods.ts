@@ -40,8 +40,6 @@ export function farWoods(o: {
   const key = (i: number, j: number) => (i + 32768) * 65536 + j + 32768, X = (i: number) => o.x0 + i * size, Z = (j: number) => o.z0 + j * size;
   let making: { q: Square; steps: Generator<void, Planted> } | null = null, waiting = 0;
   const letGo = (k: number, q: Square) => {
-    // (One being planted is let go of by its own steps, `finally`.)
-    if (making?.q === q) { making.steps.return(undefined as never); making = null; }
     q.woods?.dispose(); squares.delete(k);
   };
   const settle = (k: number, q: Square) => { const on = !under.has(k); if (q.woods && q.shown !== on) { q.shown = on; q.woods.show(on); } };
@@ -52,6 +50,11 @@ export function farWoods(o: {
       for (const [k, q] of squares) {
         const d = away(q.i, q.j);
         if (d > far + MORE || (under.has(k) && d < from - 2 * MORE) || !o.ready(X(q.i) + size / 2, Z(q.j) + size / 2)) letGo(k, q);
+      }
+      // (One being planted that is no longer wanted, the eye gone far from it or its tile come, given up.)
+      if (making) {
+        const { i, j } = making.q, d = away(i, j);
+        if (d > far + MORE || under.has(key(i, j)) || !o.ready(X(i) + size / 2, Z(j) + size / 2)) { making.steps.return(undefined as never); making = null; }
       }
       const until = performance.now() + BUDGET;
       let looked = false;
