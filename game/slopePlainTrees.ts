@@ -25,8 +25,12 @@ import { bareOf, treesIn, woodDepth, type Woods, type WoodsGround, type WorldTre
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type N = any;
 
-/** To where the trees grown stand, each its own way between the two; and how large the blocks of the painted ones are, metres. */
-const NEAR = [38, 58], BLOCK = 256;
+/**
+ * To where the trees grown stand, each its own way between the two; how far those cast their shadows; and how large the blocks of the painted
+ * ones are, metres. (Asked, with a picture from an iPad, of a wood seen from the helicopter: "Here the tree pop in happens way too close". It
+ * had been 38 to 58 metres.)
+ */
+const NEAR = [75, 110], CASTS = 58, BLOCK = 256;
 // (`?whole=20`: from where on they are pictured, metres, to look at the same tree both ways, as in the detailed woods.)
 { const w = typeof location === 'undefined' ? 0 : Number(new URLSearchParams(location.search).get('whole')); if (w > 0) { NEAR[0] = w; NEAR[1] = w * 1.4; } }
 /** From where to where fewer are drawn, and how many of them at the end of it; and, where the land has its woods painted on it, from where to where they go. */
@@ -119,7 +123,11 @@ function shapesOf(): BufferGeometry[] {
     const res = growTreeWasm(g.seed, g.kind, 0, 0, 0, g.tall, 0.18, 0.5, 0.25, true), bare = bareOf(g.kind);
     const pos: number[] = [], nor: number[] = [], col: number[] = [], uvs: number[] = [], k1 = 1 / g.tall;
     const bark = bare ? (BARKS[g.kind] ?? [0.4, 0.385, 0.38]) : [0.12, 0.085, 0.065];
+    // (A pine's twigs under some four centimetres are left out, hidden in its needles: two thirds of its wood, and it eight times any other tree's work.)
+    const edge = (i: number, j: number) => { const a = i * HM_PROC_VERT_FLOATS, b = j * HM_PROC_VERT_FLOATS, w = res.wood; return Math.hypot(w[a] - w[b], w[a + 1] - w[b + 1], w[a + 2] - w[b + 2]); };
+    const twig = (i: number) => { const k = i - (i % 3); return Math.min(edge(k, k + 1), edge(k + 1, k + 2), edge(k + 2, k)) < 0.035; };
     for (let i = 0; i < res.woodCount; i++) {
+      if (g.kind === 'pine' && twig(i)) continue;
       const o = i * HM_PROC_VERT_FLOATS, w = res.wood, up = Math.max(0, w[o + 4]), snow = up > 0.45 ? 0.8 : 0;
       pos.push(w[o] * k1, w[o + 1] * k1, w[o + 2] * k1); nor.push(w[o + 3], w[o + 4], w[o + 5]);
       for (const c of bark) col.push(c + (0.82 - c) * snow);
@@ -264,11 +272,15 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
   const real = new MeshLambertNodeMaterial({ side: DoubleSide });
   { const t = alpha(float(0.25)); real.colorNode = t.rgb.mul(attribute('color', 'vec3')); real.opacityNode = t.a; real.alphaTestNode = t.test; real.maskShadowNode = (texture(map, uv()) as N).a.greaterThan(0.4); real.positionNode = still(positionLocal); }
   // (Room for as many of one kind as can stand so near: where there was none, a tree was neither grown nor pictured, but missing.)
-  const MOST = 400, grown = shapesOf().map((geo) => {
+  const MOST = 1200, grown = shapesOf().map((geo) => {
     const m = new InstancedMesh(geo, real, MOST);
     m.instanceMatrix.setUsage(DynamicDrawUsage);
     m.setColorAt(0, new Color(1, 1, 1));
     m.name = 'grown trees'; m.count = 0; m.castShadow = true; m.frustumCulled = false; m.matrixAutoUpdate = false;
+    // (Into the shadows' picture only those near enough to cast one, which stand first among them, `gather`; never one alone where there are more, which three.js takes for another kind of thing.)
+    let all = 0;
+    m.onBeforeShadow = () => { all = m.count; m.count = Math.min(all, Math.max(2, m.userData.casts as number)); };
+    m.onAfterShadow = () => { m.count = all; };
     group.add(m);
     return m;
   });
@@ -279,15 +291,21 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
     const seen = new Set<number>();
     const steps = Math.ceil((2 * NEAR[1]) / BLOCK) + 1;
     for (let i = 0; i < steps; i++) for (let j = 0; j < steps; j++) seen.add(lot(eye.x + NEAR[1] * ((2 * i) / (steps - 1) - 1), eye.z + NEAR[1] * ((2 * j) / (steps - 1) - 1)));
-    for (const k of seen) for (const of of near) for (const t of of.get(k) ?? []) {
-      if (Math.abs(t.x - eye.x) > NEAR[1] || Math.abs(t.z - eye.z) > NEAR[1]) continue;
-      const y = g.heightAt(t.x, t.z) - buried - 0.15;
-      if (Math.hypot(t.x - eye.x, y - eye.y, t.z - eye.z) >= NEAR[0] + (NEAR[1] - NEAR[0]) * t.own) continue;
+    const far: [WorldTree, number][] = [];
+    const stand = (t: WorldTree, y: number) => {
       const m = grown[grownAs(t)];
-      if (m.count >= MOST) continue;
+      if (m.count >= MOST) return;
       m.setMatrixAt(m.count++, M.compose(P.set(t.x, y, t.z), Q.setFromAxisAngle(UP, t.own * 47), S.setScalar(t.tall)));
       m.setColorAt(m.count - 1, C.setScalar(tone(t.own)));
+    };
+    for (const k of seen) for (const of of near) for (const t of of.get(k) ?? []) {
+      if (Math.abs(t.x - eye.x) > NEAR[1] || Math.abs(t.z - eye.z) > NEAR[1]) continue;
+      const y = g.heightAt(t.x, t.z) - buried - 0.15, off = Math.hypot(t.x - eye.x, y - eye.y, t.z - eye.z);
+      if (off >= NEAR[0] + (NEAR[1] - NEAR[0]) * t.own) continue;
+      if (off < CASTS) stand(t, y); else far.push([t, y]);
     }
+    for (const m of grown) m.userData.casts = m.count;
+    for (const [t, y] of far) stand(t, y);
     for (const m of grown) { m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
   };
   const shareAt = (d: number) => { const s = Math.min(1, Math.max(0, (d - THIN[0]) / (THIN[1] - THIN[0]))); return 1 - (1 - LEAST) * s * s * (3 - 2 * s); };
