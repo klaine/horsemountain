@@ -13897,6 +13897,16 @@ async function start() {
     carting: () => !!carting,
     // (The sled called, or hopped off; and a drop to a point of the scene, or why not.)
     heli: () => { callHeli(); return heliNow(); }, heliNow: () => heliNow(), lift: (up: number) => { heliLift.up = up > 0; heliLift.down = up < 0; },
+    // (A buggy of its own set down at a point, headed so, and driven straight on with the gas down, reckoned at once: when it has come so far, how
+    // slow it got once under way, and how high it was thrown. For trying a road's bank from the snow beside it.)
+    nearRoadAt: (x: number, z: number, reach: number) => land.nearRoad?.(x, z, reach) ?? null,
+    tryDrive: (x: number, z: number, way: number, far: number, gas = 1, from = 6) => {
+      const d = new Drive(FRAME); d.put(x, z, way, buggyWorld);
+      d.v.set(Math.sin(way) * from, 0, Math.cos(way) * from);
+      let t = 0, slow = Infinity, air = 0, gone = 0;
+      for (; t < 12 && gone < far; t += 1 / 60) { d.step(1 / 60, { gas, steer: 0, slide: false }, buggyWorld); gone = (d.at.x - x) * Math.sin(way) + (d.at.z - z) * Math.cos(way); if (t > 0.4) slow = Math.min(slow, d.speed); air = Math.max(air, d.air); }
+      return { seconds: +t.toFixed(2), gone: +gone.toFixed(1), slowest: +slow.toFixed(1), air: +air.toFixed(2) };
+    },
     buggy: () => { callBuggy(); return buggyNow(); }, buggyNow, buggyDrive: (gas: number | null, steer = 0, slide = false) => { driveBy = gas === null ? null : { gas, steer, slide }; }, nearRoad: (reach = 60) => { const p = cat?.buggy ? cat.buggy.drive.at : focus(); return land.nearRoad?.(p.x, p.z, reach) ?? null; }, toRoad: (reach = 4000, x = focus().x, z = focus().z, paved = false, way?: number) => { const r = land.nearRoad?.(x, z, reach, paved); if (r) { const to = way === undefined || Math.cos(r.way - way) > 0 ? r.way : r.way + Math.PI; standIn(r.x, r.z, new Vector3(Math.sin(to), 0, Math.cos(to)), 0.5); fromTop = false; } return r ?? null; },
     sled: () => { callSled(); return { on: sledding, asked: sledAsked }; }, sledding: () => sledding, timed: () => fromTop, fallen: () => crash && { why: crash.why, rises: risesHere },
     drop: (x: number, z: number) => { const no = noDrop(x, z); if (!no) dropAt(x, z); return no || 'dropping'; }, tumble: (why = 'made to') => fall(why),

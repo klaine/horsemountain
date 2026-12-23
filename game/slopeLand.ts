@@ -542,8 +542,12 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   /** The height of the ground; and as it is for the one riding, who may be in a tunnel under it, on its floor (`goIn`). */
   const heightHere = (x: number, z: number): number => { const y = roads ? roads.floor(x, z) : NaN; return y === y ? y : height(x, z); };
   const height = (x: number, z: number): number => {
-    let h = smoothSnow(x, z);
-    if (roads && Number.isNaN(h)) { const on = roads.surface(x, z); if (on === on) return on; }
+    const h = smoothSnow(x, z);
+    if (roads && Number.isNaN(h)) { const on = roads.surface(x, z, besideRoads); if (on === on) return on; }
+    return besideRoads(x, z, h);
+  };
+  /** The same, whatever road lies over it. */
+  const besideRoads = (x: number, z: number, h = smoothSnow(x, z)): number => {
     if (Number.isNaN(h)) h = gridAt(snow, x, z);
     if (Number.isNaN(h)) h = Math.max(0, gridAt(nearGround, x, z));
     if (Number.isNaN(h) && tiles) h = Math.max(0, tiles.height(x, z));
@@ -1650,12 +1654,11 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         // surrounding snow, can we make it more seamless".)
         const S = new MeshBuilder(1024), afar = kind === 'far';
         // (By the ground it is to be drawn on, which is not yet what is ridden: that changes as this is shown.)
+        const bare = (x: number, z: number): number => { const y = ground ? gridAt(ground, x, z) : NaN; return y === y && intoNear(x, z) <= 0 ? y : besideRoads(x, z); };
         const height = (x: number, z: number): number => {
           if (!ground) return heightNow(x, z);
-          const on = roads ? roads.surface(x, z) : NaN;
-          if (on === on) return on;
-          const y = gridAt(ground, x, z);
-          return y === y && intoNear(x, z) <= 0 ? y : heightNow(x, z);
+          const on = roads ? roads.surface(x, z, bare) : NaN;
+          return on === on ? on : bare(x, z);
         };
         const bank = (x: number, y: number, z: number, lx: number, lz: number) => {
           const k = worldSlope(y) / 16, gx = k * (height(x + 8, z) - height(x - 8, z)) + lx, gz = k * (height(x, z + 8) - height(x, z - 8)) + lz, n = Math.hypot(gx, 1, gz);

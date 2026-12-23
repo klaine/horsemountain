@@ -16,7 +16,7 @@ import { attribute, float, fwidth, mix, mx_noise_float, positionWorld, smoothste
 type N = any;
 interface Road { paved: boolean; bridge: boolean; half: number; bank: number; rank: number; x: Float32Array; z: Float32Array; y: Float32Array; on: Float32Array }
 /** What lies nearest a point: how far off its middle is, to which side; its height there; and the road. */
-export interface OnRoad { off: number; y: number; road: Road }
+export interface OnRoad { off: number; y: number; road: Road; x: number; z: number }
 
 /** One in a tunnel: how far from its middle, which way that is, its floor, how far along; and how long it is. */
 export interface InBore { off: number; side: number; y: number; s: number; dx: number; dz: number; x: number; z: number; road: Bore }
@@ -57,7 +57,7 @@ export class Roads {
         }
         continue;
       }
-      const id = this.roads.push({ paved: !!r.p, bridge: !!r.b, half: r.w / 20, bank: r.b ? 0 : r.k === 'T' ? 0.2 : r.k === 'G' ? 0.18 : r.w > 50 ? 0.6 : 0.4, rank: RANK[r.k] ?? 0, x, z, y, on }) - 1, reach = r.w / 20 + 12;
+      const id = this.roads.push({ paved: !!r.p, bridge: !!r.b, half: r.w / 20, bank: r.b ? 0 : r.k === 'T' ? 0.2 : r.k === 'G' ? 0.18 : r.w > 50 ? 0.42 : 0.3, rank: RANK[r.k] ?? 0, x, z, y, on }) - 1, reach = r.w / 20 + 12;
       for (let i = 1; i < n; i++) {
         const seg = id * 65536 + i, x0 = Math.floor((Math.min(x[i], x[i - 1]) - reach) / CELL), x1 = Math.floor((Math.max(x[i], x[i - 1]) + reach) / CELL), z0 = Math.floor((Math.min(z[i], z[i - 1]) - reach) / CELL), z1 = Math.floor((Math.max(z[i], z[i - 1]) + reach) / CELL);
         for (let q = z0; q <= z1; q++) for (let p = x0; p <= x1; p++) {
@@ -86,7 +86,7 @@ export class Roads {
       const road = this.roads[Math.floor(seg / 65536)], i = seg % 65536;
       if (road === but || (!bridges && road.bridge)) continue;
       const off = this.from(road, i, x, z), t = this.t, past = Math.max(-0.01 * road.rank, off - road.half);
-      if (past < least) { least = past; best = { off, y: road.y[i - 1] + (road.y[i] - road.y[i - 1]) * t, road }; }
+      if (past < least) { least = past; best = { off, y: road.y[i - 1] + (road.y[i] - road.y[i - 1]) * t, road, x: road.x[i - 1] + (road.x[i] - road.x[i - 1]) * t, z: road.z[i - 1] + (road.z[i] - road.z[i - 1]) * t }; }
     }
     return best && this.clear(x, z) ? best : null;
   }
@@ -100,14 +100,23 @@ export class Roads {
     }
     return best;
   }
-  /** The height of a road's strip and its banks at a point; `NaN` off them. */
-  surface(x: number, z: number): number {
-    const r = this.at(x, z, BANK + 1);
+  /**
+   * The height of a road's strip and its banks at a point, `ground` the snow's about it; `NaN` off them. The banks out to their feet, as they are
+   * drawn (`across`): ridden no further than their crests, what lay past them was the ground as it is brought down under a road
+   * (`lower`), a ditch not to be seen with a wall a metre and more high up to the road. (Reported: "The road banks are somehow very
+   * hard to drive over to enter the roads on buggy when coming from the snowfields".)
+   */
+  surface(x: number, z: number, ground: (x: number, z: number) => number): number {
+    const r = this.at(x, z, FOOT);
     if (!r) return NaN;
-    const past = r.off - r.road.half;
+    const { road } = r, past = r.off - road.half;
     if (past <= 0.15) return r.y + 0.03;
-    if (past < BANK) return r.y + r.road.bank * Math.sin((Math.PI / 2) * ((past - 0.15) / (BANK - 0.15)));
-    return NaN;
+    if (road.bridge) return past < BANK ? r.y : NaN;
+    const k = Math.min(1, (past - 0.15) / (BANK - 0.15)), top = r.y + 0.03 + (road.bank - 0.03) * k * k * (3 - 2 * k);
+    if (past < BANK) return top;
+    const out = (road.half + FOOT) / r.off, fx = r.x + (x - r.x) * out, fz = r.z + (z - r.z) * out, other = this.at(fx, fz, 0.4, true, road);
+    const here = ground(x, z), foot = other ? other.y : ground(fx, fz), line = top + (foot - top) * ((past - BANK) / (FOOT - BANK));
+    return line === line ? (here > line ? here : line) : here;
   }
   /** The tunnel under (or about) a point, along it or just before its mouths: `s` less than nothing before the first, more than its length past the last. */
   boreAt(x: number, z: number, reach: number): InBore | null {
