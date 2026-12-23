@@ -333,6 +333,7 @@ typedef struct {
     hm_vec3 cam_look_off;
     hm_vec3 cam_iso_turn;
     bool    cam_placed;
+    float   cam_y, cam_vy, cam_was_y, cam_lift; /* how high the eye takes the skier to be (`eyeHeight`, `slope.ts`), and its lift clear of the snow */
     /* On-foot isometric camera swing transition (`ISO.swing = 0.9`) */
     bool    cam_was_foot;
     hm_vec3 cam_swing_from;

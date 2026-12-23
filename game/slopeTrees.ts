@@ -397,20 +397,39 @@ function woodMesh(builder: MeshBuilder, material: Material, sky: Colour): Mesh {
  * 360): the eye here follows the skier, the trees stand fifty metres and more off the run, and a wood drawn out to the walk's
  * distances, a thousand and more trees grown simply about the eye and some three hundred whole, doubled what a frame cost.
  */
-treeLevels.uNear.value.set(75, 105); treeLevels.uSoft.value = 7;
-// (`?whole=20`: from where on they are grown simply, metres, to look at the same tree both ways.)
-{ const w = typeof location === 'undefined' ? 0 : Number(new URLSearchParams(location.search).get('whole')); if (w > 0) treeLevels.uNear.value.set(w, w * 1.4); }
-/** From where to where the trees grown simply give way to the painted ones: as the walk has it, and nearer (`paintNearer`). */
-const PAINTED_FROM = { full: [230, 290], near: [150, 185] } as const;
-treeLevels.uFar.value.set(...PAINTED_FROM.full);
+/**
+ * And by how much detail the woods are asked for in (*Trees* in the menu; asked: "how could we optimize the transparent foliage a bit,
+ * maybe provide a detail setting for that?"): from where to where the trees grown whole give way to those grown simply (`whole`), and
+ * those to the painted ones (`painted`), metres. The leaves are soft in all three: what is saved is trees grown, not how they look near by.
+ */
+export type TreeDetail = 'low' | 'normal' | 'high';
+export const TREE_DETAIL: Record<TreeDetail, { whole: [number, number]; painted: [number, number] }> = {
+  low: { whole: [45, 65], painted: [125, 160] },
+  normal: { whole: [75, 105], painted: [230, 290] },
+  high: { whole: [110, 150], painted: [300, 360] },
+};
+treeLevels.uSoft.value = 7;
+/** (`?whole=20`: from where on they are grown simply, metres, to look at the same tree both ways.) */
+const WHOLE_ASKED = typeof location === 'undefined' ? 0 : Number(new URLSearchParams(location.search).get('whole')) || 0;
+/** Where the painted ones begin at the furthest where they are painted nearer (`paintNearer`). */
+const PAINTED_NEAR = [150, 185] as const;
 /**
  * How near a block must lie to be grown whole, how far and how near to be grown simply (grown a little past where each way is seen,
  * as the walk grows them: `WHOLE`, `SIMPLE_FROM`, `MID` in its `main.ts`); how long a block just grown takes to come in; and how much
  * of each frame growing may take, in milliseconds.
  */
 const BEYOND = 6, RISE = 600, BUDGET = 3;
-const WHOLE = treeLevels.uNear.value.y + treeLevels.uSoft.value + BEYOND, SIMPLE_FROM = treeLevels.uNear.value.x - treeLevels.uSoft.value - BEYOND;
-let MID = treeLevels.uFar.value.y + treeLevels.uSoft.value + BEYOND;
+let WHOLE = 0, SIMPLE_FROM = 0, MID = 0, detail: TreeDetail = 'normal', paintedNear = false;
+/** The distances set, for the shader and for the blocks grown: no shader made again, nor any tree but those between the old and the new. */
+const setLevels = () => {
+  const { whole, painted } = TREE_DETAIL[detail], soft = treeLevels.uSoft.value + BEYOND;
+  treeLevels.uNear.value.set(...(WHOLE_ASKED > 0 ? [WHOLE_ASKED, WHOLE_ASKED * 1.4] as const : whole));
+  treeLevels.uFar.value.set(paintedNear ? Math.min(PAINTED_NEAR[0], painted[0]) : painted[0], paintedNear ? Math.min(PAINTED_NEAR[1], painted[1]) : painted[1]);
+  WHOLE = treeLevels.uNear.value.y + soft; SIMPLE_FROM = treeLevels.uNear.value.x - soft; MID = treeLevels.uFar.value.y + soft;
+};
+setLevels();
+/** How much detail the woods are drawn in from now on. */
+export function setTreeDetail(d: TreeDetail): void { detail = d; setLevels(); }
 /**
  * The trees painted nearer (`on`) or as far as they were: a step *Auto* takes on a computer whose frames still come slowly with the blur
  * and the finer shadows gone (`slope.ts`). The trees grown simply had been half of a frame in a thick wood, and not for their points
@@ -419,11 +438,7 @@ let MID = treeLevels.uFar.value.y + treeLevels.uSoft.value + BEYOND;
  * where the painted ones take over, and that is brought in to 150 to 185 metres: a little darker and flatter there, and a quarter of the
  * frame or so given back.
  */
-export function paintNearer(on: boolean): void {
-  const [from, to] = on ? PAINTED_FROM.near : PAINTED_FROM.full;
-  treeLevels.uFar.value.set(from, to);
-  MID = treeLevels.uFar.value.y + treeLevels.uSoft.value + BEYOND;
-}
+export function paintNearer(on: boolean): void { paintedNear = on; setLevels(); }
 
 /**
  * How far off, in metres, the soft shadows at the trees' feet are drawn, and in blocks how large; and the shrubs, knee high (they were
@@ -538,7 +553,7 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
       m.geometry.setAttribute('aTree', new BufferAttribute(d.owners.get(name)!, 4));
       made.push(m);
     }
-    made.push(...cardsOf(k, d.sets, level));
+    made.push(...cardsOf(k, d.sets, level, Infinity));
     // (As a block grown simply: casting no shadow, so its shadows' shaders are not made for nothing.)
     if (simply) for (const m of made) m.castShadow = false;
     samples.push(...made);
@@ -576,7 +591,9 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
       b.out.push(m);
       return;
     }
-    b.out.push(...cardsOf(k, b.made.sets, level));
+    // (A block's all in one, whatever its size: cut again by a grid of their own, forty-eight metres to a grown block's thirty-two, each
+    // block's twigs were up to four calls to draw what one does.)
+    b.out.push(...cardsOf(k, b.made.sets, level, Infinity));
     // (Those grown simply are well beyond the sun's shadows about the skier, and cast none.)
     for (const m of b.out) { if (b.simply) m.castShadow = false; group.add(m); }
     (b.simply ? mids : nears).set(blockKey(b.bi, b.bj), { bi: b.bi, bj: b.bj, meshes: b.out });

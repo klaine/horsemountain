@@ -932,6 +932,9 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       material.colorNode = vec4(card.rgb.div(mix(float(1), max(card.a, 0.12), shrunk)).min(1).mul(mix(float(1), float(0.42), shrunk)), 1);
       material.opacityNode = mix(smoothstep(0.3, 0.55, card.a), card.a.mul(HAZE), shrunk).clamp();
       material.transparent = true; material.depthWrite = true; material.alphaTest = 0.08; material.alphaToCoverage = false;
+      // (Drawn once: three.js draws what is seen through and has two sides twice over, its backs and then its fronts, unless told not to.
+      // For flat sheets lit as round bodies that is the same leaves again, and it was a third of a frame in a birch wood.)
+      material.forceSinglePass = true;
       material.userData.hazy = true;
       material.color.setRGB(1.42, 1.24, 0.98);
     } else if (set.kind === 'twig' || set.kind === 'birch') {
@@ -1023,7 +1026,7 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       const a: N = (tex(texture, uv()) as N).a, small: N = smoothstep(0.8, 2.2, fwidth(uv().y).mul(set.kind === 'fir' ? 256 : 512));
       const covers: N = mix(smoothstep(0.3, 0.5, a), smoothstep(0.12, 0.52, a), small).div(max(a, 0.02));
       material.opacityNode = material.opacityNode ? (material.opacityNode as N).mul(covers) : covers;
-      material.transparent = true; material.depthWrite = true; material.alphaTest = 0.4; material.alphaToCoverage = false;
+      material.transparent = true; material.depthWrite = true; material.alphaTest = 0.4; material.alphaToCoverage = false; material.forceSinglePass = true;
       material.userData.hazy = true;
     }
     // (A whole fir under snow, `snowed`: its needles tinted green and the snow on it not. Tinted alike, by the colour of the two together,

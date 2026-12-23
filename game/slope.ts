@@ -71,7 +71,7 @@ import { type Branch, DEEPER, type Frame, type GameLook, type Glade, groomedLand
 import { unpackWoods } from '../src/core/realWoods';
 import { unpackGround, unpackHouses } from '../src/core/realGround';
 import { housesDusk } from './slopeHouses';
-import { paintNearer } from './slopeTrees';
+import { paintNearer, setTreeDetail, type TreeDetail } from './slopeTrees';
 import { paintTreesWith } from './slopePlainTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
 import { GATE, Gates, type GateSpot } from './slopeGates';
@@ -8101,6 +8101,8 @@ async function start() {
     snowButtons.forEach((b, i) => b.classList.toggle('on', snowLooks[i][1] === snowLook));
     $('snows').hidden = landKind === 'groomed';
     $('terrainLodField').hidden = landKind === 'groomed';
+    // (Drawn simply, the woods are other ones, light already: `slopePlainTrees.ts`.)
+    $('treeDetailField').hidden = landKind === 'groomed' || snowLook === 'plain' || !gameTrees;
     $('of').textContent = land.fall === Infinity ? '' : ` of ${begunFall().toFixed(0)}`;
     document.body.classList.toggle('riding', mode === 'ride');
   };
@@ -11889,6 +11891,27 @@ async function start() {
    * while (`noteProblem`), and the easing gone bad anyway is begun again from behind the skier.
    */
   let goodNow: Now | null = null, viewSaidAt = -1e9;
+  /**
+   * How high the eye takes the skier to be, and how fast that rises: drawn after the skier's own height as a weight on a spring is
+   * (`stiff`, a second's worth), so that a steady slope is followed with nothing lost and a bump a hand high passes under the skier and
+   * not under the eye. Tied to the skier's height as it was, every knob of open snow shook the whole picture. And how far the eye is
+   * lifted to clear the snow under it, `lift`: up quickly, let down slowly.
+   */
+  const EYE = { stiff: 9, up: 14, down: 2.5, clear: 0.6, least: 0.3 }, eyeRide = { y: 0, vy: 0, was: 0, lift: 0 };
+  const eyeHeight = (y: number, dt: number): number => {
+    // (Begun again where the skier is put somewhere else, or fallen a long way behind.)
+    if (!placed || !Number.isFinite(eyeRide.y) || Math.abs(y - eyeRide.y) > 6) Object.assign(eyeRide, { y, vy: 0, was: y, lift: 0 });
+    else if (dt > 0) {
+      const v = (y - eyeRide.was) / dt, n = Math.ceil(dt * 120), h = dt / n, k = EYE.stiff;
+      for (let i = 1; i <= n; i++) {
+        const at = eyeRide.was + (y - eyeRide.was) * (i / n);
+        eyeRide.vy += (k * k * (at - eyeRide.y) + 2 * k * (v - eyeRide.vy)) * h;
+        eyeRide.y += eyeRide.vy * h;
+      }
+      eyeRide.was = y;
+    }
+    return eyeRide.y;
+  };
   const saneNow = (now: Now): Now => {
     const bad = (['down', 'left', 'way', 'speed'] as const).filter((k) => !Number.isFinite(now[k]));
     if (!bad.length) { goodNow = now; return now; }
@@ -11964,12 +11987,17 @@ async function start() {
         wantAt.copy(at).addScaledVector(isoTurn, -D * Math.cos(ISO.pitch)).setY(at.y + D * Math.sin(ISO.pitch));
         aim.copy(at).addScaledVector(travel, Math.min(6, now.speed * 0.25) * d);
       }
-      eyeOff.lerp(wantAt.sub(at), placed ? ease(dt, 5) : 1);
-      lookOff.lerp(aim.sub(at), placed ? ease(dt, 6) : 1);
-      camera.position.copy(at).add(eyeOff);
-      // (Never under the snow, whatever the easing has done.)
-      camera.position.y = Math.max(camera.position.y, ground(camera.position.x, camera.position.z) + 0.6);
-      camera.lookAt(at.clone().add(lookOff));
+      // (Both from the skier at the height the eye takes it to be at, or the bumps left out of the one came back by the other, as a nod.)
+      const seen = at.clone().setY(eyeHeight(at.y, dt));
+      eyeOff.lerp(wantAt.sub(seen), placed ? ease(dt, 5) : 1);
+      lookOff.lerp(aim.sub(seen), placed ? ease(dt, 6) : 1);
+      camera.position.copy(seen).add(eyeOff);
+      // (Never under the snow, whatever the easing has done: lifted clear of it ahead of need, and never nearer it than `least`.)
+      const floor = ground(camera.position.x, camera.position.z), short = Math.max(0, floor + EYE.clear - camera.position.y);
+      eyeRide.lift += (short - eyeRide.lift) * (placed ? ease(dt, short > eyeRide.lift ? EYE.up : EYE.down) : 1);
+      camera.position.y = Math.max(camera.position.y + eyeRide.lift, floor + EYE.least);
+      // (What it looks at lifted with it: lifted alone, the eye nodded at each rise behind the skier.)
+      camera.lookAt(seen.add(lookOff).setY(seen.y + eyeRide.lift));
       // (A blow of the sword struck home felt: the view jolted a moment, the more the harder the blow.)
       bladeJolt *= Math.exp(-dt * 14);
       if (bladeJolt > 0.003 && !calm.matches) {
@@ -12649,6 +12677,12 @@ async function start() {
     land.lod?.(camera.position.x, camera.position.z, terrainLod);
   };
   applyTerrainLod();
+  // How far out the trees are grown before they are painted (`TREE_DETAIL` in `slopeTrees.ts`): switched live, the blocks between grown or let go of.
+  const treeChoices: [string, TreeDetail, string][] = [['Low', 'low', 'Fewer trees grown in full about you: lighter to draw in thick woods'], ['Normal', 'normal', 'Trees grown in full about you, painted beyond'], ['High', 'high', 'Trees grown in full further out: for a fast computer']];
+  const asDetail = (v: string | null): TreeDetail | undefined => treeChoices.find(([, d]) => d === v)?.[1];
+  const treeDetailButtons = treeChoices.map(([label, d, title]) => button('treeDetails', label, () => { keep('treeDetail', d); applyTreeDetail(d); }, title));
+  const applyTreeDetail = (d: TreeDetail) => { setTreeDetail(d); treeDetailButtons.forEach((b, i) => b.classList.toggle('on', treeChoices[i][1] === d)); };
+  applyTreeDetail(asDetail(query.get('treedetail')) ?? asDetail(kept('treeDetail')) ?? 'normal');
   /** Watches a frame's length, in milliseconds, and draws at fewer points or more as frames keep coming slowly or with room to spare. */
   const adapt = (interval: number) => {
     // (A gap of more than a second is the page put aside, not a slow frame. And a single long frame, as when shaders are made, is not
@@ -13020,8 +13054,8 @@ async function start() {
    * went wrong said over the picture, the first time, so that it can be told of.
    */
   let frameFailed = false;
-  const frame = async () => {
-    try { await frameOnce(); framesGone = 0; } catch (e) {
+  const frame = async (shown: number) => {
+    try { await frameOnce(shown); framesGone = 0; } catch (e) {
       console.error(e);
       frameGone(e);
       if (!frameFailed) { frameFailed = true; tell('Something went wrong', String((e as Error)?.message ?? e).slice(0, 140), true, 8); }
@@ -13285,15 +13319,20 @@ async function start() {
     if (brake !== pad.brake) { pad.brake = brake; want.brakeKey = brake; }
     pad.was = g.buttons.map((_, i) => down(i));
   };
-  const frameOnce = async () => {
+  const frameOnce = async (shown: number) => {
     if (benching) return;
-    if (replayBar.open) { replayFrame(performance.now()); return; }
+    if (replayBar.open) { replayFrame(Math.max(replayThen, shown)); return; }
     stepPad();
     // (What was taken out of the scene since the last frame let go of, now that no frame is making shaders ready: `toLetGo`.)
     if (!warming) for (const f of toLetGo.splice(0)) f();
     // (`?dt=` steps every frame by so many seconds whatever time has passed: for pictures, made by a browser too slow to keep pace.)
     // (Riding, slowed through a jump if so chosen: `stepSlowmo`. What keeps pace with the clock on the wall, the picture's blur, not.)
-    const now = performance.now();
+    // (The time is the screen's own for this picture, as the browser hands it to each frame, not the clock's as the page came to it:
+    // the page comes to a frame late by as much as whatever it was at before, ground being laid as a rule, and by the clock a picture
+    // shown a sixtieth of a second after the last was stepped by anything from two to thirty milliseconds. Told of: "i find the
+    // gameplay in lyngen somehow a bit jittery even if the framerate is otherwise ok, it doesn't feel smooth". Never before the last
+    // one's, `then` being set by the clock where the game was held.)
+    const now = Math.max(then, shown);
     // While the loading screen is over the picture, after opening: nothing stepped and nothing drawn, only the shaders asked for made
     // ready (asked: "can we have loading that doesn't fully freeze the app and that shows more granular progress indication"): the
     // scene drawn whole behind the screen every frame took as long as the work between its steps, the bar held at each, and the ride
@@ -13932,7 +13971,7 @@ async function start() {
     // (What was drawn in the last frame.)
     drawn: () => ({ triangles: renderer.info.render.triangles, calls: renderer.info.render.drawCalls }),
     // (What is drawn, by name, and how much of it casts shadows: for finding where the frame's draws go.)
-    scene: () => ({ scene, camera }),
+    scene: () => ({ scene, camera, renderer }),
     // (What the graphics card holds, shapes and pictures, and the page's heap where the browser tells it: for finding what is never let go of.)
     memory: () => ({ ...renderer.info.memory, heapMB: Math.round(((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1e6) }),
     // (A run by its slice's name, or `groomed`; `world` for the first run, as the page named it before it had two.)

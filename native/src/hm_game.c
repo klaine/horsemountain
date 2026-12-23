@@ -536,6 +536,26 @@ static inline float ease_rate(float dt, float k) {
     return 1.0f - expf(-k * dt);
 }
 
+/* How high the eye takes the skier to be (`eyeHeight` in `slope.ts`): drawn after its own height as a weight on a spring is, so that a
+   steady slope is followed with nothing lost and a bump a hand high passes under the skier and not under the eye. */
+static float eye_height(hm_game *g, float y, float dt) {
+    if (!g->cam_placed || !isfinite(g->cam_y) || fabsf(y - g->cam_y) > 6.0f) {
+        g->cam_y = g->cam_was_y = y; g->cam_vy = g->cam_lift = 0.0f;
+    } else if (dt > 0.0f) {
+        const float k = 9.0f, was = g->cam_was_y, v = (y - was) / dt;
+        int n = (int)ceilf(dt * 120.0f);
+        if (n < 1) n = 1;
+        const float h = dt / (float)n;
+        for (int i = 1; i <= n; i++) {
+            float to = was + (y - was) * ((float)i / (float)n);
+            g->cam_vy += (k * k * (to - g->cam_y) + 2.0f * k * (v - g->cam_vy)) * h;
+            g->cam_y += g->cam_vy * h;
+        }
+        g->cam_was_y = y;
+    }
+    return g->cam_y;
+}
+
 /* Exact `heightIn(fold, h, x, z)` from `game/slopeInvert.ts` matching GPU `terrain_vertex` 1:1! */
 float hm_game_surface_height(const hm_game *g, float x, float z) {
     float h = hm_slice_height(&g->slice, x, z);
@@ -3230,17 +3250,21 @@ post_physics:;
             }
 
             /* Ease RELATIVE offsets (`eyeOff`, `lookOff`) so camera NEVER trails behind at 100 km/h! */
-            hm_vec3 want_eo = hm_v3_sub(want_at, at);
-            hm_vec3 want_lo = hm_v3_sub(aim, at);
+            hm_vec3 seen = hm_v3(at.x, eye_height(g, at.y, dt), at.z);
+            hm_vec3 want_eo = hm_v3_sub(want_at, seen);
+            hm_vec3 want_lo = hm_v3_sub(aim, seen);
             float ke = g->cam_placed ? ease_rate(dt, 5.0f) : 1.0f;
             float kl = g->cam_placed ? ease_rate(dt, 6.0f) : 1.0f;
             g->cam_eye_off  = hm_v3_add(g->cam_eye_off,  hm_v3_scale(hm_v3_sub(want_eo, g->cam_eye_off),  ke));
             g->cam_look_off = hm_v3_add(g->cam_look_off, hm_v3_scale(hm_v3_sub(want_lo, g->cam_look_off), kl));
 
-            g->cam_pos = hm_v3_add(at, g->cam_eye_off);
-            float min_y = ground_with_kickers(g, g->cam_pos.x, g->cam_pos.z) + 0.6f;
-            if (g->cam_pos.y < min_y) g->cam_pos.y = min_y;
-            g->cam_target = hm_v3_add(at, g->cam_look_off);
+            /* Never under the snow: lifted clear of it ahead of need, let down slowly, what it looks at with it (`EYE` in `slope.ts`). */
+            g->cam_pos = hm_v3_add(seen, g->cam_eye_off);
+            float floor_y = ground_with_kickers(g, g->cam_pos.x, g->cam_pos.z), lack = fmaxf(0.0f, floor_y + 0.6f - g->cam_pos.y);
+            g->cam_lift += (lack - g->cam_lift) * (g->cam_placed ? ease_rate(dt, lack > g->cam_lift ? 14.0f : 2.5f) : 1.0f);
+            g->cam_pos.y = fmaxf(g->cam_pos.y + g->cam_lift, floor_y + 0.3f);
+            g->cam_target = hm_v3_add(seen, g->cam_look_off);
+            g->cam_target.y += g->cam_lift;
 
             /* Melee impact camera jolt (`bladeJolt` in `slope.ts` L10738) */
             if (g->blade_jolt > 0.003f) {
