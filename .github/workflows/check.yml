@@ -47,12 +47,12 @@ jobs:
     needs: build
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
-    # (The three games in parallel so each has its own runner and budget, drawn by the processor.)
+    # (The four games in parallel so each has its own runner and budget, drawn by the processor.)
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        game: [resort, light, lyngen]
+        game: [resort, light, lyngen, senja]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -62,6 +62,6 @@ jobs:
       - uses: mlugg/setup-zig@v2
       - run: npm ci
       - run: npm run build -- built
-      - run: cp built/play.js built/resort.html built/light.html . && cp built/lyngen/index.html lyngen/
+      - run: cp built/play.js built/resort.html built/light.html . && cp built/lyngen/index.html lyngen/ && cp built/senja/index.html senja/
       # (One skier for the demo run: the four fly the same line. The runners have Chrome, and no graphics card: it draws by the processor.)
       - run: npm run check -- --quick --game ${{ matrix.game }}

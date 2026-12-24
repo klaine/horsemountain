@@ -2208,7 +2208,7 @@ const grainOf = (away: N, facing: N): N => away.mul(2).div((cameraProjectionMatr
 /**
  * How far the steepest of a mountain's rock is shattered, 0 to 1 (asked: "do we need some additional material for fractured rock on very
  * sharp peaks and such"): split by frost along near-upright joints into splinters a metre or two broad and some five high, with dark open
- * cracks between, in places and not everywhere. At 0, as on every land but the Lyngen Alps, none of it is worked out.
+ * cracks between, in places and not everywhere. At 0, as on every land but the real ones, none of it is worked out.
  */
 export const cragUniforms: { uShatter: { value: number } } = { uShatter: uniform(0) as N };
 const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown: N; away?: N; lie?: N; dust?: N; deep?: boolean; rock?: TextureSet }): { colour: N; normal: N; broad: N; cavity: N; rough: N; sun: N } => {

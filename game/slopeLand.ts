@@ -289,16 +289,16 @@ const smooth01 = (t: number) => { const c = Math.min(1, Math.max(0, t)); return 
  * the world each land is cut from (asked: "there used to be more forests"). The resort's world was grown, its mountains made twice as
  * large, and the world's cover keeps its woods below some 300 metres, under nearly all of the land about the pistes; the rest of what
  * is low and gentle there it calls heath, or, being steeper than the world it was grown from, rock. Here the woods stand on the lower
- * slopes about Threewaters and thin out up the mountain. In Lyngen, seventy degrees north, they give out lower. (`WOODS_UP` in `native/src/hm_world.c` too.)
+ * slopes about Threewaters and thin out up the mountain. In Lyngen and on Senja, seventy degrees north, they give out lower. (`WOODS_UP` in `native/src/hm_world.c` too.)
  */
-const WOODS_UP: Record<string, number> = { g2: 520, lyngen: 380 };
+const WOODS_UP: Record<string, number> = { g2: 520, lyngen: 380, senja: 380 };
 /** The worlds whose woods are birch to the treeline (`BIRCHES` in `slopeTrees.ts`). */
-const BIRCH_WOODS = new Set(['lyngen']);
+const BIRCH_WOODS = new Set(['lyngen', 'senja']);
 /**
  * A run left as the snow fell (asked: "can we have a bit deeper snow ungroomed piste here, but still have the jumps/kickers"): how deep
  * the loose snow on its path is to ride, as a share of what lies off a groomed one (`DEEP` in `slope.ts`), and no grooming drawn on it.
  */
-const LOOSE: Record<string, number> = { lyngen: 0.45 };
+const LOOSE: Record<string, number> = { lyngen: 0.45, senja: 0.45 };
 /**
  * Trees on the run itself (asked: "the trees can also extend a bit more on the path, so there can be some sense of skiing between the
  * trees"): where its line lies `s` down it (to the left of the land's own), and how far to either side of that none stands. From there
@@ -1464,6 +1464,12 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     // The country: the game's far sheet. How high each point stands in its range (0 at its foot, 1 about where rock takes over, from the
     // world's own heights) and how much of a hollow it is; water where the sea is (a lake is frozen, and snow lies on it).
     const fH = (i: number, j: number) => far.data[Math.max(0, Math.min(far.nz - 1, j)) * far.nx + Math.max(0, Math.min(far.nx - 1, i))];
+    /**
+     * A height as the coarse land's triangles are fitted to it, where they may stand `within` metres off: the sea far under the shore, not level
+     * with it. Level with it, a triangle was let run from a low shore half a kilometre out over a fjord, a hand above the water, and lay there
+     * as a tongue of snow or a dark sheet until finer land came; so, it is cut at the shore. (Only how they are cut: they are laid where they were.)
+     */
+    const cutAtShore = (y: number, within: number) => (slice.tiles && y < 0.05 ? y - 6 * within : y);
     // (With the near ground let go of at its edge, `look.snowEdge`: the country under its band, just under it, `farSunk`; else, as below.)
     const sunk = look.snowEdge ? farSunk() : null;
     const farY = (i: number, j: number) => fH(i, j) + (sunk ? -sunk[j * far.nx + i] : underNear(far.x0 + i * far.cell, far.z0 + j * far.cell));
@@ -1487,7 +1493,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     const countryPieces = (): Object3D => {
       const all = new Group(), per = slice.tiles ? Math.round((slice.tiles.squares * slice.tiles.cell) / far.cell) : FIT_SMALL;
       // (Past its edge, where it is no whole number of pieces across, as high as at it.)
-      const high = (i: number, j: number) => farY(Math.min(i, far.nx - 1), Math.min(j, far.nz - 1));
+      const high = (i: number, j: number) => { const a = Math.min(i, far.nx - 1), b = Math.min(j, far.nz - 1); return farY(a, b) + cutAtShore(fH(a, b), COUNTRY_WITHIN) - fH(a, b); };
       if (per !== FIT_SMALL) throw new Error('the tiles are not as large as the pieces of the country under them');
       const across = Math.ceil((far.nx - 1) / per), heaps = new Map<number, Heap>();
       for (let j0 = 0; j0 < far.nz - 1; j0 += per) for (let i0 = 0; i0 < far.nx - 1; i0 += per) {
@@ -1546,7 +1552,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         };
         const vertex = (i: number, j: number) => { const k = j * w.nx + i; let v = ids.get(k); if (v === undefined) ids.set(k, (v = point(i, j, H(i, j)))); return v; };
         const wall = (a: number, b: number, c: number, d: number) => { B.addTriangle(a, b, c); B.addTriangle(b, d, c); B.addTriangle(a, c, b); B.addTriangle(b, c, d); };
-        const any = (small ? fitSmall : fitTile)(i0, j0, BEYOND_WITHIN, H, drawn, (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
+        const any = (small ? fitSmall : fitTile)(i0, j0, BEYOND_WITHIN, (i, j) => cutAtShore(H(i, j), BEYOND_WITHIN), drawn, (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
           // (Between two tiles a skirt, as deep as the two may stand apart. Along the country's edge what lies between that edge, with
           // its point every sixteen metres, and the straight side of a square here is filled: no crack, whichever is the higher.)
           const mi = (ai + bi) / 2, mj = (aj + bj) / 2, across = ai === bi, inner = across ? drawn(Math.floor(mi) - 1, Math.floor(mj)) !== drawn(Math.floor(mi), Math.floor(mj)) : drawn(Math.floor(mi), Math.floor(mj) - 1) !== drawn(Math.floor(mi), Math.floor(mj));
@@ -1752,7 +1758,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
             const B = heap.builder, ids = new Map<number, number>();
             const vertex = (i: number, j: number) => { const k = j * n + i; let v = ids.get(k); if (v === undefined) ids.set(k, (v = point(B, i, j))); return v; };
             const hung = (i: number, j: number) => point(B, i, j, 6 + (18 * Math.hypot(H(i + 1, j) - H(i - 1, j), H(i, j + 1) - H(i, j - 1))) / (2 * e));
-            fitSmall(p * per, q * per, COUNTRY_WITHIN, H, () => true, (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
+            fitSmall(p * per, q * per, COUNTRY_WITHIN, (i, j) => cutAtShore(H(i, j), COUNTRY_WITHIN), () => true, (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
               const a = vertex(ai, aj), b = vertex(bi, bj), c = hung(ai, aj), d = hung(bi, bj);
               B.addTriangle(a, b, c); B.addTriangle(b, d, c); B.addTriangle(a, c, b); B.addTriangle(b, c, d);
             });

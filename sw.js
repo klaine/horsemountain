@@ -29,10 +29,10 @@ const keep = async (request, response) => {
       for (const k of olds) if (!pages.includes(`play.js${new URL(k.url).search}`)) await cache.delete(k);
     }
   }
-  // Keep cached slope slices bounded (at most 14 JSON files, as many as the three games have between them) so mobile storage doesn't grow unboundedly.
+  // Keep cached slope slices bounded (at most 18 JSON files, as many as the four games have between them) so mobile storage doesn't grow unboundedly.
   if (url.origin === location.origin && url.pathname.includes('/slopes/') && url.pathname.endsWith('.json')) {
     const slices = (await cache.keys()).filter((k) => { const u = new URL(k.url); return u.pathname.includes('/slopes/') && u.pathname.endsWith('.json'); });
-    while (slices.length > 14) await cache.delete(slices.shift());
+    while (slices.length > 18) await cache.delete(slices.shift());
   }
   // (And the land's fine tiles, some ten kilobytes each: as many as cover a land once, those kept longest let go of first.)
   if (tileOf(url)) {

@@ -10,8 +10,8 @@
 //   errors   that the page threw nothing and its graphics refused nothing, switching pistes and flying the demos, and did not fall
 //            back to drawing more simply.
 //
-//   npm run check                     (node tools/check.mjs: the built pages, resort.html, light.html and lyngen/, served from the repository)
-//   npm run check -- --game light     (one of the two)
+//   npm run check                     (node tools/check.mjs: the built pages, resort.html, light.html, lyngen/ and senja/, served from the repository)
+//   npm run check -- --game light     (one of them, or more, by commas)
 //   npm run check -- --only demo      (one or more of demo, medals, gates, finale, by commas)
 //   npm run check -- --heap           (says what holds the memory once a game is open: the largest things held, and by what
 //                                      they are held, from the browser's own picture of its heap; with `--url
@@ -37,7 +37,9 @@ const args = process.argv.slice(2), flag = (name) => args.includes(`--${name}`),
 if (flag('help') || flag('h')) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0); }
 const only = valueOf('only')?.split(',') ?? ['demo', 'medals', 'gates', 'finale'];
 /** The two games as built, and the slopes of each: the resort's pistes and the groomed slope, and the light game's six runs. */
-const GAMES = { resort: ['g2', 'g2-2', 'g2-3', 'g2-4', 'g2-5', 'g2-6', 'groomed'], light: ['w2', 'w2-3', 'w2-10', 'w2-2', 'w2-17', 'w2-41'], lyngen: ['lyngen'] };
+const GAMES = { resort: ['g2', 'g2-2', 'g2-3', 'g2-4', 'g2-5', 'g2-6', 'groomed'], light: ['w2', 'w2-3', 'w2-10', 'w2-2', 'w2-17', 'w2-41'], lyngen: ['lyngen'], senja: ['senja'] };
+/** Those of real land, each in a folder of its own. */
+const REAL = ['lyngen', 'senja'];
 const LANDS = valueOf('lands')?.split(',') ?? null;
 const SKIERS = flag('quick') ? [['mounted', 'pair']] : [['mounted', 'pair'], ['person', 'pair'], ['horse', 'four'], ['mounted', 'four']];
 
@@ -412,11 +414,11 @@ const checkGame = async (name, url, lands) => {
         else console.log(`  ${land}: ${best.passed} of ${met} taken${best.missed ? `, ${best.missed} missed` : ''}`);
       }
     }
-    // (Not a check: the picture of the map of all the peninsula, drawn and kept beside it; after the land or the map's ink is changed.)
-    if (only.includes('map') && name === 'lyngen') {
+    // (Not a check: the picture of the map of all of a real land, drawn and kept beside it; after the land or the map's ink is changed.)
+    if (only.includes('map') && REAL.includes(name)) {
       const { writeFileSync } = await import('node:fs'), url64 = await page.evaluate(`(async () => await __slope.mapPicture())()`), bytes = Buffer.from(url64.split(',')[1], 'base64');
-      writeFileSync(new URL('../lyngen/slopes/lyngen-map-all.webp', import.meta.url), bytes);
-      console.log(`  the map of the peninsula drawn: ${bytes.length} bytes`);
+      writeFileSync(new URL(`../${name}/slopes/${name}-map-all.webp`, import.meta.url), bytes);
+      console.log(`  the map of all of it drawn: ${bytes.length} bytes`);
     }
     if (only.includes('finale')) {
       console.log("the season's last: fought through to the season won");
@@ -447,10 +449,10 @@ const checkGame = async (name, url, lands) => {
 const began = Date.now(), server = valueOf('url') ? null : await serve();
 try {
   if (valueOf('url')) await checkGame('the page', valueOf('url'), LANDS ?? GAMES.resort);
-  else for (const game of valueOf('game')?.split(',') ?? ['resort', 'light', 'lyngen']) {
-    if (!GAMES[game]) { fail(`no game ${game}: resort, light or lyngen`); continue; }
+  else for (const game of valueOf('game')?.split(',') ?? Object.keys(GAMES)) {
+    if (!GAMES[game]) { fail(`no game ${game}: ${Object.keys(GAMES).join(', ')}`); continue; }
     const lands = LANDS ? GAMES[game].filter((l) => LANDS.includes(l)) : GAMES[game];
-    if (lands.length) await checkGame(game, `http://127.0.0.1:${server.address().port}/${game === 'lyngen' ? 'lyngen/' : `${game}.html`}`, lands);
+    if (lands.length) await checkGame(game, `http://127.0.0.1:${server.address().port}/${REAL.includes(game) ? `${game}/` : `${game}.html`}`, lands);
   }
 } finally {
   server?.close();

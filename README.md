@@ -58,6 +58,15 @@ Terrain and footpaths: contains data from [Kartverket](https://www.kartverket.no
 [NLOD](https://data.norge.no/nlod/en/2.0) made available by Statens vegvesen. Forest and farmland: contains data under NLOD made available by [NIBIO](https://www.nibio.no). Glaciers: contains data under NLOD made available by [NVE](https://www.nve.no). Buildings: contains data from Kartverket's Matrikkelen, CC BY 4.0
 (SR16). How it is made: [`lyngen/README.md`](lyngen/README.md).
 
+**Senja.** A fourth game, at [/senja/](https://horsemountain.klaine.net/senja/) and in a folder of its own (`senja/`): Norway's second largest
+island, all of it, from the mountains that stand out of the sea on its outer side to the woods on its inner. One run, of 3.7 km, goes from the summit of
+Keipen to the shore of Øyfjorden, where no road comes, falling 900 m. There is no village to walk in, and the snow is loose, as in Lyngen. All that may be done out on the open mountain in Lyngen may be done here, over the whole island: its roads
+and their tunnels are the real ones, and so are its villages, each building as long and as broad as it is.
+
+Terrain: contains data from [Kartverket](https://www.kartverket.no), CC BY 4.0, joined, smoothed and cut for the
+piste. Woods: © ESA WorldCover project 2021, contains modified Copernicus Sentinel data, CC BY 4.0. Roads, paths, buildings and fields: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, Microsoft and Overture Maps
+Foundation, [ODbL](https://opendatacommons.org/licenses/odbl/). How it is made, and what it lacks beside Lyngen: [`senja/README.md`](senja/README.md).
+
 The last minute ridden can be seen again at any time (`L`, or *Replay* in the menu): from the cinematic view, as it was played, from
 behind, beside or freely about it, slowed down or not. Pull the handles at the ends of the bar to cut it, and save what is between them as
 a video, 720p (4 Mbit/s) or 1080p (20 Mbit/s), without sound. *Report a problem* copies where you were and what happened in that stretch, with
@@ -540,7 +549,7 @@ npm run typecheck
 npm run build
 ```
 
-writes the game as it is served: `play.js`, its program with three.js, and three pages that run it, `resort.html`, `light.html` and `lyngen/index.html`,
+writes the game as it is served: `play.js`, its program with three.js, and four pages that run it, `resort.html`, `light.html`, `lyngen/index.html` and `senja/index.html`,
 finding `figures/` and `slopes/` beside them. GitHub Pages serves them from the top of `main` (with `.nojekyll`, and `CNAME` for the
 domain), so rebuild them and commit them with any change to the game. `index.html`, the page the site opens on, is written by hand
 and not built.

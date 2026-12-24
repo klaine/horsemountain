@@ -10,6 +10,7 @@
     "check": "node tools/check.mjs",
     "skirun": "tsx tools/skiRun.ts",
     "lyngen": "tsx lyngen/tools/lyngen.ts",
+    "senja": "tsx senja/tools/senja.ts",
     "village": "tsx tools/village.ts",
     "sculpt": "tsx tools/sculpt.ts",
     "report": "node tools/report.mjs"

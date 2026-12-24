@@ -3,11 +3,11 @@
 A browser game: a horse and its rider, or a skier, down a winter mountain, watched or ridden. TypeScript, Vite, three.js (its WebGPU
 renderer, which falls back to WebGL 2 by itself; materials in three's shading language, `three/tsl`). No server. See `README.md`.
 
-- The game is built (`npm run build`, `tools/build.mjs`) as `play.js`, its program, and three pages that run it: `lyngen/index.html`, the Lyngen Alps (below), `resort.html`, the
+- The game is built (`npm run build`, `tools/build.mjs`) as `play.js`, its program, and four pages that run it: `lyngen/index.html`, the Lyngen Alps, and `senja/index.html`, Senja (both below), `resort.html`, the
   resort, and `light.html`, the light game (`window.__light`, or `?light` on `game.html`: six of the old `w2` runs, `OLD_RUNS` in
   `game/slope.ts`, each fetched as it is chosen, no village, their map `slopes/w2-map.json`). GitHub Pages serves them from the top of
   `main`: rebuild them and commit them in the same commit as any change to `game.html`, `game/` or `src/`. `sw.js`, `manifest.webmanifest` and the icons (`icon.svg`, `icon-*.png`) are written by hand too and served as they are: the service worker keeps what the pages fetch for when there is no network (network first, so nothing stale is run while there is one; `play.js?v=` from what was kept), registered over https only, by `index.html` and by the built pages. `index.html` is not built:
-  it is the opening page, written by hand, which offers the two and fetches nothing of the game (and sends an address with a `?` or a
+  it is the opening page, written by hand, which offers them and fetches nothing of the game (and sends an address with a `?` or a
   `#` on to the game). `npm run typecheck` and `npm run build` must pass before a commit.
 - **Keep browser and native versions in sync:** Whenever developing features, improving graphics/shaders, or fixing bugs, carry the
   change across both the browser game (`game/`, `src/`, `game.html`) and the native C11 builds (`native/src/`, `native/shaders/terrain.metal`,
@@ -111,6 +111,13 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
   mountain is there too, its tiles, roads, sled, helicopter, buggy and drops, in two plain materials (`plainLook` in `game/slopeLand.ts`), reaching less far, without the rock broken finer or the boulders. The map of all the
   peninsula is shown as a picture drawn beforehand, `lyngen/slopes/lyngen-map-all.webp` (drawn on a phone, it took more memory than the page may have): after the land, its map or the map's ink is changed, build, then
   `npm run check -- --game lyngen --only map` draws it again. Statens vegvesen is to be named with Kartverket.
+- Senja (a folder of its own, `senja/`, laid out as Lyngen's; `?senja` on `game.html`) is real land too, all of the island, its run from Keipen to the shore of Øyfjorden. What holds of Lyngen in
+  the game holds of it: the game asks `real` (which of `REAL_LANDS` in `game/realLands.ts` this is) and `isReal(slice.world)`, never for Lyngen by name; a third such land is a line there, one
+  in `WOODS_UP`, `BIRCH_WOODS` and `LOOSE` (`game/slopeLand.ts`), its credit in `game.html` (`data-land`), and its page in `tools/build.mjs`, `tools/check.mjs`, `sw.js` where it names them, and `index.html`. Both are cut by
+  `tools/realLand.ts` (`cutLand`); `lyngen/tools/lyngen.ts` and `senja/tools/senja.ts` only say what and where each is: after a change to the first, or to `survey.ts`, `roads.ts` or `dressing.ts` in `lyngen/tools/`, both lands
+  are to come out as they were. Senja's sources are fetched by `senja/tools/fetch.py` into `terrain/senja/` (`senja/README.md`: Kartverket's laser survey, as Lyngen's, WorldCover's
+  woods, Overture's roads and buildings), all of them to be named where the land is shown; it has tiles only where the island is (`tiled`), and at two metres only where that says more than four
+  (`worth`). Browser only.
 - Lyngen's forest is the real one, NIBIO's SR16 (`terrain/lyngen/forest/`, NLOD: NIBIO is to be named with Kartverket and Statens vegvesen): what a square of sixteen metres is mostly of, how high and how
   thick, `lyngen/slopes/lyngen-woods.bin` (`src/core/realWoods.ts`, written by `npm run lyngen`, `?forest=0` without), by which every tree stands (`mapped` in `treesIn`). It knows spruce, pine and leaved
   only: which leaved tree (`AMONG`, `BARE` in `game/slopeTrees.ts`; grown by `BARE` in `native/src/procgen/hm_proc_trees.c`) is the game's own guess by the ground. Past the tiles the woods are planted square

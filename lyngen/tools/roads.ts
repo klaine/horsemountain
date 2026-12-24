@@ -43,6 +43,11 @@ export function readRoads(folder: string, [east, north]: [number, number], heigh
     const points = [...String(s.geometri.wkt).matchAll(/(-?[\d.]+) (-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]) - east, north - Number(m[2]), Number(m[3])] as [number, number, number]);
     pieces.push({ kind, paved, bridge, tunnel, width: Math.min(9, w ?? USUAL[kind] ?? 3.2), points });
   }
+  return laidRoads(pieces, heightAt, within);
+}
+
+/** Roads in pieces, as any source has them, joined, cut to the land and laid on it. A bridge's and a tunnel's points have their own heights. */
+export function laidRoads(pieces: RoadLine[], heightAt: (x: number, z: number) => number, within: (x: number, z: number) => boolean): RoadLine[] {
   const lines: RoadLine[] = [];
   for (const p of joined(pieces)) {
     // (Cut where it leaves the land.)
@@ -113,11 +118,6 @@ function grounded(points: [number, number, number][], heightAt: (x: number, z: n
 
 /** The marked routes on foot, where they are not on a road already: narrow, going up and down as the ground does. */
 export function readTrails(file: string, [east, north]: [number, number], heightAt: (x: number, z: number) => number, within: (x: number, z: number) => boolean, roads: RoadLine[]): RoadLine[] {
-  const cells = new Set<string>(), key = (x: number, z: number) => `${Math.floor(x / 5)},${Math.floor(z / 5)}`;
-  for (const r of roads) if (!r.tunnel) for (let k = 1; k < r.points.length; k++) {
-    const [a, b] = [r.points[k - 1], r.points[k]], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 3);
-    for (let i = 0; i <= n; i++) for (const [p, q] of [[0, 0], [4, 0], [-4, 0], [0, 4], [0, -4]]) cells.add(key(a[0] + ((b[0] - a[0]) * i) / n + p, a[1] + ((b[1] - a[1]) * i) / n + q));
-  }
   const pieces: RoadLine[] = [];
   for (const [m] of readFileSync(file, 'utf8').matchAll(/<app:Fotrute [^]*?<\/app:Fotrute>/g)) {
     if (!/<app:rutenavn>[^<]/.test(m)) continue;
@@ -126,6 +126,16 @@ export function readTrails(file: string, [east, north]: [number, number], height
       for (let i = 0; i + 1 < v.length; i += 2) points.push([v[i] - east, north - v[i + 1], 0]);
       pieces.push({ kind: 'T', paved: false, bridge: false, width: 0.9, points });
     }
+  }
+  return laidTrails(pieces, heightAt, within, roads);
+}
+
+/** Paths in pieces, as any source has them, joined and laid on the ground where they are not on a road. */
+export function laidTrails(pieces: RoadLine[], heightAt: (x: number, z: number) => number, within: (x: number, z: number) => boolean, roads: RoadLine[]): RoadLine[] {
+  const cells = new Set<string>(), key = (x: number, z: number) => `${Math.floor(x / 5)},${Math.floor(z / 5)}`;
+  for (const r of roads) if (!r.tunnel) for (let k = 1; k < r.points.length; k++) {
+    const [a, b] = [r.points[k - 1], r.points[k]], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 3);
+    for (let i = 0; i <= n; i++) for (const [p, q] of [[0, 0], [4, 0], [-4, 0], [0, 4], [0, -4]]) cells.add(key(a[0] + ((b[0] - a[0]) * i) / n + p, a[1] + ((b[1] - a[1]) * i) / n + q));
   }
   const out: RoadLine[] = [];
   for (const p of joined(pieces)) {
