@@ -9,6 +9,7 @@
  * metres and the country round about at sixteen, in winter: snow on all of it but where the ground is too steep for snow to lie, the
  * lakes frozen, and trees where the world has woods. Scene coordinates are the world's, less the run's top.
  */
+import { coreOf, type Met, stoutOf } from './slopeGive';
 import { Roads } from './slopeRoads';
 import {
   BufferAttribute, BufferGeometry, Color, ConeGeometry, CylinderGeometry, DataTexture, Group, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, LinearFilter, type Material, Matrix4, Mesh,
@@ -101,11 +102,12 @@ export interface Land {
   /**
    * The tree nearest a body `r` metres across its middle at (`x`, `z`) that it is into, if one is: where its trunk stands, how far out
    * from it its trunk and the dense lower boughs about it reach, and how tall it is. (Only off the piste: none stands on the run.)
+   * `firm`: what stops one, a stout tree's trunk alone, its boughs giving way, and none of those thin enough to give (`slopeGive.ts`).
    */
   /** The nearest tree, or house's wall, within `r` metres; `of`, the house itself, one and the same all along its walls. */
-  treeNear?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number; house?: boolean; of?: { x: number; z: number } } | null;
+  treeNear?(x: number, z: number, r: number, firm?: boolean): { x: number; z: number; r: number; tall: number; house?: boolean; of?: { x: number; z: number } } | null;
   /** The trees standing within `r` metres of a point, for steering between them. */
-  treesAbout?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number }[];
+  treesAbout?(x: number, z: number, r: number): Met[];
   /** Where this land's own scene begins in the world it is cut from, metres east and south (for saying where in the world a place is). */
   origin?: [number, number];
   /** Whether a point can be ridden, off the piste: on the land drawn about the run (none given, anywhere). */
@@ -1668,7 +1670,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       return any ? lit(B, look.far) : null;
     };
     const tileHangs = (x: number, z: number) => 3 + 12 * steepOf(x, z);
-    type TileWoods = { woods: { trees: { x: number; z: number; tall: number }[]; show(on: boolean): void; dispose(): void }; held: number; shown: boolean };
+    type TileWoods = { woods: { trees: { x: number; z: number; tall: number; kind?: string }[]; show(on: boolean): void; dispose(): void }; held: number; shown: boolean };
     const tileWoods = new Map<Tile, TileWoods>(), heightNow = height;
     const tile = function* (t: Tile, kind: TileKind): Generator<void, TileMade> {
       const g = tileGrid(t), size = slice.tiles!.squares * slice.tiles!.cell, made: Mesh[] = [];
@@ -1732,7 +1734,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
           if (on && ground) { t.fine = ground.data; t.by = Math.round(slice.tiles!.cell / ground.cell); ground = null; }
           if (trees && trees.shown !== on) {
             trees.shown = on; trees.woods.show(on);
-            if (on) for (const w of trees.woods.trees) keepTree(w.x, w.z, trunkOf(w.tall), w.tall);
+            if (on) for (const w of trees.woods.trees) keepTree(w.x, w.z, trunkOf(w.tall), w.tall, w.kind);
           }
         },
         dispose: letGo,
@@ -1883,13 +1885,14 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   // Where the trees drawn stand, for what goes into them (`Land.treeNear`): the game's own, or those drawn simply; kept in squares of
   // eight metres. How far out each one's trunk and lower boughs reach, from how tall it is.
   // Pack cell coordinates into a single integer key (supports +-32767 cells = +-262 km) to avoid 9 string allocations per `treeNear` call.
-  const TREE_CELL = 8, treeCells = new Map<number, { x: number; z: number; r: number; tall: number }[]>();
+  const TREE_CELL = 8, treeCells = new Map<number, Met[]>();
   const treeKey = (i: number, j: number) => Math.imul(i + 32768, 65536) + (j + 32768);
-  const keepTree = (x: number, z: number, r: number, tall: number) => {
+  const keepTree = (x: number, z: number, r: number, tall: number, kind = 'spruce') => {
     const key = treeKey(Math.floor(x / TREE_CELL), Math.floor(z / TREE_CELL));
     let cell = treeCells.get(key);
     if (!cell) treeCells.set(key, (cell = []));
-    cell.push({ x, z, r, tall });
+    const stout = stoutOf(tall, kind !== 'spruce' && kind !== 'pine');
+    cell.push({ x, z, r, tall, stout, core: coreOf(tall, stout) });
   };
   /** (And one let go of, with the tile it stood on.) */
   const dropTree = (x: number, z: number) => {
@@ -1898,22 +1901,23 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     if (cell && !cell.length) treeCells.delete(key);
   };
   const trunkOf = (tall: number) => Math.min(1.5, Math.max(0.5, 0.1 * tall));
-  if (woodsGrown) for (const t of woodsGrown.group.userData.trees as { x: number; z: number; tall: number }[]) keepTree(t.x, t.z, trunkOf(t.tall), t.tall);
+  if (woodsGrown) for (const t of woodsGrown.group.userData.trees as { x: number; z: number; tall: number; kind?: string }[]) keepTree(t.x, t.z, trunkOf(t.tall), t.tall, t.kind);
   /** Every tree whose foot is within `r` metres. */
   const treesAbout = (x: number, z: number, r: number) => {
-    const out: { x: number; z: number; r: number; tall: number }[] = [];
+    const out: Met[] = [];
     for (let j = Math.floor((z - r) / TREE_CELL); j <= Math.floor((z + r) / TREE_CELL); j++) for (let i = Math.floor((x - r) / TREE_CELL); i <= Math.floor((x + r) / TREE_CELL); i++) {
       for (const t of treeCells.get(treeKey(i, j)) ?? []) if ((t.x - x) ** 2 + (t.z - z) ** 2 < r * r) out.push(t);
     }
     if (houses) out.push(...houses.about(x, z, r));
     return out;
   };
-  const treeNear = (x: number, z: number, r: number) => {
+  const treeNear = (x: number, z: number, r: number, firm = false) => {
     const i0 = Math.floor(x / TREE_CELL), j0 = Math.floor(z / TREE_CELL);
     let best: { x: number; z: number; r: number; tall: number } | null = null, most = Infinity;
     for (let j = j0 - 1; j <= j0 + 1; j++) for (let i = i0 - 1; i <= i0 + 1; i++) for (const t of treeCells.get(treeKey(i, j)) ?? []) {
-      const d = Math.hypot(x - t.x, z - t.z) - t.r - r;
-      if (d < 0 && d < most) { most = d; best = t; }
+      if (firm && !t.core) continue;
+      const d = Math.hypot(x - t.x, z - t.z) - (firm ? t.core! : t.r) - r;
+      if (d < 0 && d < most) { most = d; best = firm ? { x: t.x, z: t.z, r: t.core!, tall: t.tall } : t; }
     }
     // (And a house's wall, as a trunk that would keep one as far out of it.)
     return best ?? houses?.near(x, z, r) ?? null;

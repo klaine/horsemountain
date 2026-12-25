@@ -53,7 +53,7 @@ import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BODIES, FigureLibrary, figureBytes } from '../src/figures/library';
 import { putOn, skiMaterial } from '../src/figures/gear';
-import { type AirControls, type RideControls, Rider, seatedPose, SLASH_MARKS } from '../src/figures/alpine';
+import { type AirControls, astridePose, type RideControls, Rider, SLASH_MARKS } from '../src/figures/alpine';
 import { type BodySpec, type Ground, HUMAN, humanSpec, JOINTS, Ragdoll } from '../src/figures/ragdoll';
 import { Horse, horseAirPose, horseRidePose, loosely, type HorseSkis, saddlePose } from '../src/figures/horse';
 import { horseCoatMaterial } from '../src/figures/horseCoat';
@@ -75,6 +75,7 @@ import { housesDusk } from './slopeHouses';
 import { paintNearer, setTreeDetail, type TreeDetail } from './slopeTrees';
 import { paintTreesWith } from './slopePlainTrees';
 import { Gunfire, GunSound, type Heard, tommyGun } from './slopeGun';
+import { givesDrag, Giving } from './slopeGive';
 import { GATE, Gates, type GateSpot } from './slopeGates';
 import { Air } from './slopeAir';
 import { Ghost, ghostOf, ghostText } from './slopeGhost';
@@ -2719,9 +2720,41 @@ async function start() {
   const treeBody = () => (who === 'person' ? TREE.person : TREE.horse);
   /** Into a tree, going along `go`: kept out of it, turned along it and slowed, or thrown (giving back whether it was thrown). */
   let brushed: { x: number; z: number; until: number } | null = null, treeHits = 0;
+  /**
+   * The trees thin enough to be skied through, and the boughs about a stout one's trunk (asked: "when skiing in short / not thick trees, or
+   * thin branches, they should give way with animation"): what is left of one's speed, of 1, going `gone` metres through them, next to all
+   * of it for the thinnest (`GIVE`, `slopeGive.ts`). And how they are bent by it, each frame, by whatever is ridden, with the snow
+   * shaken off them.
+   */
+  const giving = new Giving();
+  const brushedPast = (x: number, y: number, z: number, body: number, gone: number): number => {
+    let left = 1;
+    for (const t of land.treesAbout?.(x, z, 1.5 + body) ?? []) {
+      const off = Math.hypot(t.x - x, t.z - z), r = t.r + body;
+      if (t.stout === undefined || off >= r || y - ground(t.x, t.z) > t.tall) continue;
+      if (shaving && shaving.x === t.x && shaving.z === t.z) shaving.touched = true;
+      left *= 1 - givesDrag(t, off, r, gone);
+    }
+    return left;
+  };
+  const wentAt = new Vector3(), wentBy = { x: 0, y: 0, z: 0, at: null as Land | null };
+  const stepGiving = (dt: number, at: Vector3 | null, body: number) => {
+    const o = land.group.position;
+    if (!at || !land.treesAbout || wentBy.at !== land) { if (wentBy.at !== land) giving.clear(); wentBy.at = land; if (at) Object.assign(wentBy, { x: at.x, y: at.y, z: at.z }); giving.step(dt, null, [], ground); return; }
+    if (dt <= 0) return;
+    let vx = (at.x - wentBy.x) / dt, vz = (at.z - wentBy.z) / dt;
+    // (Put somewhere else, not ridden there.)
+    if (Math.hypot(vx, vz) > 90) vx = vz = 0;
+    Object.assign(wentBy, { x: at.x, y: at.y, z: at.z });
+    for (const t of giving.step(dt, { x: at.x, y: at.y, z: at.z, vx, vz, body }, land.treesAbout(at.x, at.z, 6), ground, o.x, o.y, o.z)) {
+      const n = Math.hypot(vx, vz) < 2 ? 0 : t.core ? 4 : Math.round(3 + 0.9 * t.tall), y = ground(t.x, t.z);
+      for (let i = 0; i < n; i++) throwPuff(new Vector3(t.x + sprayRng.range(-0.5, 0.5), y + sprayRng.range(0.4, Math.min(3, 0.9 * t.tall)), t.z + sprayRng.range(-0.5, 0.5)), new Vector3(vx * 0.15 + sprayRng.range(-1, 1), sprayRng.range(0, 1.2), vz * 0.15 + sprayRng.range(-1, 1)), sprayRng.range(0.5, 1.1), 0.9);
+    }
+  };
   const intoTree = (go: Vector3, dt: number): boolean => {
     if (mode !== 'ride' || flyingDemo || carting) return false;
-    const t = land.treeNear?.(ride.x, ride.z, treeBody());
+    ride.speed *= brushedPast(ride.x, ride.y, ride.z, treeBody(), ride.speed * dt);
+    const t = land.treeNear?.(ride.x, ride.z, treeBody(), true);
     if (!t) return false;
     // (Touched: no close shave, `shaveTrees`.)
     const tx = t.of?.x ?? t.x, tz = t.of?.z ?? t.z;
@@ -3637,7 +3670,7 @@ async function start() {
     weaveMeant = ride.time < weaveAt ? ride.way : weaveMeant + turn(ride.way - weaveMeant) * ease(dt, Math.abs(asks) > 0.12 ? 7 : 0.35);
     if (treeHelp > 0 && mode === 'ride' && !quiet && !flyingDemo && !want.auto && !rideTrick && !air && !crash && !cat && !foot && !carting && !sledding && !inBore && !ride.ended && ride.speed > WEAVE.from && land.treesAbout) {
       const L = clamp(ride.speed * (1 + 0.28 * treeHelp), 9, 56);
-      if (Math.abs(ride.time - weaveAt) > 0.1) { weaveAt = ride.time; weaveTrees = land.treesAbout(ride.x, ride.z, L + 4); }
+      if (Math.abs(ride.time - weaveAt) > 0.1) { weaveAt = ride.time; weaveTrees = land.treesAbout(ride.x, ride.z, L + 4).filter((t) => t.core !== 0); }
       if (weaveTrees.length) {
         const on = along(ride.way, here).setY(0).normalize(), left = along(ride.way + Math.PI / 2, here).setY(0).normalize(), room = treeBody() + 0.25 + 0.11 * treeHelp;
         const risk = (way: number) => {
@@ -4034,7 +4067,7 @@ async function start() {
       height: (x, z) => base.height(x - ox, z - oz),
       snowAt: base.snowAt && ((x, z) => base.snowAt!(x - ox, z - oz)),
       treesAbout: base.treesAbout && ((x, z, r) => base.treesAbout!(x - ox, z - oz, r).map((t) => ({ ...t, x: t.x + ox, z: t.z + oz }))),
-      treeNear: base.treeNear && ((x, z, r) => { const t = base.treeNear!(x - ox, z - oz, r); return t && { ...t, x: t.x + ox, z: t.z + oz }; }),
+      treeNear: base.treeNear && ((x, z, r, firm) => { const t = base.treeNear!(x - ox, z - oz, r, firm); return t && { ...t, x: t.x + ox, z: t.z + oz }; }),
       roam: base.roam && ((x, z) => base.roam!(x - ox, z - oz)),
       lands: base.lands && ((x, z) => base.lands!(x - ox, z - oz)),
       tilesCome: base.tilesCome && ((x, z) => base.tilesCome!(x - ox, z - oz)),
@@ -4518,7 +4551,7 @@ async function start() {
    * it: steered as the skier is, its gas and its brake (then back) by the arrows or `W` and `S`, by the mouse's two buttons, or by the
    * stick and the two held buttons; `Space` its handbrake, which a hard brake in a bend is too, for one with no such key.
    */
-  interface BuggyTake { on: Vector3; side: number; drive: Drive; off: Vector3 | null; eye: Vector3; way: number; look: Vector3; dry: Vector3; told: number; braking: boolean; jolt: number; road: string; gone: number; gas: number }
+  interface BuggyTake { on: Vector3; side: number; drive: Drive; off: Vector3 | null; eye: Vector3; way: number; look: Vector3; dry: Vector3; told: number; braking: boolean; jolt: number; up: number; road: string; gone: number; gas: number }
   const BUGGY_T = { lands: 1.5, board: 2.2 };
   const buggy = new Buggy();
   scene.add(buggy.group);
@@ -4529,11 +4562,11 @@ async function start() {
   const callBuggy = () => {
     if (cat?.by === 'buggy') { if (drivingBuggy()) leaveBuggy(cat); return; }
     if (cat?.by === 'heli') return;
-    if (buggyAsked) { buggyAsked = false; tell('The buggy sent away', '', false, 1.5); return; }
-    if (!canSled()) { if (land.open && mode === 'ride' && !offPisteOn) tell('No buggy', 'allow Off piste in the menu first', true, 2.5); return; }
+    if (buggyAsked) { buggyAsked = false; tell('The quad sent away', '', false, 1.5); return; }
+    if (!canSled()) { if (land.open && mode === 'ride' && !offPisteOn) tell('No quad', 'allow Off piste in the menu first', true, 2.5); return; }
     if (sledding) hopOff();
     sledAsked = heliAsked = false; buggyAsked = true;
-    tell('The buggy is on its way', 'coming to a stop for it', false, 4);
+    tell('The quad is on its way', 'coming to a stop for it', false, 4);
   };
   const stepBuggyAsked = () => {
     if (!buggyAsked) return;
@@ -4565,7 +4598,7 @@ async function start() {
     buggyLeft = null;
     Object.assign(buggyAsk, { gas: 0, mouse: 0, slide: false });
     cat = { ...begun, by: 'buggy', ...NONE, takes: BUGGY_T.lands, gather: [BUGGY_T.lands, BUGGY_T.board],
-      buggy: { on, side, drive, off: null, eye: new Vector3(), way, look: new Vector3(), dry: spot.clone(), told: 0, braking: false, jolt: 0, road: '', gone: 0, gas: 0 } };
+      buggy: { on, side, drive, off: null, eye: new Vector3(), way, look: new Vector3(), dry: spot.clone(), told: 0, braking: false, jolt: 0, up: 0, road: '', gone: 0, gas: 0 } };
   };
   /** Driven by a script (`__slope.buggyDrive`), for trying it. */
   let driveBy: { gas: number; steer: number; slide: boolean } | null = null;
@@ -4604,10 +4637,11 @@ async function start() {
       }
       land.goIn!(d.at.x, d.at.z, m.y);
     } else {
-      // Trees, by its nose and by its tail: put off them, and turned about them.
+      // Trees, by its nose and by its tail: put off them, and turned about them; the thin ones driven through.
+      d.v.multiplyScalar(brushedPast(d.at.x, d.at.y, d.at.z, d.frame.track, s * dt));
       const dir = d.dir();
       for (const k of [1, -1]) {
-        const x = d.at.x + dir.x * d.frame.base * 0.8 * k, z = d.at.z + dir.z * d.frame.base * 0.8 * k, t = land.treeNear?.(x, z, d.frame.track);
+        const x = d.at.x + dir.x * d.frame.base * 0.8 * k, z = d.at.z + dir.z * d.frame.base * 0.8 * k, t = land.treeNear?.(x, z, d.frame.track, true);
         if (!t) continue;
         const hard = d.bump(t.x - dir.x * d.frame.base * 0.8 * k, t.z - dir.z * d.frame.base * 0.8 * k, Math.min(t.r, 0.7));
         if (hard > 3) { b.jolt = Math.min(1, hard / 12); gunSound.hear('chop'); snowBurst(new Vector3(t.x, d.at.y + 1.2, t.z), 1, 24, 3); }
@@ -4635,7 +4669,7 @@ async function start() {
     b.road = d.air > 0.3 ? 'In the air' : says;
   };
   /**
-   * Its driver, sat at the wheel (asked: "you can change the buggy into a traditional style, the horse can be hidden when driving it"):
+   * Its rider, astride it (asked, of the buggy it was before: "you can change the buggy into a traditional style, the horse can be hidden when driving it"):
    * the skier, its skis and poles put away, or the horse's rider, the horse not seen meanwhile, in a puff of snow as it goes and comes
    * back. (A horse out alone is driven for by its rider too.) Asked of what is going on every frame (`stepBuggy`), and not only as it is
    * got off, so that no way out of it, a run begun again or another skier chosen, leaves the horse unseen.
@@ -4662,7 +4696,7 @@ async function start() {
     if (atWheel) {
       const driver = who === 'person' ? live : jockey;
       if (driver === jockey) { jockey.model.position.set(0, 0, 0); jockey.model.quaternion.identity(); rider.add(jockey.model); }
-      driver.poseAtWheel(seatedPose({ s: clamp(d.steer * 2.2, -1, 1), jolt: Math.min(1, b.jolt), brake: b.braking ? speed : 0 }), buggy.grips());
+      driver.poseAtWheel(astridePose({ s: clamp((d.w.y * d.speed) / 9, -1, 1), jolt: Math.min(1, b.jolt), brake: b.braking ? speed : 0, up: (b.up += ((d.air > 0.12 ? 1 : 0.55 * smooth((d.wheels[2].under.deep - 0.1) / 0.3) * smooth((d.speed - 5) / 8)) - b.up) * ease(dt, 6)) }), buggy.grips());
       return feet.addScaledVector(UP, mid);
     }
     skier.ride({ s: 0, ski: 0, tuck: clamp(0.18 + 0.35 * speed + 0.4 * b.jolt, 0, 1), brake: 0, tall: clamp(0.25 - speed * 0.2 - b.jolt, 0, 1), flickL: 0, flickR: 0 });
@@ -4690,7 +4724,7 @@ async function start() {
     fromTop = false; cat = null; inBore = false;
     rideBreak = true;
     levelTilt(); clearSpray();
-    tell('Off the buggy', `ski on, or ${document.body.classList.contains('mouse') ? 'J' : 'Buggy'} to drive again`, false, 3);
+    tell('Off the quad', `ski on, or ${document.body.classList.contains('mouse') ? 'J' : 'Quad'} to drive again`, false, 3);
     handOver(eye, look, dir);
     return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski: ride.way, skid: 0, tuck: 0, brake: 0 };
   };
@@ -5829,7 +5863,7 @@ async function start() {
     },
     buggy: {
       begin: () => beginBuggy(), step: (c, dt) => driveBuggy(c, dt), hold: (c, dt) => rideBuggy(c, dt), lets: () => false, ends: (c) => (c.buggy!.off ? finishBuggy(c) : null),
-      shot: (c, dt) => buggyShot(c, dt), fov: 62, tumbling: false, coming: 'The buggy coming down', holding: 'Driving', launch: 1,
+      shot: (c, dt) => buggyShot(c, dt), fov: 62, tumbling: false, coming: 'The quad coming down', holding: 'Driving', launch: 1,
     },
     drop: {
       begin: () => {}, step: () => {}, lets: () => true, tumbling: true, coming: 'Out of the plane', holding: 'Falling', launch: 1, fov: 60,
@@ -6372,7 +6406,7 @@ async function start() {
     const inBank = a.t < 0;
     // (Flown into a tree, below its top: thrown, `TREE`.)
     // (Not on the step it takes off in, no time long: it has been kept out of them on the snow already.)
-    const flying = mode === 'ride' && !flyingDemo && dt > 0, tree = flying && !inBank ? land.treeNear?.(ride.x, ride.z, treeBody()) : null;
+    const flying = mode === 'ride' && !flyingDemo && dt > 0, tree = flying && !inBank ? land.treeNear?.(ride.x, ride.z, treeBody(), true) : null;
     const thrownBy = (why: string) => { if (a.pipe?.open && !a.pipe.gone) chuteDown(); air = null; fall(why); return stepFallen(dt); };
     /** How fast it goes into something whose side faces `nx, nz`, metres a second. */
     const goesInto = (nx: number, nz: number) => -(a.v.x * nx + a.v.z * nz);
@@ -7550,7 +7584,7 @@ async function start() {
     keep('treehelp', String(treeHelp));
     treeButtons.forEach((b, k) => b.classList.toggle('on', k === treeHelp));
   };
-  const roadButtons = (['On', 'Off'] as const).map((label, k) => button('roadSeg', label, () => setRoadHelp(k === 0), k ? 'Only you steer the buggy' : 'The buggy follows the road by itself while you are not steering'));
+  const roadButtons = (['On', 'Off'] as const).map((label, k) => button('roadSeg', label, () => setRoadHelp(k === 0), k ? 'Only you steer the quad' : 'The quad follows the road by itself while you are not steering'));
   const setRoadHelp = (on: boolean) => {
     roadHelp = on ? 1 : 0;
     keep('roadhelp', on ? '1' : '0');
@@ -8017,7 +8051,7 @@ async function start() {
       stickEl.querySelector('.up')!.textContent = drives ? 'Gas' : 'Tuck'; stickEl.querySelector('.down')!.textContent = drives ? 'Brake' : 'Straight';
       // (A button held as it was being got onto is its gas at once.)
       if (!drives) { buggyAsk.mouse = 0; buggyAsk.slide = false; }
-      if (drives) tell('Snow buggy', document.body.classList.contains('mouse') ? 'left button gas · right button brake · Space to slide' : 'brake hard in a bend to slide', false, 6);
+      if (drives) tell('Quad', document.body.classList.contains('mouse') ? 'left button gas · right button brake · Space to slide' : 'brake hard in a bend to slide', false, 6);
     }
     // (Its speed, its gear, its revs, also as a line filling along the readout's foot, and what it is on.)
     if (drives) {
@@ -12931,6 +12965,7 @@ async function start() {
     const seconds = performance.now() / 1000;
     land.keepAbout(s.p.x, s.p.z, s.p.y - ground(s.p.x, s.p.z));
     land.lod?.(camera.position.x, camera.position.z, terrainLod);
+    stepGiving(jumped ? 0 : dt, now.plain ? null : s.p, treeBody());
     land.trees?.(camera.position, seconds);
     smallsSeen();
     stepAloft(dt);
@@ -13493,6 +13528,8 @@ async function start() {
     shiftView(dt);
     // (What is drawn about the eye chosen by where it now is, the view placed: at a cut it had been by where it was, for a picture.)
     land.lod?.(camera.position.x, camera.position.z, terrainLod);
+    // (The trees it goes through bent, by whatever it rides: not on foot, thrown, or carried off.)
+    stepGiving(dt, mode === 'ride' && !foot && !crash && !inBore && !under ? (drivingBuggy() ? cat!.buggy!.drive.foot() : cat ? null : wentAt.set(ride.x, ride.y, ride.z)) : null, drivingBuggy() ? FRAME.track : treeBody());
     land.trees?.(camera.position, now / 1000);
     smallsSeen();
     keepReplay(realDt, at);
@@ -13648,6 +13685,8 @@ async function start() {
   // (For a script that drives the page: where it is, and to put it anywhere; riding, what the pointer would ask.)
   (window as unknown as Record<string, unknown>).__slope = {
     seek: (to: number) => { t = to; clearSpray(); placed = false; }, pause: (p: boolean) => { playing = !p; reflect(); }, setView, setMode,
+    // (The trees bent now, by how much; and the nearest within `reach` metres that is thin enough to be skied through, and how tall.)
+    bends: () => giving.now(), thinTree: (reach = 200, x = focus().x, z = focus().z) => land.treesAbout?.(x, z, reach).filter((t) => t.core === 0).sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z)).slice(0, 5) ?? null,
     treeHelp: (n?: number) => { if (n !== undefined) setTreeHelp(n); return { hits: treeHits, help: treeHelp, weave: +weave.toFixed(2), about: weaveTrees.length }; },
     steer: (x: number, y: number) => { stick.x = x; stick.y = y; }, brake: (on: boolean) => { want.brakeKey = on; }, ride: () => ({ ...ride }),
     // (Steering by tilting: whether it steers now, and what it asks, from how the device was held as the run began.)
@@ -13852,7 +13891,7 @@ async function start() {
       return { planned: Math.round(t1 - t0), built: Math.round(performance.now() - t1), metres: plan.pts.length, pieces: plan.pieces.filter((q) => q.kind !== 'way').map((q) => `${q.name} (${q.kind}${q.up ? ', up' : ''})`), doors: plan.doors.map((q) => plan.pts[q.s].map((v) => +v.toFixed(1))), asked: all.length, sides: plan.lines.slice(1).map((l) => ({ from: l.from, to: l.to, metres: l.s1 - l.s0, rooms: plan.pieces.filter((q) => q.s0 >= l.s0 && q.s1 <= l.s1 && q.kind === 'landing').map((q) => q.name) })), floors: [Math.min(...plan.floor), Math.max(...plan.floor)].map((v) => +v.toFixed(1)), dens: plan.dens.map((d) => [d.s, d.size]), chests: plan.chests.map((c) => [c.s, +(c.x + o.x).toFixed(1), +(c.z + o.z).toFixed(1)]) };
     },
     onWay: (w: number, down: number, left = 0) => { land.setWay?.(w); putAt(down, left); placeKickers(ride.down); ride.y = ground(ride.x, ride.z); ride.vy = risingHere(); placed = false; },
-    put: (o: Partial<typeof ride>) => { Object.assign(ride, o); if (o.down !== undefined || o.left !== undefined) { putAt(ride.down, ride.left); placeKickers(ride.down); ride.y = ground(ride.x, ride.z); ride.vy = risingHere(); } placed = false; },
+    put: (o: Partial<typeof ride>) => { Object.assign(ride, o); if (o.down !== undefined || o.left !== undefined) { putAt(ride.down, ride.left); placeKickers(ride.down); ride.y = ground(ride.x, ride.z); ride.vy = risingHere(); } placed = false; return { x: ride.x, y: ride.y, z: ride.z, speed: ride.speed, crash: crash?.why ?? "" }; },
     // (The snow's height at a point of the run, with what is raised on it: the arena's pipe, a kicker.)
     heightAt: (x: number, z: number) => ground(x, z),
     groundAt: (down: number, left: number) => { const p = land.at(down, left); return ground(p.x, p.z); },

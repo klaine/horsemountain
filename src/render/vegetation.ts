@@ -5,6 +5,7 @@ import {
 } from 'three';
 import { MeshStandardNodeMaterial, PhysicalLightingModel } from 'three/webgpu';
 import * as TSL from 'three/tsl';
+import { giveWay } from './giving';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Rng } from '../core/rng';
 import { CardSet } from './scene';
@@ -1000,6 +1001,8 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
         const stays: N = clamp(share.sub(attribute('aRank', 'float')).div(0.05), 0, 1);
         p.assign(mix(at.xyz, p, stays.mul(pow(share, -LEAF_THIN.grow))));
       }
+      // (Those near enough to be gone through, and the shrubs: bent out of the way, `giving.ts`.)
+      if (levelled ? levelled !== 'painted' : !!options?.reach) p.addAssign(giveWay(p, !levelled));
       return p;
     })();
     // Shade every card as part of one rounded body about its centre, not as a flat sheet. (A normal

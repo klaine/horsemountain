@@ -1291,6 +1291,8 @@ static float weave_now(hm_game *g, float asks, bool may, float body_r, float dt)
         for (int k = 0; k <= 31; k++) {
             float w = k == 31 ? back : (float)((k + 1) / 2) * ((k & 1) ? 1.0f : -1.0f) * (3.0f * (float)M_PI / 180.0f), c = cosf(w), s = sinf(w), worst = 0.0f;
             for (int i = 0; i < g->weave_count; i++) {
+                /* (The thin ones it may as well go through.) */
+                if (g->weave_trees[i].y < 0.048f * HM_GIVE_UNDER) continue;
                 float dx = g->weave_trees[i].x - sk->x, dz = g->weave_trees[i].z - sk->z;
                 float f = dx * sh + dz * ch, l = dx * ch - dz * sh, far = f * c + l * s, off = fabsf(l * c - f * s), clear = g->weave_trees[i].y + room;
                 if (far > 0.0f && far < reach && off < clear) worst = fmaxf(worst, (1.0f - far / reach) * (0.35f + 0.65f * (1.0f - off / clear)));
@@ -2681,6 +2683,7 @@ void hm_game_step(hm_game *g, const hm_input *in, float dt, float viewport_w, fl
                     /* Obstacle collisions (trees, boulders, houses) */
                     float body_r = (g->rider_kind == HM_RIDER_SKIER) ? 0.35f : 0.60f;
                     float went_x = sk->x, went_z = sk->z;
+                    if (!g->demo_mode) sk->speed *= hm_give_brushed(&g->giving, sk->x, sk->y, sk->z, body_r, sk->speed * sdt);
                     if (resolve_tree(g, hm_world_collide_tree(&g->world, sk->x, sk->z, body_r), go, sdt) ||
                         resolve_obstacle(g, hm_world_collide_boulder(&g->world, sk->x, sk->z, sk->y, body_r), go) ||
                         resolve_obstacle(g, hm_world_collide_house(&g->world, sk->x, sk->z, sk->y, body_r, false), go)) {
@@ -3377,6 +3380,15 @@ post_physics:;
     float snow_int = (g->weather == HM_WX_WHITEOUT) ? 1.0f : (g->weather == HM_WX_SNOW ? 0.55f : 0.0f);
     float breath_h   = (g->rider_kind == HM_RIDER_SKIER) ? 1.56f : 1.72f;
     float breath_fwd = (g->rider_kind == HM_RIDER_SKIER) ? 0.26f : 0.88f;
+    /* The trees gone through, bent (`stepGiving` in `slope.ts`): not on foot, thrown, or under the mountain. */
+    {
+        bool there = !sk->on_foot && !sk->fallen && g->dungeon.mode == HM_CAVE_NONE;
+        hm_give_tree fresh[HM_GIVING];
+        hm_vec3 going;
+        g->giving.met_n = there ? hm_world_trees_met(&g->world, sk->x, sk->z, 6.0f, g->giving.met, HM_GIVE_MET) : 0;
+        int n = hm_give_step(&g->giving, sim_dt, there, sk->x, sk->y, sk->z, (g->rider_kind == HM_RIDER_SKIER) ? 0.35f : 0.60f, fresh, &going);
+        if (hm_v3_len(going) > 2.0f) for (int i = 0; i < n; i++) hm_world_shake_tree(&g->world, &fresh[i], going);
+    }
     hm_world_update_fx(&g->world, &g->slice, g->cam_pos, ppos, sk->heading, sk->speed, fmaxf(sk->skid, fmaxf(0.6f * sk->slip, 0.7f * sk->save_pose)),
                        sk->airborne || sk->fallen, sk->on_foot, g->village.in_interior,
                        breath_h, breath_fwd, sk->land_impulse, snow_int, sim_dt, g->time_sec);

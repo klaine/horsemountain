@@ -1,15 +1,18 @@
 /**
- * The snow buggy (asked: "add a quad / snow buggy vehicle that the player can drive on the roads, it can traverse also snow but not
- * superfast. this should have fun to play and drive physics to explore the roads"; and then "you can change the buggy into a traditional
- * style, the horse can be hidden when driving it"): an open dune buggy of the old kind, made here in code: a rounded tub on four fat studded
- * tyres, a cage of tube over it, two bucket seats, its engine bare behind them. Its driver sits at the wheel; a horse is not taken along.
+ * The quad (asked: "add a quad / snow buggy vehicle that the player can drive on the roads, it can traverse also snow but not
+ * superfast. this should have fun to play and drive physics to explore the roads"; a dune buggy for a while, and then "the buggy could
+ * actually be a quad, something like this", with a picture of a sports one): made here in code, cream bodywork drawn to points over
+ * a bare frame, yellow springs, knobbed tyres. (Still the buggy by name in the code and to scripts.) Its rider sits astride it, holding
+ * its bars; a horse is not taken along.
  *
  * `Drive` is how it goes, with nothing of the picture in it, so that it can be tried without the game: one stiff body on four springs,
  * each wheel's grip its own, by what lies under it and how hard it is pressed to it. What makes it slide, squat, lean, leap and land is
  * only that. A few things are kinder than they are (`KIND`): it steers into its own slides, rights itself, and its tyres push it low
- * down, so that it slides where a real one would roll. The page says what lies under it, and stops it at trees and water (`slope.ts`).
+ * down, so that it slides where a real one would roll; and it is turned about as hard as a longer one is (`heavy`), or its tail, so near its nose, was out at every
+ * touch of a key on a snowed road; and pitched as slowly (`steady`), or it went over its bars off a jump. The page says what lies under it, and stops it at trees and water (`slope.ts`).
  */
-import { BoxGeometry, CatmullRomCurve3, CylinderGeometry, ExtrudeGeometry, Group, Mesh, MeshStandardMaterial, Quaternion, Shape, SphereGeometry, TorusGeometry, TubeGeometry, Vector3, type BufferGeometry } from 'three';
+import { BoxGeometry, BufferGeometry, CatmullRomCurve3, CylinderGeometry, DoubleSide, ExtrudeGeometry, Float32BufferAttribute, FrontSide, Group, Mesh, MeshStandardMaterial, Quaternion, Shape, type Side, TorusGeometry, TubeGeometry, Vector3 } from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { sharedAudioContext } from './slopeSnow';
 
 /** What lies under a wheel: how well it holds, how fast it is driven over it at the most (m/s; on asphalt, what its engine has in it), and how deep the loose snow lies on it (m). */
@@ -27,11 +30,11 @@ export interface Drives { gas: number; steer: number; slide: boolean; help?: num
 interface Wheel { x: number; z: number; front: boolean; press: number; down: boolean; spin: number; turned: number; slip: number; at: Vector3; under: Under }
 
 /** How big it is: half its track and half its wheels' distance, its wheels, and how high the middle of its weight is, and a hand more (m). */
-export const FRAME = { track: 0.8, base: 1.2, wheel: 0.42, deck: 0.62 };
+export const FRAME = { track: 0.6, base: 0.78, wheel: 0.33, deck: 0.6 };
 export type Frame = typeof FRAME;
 
 const G = 9.81, H = 1 / 120, SPRING = { k: 17, harder: 60, damp: 1.75, sags: G / 4 / 17, most: 0.5 };
-const KIND = { counter: 0.42, loose: 0.12, low: 0.3, right: 7, airTurn: 1.1, airPitch: 1.2 };
+const KIND = { counter: 0.42, loose: 0.12, low: 0.3, right: 7, airTurn: 1.1, airPitch: 1.2, heavy: 0.4, steady: 0.3 };
 const ENGINE = { back: 8, brake: 11 };
 /**
  * How it is steered (reported: "Not sure what exactly makes the driving on the roads so difficult with the buggy now but it needs to be
@@ -50,7 +53,7 @@ const STEER = { most: 0.62, asks: 1, loose: 1.9, quick: 11, slow: 5, back: 12, h
  */
 export const MOTOR = {
   pulls: [[800, 120], [1800, 165], [3000, 232], [4900, 232], [5600, 203], [6500, 165], [6900, 0]] as const,
-  idle: 900, most: 6900, stall: 1700, gears: [21.5, 14, 10, 7.6, 6.1], back: 20, turbo: 0.75, weighs: 900, given: 0.9, shift: 0.2,
+  idle: 900, most: 6900, stall: 1700, gears: [16.9, 11, 7.86, 5.97, 4.79], back: 15.7, turbo: 0.75, weighs: 900, given: 0.9, shift: 0.2,
 };
 const pullAt = (rpm: number) => {
   const p = MOTOR.pulls;
@@ -187,7 +190,7 @@ export class Drive {
     at.addScaledVector(v, H);
     // Turned: about its own axes, each as hard to turn as it is.
     const back = BACK.copy(q).invert(), t = turn.applyQuaternion(back), b = frame.base, tr = frame.track;
-    t.set(t.x / (0.62 * b * b + 0.1), t.y / (0.62 * (b * b + tr * tr)), t.z / (0.75 * tr * tr + 0.1)).applyQuaternion(q);
+    t.set(t.x / (0.62 * b * b + 0.1 + KIND.steady), t.y / (0.62 * (b * b + tr * tr) + KIND.heavy), t.z / (0.75 * tr * tr + 0.1)).applyQuaternion(q);
     // (Off the ground: brought level with what is under it, its nose and its way a little the driver's.)
     const level = holds === 0 ? KIND.right * 0.55 : up.dot(n) < 0.75 ? KIND.right * 2.2 : holds < 3 ? KIND.right * 0.6 : 0;
     if (level) t.add(LOW.crossVectors(up, n).multiplyScalar(level));
@@ -254,9 +257,28 @@ export class Drive {
 const UPS = new Vector3(), FWD = new Vector3(), SIDE = new Vector3(), FORCE = new Vector3(), TURN = new Vector3(), NORMAL = new Vector3(), ARM = new Vector3(), AHEAD = new Vector3(), OVER = new Vector3(), LOW = new Vector3(), GO = new Vector3(), PUSH = new Vector3(), BACK = new Quaternion();
 const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
 
-/** The wheel it is steered by: where, how far tipped on, how large, and how far it is turned for the front wheels' turning. */
-const COLUMN = { at: [0.3, 0.95, 0.17] as const, tilt: 0.5, r: 0.17, turns: 2.4 };
-const SEAT = [0.3, 0.36, -0.27] as const, NOUGHT = new Vector3(...SEAT);
+/** All that lies under `g`, put together, one mesh to a paint. */
+function oneOfEach(g: Group): void {
+  const by = new Map<MeshStandardMaterial, BufferGeometry[]>(), home = g.matrixWorld.clone();
+  g.updateWorldMatrix(true, true); home.copy(g.matrixWorld).invert();
+  g.traverse((o) => {
+    if (!(o instanceof Mesh)) return;
+    const from = o.geometry as BufferGeometry, flat = from.index ? from.toNonIndexed() : from.clone();
+    for (const k of Object.keys(flat.attributes)) if (k !== 'position' && k !== 'normal') flat.deleteAttribute(k);
+    flat.applyMatrix4(home.clone().multiply(o.matrixWorld));
+    const m = o.material as MeshStandardMaterial; if (!by.has(m)) by.set(m, []); by.get(m)!.push(flat);
+    from.dispose();
+  });
+  g.clear();
+  for (const [m, all] of by) { const mesh = new Mesh(mergeGeometries(all)!, m); mesh.castShadow = mesh.receiveShadow = true; g.add(mesh); for (const x of all) x.dispose(); }
+}
+
+/** Its handlebars: where their stem comes out of it, how far that leans back, how far up it they are and how far out their grips; and how far they turn for the front wheels' turning. */
+const BARS = { at: [0, 0.7, 0.45] as const, tilt: -0.4, high: 0.5, out: 0.37, turns: 1.15 };
+/** Where its rider's own nought is: under the saddle, its feet on the pegs. */
+const SEAT = [0, 0.27, -0.2] as const, NOUGHT = new Vector3(...SEAT);
+/** Its front arms: where they are fast to its frame, and where the springs' upper ends are. */
+const ARMS = { x: 0.17, y: 0.36, spring: [0.15, 0.74, 0.02] as const }, SWING = { y: 0.38, z: -0.18 };
 
 /** It as it is seen, and heard. Its own frame faces +z, its nought on the ground under its middle. */
 export class Buggy {
@@ -264,124 +286,176 @@ export class Buggy {
   private readonly body = new Group();
   private readonly wheels: Group[] = [];
   private readonly rolls: Group[] = [];
-  private readonly flag = new Group();
-  private readonly lamps: MeshStandardMaterial;
   private readonly tail: MeshStandardMaterial;
   private readonly column = new Group();
-  private readonly wheel = new Group();
+  private readonly bars = new Group();
+  private readonly arms: Group[] = [];
+  private readonly springs: Group[] = [];
+  private readonly axle = new Group();
+  private readonly swing = new Group();
+  private readonly shock: Group;
 
   constructor() {
-    const paint = (color: number, roughness: number, metalness = 0) => new MeshStandardMaterial({ color, roughness, metalness });
-    const red = paint(0xc2301f, 0.3, 0.1), cream = paint(0xeee3c8, 0.45), dark = paint(0x24262a, 0.7), hide = paint(0x3a2a20, 0.75), steel = paint(0xaab0b6, 0.28, 0.8), rubber = paint(0x17181a, 0.92);
-    const glass = new MeshStandardMaterial({ color: 0xcfe4ee, roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.16, depthWrite: false });
-    this.lamps = new MeshStandardMaterial({ color: 0xfff4d8, emissive: 0xffe9b8, emissiveIntensity: 2.2, roughness: 0.3 });
+    const paint = (color: number, roughness: number, metalness = 0, side: Side = FrontSide) => new MeshStandardMaterial({ color, roughness, metalness, side });
+    const cream = paint(0xe6dcc2, 0.4, 0.05, DoubleSide), mauve = paint(0x93808d, 0.45, 0.05, DoubleSide), yellow = paint(0xe8b416, 0.4, 0.1), dark = paint(0x1f2125, 0.6, 0.2), hide = paint(0x55585a, 0.85), steel = paint(0x9ba1a8, 0.3, 0.8), rubber = paint(0x1b1b1d, 0.95);
+    const lamps = new MeshStandardMaterial({ color: 0xfff4d8, emissive: 0xffe9b8, emissiveIntensity: 2.2, roughness: 0.3 });
     this.tail = new MeshStandardMaterial({ color: 0x7a1512, emissive: 0xff2a1c, emissiveIntensity: 0.4, roughness: 0.4 });
-    const part = (g: BufferGeometry, m: MeshStandardMaterial, into: Group = this.body, x = 0, y = 0, z = 0) => { const mesh = new Mesh(g, m); mesh.castShadow = m !== glass; mesh.receiveShadow = true; mesh.position.set(x, y, z); into.add(mesh); return mesh; };
+    const part = (g: BufferGeometry, m: MeshStandardMaterial, into: Group = this.body, x = 0, y = 0, z = 0) => { const mesh = new Mesh(g, m); mesh.position.set(x, y, z); into.add(mesh); return mesh; };
     /** A piece by its outline from the side (each point how far on and how high; six numbers, a curve to the last two), so wide, about `x`, its edges rounded. */
     const slab = (m: MeshStandardMaterial, x: number, wide: number, outline: number[][], round = 0.03) => {
       const o = new Shape();
-      outline.forEach((p, i) => (i === 0 ? o.moveTo(p[0], p[1]) : p.length === 2 ? o.lineTo(p[0], p[1]) : o.bezierCurveTo(p[0], p[1], p[2], p[3], p[4], p[5])));
+      outline.forEach((q, i) => (i === 0 ? o.moveTo(q[0], q[1]) : q.length === 2 ? o.lineTo(q[0], q[1]) : o.bezierCurveTo(q[0], q[1], q[2], q[3], q[4], q[5])));
       const g = new ExtrudeGeometry(o, { depth: Math.max(0.005, wide - 2 * round), bevelEnabled: true, bevelThickness: round, bevelSize: round, bevelSegments: 3, curveSegments: 10 });
       // (Drawn on across x and pushed out along z; turned so that on is on, and across is across.)
       g.translate(0, 0, -(wide - 2 * round) / 2); g.rotateY(-Math.PI / 2);
       return part(g, m, this.body, x);
     };
-    const tube = (m: MeshStandardMaterial, r: number, points: number[][], into: Group = this.body) => part(new TubeGeometry(new CatmullRomCurve3(points.map(([x, y, z]) => new Vector3(x, y, z)), false, 'catmullrom', 0.12), points.length * 7, r, 8), m, into);
+    const tube = (m: MeshStandardMaterial, r: number, points: number[][], into: Group = this.body, tight = 0.12) => part(new TubeGeometry(new CatmullRomCurve3(points.map(([x, y, z]) => new Vector3(x, y, z)), false, 'catmullrom', tight), points.length * 6, r, 8), m, into);
+    /** A sheet of its bodywork, drawn smoothly through rows of points; `s`, -1 for its other side's. */
+    const sheet = (m: MeshStandardMaterial, rows: number[][][], s = 1, fine = 5) => {
+      const line = (ps: Vector3[], n: number) => new CatmullRomCurve3(ps, false, 'centripetal').getPoints(n), across = rows.map((r) => line(r.map(([x, y, z]) => new Vector3(x * s, y, z)), (r.length - 1) * fine));
+      const down = across[0].map((_, i) => line(across.map((r) => r[i]), (rows.length - 1) * fine)), w = down.length, h = down[0].length, at: number[] = [], of: number[] = [];
+      for (const l of down) for (const q of l) at.push(q.x, q.y, q.z);
+      for (let i = 0; i + 1 < w; i++) for (let j = 0; j + 1 < h; j++) { const k = i * h + j; if (s > 0) of.push(k, k + 1, k + h, k + 1, k + h + 1, k + h); else of.push(k, k + h, k + 1, k + 1, k + h, k + h + 1); }
+      const g = new BufferGeometry(); g.setAttribute('position', new Float32BufferAttribute(at, 3)); g.setIndex(of); g.computeVertexNormals();
+      return part(g, m);
+    };
+    /** A coil spring about its damper, a metre long down from its group's nought, to be drawn as short as it is pressed. */
+    const spring = (r: number, turns: number) => {
+      const g = new Group(), coil: Vector3[] = [];
+      for (let i = 0; i <= turns * 12; i++) { const a = (i * Math.PI) / 6; coil.push(new Vector3(Math.cos(a) * r, -0.12 - (0.66 * i) / (turns * 12), Math.sin(a) * r)); }
+      part(new TubeGeometry(new CatmullRomCurve3(coil), turns * 14, 0.0145, 6), yellow, g);
+      part(new CylinderGeometry(r * 0.5, r * 0.5, 0.62, 10), steel, g, 0, -0.32, 0); part(new CylinderGeometry(0.012, 0.012, 1, 8), steel, g, 0, -0.5, 0);
+      for (const y of [-0.1, -0.79]) part(new CylinderGeometry(r * 1.2, r * 1.2, 0.03, 14), dark, g, 0, y, 0);
+      this.group.add(g);
+      return g;
+    };
     const { track, base, wheel } = FRAME;
-    // The tub: its floor, its sides cut low for getting in over, its nose rounded down between the front wheels, and its tail.
-    slab(dark, 0, 1.2, [[-0.9, 0.32], [0.95, 0.32], [0.95, 0.35], [-0.9, 0.35]], 0.02);
-    for (const s of [-1, 1]) slab(red, s * 0.6, 0.1, [[0.86, 0.32], [0.95, 0.86], [0.62, 0.88], [0.4, 0.84, 0.34, 0.62, 0.14, 0.6], [-0.16, 0.58], [-0.4, 0.6, -0.44, 0.84, -0.66, 0.86], [-0.9, 0.86], [-0.88, 0.32]]);
-    slab(red, 0, 1.18, [[0.66, 0.4], [0.96, 0.4], [0.99, 0.84], [0.72, 0.92], [0.64, 0.9]]);
-    slab(red, 0, 0.88, [[0.9, 0.38], [1.62, 0.38], [1.84, 0.4, 1.9, 0.58, 1.78, 0.68], [1.6, 0.82, 1.25, 0.88, 0.9, 0.9]], 0.06);
-    slab(cream, 0, 0.2, [[0.9, 0.5], [1.62, 0.5], [1.84, 0.5, 1.915, 0.6, 1.795, 0.7], [1.6, 0.838, 1.25, 0.9, 0.9, 0.92]], 0.012).scale.set(1, 1, 1);
-    slab(red, 0, 0.88, [[-0.8, 0.4], [-1.16, 0.46], [-1.34, 0.56, -1.36, 0.72, -1.22, 0.8], [-1.1, 0.86, -0.95, 0.88, -0.8, 0.88]], 0.05);
-    slab(dark, 0, 1.04, [[0.52, 0.72], [0.66, 0.7], [0.66, 0.9], [0.56, 0.9]], 0.02);
-    // The guards, swept over the wheels.
-    for (const s of [-1, 1]) for (const e of [-1, 1]) {
-      const o = new Shape(), from = 0.3, to = Math.PI - 0.35, r = wheel + 0.17;
-      o.absarc(0, 0, r, from, to, false); o.absarc(0, 0, r - 0.03, to, from, true);
-      const g = new ExtrudeGeometry(o, { depth: 0.4, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 2, curveSegments: 18 });
-      g.translate(0, 0, -0.2); g.rotateY(-Math.PI / 2);
-      part(g, red, this.body, s * (track - 0.02), wheel + 0.02, e * base);
-      tube(steel, 0.024, [[s * 0.36, 0.42, e * (base - 0.08)], [s * (track - 0.14), wheel, e * base]]);
-      tube(steel, 0.02, [[s * 0.36, 0.42, e * (base + 0.12)], [s * (track - 0.14), wheel, e * base]]);
-    }
-    // The cage: a hoop behind the seats and one at the glass, the rails between them, and stays down to the tail.
-    tube(cream, 0.03, [[-0.55, 0.6, -0.62], [-0.55, 1.3, -0.62], [-0.44, 1.72, -0.62], [0.44, 1.72, -0.62], [0.55, 1.3, -0.62], [0.55, 0.6, -0.62]]);
-    tube(cream, 0.03, [[-0.55, 0.86, 0.76], [-0.5, 1.4, 0.46], [-0.43, 1.7, 0.24], [0.43, 1.7, 0.24], [0.5, 1.4, 0.46], [0.55, 0.86, 0.76]]);
+    // Its frame of tube, bare below: two rails each side from the bar before it to its tail, and what holds them apart.
     for (const s of [-1, 1]) {
-      tube(cream, 0.027, [[s * 0.43, 1.71, 0.24], [s * 0.43, 1.73, -0.62]]);
-      tube(cream, 0.027, [[s * 0.46, 1.62, -0.63], [s * 0.38, 0.84, -1.24]]);
-      // The lamps: two in round pods on its nose, two on the cage; and its tail's.
-      const pod = (r: number, x: number, y: number, z: number) => { const cup = part(new CylinderGeometry(r, r * 0.6, r * 1.3, 18), steel, this.body, x, y, z); cup.rotation.x = Math.PI / 2; const lens = part(new SphereGeometry(r * 0.9, 16, 10), this.lamps, this.body, x, y, z + r * 0.62); lens.scale.z = 0.35; };
-      pod(0.12, s * 0.34, 0.86, 1.44); pod(0.075, s * 0.2, 1.8, 0.28);
-      const lit = part(new CylinderGeometry(0.055, 0.055, 0.05, 14), this.tail, this.body, s * 0.33, 0.7, -1.36); lit.rotation.x = Math.PI / 2;
-      // Its two pipes, up out of the engine; and the seats.
-      tube(steel, 0.036, [[s * 0.16, 0.5, -1.4], [s * 0.24, 0.52, -1.72], [s * 0.26, 0.8, -1.82], [s * 0.26, 1.08, -1.86]]);
-      const back = slab(hide, s * 0.3, 0.46, [[-0.47, 0.44], [-0.35, 0.44], [-0.44, 0.8, -0.5, 1.0, -0.53, 1.16], [-0.6, 1.16]], 0.035); back.name = 'seat';
-      slab(hide, s * 0.3, 0.46, [[-0.46, 0.37], [0.1, 0.37], [0.12, 0.46], [-0.1, 0.44], [-0.46, 0.42]], 0.03);
+      tube(dark, 0.02, [[s * 0.12, 0.3, 0.98], [s * 0.15, 0.27, 0.7], [s * 0.15, 0.27, -0.2], [s * 0.13, 0.5, -0.42], [s * 0.12, 0.8, -0.95]]);
+      tube(dark, 0.018, [[s * 0.12, 0.3, 0.98], [s * 0.14, 0.62, 0.74], [s * 0.12, 0.76, 0.4], [s * 0.12, 0.74, -0.2], [s * 0.12, 0.8, -0.95]]);
+      tube(dark, 0.016, [[s * 0.15, 0.27, 0.3], [s * 0.12, 0.75, 0.36]]);
+      // The bar before it, bent round its front, and its rungs.
+      tube(dark, 0.02, [[s * 0.12, 0.3, 0.9], [s * 0.17, 0.32, 1.1], [s * 0.17, 0.52, 1.13], [s * 0.1, 0.62, 1.0], [s * 0.1, 0.66, 0.86]]);
+      // The pegs the feet are on, their guards behind them, out to the back wheel.
+      const peg = part(new CylinderGeometry(0.022, 0.022, 0.2, 10), steel, this.body, s * 0.28, 0.3, 0.04); peg.rotation.z = Math.PI / 2;
+      tube(dark, 0.014, [[s * 0.36, 0.32, 0.12], [s * 0.4, 0.31, -0.05], [s * 0.36, 0.31, -0.24], [s * 0.15, 0.32, -0.26]]);
     }
-    // The glass, in its frame; the bull bar; and the engine, bare behind it, with its fan's round housing.
-    slab(glass, 0, 0.94, [[0.735, 0.92], [0.53, 1.29], [0.525, 1.29], [0.73, 0.92]], 0.002);
-    tube(steel, 0.014, [[-0.48, 0.92, 0.735], [-0.47, 1.3, 0.528], [0.47, 1.3, 0.528], [0.48, 0.92, 0.735]]);
-    tube(steel, 0.028, [[-0.3, 0.4, 1.7], [-0.32, 0.46, 1.98], [-0.26, 0.72, 2.0], [0.26, 0.72, 2.0], [0.32, 0.46, 1.98], [0.3, 0.4, 1.7]]);
-    tube(steel, 0.024, [[-0.32, 0.5, 1.99], [0.32, 0.5, 1.99]]);
-    part(new BoxGeometry(0.62, 0.26, 0.34), dark, this.body, 0, 0.5, -1.5);
-    for (const s of [-1, 1]) for (let i = 0; i < 4; i++) part(new BoxGeometry(0.16, 0.022, 0.3), steel, this.body, s * 0.37, 0.42 + i * 0.05, -1.5);
-    const fan = part(new CylinderGeometry(0.17, 0.17, 0.12, 20), steel, this.body, 0, 0.78, -1.5); fan.rotation.x = Math.PI / 2;
-    const pulley = part(new CylinderGeometry(0.07, 0.07, 0.16, 14), dark, this.body, 0, 0.78, -1.52); pulley.rotation.x = Math.PI / 2;
-    const snail = part(new TorusGeometry(0.075, 0.045, 10, 20), steel, this.body, 0.3, 0.7, -1.62); snail.rotation.y = 0.5;
-    // The wheel it is steered by, on its column; and a pennant on a whip at its tail, for being seen over a snowbank.
-    this.column.position.set(...COLUMN.at); this.column.rotation.x = COLUMN.tilt;
-    part(new TorusGeometry(COLUMN.r, 0.017, 8, 28), dark, this.wheel);
-    for (let i = 0; i < 3; i++) { const a = Math.PI / 6 + (i * 2 * Math.PI) / 3, spoke = part(new BoxGeometry(COLUMN.r, 0.028, 0.008), steel, this.wheel, (Math.cos(a) * COLUMN.r) / 2, (Math.sin(a) * COLUMN.r) / 2); spoke.rotation.z = a; }
-    const post = part(new CylinderGeometry(0.02, 0.02, 0.42, 8), dark, this.column, 0, 0, 0.2); post.rotation.x = Math.PI / 2;
-    this.column.add(this.wheel);
-    part(new CylinderGeometry(0.008, 0.012, 1.7, 6), dark, this.flag).position.y = 0.85;
-    part(new BoxGeometry(0.015, 0.22, 0.38), cream, this.flag, 0, 1.56, -0.19);
-    this.flag.position.set(-0.4, 0.84, -1.12);
-    this.body.add(this.column, this.flag);
-    // The wheels: a fat tyre with its lugs, a pale steel rim and its chromed cap.
+    for (const [y, z] of [[0.36, 1.12], [0.5, 1.135]]) tube(dark, 0.016, [[-0.17, y, z], [0.17, y, z]]);
+    // Its engine, bare between them: the case, the barrel with its fins, the head; its pipe round and back to the silencer under its tail.
+    slab(dark, 0, 0.26, [[-0.2, 0.3], [0.24, 0.3], [0.3, 0.42], [0.1, 0.52], [-0.22, 0.5]], 0.03);
+    for (const s of [-1, 1]) { const lid = part(new CylinderGeometry(0.095, 0.105, 0.05, 20), steel, this.body, s * 0.15, 0.4, s > 0 ? 0.0 : 0.05); lid.rotation.z = Math.PI / 2; }
+    for (let i = 0; i < 6; i++) part(new BoxGeometry(0.2, 0.012, 0.2), steel, this.body, 0, 0.53 + i * 0.026, 0.1);
+    part(new BoxGeometry(0.15, 0.24, 0.15), dark, this.body, 0, 0.6, 0.1);
+    tube(steel, 0.022, [[-0.03, 0.64, 0.2], [-0.12, 0.6, 0.3], [-0.19, 0.52, 0.16], [-0.18, 0.58, -0.3], [-0.17, 0.68, -0.6]]);
+    const can = part(new CylinderGeometry(0.055, 0.05, 0.42, 16), steel, this.body, -0.17, 0.73, -0.8); can.rotation.x = Math.PI / 2 + 0.2;
+    // The bodywork: the nose, sharp and drawn back up to the bars; its side sheets; the guards, small ones before and long ones swept up behind.
+    const arch = (w: number, y: number, z: number, deep = 0.09) => [[-w, y - deep, z - 0.02], [-w * 0.6, y - 0.012, z], [0, y + 0.012, z + 0.01], [w * 0.6, y - 0.012, z], [w, y - deep, z - 0.02]];
+    sheet(cream, [arch(0.05, 0.6, 1.02, 0.03), arch(0.12, 0.72, 0.9), arch(0.18, 0.86, 0.7), arch(0.19, 0.95, 0.5), arch(0.15, 0.97, 0.36)]);
+    for (const s of [-1, 1]) {
+      sheet(cream, [[[0.05, 0.57, 1.02], [0.06, 0.52, 0.98]], [[0.12, 0.63, 0.88], [0.15, 0.55, 0.84]], [[0.18, 0.77, 0.68], [0.22, 0.62, 0.66]], [[0.19, 0.86, 0.48], [0.235, 0.7, 0.44]], [[0.15, 0.88, 0.34], [0.2, 0.74, 0.28]]], s);
+      sheet(mauve, [[[0.2, 0.74, 0.5], [0.24, 0.62, 0.52], [0.23, 0.5, 0.5]], [[0.17, 0.86, 0.3], [0.24, 0.66, 0.24], [0.22, 0.5, 0.26]], [[0.14, 0.86, 0.02], [0.2, 0.7, -0.02], [0.17, 0.58, 0.0]], [[0.12, 0.82, -0.3], [0.15, 0.74, -0.3], [0.14, 0.68, -0.3]]], s);
+      // (The lamps: a dark slot either side of the nose, lit within; and two black vents over them.)
+      const slot = part(new BoxGeometry(0.05, 0.03, 0.2), dark, this.body, s * 0.105, 0.795, 0.815); slot.rotation.set(0.6, s * 0.32, s * -0.42);
+      const lamp = part(new BoxGeometry(0.034, 0.03, 0.15), lamps, this.body, s * 0.108, 0.802, 0.822); lamp.rotation.copy(slot.rotation);
+      const vent = part(new BoxGeometry(0.03, 0.012, 0.17), dark, this.body, s * 0.07, 0.925, 0.6); vent.rotation.set(0.42, s * 0.12, s * -0.12);
+      sheet(cream, [[[0.17, 0.72, 0.84], [0.27, 0.77, 0.93], [0.4, 0.75, 0.95]], [[0.19, 0.8, 0.66], [0.36, 0.86, 0.74], [0.56, 0.83, 0.76]], [[0.2, 0.84, 0.48], [0.38, 0.89, 0.5], [0.61, 0.85, 0.5]], [[0.19, 0.82, 0.32], [0.33, 0.86, 0.26], [0.5, 0.83, 0.2]]], s);
+      const back = [[[0.14, 0.78, -0.12], [0.24, 0.64, -0.2], [0.3, 0.46, -0.24]], [[0.13, 0.86, -0.34], [0.34, 0.83, -0.34], [0.52, 0.66, -0.3]], [[0.12, 0.89, -0.6], [0.38, 0.93, -0.62], [0.62, 0.87, -0.62]], [[0.12, 0.93, -0.9], [0.34, 0.99, -0.94], [0.55, 0.97, -0.98]], [[0.13, 0.97, -1.1], [0.26, 1.03, -1.2], [0.4, 1.05, -1.3]]];
+      sheet(cream, back, s);
+      tube(yellow, 0.007, back.map((r) => [r[2][0] * s, r[2][1], r[2][2]]));
+    }
+    slab(cream, 0, 0.25, [[-0.62, 0.84], [-1.06, 0.92], [-1.12, 0.98], [-0.62, 0.92]], 0.02);
+    const lit = part(new BoxGeometry(0.16, 0.035, 0.03), this.tail, this.body, 0, 0.945, -1.14); lit.rotation.x = 0.3;
+    // The saddle, from the tank down to where one sits and up again behind.
+    slab(cream, 0, 0.24, [[0.4, 0.8], [0.42, 0.93], [0.24, 0.965], [0.04, 0.9], [0.0, 0.8]], 0.035);
+    slab(hide, 0, 0.23, [[0.14, 0.8], [0.18, 0.935], [0.02, 0.9, -0.1, 0.835, -0.25, 0.84], [-0.45, 0.85, -0.6, 0.9, -0.78, 0.955], [-0.8, 0.88], [-0.5, 0.78]], 0.045);
+    // Its handlebars, on their stem: the bar, its cross-piece and its pad, the grips, levers and guards' ends; its clock before it, and its cables.
+    this.column.position.set(...BARS.at); this.column.rotation.x = BARS.tilt;
+    const bar = this.bars, H1 = BARS.high;
+    part(new CylinderGeometry(0.024, 0.028, H1, 10), dark, bar, 0, H1 / 2, 0);
+    tube(dark, 0.013, [[-0.44, H1 + 0.03, -0.09], [-0.24, H1 + 0.045, -0.03], [-0.1, H1 - 0.05, 0], [0.1, H1 - 0.05, 0], [0.24, H1 + 0.045, -0.03], [0.44, H1 + 0.03, -0.09]], bar);
+    tube(dark, 0.01, [[-0.2, H1 + 0.03, -0.02], [0.2, H1 + 0.03, -0.02]], bar);
+    part(new BoxGeometry(0.24, 0.06, 0.09), dark, bar, 0, H1 + 0.025, -0.01);
+    part(new BoxGeometry(0.1, 0.075, 0.05), dark, bar, -0.2, H1 + 0.075, 0.02);
+    for (const s of [-1, 1]) {
+      const grip = part(new CylinderGeometry(0.019, 0.019, 0.13, 12), hide, bar, s * (BARS.out + 0.01), H1 + 0.034, -0.075); grip.rotation.set(0, s * 0.3, Math.PI / 2);
+      tube(steel, 0.006, [[s * 0.27, H1 + 0.03, 0.0], [s * 0.34, H1 + 0.02, 0.02], [s * 0.45, H1 + 0.01, -0.01]], bar);
+      tube(yellow, 0.008, [[s * 0.24, H1 + 0.03, 0.01], [s * 0.15, H1 + 0.09, 0.09], [s * 0.06, H1 - 0.05, 0.12], [s * 0.04, 0.12, 0.05]], bar, 0.6);
+    }
+    this.column.add(bar); this.body.add(this.column);
+    // What its wheels are held by, moving with them: before, two arms a side and a yellow spring; behind, one arm to the axle between them.
+    const reach = track - ARMS.x - 0.1;
+    for (const s of [1, -1]) {
+      const arm = new Group();
+      for (const y of [0, 0.13]) { tube(dark, 0.014, [[0, y, -0.15], [s * reach, y * 0.8, 0]], arm); tube(dark, 0.014, [[0, y, 0.13], [s * reach, y * 0.8, 0]], arm); }
+      part(new BoxGeometry(0.045, 0.17, 0.06), steel, arm, s * reach, 0.05, 0);
+      arm.position.set(s * ARMS.x, ARMS.y - 0.05, base); this.group.add(arm); this.arms.push(arm);
+      this.springs.push(spring(0.045, 7));
+    }
+    const across = part(new CylinderGeometry(0.024, 0.024, 2 * track - 0.1, 12), steel, this.axle); across.rotation.z = Math.PI / 2;
+    const cog = part(new CylinderGeometry(0.11, 0.11, 0.012, 28), dark, this.axle, 0.13, 0, 0); cog.rotation.z = Math.PI / 2;
+    const disc = part(new CylinderGeometry(0.085, 0.085, 0.01, 24), steel, this.axle, -0.14, 0, 0); disc.rotation.z = Math.PI / 2;
+    const case_ = part(new CylinderGeometry(0.05, 0.05, 0.2, 14), dark, this.axle); case_.rotation.z = Math.PI / 2;
+    const far = base + SWING.z;
+    for (const s of [-1, 1]) tube(dark, 0.024, [[s * 0.09, 0, 0], [s * 0.09, 0.01, -far * 0.5], [s * 0.07, 0, -far]], this.swing);
+    for (const y of [-0.06, 0.085]) tube(dark, 0.007, [[0.13, y * 0.7, -0.02], [0.13, y, -far]], this.swing);
+    this.swing.position.set(0, SWING.y, SWING.z);
+    this.shock = spring(0.05, 7);
+    this.group.add(this.axle, this.swing);
+    // The wheels: a fat tyre with its knobs in slanting rows, wider behind, and a dished grey rim.
     for (let i = 0; i < 4; i++) {
-      const hub = new Group(), roll = new Group();
-      const tyre = part(new TorusGeometry(0.72, 0.28, 12, 28), rubber, roll); tyre.rotation.y = Math.PI / 2; tyre.scale.z = 1.35;
-      const rim = part(new CylinderGeometry(0.5, 0.5, 0.5, 20), cream, roll); rim.rotation.z = Math.PI / 2;
-      for (let k = 0; k < 5; k++) { const a = (k * 2 * Math.PI) / 5, hole = part(new CylinderGeometry(0.09, 0.09, 0.52, 8), dark, roll, 0, Math.cos(a) * 0.33, Math.sin(a) * 0.33); hole.rotation.z = Math.PI / 2; }
-      const cap = part(new CylinderGeometry(0.16, 0.16, 0.6, 14), steel, roll); cap.rotation.z = Math.PI / 2;
-      for (let k = 0; k < 16; k++) { const a = (k * Math.PI) / 8, lug = part(new BoxGeometry(0.6, 0.07, 0.13), rubber, roll, 0, Math.cos(a) * 0.985, Math.sin(a) * 0.985); lug.rotation.x = a; }
+      const hub = new Group(), roll = new Group(), wide = i < 2 ? 1.05 : 1.35, s = i % 2 ? -1 : 1;
+      const tyre = part(new TorusGeometry(0.7, 0.27, 12, 30), rubber, roll); tyre.rotation.y = Math.PI / 2; tyre.scale.z = wide;
+      for (let k = 0; k < 20; k++) for (const e of [-1, 0, 1]) {
+        const a = ((k + (e ? 0.5 : 0)) * Math.PI) / 10, out = e ? 0.925 : 0.975, spin = new Group(), knob = part(new BoxGeometry((e ? 0.17 : 0.2) * wide, 0.075, 0.13), rubber, spin, e * 0.17 * wide, out, 0);
+        knob.rotation.set(0, e ? e * 0.5 : k % 2 ? 0.45 : -0.45, e * -0.5); spin.rotation.x = a; roll.add(spin);
+      }
+      const rim = part(new CylinderGeometry(0.5, 0.5, 0.36 * wide, 24, 1, true), steel, roll); rim.rotation.z = Math.PI / 2;
+      const lip = part(new TorusGeometry(0.5, 0.035, 8, 28), steel, roll, s * 0.19 * wide); lip.rotation.y = Math.PI / 2;
+      const dish = part(new CylinderGeometry(0.48, 0.3, 0.1, 24), dark, roll, s * 0.08); dish.rotation.z = s * -Math.PI / 2;
+      for (let k = 0; k < 8; k++) { const a = (k * Math.PI) / 4, spoke = part(new BoxGeometry(0.03, 0.42, 0.07), steel, roll, s * 0.13, Math.cos(a) * 0.29, Math.sin(a) * 0.29); spoke.rotation.x = a; }
+      const cap = part(new CylinderGeometry(0.13, 0.15, 0.12, 14), steel, roll, s * 0.17); cap.rotation.z = s * -Math.PI / 2;
       hub.add(roll); hub.scale.setScalar(wheel); this.group.add(hub);
       this.wheels.push(hub); this.rolls.push(roll);
     }
     this.group.add(this.body);
+    // (All of one paint that moves together, one thing to draw: it had been some hundreds.)
+    this.bars.removeFromParent();
+    for (const g of [this.body, this.bars, this.axle, this.swing, this.shock, ...this.arms, ...this.springs, ...this.rolls]) oneOfEach(g);
+    this.column.add(this.bars); this.body.add(this.column);
     this.group.visible = false;
-    this.group.name = 'snow buggy';
+    this.group.name = 'quad';
   }
-  private whip = 0;
-  private whipRate = 0;
-  /** As it is driven: its body, its wheels on their springs, steered and turned, and its pennant whipping. */
-  place(d: Drive, dt: number, braking: boolean) {
+  /** As it is driven: its body, its wheels on their springs, steered and turned, and its arms and springs as those have them. */
+  place(d: Drive, _dt: number, braking: boolean) {
     this.group.visible = true;
     d.foot(this.group.position); this.group.quaternion.copy(d.q);
     d.wheels.forEach((k, i) => {
-      this.wheels[i].position.set(k.x, FRAME.wheel + Math.max(-0.12, Math.min(0.34, k.press - SPRING.sags)), k.z);
+      this.wheels[i].position.set(k.x, FRAME.wheel + Math.max(-0.12, Math.min(0.2, k.press - SPRING.sags)), k.z);
       this.wheels[i].rotation.y = k.front ? d.steer : 0;
       this.rolls[i].rotation.x = k.spin % (2 * Math.PI);
     });
-    this.wheel.rotation.z = -d.steer * COLUMN.turns;
-    const to = -Math.min(0.5, d.speed * 0.012) - d.w.x * 0.05;
-    this.whipRate += ((to - this.whip) * 90 - this.whipRate * 4) * Math.min(dt, 0.03); this.whip += this.whipRate * Math.min(dt, 0.03);
-    this.flag.rotation.set(this.whip, 0, 0);
+    this.bars.rotation.y = d.steer * BARS.turns;
+    const between = (g: Group, from: Vector3, to: Vector3) => { g.position.copy(from); const l = from.distanceTo(to); g.quaternion.setFromUnitVectors(LOW.set(0, -1, 0), to.clone().sub(from).normalize()); g.scale.set(1, l, 1); };
+    for (const i of [0, 1]) {
+      const s = i ? -1 : 1, w = this.wheels[i].position, long = FRAME.track - ARMS.x - 0.1, rise = Math.asin(Math.max(-0.7, Math.min(0.7, (w.y - 0.05 - this.arms[i].position.y) / long)));
+      this.arms[i].rotation.z = s * rise;
+      between(this.springs[i], new Vector3(s * ARMS.spring[0], ARMS.spring[1], FRAME.base + ARMS.spring[2]), new Vector3(s * (ARMS.x + long * 0.66 * Math.cos(rise)), this.arms[i].position.y + long * 0.66 * Math.sin(rise) + 0.03, FRAME.base));
+    }
+    const l = this.wheels[2].position, r = this.wheels[3].position, mid = (l.y + r.y) / 2;
+    this.axle.position.set(0, mid, -FRAME.base); this.axle.rotation.set(0, 0, Math.atan2(l.y - r.y, l.x - r.x));
+    this.swing.rotation.x = Math.atan2(mid - SWING.y, FRAME.base + SWING.z);
+    between(this.shock, new Vector3(0, 0.76, -0.36), new Vector3(0, SWING.y + (mid - SWING.y) * 0.62 + 0.03, SWING.z - (FRAME.base + SWING.z) * 0.62));
     this.tail.emissiveIntensity = braking ? 3 : 0.4;
     this.group.updateMatrixWorld(true);
   }
-  /** Where its driver's own nought is, in the world: on its floor, under the seat at its left. */
+  /** Where its rider's own nought is, in the world: under its saddle, as high as its pegs. */
   stand(out = new Vector3()) { return this.group.localToWorld(out.set(...SEAT)); }
-  /** Where the driver's two wrists are to be, as it holds the wheel, in its own frame (its nought where `stand` is). */
+  /** Where the rider's two wrists are to be, as it holds the bars, in its own frame (its nought where `stand` is). */
   grips(): { l: Vector3; r: Vector3 } {
-    // (Turned with the wheel as far as arms go without crossing.)
-    const turned = Math.max(-0.75, Math.min(0.75, this.wheel.rotation.z));
-    const at = (a: number) => new Vector3(Math.cos(a + turned) * COLUMN.r, Math.sin(a + turned) * COLUMN.r - 0.015, -0.075).applyQuaternion(this.column.quaternion).add(this.column.position).sub(NOUGHT);
-    return { l: at(0.35), r: at(Math.PI - 0.35) };
+    const at = (s: number) => new Vector3(s * BARS.out, BARS.high + 0.065, -0.145).applyQuaternion(this.bars.quaternion).applyQuaternion(this.column.quaternion).add(this.column.position).sub(NOUGHT);
+    return { l: at(1), r: at(-1) };
   }
   hide() { this.group.visible = false; }
 

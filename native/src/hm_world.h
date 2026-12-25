@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "hm_give.h"
 #include "hm_math.h"
 #include "hm_slice.h"
 
@@ -324,6 +325,9 @@ float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_share
 hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float body_r);
 /* The trees whose feet are within `r` metres, for steering between them (`treesAbout`): x, z and reach of each; how many. */
 int hm_world_trees_about(const hm_world *w, float x, float z, float r, hm_vec3 *out, int most);
+/* The same, for going through them (`hm_give.h`); and the snow shaken off one gone into, going so fast. */
+int hm_world_trees_met(const hm_world *w, float x, float z, float r, hm_give_tree *out, int most);
+void hm_world_shake_tree(hm_world *w, const hm_give_tree *t, hm_vec3 going);
 hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float y, float body_r);
 hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r, bool on_foot);
 

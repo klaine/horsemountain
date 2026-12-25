@@ -1747,7 +1747,9 @@ hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float bod
         if (fabsf(dx) > 3.5f) continue;
         float dz = z - t->z;
         if (fabsf(dz) > 3.5f) continue;
-        float trunk_r = hm_clampf(t->scale * 0.048f, 0.28f, 0.75f);
+        /* (Those thin enough are gone through, `hm_give.c`.) */
+        float trunk_r = hm_give_core(t->scale);
+        if (trunk_r <= 0.0f) continue;
         float lim = trunk_r + body_r;
         float d2 = dx * dx + dz * dz;
         if (d2 < lim * lim) {
@@ -1774,6 +1776,35 @@ int hm_world_trees_about(const hm_world *w, float x, float z, float r, hm_vec3 *
         n++;
     }
     return n;
+}
+
+int hm_world_trees_met(const hm_world *w, float x, float z, float r, hm_give_tree *out, int most) {
+    int n = 0;
+    for (int i = 0; i < w->total_trees && n < most; i++) {
+        const hm_tree_instance *t = &w->all_trees[i];
+        if (fabsf(t->x - x) > r || fabsf(t->z - z) > r) continue;
+        out[n++] = (hm_give_tree){ t->x, t->y + 0.35f, t->z, hm_clampf(0.1f * t->scale, 0.5f, 1.5f), t->scale, hm_give_core(t->scale) };
+    }
+    return n;
+}
+
+void hm_world_shake_tree(hm_world *w, const hm_give_tree *t, hm_vec3 going) {
+    int n = t->core > 0.0f ? 4 : (int)(3.0f + 0.9f * t->tall + 0.5f);
+    for (int i = 0; i < n; i++) {
+        hm_grain_part *gp = &w->grains[w->grain_cursor];
+        w->grain_cursor = (w->grain_cursor + 1) % HM_MAX_GRAIN_PARTS;
+        float high = t->tall * 0.9f < 3.0f ? t->tall * 0.9f : 3.0f;
+        gp->x = t->x + wrng_f(&w->rng_state) - 0.5f;
+        gp->y = t->y + 0.4f + wrng_f(&w->rng_state) * fmaxf(0.1f, high - 0.4f);
+        gp->z = t->z + wrng_f(&w->rng_state) - 0.5f;
+        gp->vx = going.x * 0.15f + wrng_f(&w->rng_state) * 2.0f - 1.0f;
+        gp->vy = wrng_f(&w->rng_state) * 1.2f;
+        gp->vz = going.z * 0.15f + wrng_f(&w->rng_state) * 2.0f - 1.0f;
+        gp->life = 0.0f;
+        gp->max_life = 0.6f + wrng_f(&w->rng_state) * 0.5f;
+        gp->size = 0.05f + wrng_f(&w->rng_state) * 0.06f;
+        gp->phase = wrng_f(&w->rng_state) * 6.2831853f;
+    }
 }
 
 hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float y, float body_r) {

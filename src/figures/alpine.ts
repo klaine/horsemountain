@@ -65,19 +65,19 @@ export interface AlpinePose {
 const X = new Vector3(1, 0, 0);
 const cyc = (p: number) => ((p % 1) + 1) % 1;
 
-/** Puts the figure in a pose. Gives back how far the legs were stretched, as a share of their length (more than 0.995: not reached). */
 /**
- * Sat low in a seat, the legs out ahead and the knees up, leaning into a bend (`s`, 1 to the left), pressed down (`jolt`) and thrown a
- * little forward braking (`brake`), looking where it is going.
+ * Astride the quad, its feet on the pegs and its knees by the tank, leaning over the bars, and its weight thrown into a bend (`s`, 1 to
+ * the left); up off the saddle over what is rough or in the air (`up`), pressed down (`jolt`), and back braking (`brake`), looking where it is going.
  */
-export function seatedPose(c: { s: number; jolt: number; brake: number }): AlpinePose {
-  const arm = { swing: rad(40), bend: rad(50), wrist: 0, hang: 74, inward: 0 }, foot = (sign: number): AlpineFoot => ({ x: 0.13 * sign, z: 0.6, up: 0.06, yaw: rad(5) * sign, pitch: rad(-32), edge: 0 });
+export function astridePose(c: { s: number; jolt: number; brake: number; up: number }): AlpinePose {
+  const arm = { swing: rad(40), bend: rad(50), wrist: 0, hang: 74, inward: 0 }, foot = (sign: number): AlpineFoot => ({ x: 0.27 * sign, z: 0.24, up: 0.03, yaw: rad(9) * sign, pitch: rad(-4), edge: 0 });
   return {
-    hips: 0.235 - 0.03 * c.jolt, hipsX: 0, hipsZ: 0, pelvisYaw: 0, pelvisRoll: 0, pelvisPitch: rad(-20), chestYaw: rad(6) * c.s, chestRoll: rad(7) * c.s,
-    lean: rad(-9 + 9 * c.brake + 7 * c.jolt), neck: rad(2), head: rad(2 + 5 * c.jolt), headYaw: rad(20) * c.s,
+    hips: 0.67 + 0.13 * c.up - 0.03 * c.jolt, hipsX: 0.07 * c.s, hipsZ: -0.04 * c.brake - 0.03 * c.up, pelvisYaw: 0, pelvisRoll: rad(-4) * c.s, pelvisPitch: rad(12 + 10 * c.up), chestYaw: rad(8) * c.s, chestRoll: rad(-9) * c.s,
+    lean: rad(24 + 12 * c.up - 6 * c.brake + 8 * c.jolt), neck: rad(-4), head: rad(-9 - 8 * c.up + 5 * c.jolt), headYaw: rad(20) * c.s,
     arms: { l: arm, r: { ...arm } }, feet: { l: foot(1), r: foot(-1) }, spin: 0, flip: 0, cork: 0, lift: 0,
   };
 }
+/** Puts the figure in a pose. Gives back how far the legs were stretched, as a share of their length (more than 0.995: not reached). */
 export function poseAlpine(P: Poser, a: AlpinePose): number {
   P.begin();
   const turned = a.spin !== 0 || a.flip !== 0, R = turned ? bodyTurn(a.spin, a.flip, a.cork) : new Quaternion();
@@ -934,11 +934,11 @@ export class Rider {
   pose(c: RideControls): number { return this.alone(() => poseAlpine(this.P, riderPose(this.h0, c))); }
   /** In any pose (a rider on a horse's back, `saddlePose`). */
   posePose(a: AlpinePose): number { return this.alone(() => poseAlpine(this.P, a)); }
-  /** Sat at a wheel (the slope page's buggy): in the pose given, its wrists brought to `grips`, its elbows down and out. */
+  /** At the bars (the slope page's quad): in the pose given, its wrists brought to `grips`, its elbows up and out. */
   poseAtWheel(a: AlpinePose, grips: Record<Side, Vector3>): number {
     return this.alone(() => {
       const stretch = poseAlpine(this.P, a);
-      for (const k of ['l', 'r'] as const) this.P.reachArm(k, grips[k], new Vector3(k === 'l' ? 0.5 : -0.5, -0.85, -0.1).normalize());
+      for (const k of ['l', 'r'] as const) this.P.reachArm(k, grips[k], new Vector3(k === 'l' ? 0.9 : -0.9, -0.3, -0.35).normalize());
       return stretch;
     });
   }

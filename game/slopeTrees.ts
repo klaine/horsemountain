@@ -18,7 +18,7 @@
  */
 import { BufferAttribute, Group, InstancedMesh, type Material, Matrix4, Mesh, MultiplyBlending, type Object3D, PlaneGeometry, Quaternion, type Texture, Vector3 } from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
-import { attribute, cameraPosition, distance, length, mix, positionLocal, positionWorld, smoothstep, step, uv, vec3 } from 'three/tsl';
+import { attribute, cameraPosition, distance, Fn, length, mix, positionLocal, positionWorld, smoothstep, step, uv, vec3 } from 'three/tsl';
 import { fbm2 } from '../src/core/rng';
 import { growTreeWasm, HM_PROC_CARD_FLOATS, HM_PROC_VERT_FLOATS, procSeed } from '../src/procgen/wasm';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
@@ -27,6 +27,7 @@ import type { CardSet } from '../src/render/scene';
 import { makeSiteMaterial } from '../src/render/siteMaterial';
 import { doneGenerating, generateTextureSet, type TextureSet } from '../src/render/textures';
 import { cullCards, makeCards, paintCards, treeGrownMap, treeLevels, type TreeLevel, treeShare, vegetationUniforms } from '../src/render/vegetation';
+import { giveWay } from '../src/render/giving';
 
 /** What lies on the world's land (`COVER` in the game's `src/core/world.ts`). */
 const COVER = { sea: 0, lake: 1, shore: 2, marsh: 3, fields: 4, pasture: 5, forest: 6, moor: 7, rock: 8, snow: 9 } as const;
@@ -96,7 +97,7 @@ export interface Woods {
    * what goes into them, and how to let go of them. None where the woods always stand. (`afar`: only looked at, from past where the
    * shadows at their feet and the shrubs are drawn: the painted trees alone, and this share of them, each the larger the fewer there are.)
    */
-  plant(x0: number, z0: number, size: number, afar: number | false): Generator<void, { trees: { x: number; z: number; tall: number }[]; show(on: boolean): void; dispose(): void }>;
+  plant(x0: number, z0: number, size: number, afar: number | false): Generator<void, { trees: { x: number; z: number; tall: number; kind?: string }[]; show(on: boolean): void; dispose(): void }>;
 }
 
 // ---------------------------------------------------------------- where they stand (`treesIn`, `woodDepth` in the game's `dress.ts`)
@@ -344,7 +345,7 @@ let kit: { grown: ReturnType<typeof treeGrownMap>; moss: TextureSet; barks: Reco
 function addBark(barks: Record<string, Material>, name: string, bark: TextureSet, moss: TextureSet, o: { deep: number; hollow: number }): void {
   for (const level of ['whole', 'simple'] as const) {
     const m = makeSiteMaterial(bark, moss, { normalScale: 2, mossScale: 2.5, matt: true, snowed: true, ...o }) as Material & { positionNode: unknown }, tree = attribute('aTree', 'vec4');
-    m.positionNode = mix(tree.xyz, positionLocal, step(0.5, treeShare(level, tree)));
+    m.positionNode = (Fn as unknown as (f: () => unknown) => () => unknown)(() => { const p = mix(tree.xyz, positionLocal, step(0.5, treeShare(level, tree))).toVar(); p.addAssign(giveWay(p)); return p; })();
     m.userData.shared = true;
     barks[`${name}:${level}`] = m;
   }

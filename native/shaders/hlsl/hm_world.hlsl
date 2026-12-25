@@ -206,17 +206,37 @@ float4 sky_fragment(SkyOut IN) : SV_Target {
 
 /* `struct PropOut` is in `hm_common.hlsli`: several files feed `prop_fragment`. */
 
-static float3 treeWorldPos(float3 localPos, TreeInstance inst, float timeSec, inout float3 outNorm, float3 localNorm) {
+/* Trees that give way (`giveWay` in `src/render/giving.ts`, number for number; `hm_give.c`): where a point of one is, bent aside. */
+static float3 giveWay(float3 p, FrameUniforms fu) {
+    float3 by = (float3)0.0f;
+    for (int i = 0; i < 8; i++) {
+        float4 a = fu.giveA[i], b = fu.giveB[i];
+        float2 off = p.xz - a.xz;
+        if (a.w == 0.0f || dot(off, off) > 100.0f) continue;
+        if (a.w > 0.0f) {
+            float h = max(p.y - a.y, 0.0f), lean = max(length(b.xy), 1e-4f);
+            float angle = lean * clamp(h / 0.6f, 0.0f, 1.0f) * (clamp(h / b.z, 0.0f, 1.0f) * 0.25f + 0.75f), its = (1.0f - smoothstep(a.w, a.w * 1.35f, length(off))) * h;
+            by += float3(b.x / lean * sin(angle), cos(angle) - 1.0f, b.y / lean * sin(angle)) * its;
+        } else {
+            float3 q = float3(off.x, (p.y - a.y) * 0.7f, off.y);
+            float near_ = exp(-dot(q, q) / (a.w * a.w)) * smoothstep(0.2f, 0.9f, length(p.xz - b.zw));
+            by += float3(b.x, -0.35f * length(b.xy), b.y) * near_;
+        }
+    }
+    return p + by;
+}
+
+static float3 treeWorldPos(float3 localPos, TreeInstance inst, FrameUniforms fu, inout float3 outNorm, float3 localNorm) {
     float c = cos(inst.yaw), s = sin(inst.yaw);
     float3 lp = localPos * inst.scale;
     float h2 = localPos.y * localPos.y;
-    float sway = sin(timeSec * 1.6f + inst.x * 0.07f + inst.z * 0.05f) * 0.11f * h2 * inst.scale * 0.12f;
-    float swayZ = cos(timeSec * 1.25f + inst.x * 0.05f - inst.z * 0.08f) * 0.06f * h2 * inst.scale * 0.12f;
+    float sway = sin(fu.camPosTime.w * 1.6f + inst.x * 0.07f + inst.z * 0.05f) * 0.11f * h2 * inst.scale * 0.12f;
+    float swayZ = cos(fu.camPosTime.w * 1.25f + inst.x * 0.05f - inst.z * 0.08f) * 0.06f * h2 * inst.scale * 0.12f;
     lp.x += sway + inst.lean * lp.y;
     lp.z += swayZ;
     float3 rp = float3(lp.x * c + lp.z * s, lp.y, -lp.x * s + lp.z * c);
     outNorm = normalize(float3(localNorm.x * c + localNorm.z * s, localNorm.y, -localNorm.x * s + localNorm.z * c));
-    return float3(inst.x, inst.y, inst.z) + rp;
+    return giveWay(float3(inst.x, inst.y, inst.z) + rp, fu);
 }
 
 /* ---------------- 3a. Normal-Mapped Procedural Bark (`barkFir` & `barkPine`, `textures.ts` + `siteMaterial.ts`) ---------------- */
@@ -234,7 +254,7 @@ struct BarkOut {
 float4 tree_shadow_vertex(FoliageVertex IN,
                           uint iid : SV_InstanceID) : SV_Position {
     float3 dummyN;
-    float3 wp = treeWorldPos(IN.pos, trees[instBase + iid], u.camPosTime.w, dummyN, IN.norm);
+    float3 wp = treeWorldPos(IN.pos, trees[instBase + iid], u, dummyN, IN.norm);
     return mul(float4(wp, 1.0f), u.shadowVP);
 }
 
@@ -242,7 +262,7 @@ BarkOut tree_bark_vertex(FoliageVertex IN,
                          uint iid : SV_InstanceID) {
     TreeInstance inst = trees[instBase + iid];
     float3 wn;
-    float3 wp = treeWorldPos(IN.pos, inst, u.camPosTime.w, wn, IN.norm);
+    float3 wp = treeWorldPos(IN.pos, inst, u, wn, IN.norm);
     BarkOut OUT;
     OUT.worldPos = wp;
     OUT.position = mul(float4(wp, 1.0f), u.viewProj);
@@ -317,7 +337,7 @@ struct FoliageOut {
 FoliageShadowOut tree_foliage_shadow_vertex(FoliageVertex IN,
                                             uint iid : SV_InstanceID) {
     float3 dummyN;
-    float3 wp = treeWorldPos(IN.pos, trees[instBase + iid], u.camPosTime.w, dummyN, IN.norm);
+    float3 wp = treeWorldPos(IN.pos, trees[instBase + iid], u, dummyN, IN.norm);
     FoliageShadowOut OUT;
     OUT.position = mul(float4(wp, 1.0f), u.shadowVP);
     OUT.uv = IN.uv;
@@ -334,7 +354,7 @@ FoliageOut tree_foliage_vertex(FoliageVertex IN,
                                uint iid : SV_InstanceID) {
     TreeInstance inst = trees[instBase + iid];
     float3 wn;
-    float3 wp = treeWorldPos(IN.pos, inst, u.camPosTime.w, wn, IN.norm);
+    float3 wp = treeWorldPos(IN.pos, inst, u, wn, IN.norm);
     /* Fine per-bough wind flutter matching `vegetation.ts` */
     float flutter = sin(u.camPosTime.w * 2.4f + wp.x * 0.55f + wp.z * 0.48f + wp.y * 0.3f) * 0.032f * max(IN.pos.y, 0.0f);
     wp.x += flutter;
@@ -427,7 +447,7 @@ FoliageOut tree_far_vertex(FoliageVertex IN,
                            uint iid : SV_InstanceID) {
     TreeInstance inst = trees[instBase + iid];
     float3 wn;
-    float3 wp = treeWorldPos(IN.pos, inst, u.camPosTime.w, wn, IN.norm);
+    float3 wp = treeWorldPos(IN.pos, inst, u, wn, IN.norm);
 
     /* `farTrees` in `slopeTrees.ts`: only sets one tree a little apart from the next; its green and its white are the card's */
     float k = 0.80f + 0.30f * frac(inst.tint * 7.3f);

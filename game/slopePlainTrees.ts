@@ -17,6 +17,7 @@ import {
 } from 'three';
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial, RenderTarget, type WebGPURenderer } from 'three/webgpu';
 import { atan, attribute, dot, float, floor, Fn, fract, fwidth, max, mix, mod, normalize, positionGeometry, positionLocal, positionPrevious, sin, smoothstep, step, texture, transformNormalToView, uniform, uniformArray, uv, varying, vec2, vec3 } from 'three/tsl';
+import { giveWay } from '../src/render/giving';
 import { Rng } from '../src/core/rng';
 import { growTreeWasm, HM_PROC_CARD_FLOATS, HM_PROC_VERT_FLOATS } from '../src/procgen/wasm';
 import { paintCards } from '../src/render/vegetation';
@@ -270,7 +271,7 @@ export function plainWoods(g: WoodsGround, painted: boolean): Woods {
 
   // Those grown, gathered anew whenever the eye has gone a few metres.
   const real = new MeshLambertNodeMaterial({ side: DoubleSide });
-  { const t = alpha(float(0.25)); real.colorNode = t.rgb.mul(attribute('color', 'vec3')); real.opacityNode = t.a; real.alphaTestNode = t.test; real.maskShadowNode = (texture(map, uv()) as N).a.greaterThan(0.4); real.positionNode = still(positionLocal); }
+  { const t = alpha(float(0.25)); real.colorNode = t.rgb.mul(attribute('color', 'vec3')); real.opacityNode = t.a; real.alphaTestNode = t.test; real.maskShadowNode = (texture(map, uv()) as N).a.greaterThan(0.4); real.positionNode = still((positionLocal as N).add(giveWay(positionLocal))); }
   // (Room for as many of one kind as can stand so near: where there was none, a tree was neither grown nor pictured, but missing.)
   const MOST = 1200, grown = shapesOf().map((geo) => {
     const m = new InstancedMesh(geo, real, MOST);

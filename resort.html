@@ -43,7 +43,7 @@
     <button id="skate" type="button" aria-label="Skate: hold for skating strides, a little more speed" title="Hold to skate, a stride with each leg in turn, for a little more speed (hold Z)">Skate</button>
     <button id="sled" type="button" hidden aria-label="Rocket sled: call it, or hop off it" title="Call the rocket sled, to drive anywhere on the mountain; again to hop off (G)">Sled</button>
     <button id="heli" type="button" hidden aria-label="Helicopter: call it, step off it or jump out of it" title="Call the helicopter, to fly anywhere; again to jump out and ski (V)">Fly</button>
-    <button id="buggy" type="button" hidden aria-label="Snow buggy: call it, or get off it" title="Call the snow buggy, to drive the roads; again to get off (J)">Buggy</button>
+    <button id="buggy" type="button" hidden aria-label="Quad: call it, or get off it" title="Call the quad, to drive the roads; again to get off (J)">Quad</button>
     <button id="brake" type="button" aria-label="Brake: hold to slow down" title="Hold to brake (Shift, or the mouse button held)">Brake</button>
     <button id="stance" type="button" aria-label="180 to switch" title="Turn round on the snow, to riding backwards (switch) or back: a pop, a nose butter, a smooth 180 or a tail butter, in turn (X, or a right click on the picture)">180</button>
     <div class="wild"><span class="cap">Tricks</span><span>Wild</span><input id="wild" type="range" min="0" max="1" step="0.01" value="0.5" aria-orientation="vertical" aria-label="How wild the tricks off the kickers are, from mild to wild"><div id="wildMeter" role="meter" aria-valuemin="0" aria-valuemax="8" aria-valuenow="0" aria-label="How wild the tricks off the kickers are, earned by tricks landed and foes brought down" title="Filled by tricks landed and foes brought down, emptied by falls and blows taken; full, the guidebooks' tricks come up"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span>Mild</span><b id="wildLvl">0/8</b></div>
@@ -90,7 +90,7 @@
         <li><b>Kickers</b>Line up on a jump and a trick is done for you, chosen to fit the air it gives: bigger jumps and more speed, wilder tricks. Come in far too fast and your skis check your speed first. A fall ends the run.</li>
         <li><b>Gates &amp; flow</b>Ride between the <b class="red">red</b> and <b class="blue">blue</b> poles for points. Gates, tricks, foes and trees passed close at speed, one soon after another, build your <i>flow</i>, which multiplies them all; a fall loses it.</li>
         <li><b>The end</b>Ride on to the <b class="blue">blue line and flags</b> at the foot of the run to finish. A quick time wins a bronze, silver or gold medal; your points, best time and medal are kept in this browser.</li>
-        <li id="roamTip" hidden><b>The open mountain</b>Ride off the run wherever you like: a fall out there only holds you up a moment. <span class="mouse-only"><kbd>G</kbd></span><span class="touch-only"><i>Sled</i></span> calls a rocket sled to drive back up, <span class="mouse-only"><kbd>V</kbd></span><span class="touch-only"><i>Fly</i></span> a helicopter to fly anywhere and jump out of (<span class="mouse-only">the pointer flies it, the left button held is up, the right down, the wheel its throttle; or <kbd>W</kbd> and <kbd>S</kbd></span><span class="touch-only"><i>Up</i> and <i>Down</i></span>), <span class="mouse-only"><kbd>J</kbd></span><span class="touch-only"><i>Buggy</i></span> a snow buggy, quick on the roads and slow in deep snow (<span class="mouse-only">the left button is its gas, the right its brake, <kbd>Space</kbd> its handbrake; or the arrows</span><span class="touch-only"><i>Gas</i> and <i>Brake</i></span>); click the map to parachute in anywhere. Past half a minute off it, the run is not timed.</li>
+        <li id="roamTip" hidden><b>The open mountain</b>Ride off the run wherever you like: a fall out there only holds you up a moment. <span class="mouse-only"><kbd>G</kbd></span><span class="touch-only"><i>Sled</i></span> calls a rocket sled to drive back up, <span class="mouse-only"><kbd>V</kbd></span><span class="touch-only"><i>Fly</i></span> a helicopter to fly anywhere and jump out of (<span class="mouse-only">the pointer flies it, the left button held is up, the right down, the wheel its throttle; or <kbd>W</kbd> and <kbd>S</kbd></span><span class="touch-only"><i>Up</i> and <i>Down</i></span>), <span class="mouse-only"><kbd>J</kbd></span><span class="touch-only"><i>Quad</i></span> a quad, quick on the roads and slow in deep snow (<span class="mouse-only">the left button is its gas, the right its brake, <kbd>Space</kbd> its handbrake; or the arrows</span><span class="touch-only"><i>Gas</i> and <i>Brake</i></span>); click the map to parachute in anywhere. Past half a minute off it, the run is not timed.</li>
         <li><b>More</b><span class="mouse-only"><kbd>H</kbd> or <kbd>Esc</kbd> opens the menu, <kbd>M</kbd> the map of the runs, <kbd>Enter</kbd> starts the run again.</span><span class="touch-only">The <i>Menu</i> button has the map of the runs, the skier and the settings.</span></li>
       </ul>
       <button id="tutorialGo" class="go" type="button">Let's ride</button>
@@ -150,7 +150,7 @@
         <div class="field" id="dailyField"><span class="label">Dungeons</span><div class="seg" id="dailySeg" role="group" aria-label="Which dungeons"></div><p class="note" id="dailySays"></p></div>
         <div class="field" id="pisteField"><span class="label">Off piste</span><div class="seg" id="pisteSeg" role="group" aria-label="Off piste"></div></div>
         <div class="field" id="treesField"><span class="label">Tree avoidance</span><div class="seg" id="treesSeg" role="group" aria-label="How much the skier steers clear of trees by itself, 0 to 5"></div></div>
-        <div class="field" id="roadField" hidden><span class="label">Road help</span><div class="seg" id="roadSeg" role="group" aria-label="Whether the buggy follows the road by itself"></div></div>
+        <div class="field" id="roadField" hidden><span class="label">Road help</span><div class="seg" id="roadSeg" role="group" aria-label="Whether the quad follows the road by itself"></div></div>
         <div class="field" id="tiltField" hidden><span class="label">Steering</span><div class="seg" id="tiltSeg" role="group" aria-label="Steering"></div></div>
         <div class="field" id="waysField"><span class="label">Back to the top</span><div class="seg rows" id="waysSeg" role="group" aria-label="How to get back to the top as a run ends"></div></div>
         <h2>Riding together</h2>
@@ -210,7 +210,7 @@
         <p class="keys"><kbd>H</kbd> or <kbd>Esc</kbd> menu · <kbd>M</kbd> map · <kbd>R</kbd> watch or ride · <kbd>Space</kbd> pause (carrying arms, attack) · <kbd>O</kbd> orc hunt · <kbd>N</kbd> minimap · <kbd>I</kbd> info · <kbd>L</kbd> replay of the last minute</p>
         <p class="keys more"><b>Views</b> <kbd>C</kbd> cinema · <kbd>B</kbd> behind · <kbd>S</kbd> beside · <kbd>A</kbd> from above · <kbd>F</kbd> free</p>
         <p class="keys more"><b>Mouse</b> point to steer · hold to brake · right-click for a 180 · scroll to zoom · click to skip to the next run</p>
-        <p class="keys more"><b>Keys</b> arrows steer · <kbd>Shift</kbd> brake · <kbd>X</kbd> 180 · <kbd>Z</kbd> (held) skate · <kbd>G</kbd> rocket sled, <kbd>V</kbd> helicopter, <kbd>J</kbd> snow buggy (Lyngen, Senja) · <kbd>Enter</kbd> next run (twice, mid-run) · <kbd>1</kbd>–<kbd>0</kbd> the way back</p>
+        <p class="keys more"><b>Keys</b> arrows steer · <kbd>Shift</kbd> brake · <kbd>X</kbd> 180 · <kbd>Z</kbd> (held) skate · <kbd>G</kbd> rocket sled, <kbd>V</kbd> helicopter, <kbd>J</kbd> quad (Lyngen, Senja) · <kbd>Enter</kbd> next run (twice, mid-run) · <kbd>1</kbd>–<kbd>0</kbd> the way back</p>
         <p class="keys more"><b>On foot</b> <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrows walk · click to strike</p>
         <p class="keys more"><b>Arms</b> <span id="armKeys">with Orcs &amp; weapons on</span> · <kbd>Space</kbd> or the mouse button attacks (held, fires on) · <kbd>Q</kbd> <kbd>E</kbd> or <kbd>Tab</kbd> lock on another foe, or click on one · <kbd>Shift</kbd> brakes · <i>Aiming: Free</i> fires at the mark</p>
       </section>
@@ -235,6 +235,6 @@
     }, 20000);
   </script>
 <script>window.__figureBase = 'figures/'; window.__slopeBase = 'slopes/'; if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});</script>
-<script type="module" src="play.js?v=ad305bb09b"></script>
+<script type="module" src="play.js?v=6ffc547029"></script>
 </body>
 </html>

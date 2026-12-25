@@ -6,7 +6,7 @@ CFLAGS  := $(ARCH) -std=c11 -O3 -Wall -Wextra -Isrc -Isrc/procgen
 OBJCFL  := $(ARCH) -O3 -Wall -Wextra -fobjc-arc -Isrc -Isrc/procgen
 LDFLAGS := $(ARCH) -framework Cocoa -framework Metal -framework MetalKit -framework QuartzCore -framework AudioToolbox -framework GameController -lm
 
-C_SRCS  := src/hm_files.c src/hm_slice.c src/hm_cdlod.c src/hm_world.c src/hm_anim.c src/hm_spectacle.c src/hm_models.c src/hm_ghost.c src/hm_blaze.c src/hm_combat.c src/hm_dungeon.c src/hm_village.c src/hm_peers.c src/hm_game.c src/hm_audio.c \
+C_SRCS  := src/hm_files.c src/hm_slice.c src/hm_cdlod.c src/hm_world.c src/hm_anim.c src/hm_spectacle.c src/hm_models.c src/hm_ghost.c src/hm_blaze.c src/hm_give.c src/hm_combat.c src/hm_dungeon.c src/hm_village.c src/hm_peers.c src/hm_game.c src/hm_audio.c \
            src/procgen/hm_proc_mesh.c src/procgen/hm_proc_trees.c src/procgen/hm_proc_buildings.c src/procgen/hm_proc_dungeon.c src/procgen/hm_proc_props.c src/procgen/hm_proc_models.c src/procgen/hm_proc_fine.c
 HEADERS := $(wildcard src/*.h) $(wildcard src/procgen/*.h)
 C_OBJS  := $(patsubst src/%.c,build/%.o,$(C_SRCS))

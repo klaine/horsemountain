@@ -37,6 +37,8 @@ typedef struct {
     hm_vec4 fold_wave;        /* x=center_x, y=center_z, z=front_radius, w=width */
     hm_vec4 fold_fx;          /* x=seam_glow, y=invert_tinge, z=active(0/1), w=pad */
     hm_vec4 dungeon_lights[16]; /* xyz = world pos, w = power (>0 warm torch/fire, <0 cool cyan crystal/runestone) */
+    hm_vec4 give_a[8];        /* Trees bent aside (`hm_give.h`, `giveWay` in the shaders): x,y,z = foot or where its boughs are pushed, w = reach (<0 boughs, 0 none) */
+    hm_vec4 give_b[8];        /* x,y = lean (rad) or push (m) along x and z; whole: z = its height; boughs: z,w = its foot */
 } hm_gpu_frame_uniforms;
 
 typedef struct {
