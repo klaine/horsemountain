@@ -15,10 +15,15 @@ import { sharedAudioContext } from './slopeSnow';
 /** What lies under a wheel: how well it holds, how fast it is driven over it at the most (m/s; on asphalt, what its engine has in it), and how deep the loose snow lies on it (m). */
 export interface Under { grip: number; top: number; deep: number }
 export const UNDER = {
-  asphalt: { grip: 1.05, top: 60, deep: 0 }, packed: { grip: 0.68, top: 33, deep: 0 }, path: { grip: 0.6, top: 18, deep: 0.08 }, groomed: { grip: 0.6, top: 21, deep: 0.05 }, snow: { grip: 0.62, top: 17, deep: 0.42 },
+  asphalt: { grip: 1.05, top: 60, deep: 0 }, packed: { grip: 0.78, top: 33, deep: 0 }, path: { grip: 0.6, top: 18, deep: 0.08 }, groomed: { grip: 0.6, top: 21, deep: 0.05 }, snow: { grip: 0.62, top: 17, deep: 0.42 },
 } satisfies Record<string, Under>;
-export interface World { height(x: number, z: number): number; under(x: number, z: number): Under }
-export interface Drives { gas: number; steer: number; slide: boolean }
+export interface World {
+  height(x: number, z: number): number; under(x: number, z: number): Under;
+  /** Where the road one is on goes: a point of it `look` metres on, as far to its side as one is now; nothing, off the roads. */
+  road?(x: number, z: number, y: number, dx: number, dz: number, look: number): { x: number; z: number } | null;
+}
+/** (`help`, 0 to 1: how much it follows the road by itself.) */
+export interface Drives { gas: number; steer: number; slide: boolean; help?: number }
 interface Wheel { x: number; z: number; front: boolean; press: number; down: boolean; spin: number; turned: number; slip: number; at: Vector3; under: Under }
 
 /** How big it is: half its track and half its wheels' distance, its wheels, and how high the middle of its weight is, and a hand more (m). */
@@ -26,8 +31,18 @@ export const FRAME = { track: 0.8, base: 1.2, wheel: 0.42, deck: 0.62 };
 export type Frame = typeof FRAME;
 
 const G = 9.81, H = 1 / 120, SPRING = { k: 17, harder: 60, damp: 1.75, sags: G / 4 / 17, most: 0.5 };
-const KIND = { counter: 0.42, loose: 0.88, low: 0.3, right: 7, airTurn: 1.1, airPitch: 1.2 };
+const KIND = { counter: 0.42, loose: 0.12, low: 0.3, right: 7, airTurn: 1.1, airPitch: 1.2 };
 const ENGINE = { back: 8, brake: 11 };
+/**
+ * How it is steered (reported: "Not sure what exactly makes the driving on the roads so difficult with the buggy now but it needs to be
+ * better"). A key says only left or right, all of it at once: at ninety an hour that had asked for four times what its tyres can hold, and
+ * each touch of a key was a slide. All of the key is now about what they hold there: `asks` of it on a hard road, `loose` of it in deep
+ * snow, where it is to slide. The wheel is turned the slower the faster it goes, and let back quickly; and on a road, no key held, it is
+ * steered along it, by no more than `help` of all it could be: a quick bend is still the driver's own. (And its back tyres hold as well as
+ * its front ones on a road, where they had held an eighth less, and any bend taken with the gas down was a spin; in loose snow its tail still
+ * comes out, `KIND.loose`, and anywhere by the handbrake.)
+ */
+const STEER = { most: 0.62, asks: 1, loose: 1.9, quick: 11, slow: 5, back: 12, help: 0.55, look: 0.7 };
 /**
  * Its engine (asked: "make it have engine rpm with automatic 5 gear box and turbo, around 160hp?"): what it turns with at full boost, by its
  * revs (newton metres: 232 at 4,900 a minute is 119 kW, 160 horsepower, and so is 203 at 5,600), of which the turbo gives three sevenths,
@@ -67,6 +82,9 @@ export class Drive {
   private eased = 60;
   private gasWas = 0;
   private keeps = 0;
+  /** How far its wheels are turned for the road it follows, and how well the ground under it holds. */
+  private led = 0;
+  private holds: Under = UNDER.snow;
   private left = 0;
   private over = 0;
   private readonly high: number;
@@ -90,16 +108,28 @@ export class Drive {
   step(dt: number, ask: Drives, world: World) {
     // (In small steps, the same however fast the pictures come; never more than a slow frame's worth.)
     this.left = Math.min(this.left + dt, 0.12);
+    this.led = ask.help ? this.follows(world) * ask.help : 0;
     while (this.left >= H) { this.left -= H; this.tick(ask, world); }
+  }
+  /** How far its front wheels are to be turned to go on along the road it is on. */
+  private follows(world: World): number {
+    const fwd = FWD.set(0, 0, 1).applyQuaternion(this.q), l = Math.hypot(fwd.x, fwd.z), on = this.v.dot(fwd), look = Math.max(7, on * STEER.look);
+    if (on < 2 || l < 0.5 || this.air > 0.3) return 0;
+    const to = world.road?.(this.at.x, this.at.z, this.at.y, fwd.x / l, fwd.z / l, look);
+    if (!to) return 0;
+    const dx = to.x - this.at.x, dz = to.z - this.at.z, d = Math.hypot(dx, dz) || 1, across = (dx * fwd.z - dz * fwd.x) / (d * l);
+    return Math.atan((4 * this.frame.base * across) / d) * smooth((on - 2) / 4);
   }
   private tick(ask: Drives, world: World) {
     const { frame, at, v, w, q, wheels } = this;
     const up = UPS.set(0, 1, 0).applyQuaternion(q), fwd = FWD.set(0, 0, 1).applyQuaternion(q), side = SIDE.set(1, 0, 0).applyQuaternion(q);
     const on = v.dot(fwd), across = v.dot(side), quick = Math.abs(on);
     // Steered: less the faster it goes; and into its own slide, as a good driver would, so that a slide is held and not a spin.
-    const lock = 0.62 / (1 + (quick / 13) ** 1.6), slid = quick > 4 && on > 0 ? Math.atan2(across, on) : 0;
-    const to = Math.max(-0.66, Math.min(0.66, -ask.steer * lock + KIND.counter * slid));
-    this.steer += (to - this.steer) * (1 - Math.exp(-11 * H));
+    // (As far as the tyres hold it there, and a little past that: `STEER`.)
+    const lock = Math.min(STEER.most, Math.atan((2 * frame.base * this.holds.grip * G * (STEER.asks + (STEER.loose - STEER.asks) * Math.min(1, this.holds.deep * 3))) / Math.max(1, quick * quick))), slid = quick > 4 && on > 0 ? Math.atan2(across, on) : 0;
+    const to = Math.max(-0.66, Math.min(0.66, -ask.steer * lock + KIND.counter * slid + Math.max(-STEER.help * lock, Math.min(STEER.help * lock, this.led)) * (1 - Math.min(1, Math.abs(ask.steer)))));
+    const rate = Math.abs(to) < Math.abs(this.steer) || to * this.steer < 0 ? STEER.back : STEER.slow + (STEER.quick - STEER.slow) / (1 + (quick / 14) ** 2);
+    this.steer += (to - this.steer) * (1 - Math.exp(-rate * H));
     const force = FORCE.set(0, -G, 0), turn = TURN.set(0, 0, 0);
     // The ground's own facing under it.
     const e = frame.track, nx = (world.height(at.x - e, at.z) - world.height(at.x + e, at.z)) / (2 * e), nz = (world.height(at.x, at.z - e) - world.height(at.x, at.z + e)) / (2 * e);
@@ -119,11 +149,12 @@ export class Drive {
       k.press = press; holds++;
       const pushes = Math.min(60, Math.max(0, SPRING.k * press + SPRING.harder * Math.max(0, press - 0.3) + (was <= -0.1 ? 0 : SPRING.damp * Math.max(-12, Math.min(12, rate)))));
       k.under = world.under(px, pz);
+      if (k.front) this.holds = k.under;
       top += k.under.top;
       // How the tyre goes over the ground: along the way it points, and across it.
       const a = k.front ? this.steer : 0, ahead = AHEAD.copy(fwd).multiplyScalar(Math.cos(a)).addScaledVector(side, Math.sin(a)).addScaledVector(n, -(fwd.dot(n) * Math.cos(a) + side.dot(n) * Math.sin(a))).normalize(), over = OVER.crossVectors(n, ahead);
       const low = LOW.copy(arm).addScaledVector(up, -this.high), go = GO.crossVectors(w, low).add(v), vf = go.dot(ahead), vs = go.dot(over);
-      const slips = Math.abs(vs), grip = k.under.grip * (k.front ? 1 : KIND.loose) * pushes * (1 - 0.24 * smooth((slips - 1.5) / 6));
+      const slips = Math.abs(vs), grip = k.under.grip * (k.front ? 1 : 1 - KIND.loose * Math.min(1, k.under.deep * 5)) * pushes * (1 - 0.24 * smooth((slips - 1.5) / 6));
       // (Loose snow heaps up before a wheel that is held, and beside one that slides: it holds the better for it.)
       const rear = !k.front, locked = ask.slide && rear;
       // Its engine, on all four and the back the more; its brakes; let go of and all but still, it stays where it is.

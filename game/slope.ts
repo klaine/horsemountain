@@ -4545,7 +4545,9 @@ async function start() {
     if (road) return inBore || (land.snowAt?.(x, z) ?? 1) < 0.6 ? UNDER.asphalt : land.trodden?.(x, z) ? UNDER.path : UNDER.packed;
     return ride.out < 0.01 && Math.abs(land.frame(x, z, ride.down).left) < land.half && !land.loose ? UNDER.groomed : UNDER.snow;
   };
-  const buggyWorld = { height: (x: number, z: number) => ground(x, z), under: roadUnder };
+  const buggyWorld = { height: (x: number, z: number) => ground(x, z), under: roadUnder, road: (x: number, z: number, y: number, dx: number, dz: number, look: number) => land.roadAhead?.(x, z, y, dx, dz, look) ?? null };
+  /** How much the buggy follows the road by itself while it is not being steered (*Road help* in the menu, `?roadhelp=`; `STEER` in `slopeBuggy.ts`). */
+  let roadHelp = 1;
   const beginBuggy = () => {
     const { on, begun, side } = takenFor(), up = along(ride.way, here).setY(0).normalize(), across = up.clone().cross(UP), frame = FRAME;
     const by = (o: number) => on.clone().addScaledVector(across, o), clear = (p: Vector3) => !land.treeNear?.(p.x, p.z, frame.base + 0.3) && (!land.lands || land.lands(p.x, p.z)) && ground(p.x, p.z) > 0.6;
@@ -4585,7 +4587,7 @@ async function start() {
     const edge = land.bounds && (ax < land.bounds[0] + 60 || az < land.bounds[1] + 60 || ax > land.bounds[2] - 60 || az > land.bounds[3] - 60) || (land.lands && !land.lands(ax, az) && !land.onRoad?.(d.at.x, d.at.z));
     if ((wait || edge) && s > 9) a.gas = Math.min(a.gas, -0.6);
     if (edge && c.t > b.told) { b.told = c.t + 6; tell('The edge of the map', 'turn back', false, 2.5); }
-    d.step(dt, a, buggyWorld);
+    d.step(dt, { ...a, help: roadHelp }, buggyWorld);
     b.gas = Math.max(0, a.gas);
     b.braking = a.gas < -0.05 && d.v.dot(d.dir()) > 0.5;
     b.gone += s * dt;
@@ -7548,6 +7550,13 @@ async function start() {
     keep('treehelp', String(treeHelp));
     treeButtons.forEach((b, k) => b.classList.toggle('on', k === treeHelp));
   };
+  const roadButtons = (['On', 'Off'] as const).map((label, k) => button('roadSeg', label, () => setRoadHelp(k === 0), k ? 'Only you steer the buggy' : 'The buggy follows the road by itself while you are not steering'));
+  const setRoadHelp = (on: boolean) => {
+    roadHelp = on ? 1 : 0;
+    keep('roadhelp', on ? '1' : '0');
+    roadButtons.forEach((b, k) => b.classList.toggle('on', (k === 0) === on));
+  };
+  document.getElementById('roadField')!.hidden = !real;
   const setOffPiste = (on: boolean) => {
     offPisteOn = on;
     keep('offpiste', on ? '1' : '0');
@@ -12578,6 +12587,7 @@ async function start() {
     setDistance(Number(kept('distance') ?? 1) || 1);
     setOffPiste(query.has('offpiste') ? query.get('offpiste') !== '0' : kept('offpiste') !== '0');
     setTreeHelp(Number(query.get('treehelp') ?? kept('treehelp') ?? 3));
+    setRoadHelp((query.get('roadhelp') ?? kept('roadhelp')) !== '0');
     setTricks((query.get('tricks') ?? kept('tricks')) === 'hand');
     setOrcs(query.has('orcs') ? query.get('orcs') !== '0' : kept('orcs') === '1');
     setSound((['arms', 'always', 'never'] as SoundMode[]).find((m) => m === kept('sound')) ?? 'always');
@@ -14002,14 +14012,14 @@ async function start() {
     // (The sled called, or hopped off; and a drop to a point of the scene, or why not.)
     heli: () => { callHeli(); return heliNow(); }, heliNow: () => heliNow(), lift: (up: number) => { heliLift.up = up > 0; heliLift.down = up < 0; },
     // (A buggy of its own set down at a point, headed so, and driven straight on with the gas down, reckoned at once: when it has come so far, how
-    // slow it got once under way, and how high it was thrown. For trying a road's bank from the snow beside it.)
+    // slow it got once under way, and how high it was thrown; how far it drove in all, and how much of that time on a road, following it by itself as much as `help` says. For trying a road's bank from the snow beside it.)
     nearRoadAt: (x: number, z: number, reach: number) => land.nearRoad?.(x, z, reach) ?? null,
-    tryDrive: (x: number, z: number, way: number, far: number, gas = 1, from = 6) => {
+    tryDrive: (x: number, z: number, way: number, far: number, gas = 1, from = 6, help = 0) => {
       const d = new Drive(FRAME); d.put(x, z, way, buggyWorld);
       d.v.set(Math.sin(way) * from, 0, Math.cos(way) * from);
-      let t = 0, slow = Infinity, air = 0, gone = 0;
-      for (; t < 12 && gone < far; t += 1 / 60) { d.step(1 / 60, { gas, steer: 0, slide: false }, buggyWorld); gone = (d.at.x - x) * Math.sin(way) + (d.at.z - z) * Math.cos(way); if (t > 0.4) slow = Math.min(slow, d.speed); air = Math.max(air, d.air); }
-      return { seconds: +t.toFixed(2), gone: +gone.toFixed(1), slowest: +slow.toFixed(1), air: +air.toFixed(2) };
+      let t = 0, slow = Infinity, air = 0, gone = 0, on = 0, ticks = 0, drove = 0;
+      for (; t < 12 && gone < far; t += 1 / 60) { d.step(1 / 60, { gas, steer: 0, slide: false, help }, buggyWorld); ticks++; drove += d.speed / 60; if (land.onRoad?.(d.at.x, d.at.z)) on++; gone = (d.at.x - x) * Math.sin(way) + (d.at.z - z) * Math.cos(way); if (t > 0.4) slow = Math.min(slow, d.speed); air = Math.max(air, d.air); }
+      return { seconds: +t.toFixed(2), gone: +gone.toFixed(1), slowest: +slow.toFixed(1), air: +air.toFixed(2), driven: +drove.toFixed(0), onRoad: +(on / Math.max(1, ticks)).toFixed(2) };
     },
     buggy: () => { callBuggy(); return buggyNow(); }, buggyNow, buggyDrive: (gas: number | null, steer = 0, slide = false) => { driveBy = gas === null ? null : { gas, steer, slide }; }, nearRoad: (reach = 60) => { const p = cat?.buggy ? cat.buggy.drive.at : focus(); return land.nearRoad?.(p.x, p.z, reach) ?? null; }, toRoad: (reach = 4000, x = focus().x, z = focus().z, paved = false, way?: number) => { const r = land.nearRoad?.(x, z, reach, paved); if (r) { const to = way === undefined || Math.cos(r.way - way) > 0 ? r.way : r.way + Math.PI; standIn(r.x, r.z, new Vector3(Math.sin(to), 0, Math.cos(to)), 0.5); fromTop = false; } return r ?? null; },
     sled: () => { callSled(); return { on: sledding, asked: sledAsked }; }, sledding: () => sledding, timed: () => fromTop, fallen: () => crash && { why: crash.why, rises: risesHere },

@@ -11,10 +11,12 @@
 import { BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh } from 'three';
 import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { litAsLand, SNOW } from '../src/render/siteMaterial';
+import { laidLines, ROAD_RANK, type RoadFile } from './slopeRoadLines';
 import { attribute, float, fwidth, mix, mx_noise_float, positionWorld, smoothstep, varying, vec2, vec3 } from 'three/tsl';
 
 type N = any;
-interface Road { paved: boolean; bridge: boolean; half: number; bank: number; rank: number; x: Float32Array; z: Float32Array; y: Float32Array; on: Float32Array }
+/** (`over`: which is on top, and is ridden on, where two lie over one another, the higher (`Laid`); `into` and `onto`: which way the road comes into this piece of it and goes on from it, so that the strips of two meet edge to edge.) */
+interface Road { paved: boolean; bridge: boolean; half: number; bank: number; rank: number; over: number; x: Float32Array; z: Float32Array; y: Float32Array; on: Float32Array; into: [number, number] | null; onto: [number, number] | null }
 /** What lies nearest a point: how far off its middle is, to which side; its height there; and the road. */
 export interface OnRoad { off: number; y: number; road: Road; x: number; z: number }
 
@@ -22,7 +24,7 @@ export interface OnRoad { off: number; y: number; road: Road; x: number; z: numb
 export interface InBore { off: number; side: number; y: number; s: number; dx: number; dz: number; x: number; z: number; road: Bore }
 interface Bore extends Road { closed: boolean; shutStart: boolean }
 
-const CELL = 48, RANK: Record<string, number> = { E: 5, F: 4, K: 3, P: 2, S: 1, G: 0, T: -1 };
+const CELL = 48;
 /** A tunnel: how much broader than its road, how high; how far its mouth's concrete stands out before it and goes back; and how far to its sides. */
 const TUBE = { more: 0.7, wall: 2.4, high: 5.4, out: 6, back: 10, wing: 5, top: 7.4 };
 /** How far past a road's edge its bank goes, and its foot under the ground; and how far down the ground under it is brought. */
@@ -34,30 +36,30 @@ export class Roads {
   private readonly bores: Bore[] = [];
   private readonly boreCells = new Map<number, number[]>();
   private readonly paint = roadMaterial();
+  private readonly alone = new Map<number, boolean>();
   private readonly tube = tubeMaterial();
   private readonly stone = stoneMaterial();
   /** Whether the one riding is in a tunnel (`goIn`): its floor is then the ground about it. */
   private within: InBore | null = null;
 
-  constructor(file: { roads: { k: string; p: number; b: number; w: number; u?: number; d: number[] }[] }, ox: number, oz: number, private readonly clear: (x: number, z: number) => boolean) {
-    for (const r of file.roads) {
-      const n = r.d.length / 3, x = new Float32Array(n), z = new Float32Array(n), y = new Float32Array(n), on = new Float32Array(n);
-      let a = 0, b = 0, c = 0;
-      for (let i = 0; i < n; i++) {
-        a += r.d[3 * i]; b += r.d[3 * i + 1]; c += r.d[3 * i + 2];
-        x[i] = a / 10 - ox; z[i] = b / 10 - oz; y[i] = c / 10;
-        if (i) on[i] = on[i - 1] + Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]);
-      }
-      if (r.u) {
+  constructor(file: RoadFile, ox: number, oz: number, private readonly clear: (x: number, z: number) => boolean) {
+    // (Their bends rounded, and those that go on from one another made to meet, `slopeRoadLines.ts`.)
+    for (const r of laidLines(file)) {
+      const { x, z, y } = r, n = x.length, on = new Float32Array(n);
+      // (How far along the whole road, not this piece of it, for its painted lines to go on over the joints; a tunnel's from its own mouth.)
+      on[0] = r.bore ? 0 : r.from;
+      for (let i = 0; i < n; i++) { x[i] -= ox; z[i] -= oz; if (i) on[i] = on[i - 1] + Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]); }
+      const { into, onto } = r;
+      if (r.bore) {
         // (Shut, where it goes out past the land's edge: at whichever of its ends is further from the middle of it.)
-        const closed = r.u === 2, bore: Bore = { paved: true, bridge: false, half: r.w / 20, bank: 0, rank: 4, x, z, y, on, closed, shutStart: closed && Math.hypot(x[0] + ox, z[0] + oz) > Math.hypot(x[n - 1] + ox, z[n - 1] + oz) }, id = this.bores.push(bore) - 1, reach = 16;
+        const closed = r.bore === 2, bore: Bore = { paved: true, bridge: false, half: r.width / 2, bank: 0, rank: 4, over: 4, x, z, y, on, into, onto, closed, shutStart: closed && Math.hypot(x[0] + ox, z[0] + oz) > Math.hypot(x[n - 1] + ox, z[n - 1] + oz) }, id = this.bores.push(bore) - 1, reach = 16;
         for (let i = 1; i < n; i++) for (let q = Math.floor((Math.min(z[i], z[i - 1]) - reach) / CELL); q <= Math.floor((Math.max(z[i], z[i - 1]) + reach) / CELL); q++) for (let p = Math.floor((Math.min(x[i], x[i - 1]) - reach) / CELL); p <= Math.floor((Math.max(x[i], x[i - 1]) + reach) / CELL); p++) {
           const key = this.key(p, q), list = this.boreCells.get(key), seg = id * 65536 + i;
           if (list) list.push(seg); else this.boreCells.set(key, [seg]);
         }
         continue;
       }
-      const id = this.roads.push({ paved: !!r.p, bridge: !!r.b, half: r.w / 20, bank: r.b ? 0 : r.k === 'T' ? 0.2 : r.k === 'G' ? 0.18 : r.w > 50 ? 0.42 : 0.3, rank: RANK[r.k] ?? 0, x, z, y, on }) - 1, reach = r.w / 20 + 12;
+      const id = this.roads.push({ paved: r.paved, bridge: r.bridge, half: r.width / 2, bank: r.bridge ? 0 : r.k === 'T' ? 0.2 : r.k === 'G' ? 0.18 : r.width > 6.1 ? 0.42 : 0.3, rank: ROAD_RANK[r.k] ?? 0, over: r.over, x, z, y, on, into, onto }) - 1, reach = r.width / 2 + 12;
       for (let i = 1; i < n; i++) {
         const seg = id * 65536 + i, x0 = Math.floor((Math.min(x[i], x[i - 1]) - reach) / CELL), x1 = Math.floor((Math.max(x[i], x[i - 1]) + reach) / CELL), z0 = Math.floor((Math.min(z[i], z[i - 1]) - reach) / CELL), z1 = Math.floor((Math.max(z[i], z[i - 1]) + reach) / CELL);
         for (let q = z0; q <= z1; q++) for (let p = x0; p <= x1; p++) {
@@ -75,20 +77,62 @@ export class Roads {
   /** How far a point is from a road's `i`th stretch; `t`, how far along that is, left behind. */
   private from(r: Road, i: number, x: number, z: number) {
     const ax = r.x[i - 1], az = r.z[i - 1], dx = r.x[i] - ax, dz = r.z[i] - az, t = (this.t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1))));
-    return Math.hypot(x - ax - dx * t, z - az - dz * t);
+    // (No `hypot`, which is slow: this is asked a great many times as a road is laid.)
+    const u = x - ax - dx * t, v = z - az - dz * t;
+    return Math.sqrt(u * u + v * v);
   }
   /** The road a point is on or nearest beside, by its edge, within `reach` of that; the greater where two are ridden over at once. */
   at(x: number, z: number, reach = 0, bridges = true, but?: Road): OnRoad | null {
     const list = this.cells.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL)));
     if (!list) return null;
-    let best: OnRoad | null = null, least = reach;
+    let best: Road | null = null, bestAt = 0, bestT = 0, bestOff = 0, least = reach;
     for (const seg of list) {
       const road = this.roads[Math.floor(seg / 65536)], i = seg % 65536;
       if (road === but || (!bridges && road.bridge)) continue;
-      const off = this.from(road, i, x, z), t = this.t, past = Math.max(-0.01 * road.rank, off - road.half);
-      if (past < least) { least = past; best = { off, y: road.y[i - 1] + (road.y[i] - road.y[i - 1]) * t, road, x: road.x[i - 1] + (road.x[i] - road.x[i - 1]) * t, z: road.z[i - 1] + (road.z[i] - road.z[i - 1]) * t }; }
+      const off = this.from(road, i, x, z), t = this.t;
+      // (Past a road's end, only where there is no other: about where a side road ends, on the middle of a road going uphill, all had been level with that end, and a step to be driven over.)
+      const past = Math.max(-0.01 * road.over, off - road.half) + ((t === 0 && i === 1) || (t === 1 && i === road.x.length - 1) ? 0.1 : 0);
+      // (Of two that are as good, the nearer: on a road all its stretches near by are. Taking the first, the road had stayed level some way past
+      // each of its points going uphill, and then stepped up by as much as forty centimetres, where it was drawn even.)
+      if (past < least || (best && past === least && off < bestOff)) { least = past; best = road; bestAt = i; bestT = t; bestOff = off; }
     }
-    return best && this.clear(x, z) ? best : null;
+    if (!best || !this.clear(x, z)) return null;
+    const i = bestAt, t = bestT, r = best;
+    return { off: bestOff, y: r.y[i - 1] + (r.y[i] - r.y[i - 1]) * t, road: r, x: r.x[i - 1] + (r.x[i] - r.x[i - 1]) * t, z: r.z[i - 1] + (r.z[i] - r.z[i - 1]) * t };
+  }
+  /**
+   * Where the road at a point goes, for a buggy to follow (`Drive.follows`): a point of it `look` metres on the way (`dx`, `dz`), as far to
+   * its side as the one asking is now, and no nearer its edge than a wheel has room. Nothing, off the roads, or going across one.
+   */
+  ahead(x: number, z: number, y: number, dx: number, dz: number, look: number): { x: number; z: number } | null {
+    const bore = this.within, here = bore ? this.boreAt(x, z, 14) : this.at(x, z, 0.6);
+    if (!here || here.road.rank < 0 || Math.abs(here.y - y) > 2.5) return null;
+    // (Which way it goes there: from a point of it a little back to one a little on.)
+    const on = (u: number) => (bore ? this.boreAt(x + dx * u, z + dz * u, 24) : this.at(x + dx * u, z + dz * u, 9)), a = on(-3), b = on(3), p = on(look), q = on(look + 5);
+    if (!a || !b || !p) return null;
+    const way = (m: { x: number; z: number }, n: { x: number; z: number }): [number, number] | null => { const u = n.x - m.x, v = n.z - m.z, l = Math.hypot(u, v); return l > 0.5 ? [u / l, v / l] : null; };
+    const w = way(a, b), e = (q && way(p, q)) ?? w;
+    if (!w || !e || w[0] * dx + w[1] * dz < 0.75) return null;
+    const room = Math.max(0, here.road.half - 1.3), side = Math.max(-room, Math.min(room, (x - here.x) * w[1] - (z - here.z) * w[0]));
+    return { x: p.x + e[1] * side, z: p.z - e[0] * side };
+  }
+  /**
+   * A building stood clear of the roads: the registers have some fifty with a corner in one, and more since the roads are drawn broader than
+   * they are (`roadWidth`). Put straight out from its middle, by no more than a few metres; nothing, where it would stand in one even so.
+   */
+  clearOf<H extends { x: number; z: number; way: number; long: number; broad: number }>(h: H): H | null {
+    const c = Math.cos(h.way), s = Math.sin(h.way), deepest = (x0: number, z0: number) => {
+      let deep = 0, ux = 0, uz = 0;
+      for (const u of [-0.5, -0.25, 0, 0.25, 0.5]) for (const v of [-0.5, 0, 0.5]) {
+        const x = x0 + c * u * h.long - s * v * h.broad, z = z0 + s * u * h.long + c * v * h.broad, r = this.at(x, z, 0);
+        if (r && r.road.rank > 0 && r.road.half - r.off > deep) { const l = Math.hypot(x0 - r.x, z0 - r.z) || 1; deep = r.road.half - r.off; ux = (x0 - r.x) / l; uz = (z0 - r.z) / l; }
+      }
+      return { deep, ux, uz };
+    };
+    let { x, z } = h, d = deepest(x, z);
+    if (d.deep < 0.1) return h;
+    for (let k = 0; k < 6 && d.deep > 0.05; k++) { x += d.ux * (d.deep + 0.6); z += d.uz * (d.deep + 0.6); d = deepest(x, z); }
+    return d.deep > 0.05 || Math.hypot(x - h.x, z - h.z) > 7 ? null : { ...h, x, z };
   }
   /** The nearest road for driving on, no footpath, within `reach` of a point: where on it, and which way it goes. */
   nearest(x: number, z: number, reach: number, paved = false): { x: number; z: number; way: number; paved: boolean } | null {
@@ -211,7 +255,7 @@ export class Roads {
     for (const seg of [...seen].sort((a, b) => a - b)) {
       const r = this.bores[Math.floor(seg / 65536)], i = seg % 65536, last = r.x.length - 1, long = r.on[last], S = shape(r.half), l = r.on[i] - r.on[i - 1];
       if (l < 0.01) continue;
-      const way = (k: number): [number, number] => { const m = r.on[k] - r.on[k - 1] || 1; return [(r.x[k] - r.x[k - 1]) / m, (r.z[k] - r.z[k - 1]) / m]; }, own = way(i), before = i > 1 ? way(i - 1) : own, after = i < last ? way(i + 1) : own;
+      const way = (k: number): [number, number] => { const m = r.on[k] - r.on[k - 1] || 1; return [(r.x[k] - r.x[k - 1]) / m, (r.z[k] - r.z[k - 1]) / m]; }, own = way(i), before = i > 1 ? way(i - 1) : r.into ?? own, after = i < last ? way(i + 1) : r.onto ?? own;
       const ring = (u: number) => {
         const t = Math.max(0, Math.min(1, u / l)); let dx = ((before[0] + own[0]) / 2) * (1 - t) + ((own[0] + after[0]) / 2) * t, dz = ((before[1] + own[1]) / 2) * (1 - t) + ((own[1] + after[1]) / 2) * t;
         const m = Math.hypot(dx, dz) || 1; dx /= m; dz /= m;
@@ -270,10 +314,13 @@ export class Roads {
   }
 
   /** The strips over a square of the land, `size` across from (`x0`, `z0`), raised by `lift`; none, nothing. Their banks are given point by point to `bank`, which way each leans with it, and by threes to `tri`: they are the ground's own snow. */
-  mesh(x0: number, z0: number, size: number, lift: number, heightAt: (x: number, z: number) => number, bank: (x: number, y: number, z: number, lx: number, lz: number) => number, tri: (a: number, b: number, c: number) => void): Mesh | null {
+  *mesh(x0: number, z0: number, size: number, lift: number, heightAt: (x: number, z: number) => number, bank: (x: number, y: number, z: number, lx: number, lz: number) => number, tri: (a: number, b: number, c: number) => void): Generator<void, Mesh | null> {
     const seen = new Set<number>(), pos: number[] = [], nrm: number[] = [], own: number[] = [], index: number[] = [];
     for (let q = Math.floor(z0 / CELL); q <= Math.floor((z0 + size) / CELL); q++) for (let p = Math.floor(x0 / CELL); p <= Math.floor((x0 + size) / CELL); p++) for (const s of this.cells.get(this.key(p, q)) ?? []) seen.add(s);
+    // (A little at a time: in a village it is long work, and a jolt.)
+    let laid = 0;
     for (const seg of [...seen].sort((a, b) => a - b)) {
+      if (index.length - laid > 2400) { laid = index.length; yield; }
       const r = this.roads[Math.floor(seg / 65536)], i = seg % 65536, long = r.on[i] - r.on[i - 1], n = Math.max(1, Math.ceil(long / 9));
       // (Not the footpaths, seen from afar: narrower there than can be drawn.)
       if (long < 0.01 || (lift && r.rank < 0)) continue;
@@ -281,9 +328,15 @@ export class Roads {
         const m = (k + 0.5) / n, mx = r.x[i - 1] + (r.x[i] - r.x[i - 1]) * m, mz = r.z[i - 1] + (r.z[i] - r.z[i - 1]) * m;
         // (Each piece in the one square its middle is in; and none over the run's own snow.)
         if (mx < x0 || mx >= x0 + size || mz < z0 || mz >= z0 + size || !this.clear(mx, mz)) continue;
-        const [a, A] = this.across(r, i, k / n, pos, nrm, own, lift, heightAt, bank), [b, B] = this.across(r, i, (k + 1) / n, pos, nrm, own, lift, heightAt, bank);
-        for (let e = 0; e < 4; e++) index.push(a + e, a + e + 1, b + e, a + e + 1, b + e + 1, b + e);
-        for (const e of [0, 1, 2, 4, 5, 6]) { tri(A[e], A[e + 1], B[e]); tri(A[e + 1], B[e + 1], B[e]); }
+        // (Laid in short steps where another road comes in, for its edge to be found there: the lesser goes under the greater, `across`.)
+        const joins = !lift && this.meets(r, i, mx, mz), fine = joins ? Math.ceil(long / n / 1.3) : 1;
+        let [a, A] = this.across(r, i, k / n, pos, nrm, own, lift, heightAt, bank, joins);
+        for (let f = 1; f <= fine; f++) {
+          const [b, B] = this.across(r, i, (k + f / fine) / n, pos, nrm, own, lift, heightAt, bank, joins);
+          for (let e = 0; e < 4; e++) index.push(a + e, a + e + 1, b + e, a + e + 1, b + e + 1, b + e);
+          for (const e of [0, 1, 2, 4, 5, 6]) { tri(A[e], A[e + 1], B[e]); tri(A[e + 1], B[e + 1], B[e]); }
+          a = b; A = B;
+        }
       }
     }
     if (!index.length) return null;
@@ -297,16 +350,31 @@ export class Roads {
     return mesh;
   }
   /** Points across a road, from its left to its right: five over what is driven on, its middle a little higher; and four to each bank, from its foot over it to the road's edge. */
-  private across(r: Road, i: number, t: number, pos: number[], nrm: number[], own: number[], lift: number, heightAt: (x: number, z: number) => number, bank: (x: number, y: number, z: number, lx: number, lz: number) => number): [number, number[]] {
+  /** Whether another road comes in beside a stretch of one, or it into another: asked a little out from each of its edges. */
+  private meets(r: Road, i: number, x: number, z: number): boolean {
+    // (No other about at all, for the most part: known of each square once.)
+    const key = this.key(Math.floor(x / CELL), Math.floor(z / CELL));
+    let alone = this.alone.get(key);
+    if (alone === undefined) { const here = (this.cells.get(key) ?? []).map((s) => this.roads[Math.floor(s / 65536)]).filter((q) => q.rank >= 0); alone = here.every((q) => q.over === here[0].over); this.alone.set(key, alone); }
+    if (alone) return false;
+    const l = r.on[i] - r.on[i - 1] || 1, dx = (r.x[i] - r.x[i - 1]) / l, dz = (r.z[i] - r.z[i - 1]) / l;
+    for (const u of [-3, 3]) for (const o of [-r.half - 2, r.half + 2]) { const q = this.at(x + dx * u - dz * o, z + dz * u + dx * o, 1.6, true, r); if (q && q.road.over !== r.over && q.road.rank >= 0) return true; }
+    return false;
+  }
+  private across(r: Road, i: number, t: number, pos: number[], nrm: number[], own: number[], lift: number, heightAt: (x: number, z: number) => number, bank: (x: number, y: number, z: number, lx: number, lz: number) => number, joins: boolean): [number, number[]] {
     const first = pos.length / 3, n = r.x.length, way = (k: number): [number, number] => { const l = r.on[k] - r.on[k - 1] || 1; return [(r.x[k] - r.x[k - 1]) / l, (r.z[k] - r.z[k - 1]) / l]; };
     // (Square to its way there: at a bend, to the mean of the two ways, so that one piece ends where the next begins.)
-    const [ax, az] = way(i), [bx, bz] = i > 1 ? way(i - 1) : [ax, az], [cx, cz] = i < n - 1 ? way(i + 1) : [ax, az];
+    const [ax, az] = way(i), [bx, bz] = i > 1 ? way(i - 1) : r.into ?? [ax, az], [cx, cz] = i < n - 1 ? way(i + 1) : r.onto ?? [ax, az];
     let dx = (bx + ax) / 2 * (1 - t) + (ax + cx) / 2 * t, dz = (bz + az) / 2 * (1 - t) + (az + cz) / 2 * t;
     const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
-    const x = r.x[i - 1] + (r.x[i] - r.x[i - 1]) * t, z = r.z[i - 1] + (r.z[i] - r.z[i - 1]) * t, y = r.y[i - 1] + (r.y[i] - r.y[i - 1]) * t + 0.02 + 0.008 * r.rank, on = r.on[i - 1] + (r.on[i] - r.on[i - 1]) * t, rise = (r.y[i] - r.y[i - 1]) / (r.on[i] - r.on[i - 1] || 1);
+    const x = r.x[i - 1] + (r.x[i] - r.x[i - 1]) * t, z = r.z[i - 1] + (r.z[i] - r.z[i - 1]) * t, y = r.y[i - 1] + (r.y[i] - r.y[i - 1]) * t + 0.02 + 0.008 * r.over, on = r.on[i - 1] + (r.on[i] - r.on[i - 1]) * t, rise = (r.y[i] - r.y[i - 1]) / (r.on[i] - r.on[i - 1] || 1);
     const h = r.half, up = r.bank;
+    // (Where it runs into a greater road, or over it, it is under that one: its square end had lain across the other to the middle. Not where
+    // it goes over it on a bridge.)
+    const under = (px: number, pz: number, py: number): number => { const g = !joins ? null : this.at(px, pz, 0.15, true, r); return g && g.road.over > r.over && Math.abs(g.y - y) < 1 ? Math.min(py, g.y - 0.12) : py; };
     for (const [o, high] of [[-h - 0.15, 0], [-h * 0.5, 0.03], [0, 0.05], [h * 0.5, 0.03], [h + 0.15, 0]]) {
-      pos.push(x - dz * o, y + high + lift, z + dx * o);
+      const px = x - dz * o, pz = z + dx * o;
+      pos.push(px, under(px, pz, y + high) + lift, pz);
       const lean = o < -h ? 0.12 : o > h ? -0.12 : 0, nx = -dz * lean - dx * rise, nz = dx * lean - dz * rise, nl = Math.hypot(nx, 1, nz);
       nrm.push(nx / nl, 1 / nl, nz / nl);
       own.push(o, on, h, r.paved ? 1 : r.rank < 0 ? -1 : 0);
@@ -316,7 +384,7 @@ export class Roads {
     const banks: number[] = [], rough = 0.75 + 0.25 * Math.sin(on * 0.31 + r.half) + 0.2 * Math.sin(on * 0.83);
     for (const [o, part, lean] of [[-h - FOOT, 0, 0], [-h - BANK * 1.35, 0.8, -0.1], [-h - BANK * 0.75, 1, 0.12], [-h + 0.08, 0, 0.1], [h - 0.08, 0, -0.1], [h + BANK * 0.75, 1, -0.12], [h + BANK * 1.35, 0.8, 0.1], [h + FOOT, 0, 0]]) {
       const px = x - dz * o, pz = z + dx * o, edge = Math.abs(o) < h;
-      let py = edge ? y + 0.025 : part ? y + up * part * rough : r.bridge ? y - 1.4 : Math.min(y + up, heightAt(px, pz)) - 0.35;
+      let py = edge ? under(px, pz, y + 0.025) : part ? y + up * part * rough : r.bridge ? y - 1.4 : Math.min(y + up, heightAt(px, pz)) - 0.35;
       if (!edge) { const other = this.at(px, pz, 0.4, true, r); if (other) py = Math.min(py, other.y - 0.35); }
       banks.push(bank(px, py + lift, pz, dz * lean, -dx * lean));
     }
@@ -331,13 +399,13 @@ function roadMaterial(): MeshStandardNodeMaterial {
   const off: N = a.x.abs(), on: N = a.y, half: N = a.z, paved: N = a.w.clamp(0, 1), bored: N = a.w.sub(1).clamp(0, 1), trod: N = a.w.negate().clamp(0, 1), P: N = positionWorld.xz;
   const grain: N = fwidth(a.x).max(fwidth(a.y)), drift: N = (mx_noise_float(P.mul(0.16)) as N).mul(0.5).add(0.5), fine: N = (mx_noise_float(P.mul(1.7)) as N).mul(smoothstep(0.7, 0.1, grain));
   // How near a wheel's track it is: two on a narrow road, one pair to each lane on a broad one.
-  const lane: N = off.sub(half.mul(0.5)).abs(), narrow: N = smoothstep(2.6, 2.2, half), track: N = mix(smoothstep(0.55, 0.15, lane.sub(0.75).abs()), smoothstep(0.5, 0.15, off.sub(0.8).abs()), narrow);
+  const lane: N = off.sub(half.mul(0.5)).abs(), narrow: N = smoothstep(3.1, 2.8, half), track: N = mix(smoothstep(0.55, 0.15, lane.sub(0.75).abs()), smoothstep(0.5, 0.15, off.sub(0.8).abs()), narrow);
   // Asphalt: dark, its edges under snow, and thin snow blown over it between the wheels' tracks.
   const edge: N = smoothstep(half.sub(0.75), half.sub(0.1), off.add(drift.mul(0.5)).add(fine.mul(0.12)));
   const blown: N = smoothstep(0.52, 0.86, drift.add(fine.mul(0.14))).mul(float(1).sub(track.mul(0.75))).mul(0.6);
   const thin: N = float(1).sub(smoothstep(0.05, 0.4, grain));
   // Its lines: the middle's yellow, broken, on a road of two lanes; the edges' white.
-  const dash: N = smoothstep(0.24, 0.26, on.div(12).fract()).oneMinus(), broad: N = smoothstep(2.6, 2.75, half);
+  const dash: N = smoothstep(0.24, 0.26, on.div(12).fract()).oneMinus(), broad: N = smoothstep(3.1, 3.3, half);
   const yellow: N = smoothstep(0.075, 0.055, off).mul(dash).mul(broad).mul(thin), white: N = smoothstep(0.06, 0.045, off.sub(half.sub(0.42)).abs()).mul(broad).mul(thin);
   let tar: N = mix(vec3(0.052, 0.055, 0.06), vec3(0.085, 0.087, 0.09), track.mul(0.5).add(fine.mul(0.2)));
   tar = mix(tar, vec3(0.62, 0.42, 0.06), yellow.mul(0.85)); tar = mix(tar, vec3(0.7, 0.7, 0.68), white.mul(0.8));

@@ -131,6 +131,8 @@ export interface Land {
   /** Whether the road at a point is no more than a footpath; and the nearest road (no footpath) to a point: where on it, and which way it goes. */
   trodden?(x: number, z: number): boolean;
   nearRoad?(x: number, z: number, reach: number, paved?: boolean): { x: number; z: number; way: number; paved: boolean } | null;
+  /** Where the road at a point goes, for a buggy to follow (`Roads.ahead`). */
+  roadAhead?(x: number, z: number, y: number, dx: number, dz: number, look: number): { x: number; z: number } | null;
   /** Whether a point is on a road: ploughed, so no loose snow to sink into. */
   onRoad?(x: number, z: number): boolean;
   /** How high the snow is drawn at a point off the run's own snow (its triangles stand off the land by up to `FIT_WITHIN`); nothing where that is not known. */
@@ -520,7 +522,6 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   /** Its real glaciers and fields, a picture for the snow to read (`markedGround`), and its real buildings (`slopeHouses.ts`), where it has them. */
   const laidOut = dress?.ground ? { ...dress.ground, x0: dress.ground.x0 - ox, z0: dress.ground.z0 - oz } : null, marksMap = laidOut && files !== undefined && slice.tiles ? marksOf(laidOut) : null;
   setGroundMarks(marksMap);
-  const houses: Houses | null = dress?.houses && files !== undefined && slice.tiles ? makeHouses(dress.houses, [ox, oz], !asked) : null;
   const inField = (x: number, z: number) => { if (!laidOut) return false; const i = Math.round((x - laidOut.x0) / laidOut.cell), j = Math.round((z - laidOut.z0) / laidOut.cell); return i >= 0 && j >= 0 && i < laidOut.nx && j < laidOut.nz && laidOut.edge[j * laidOut.nx + i] > 132 && height(x, z) < ICE_ABOVE; };
   const snow = shift(slice.snow), near = shift(slice.near), far = shift(slice.far), wide = slice.wide && shift(slice.wide);
   // (Drawn simply, a land that has finer tiles is the same open mountain, its meshes, tiles and roads as the detailed one's, in two plain
@@ -579,6 +580,9 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   };
   /** The real roads, on a land that has them (`slopeRoads.ts`): none over the run's own snow, nor just beside it. */
   const roads = roadFile && game ? new Roads(roadFile, ox, oz, (x, z) => [[0, 0], [9, 0], [-9, 0], [0, 9], [0, -9]].every(([a, b]) => Number.isNaN(gridAt(snow, x + a, z + b)))) : null;
+  // (Its buildings, stood clear of its roads.)
+  const stood = dress?.houses?.flatMap((h) => { if (!roads) return [h]; const q = roads.clearOf({ ...h, x: h.x - ox, z: h.z - oz }); return q ? [{ ...q, x: q.x + ox, z: q.z + oz }] : []; });
+  const houses: Houses | null = stood && files !== undefined && slice.tiles ? makeHouses(stood, [ox, oz], !asked) : null;
   /** The height of the ground; and as it is for the one riding, who may be in a tunnel under it, on its floor (`goIn`). */
   const heightHere = (x: number, z: number): number => { const y = roads ? roads.floor(x, z) : NaN; return y === y ? y : height(x, z); };
   const height = (x: number, z: number): number => {
@@ -1711,7 +1715,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
           return afar ? S.addVertex(x, y, z, -gx / n, 1 / n, -gz / n, x * 0.012, z * 0.012, 0.3, 0.3, 0.31, 0, 0, 0, Math.min(1.3, Math.max(0, (worldHeight(y) - 60) / 600)))
             : S.addVertex(x, y, z, -gx / n, 1 / n, -gz / n, x * 2.3, z * 2.3, tint.r, tint.g, tint.b, 0, 0, 0, 1);
         };
-        const road = roads?.mesh(t.x0, t.z0, size, afar ? 1.2 : 0, height, bank, (a, b, c) => S.addTriangle(a, b, c));
+        const road = roads && (yield* roads.mesh(t.x0, t.z0, size, afar ? 1.2 : 0, height, bank, (a, b, c) => S.addTriangle(a, b, c)));
         if (road) made.push(road, lit(S, afar ? look.far : look.snow));
         const bore = kind !== 'far' ? roads?.bored(t.x0, t.z0, size) : null;
         if (bore) made.push(...(bore.children as Mesh[]).slice());
@@ -1973,7 +1977,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     roam: (x, z) => intoNear(x, z) > 30 || come(x, z) && height(x, z) > 0.6,
     ...(tiles ? { lands: (x: number, z: number) => about(x, z, (a, b) => tiles!.has(a, b)), tilesCome: come } : {}),
     drawnAt,
-    ...(roads ? { onRoad: (x: number, z: number) => !Number.isNaN(roads.floor(x, z)) || !!roads.at(x, z, 0.4), trodden: (x: number, z: number) => (roads.at(x, z, 0.4)?.road.rank ?? 0) < 0, nearRoad: (x: number, z: number, reach: number, paved?: boolean) => roads.nearest(x, z, reach, paved), goIn: (x: number, z: number, y: number) => roads.goIn(x, z, y), eyeIn: (p: { x: number; y: number; z: number }) => roads.eyeIn(p) } : {}),
+    ...(roads ? { onRoad: (x: number, z: number) => !Number.isNaN(roads.floor(x, z)) || !!roads.at(x, z, 0.4), trodden: (x: number, z: number) => (roads.at(x, z, 0.4)?.road.rank ?? 0) < 0, nearRoad: (x: number, z: number, reach: number, paved?: boolean) => roads.nearest(x, z, reach, paved), roadAhead: (x: number, z: number, y: number, dx: number, dz: number, look: number) => roads.ahead(x, z, y, dx, dz, look), goIn: (x: number, z: number, y: number) => roads.goIn(x, z, y), eyeIn: (p: { x: number; y: number; z: number }) => roads.eyeIn(p) } : {}),
     ...(wide ? { bounds: [wide.x0, wide.z0, wide.x0 + (wide.nx - 1) * wide.cell, wide.z0 + (wide.nz - 1) * wide.cell] as [number, number, number, number] } : {}),
     keepAbout: (x, z, high = 0) => {
       const now = performance.now(), share = lastLod.within < TERRAIN_LOD.normal.within ? 0.6 : 1;

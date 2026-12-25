@@ -46,7 +46,7 @@ The whole Lyngen peninsula about the run may be ridden, from its northern tip to
 to the sea: its ground comes in tiles at four metres as you near it. Out there deep snow, trees, stones and landings are more forgiving
 than by the run, and a fall only holds you up a moment: you get up where you fell. *Sled* (`G`) calls a rocket sled down to you, to
 drive anywhere, up as well as down, and hop off again; *Fly* (`V`) a helicopter, to fly over all of it (the pointer steers it, the mouse's left button climbs, the right sinks, the wheel sets the throttle; or *Up* and *Down*, `W` and `S`) and step off or jump out of; *Buggy* (`J`) a snow buggy, made for the roads: 160 horsepower from a turbo, an
-automatic with five gears, near 150 km/h on asphalt, 110 on packed snow, some 40 in deep snow, its horse left behind meanwhile (the left button or the up arrow is its gas, the right or the down arrow its brake, `Space`
+automatic with five gears, near 150 km/h on asphalt, 110 on packed snow, some 40 in deep snow, following the road by itself while you are not steering (*Road help* in the menu), its horse left behind meanwhile (the left button or the up arrow is its gas, the right or the down arrow its brake, `Space`
 its handbrake, for sliding); and a
 click anywhere on the map drops you there by parachute. A run left for more than half a minute, or begun or helped in any of those
 ways, is not timed. The real roads are there, asphalt or packed snow, with their tunnels, and the marked footpaths trodden in the snow. Its forest stands where
