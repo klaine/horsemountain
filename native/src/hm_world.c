@@ -994,6 +994,28 @@ void hm_world_reset_gates(hm_world *w, int run_idx) {
     }
 }
 
+static void where_free(hm_where *w) { free(w->start); free(w->item); memset(w, 0, sizeof(*w)); }
+
+/* Lays out `n` things by where they stand: `x` and `z` the first one's, each next `stride` bytes on. Once they stand: they are not moved but up and down. */
+static void where_lay(hm_where *w, const float *x, const float *z, size_t stride, int n) {
+#define AT_(p, i) (*(const float *)((const char *)(p) + (size_t)(i) * stride))
+    float x0 = AT_(x, 0), x1 = x0, z0 = AT_(z, 0), z1 = z0;
+    for (int i = 1; i < n; i++) { x0 = fminf(x0, AT_(x, i)); x1 = fmaxf(x1, AT_(x, i)); z0 = fminf(z0, AT_(z, i)); z1 = fmaxf(z1, AT_(z, i)); }
+    w->x0 = x0; w->z0 = z0; w->nx = (int)((x1 - x0) / HM_WHERE_CELL) + 1; w->nz = (int)((z1 - z0) / HM_WHERE_CELL) + 1;
+    size_t cells = (size_t)w->nx * (size_t)w->nz;
+    w->start = (int *)calloc(cells + 1, sizeof(int)); w->item = (int *)malloc((size_t)n * sizeof(int));
+    int *next = (int *)malloc(cells * sizeof(int));
+    if (!w->start || !w->item || !next) { free(next); where_free(w); return; }
+#define SQUARE_(i) ((size_t)((AT_(z, i) - z0) / HM_WHERE_CELL) * (size_t)w->nx + (size_t)((AT_(x, i) - x0) / HM_WHERE_CELL))
+    for (int i = 0; i < n; i++) w->start[SQUARE_(i) + 1]++;
+    for (size_t c = 0; c < cells; c++) w->start[c + 1] += w->start[c];
+    memcpy(next, w->start, cells * sizeof(int));
+    for (int i = 0; i < n; i++) w->item[next[SQUARE_(i)]++] = i;
+    free(next);
+#undef SQUARE_
+#undef AT_
+}
+
 void hm_world_build(hm_world *w, hm_slice *slice, const char *village_path) {
     memset(w, 0, sizeof(*w));
     w->rng_state = 0xC0FFEE19u;
@@ -1017,6 +1039,10 @@ void hm_world_build(hm_world *w, hm_slice *slice, const char *village_path) {
     /* 3. Populate forest, boulders, pistes, gates & kickers against final leveled terrain */
     populate_forest(w, slice);
     populate_boulders(w, slice);
+    if (w->total_trees > 0) where_lay(&w->trees_where, &w->all_trees[0].x, &w->all_trees[0].z, sizeof(hm_tree_instance), w->total_trees);
+    if (w->total_boulders > 0) where_lay(&w->boulders_where, &w->all_boulders[0].x, &w->all_boulders[0].z, sizeof(hm_boulder_instance), w->total_boulders);
+    w->boulders_reach = 0.0f;
+    for (int i = 0; i < w->total_boulders; i++) w->boulders_reach = fmaxf(w->boulders_reach, fmaxf(w->all_boulders[i].sx, w->all_boulders[i].sz) * 0.78f);
     populate_pistes_and_kickers(w, slice);
 
     /* 3b. Collect Threewaters village street lamps, square brazier, bridge lamps, shore lamps & rink torches
@@ -1257,6 +1283,7 @@ void hm_world_refine_land(hm_world *w, hm_slice *slice, const hm_vec3 *clear, in
 void hm_world_free(hm_world *w) {
     if (!w) return;
     free(w->all_trees);
+    where_free(&w->trees_where); where_free(&w->boulders_where);
     free(w->woods_cover);
     free(w->all_boulders);
     memset(w, 0, sizeof(*w));
@@ -1739,9 +1766,22 @@ float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_share
 
 /* ---------------- Exact World Collisions (`intoTree`, `intoHouse`, Boulders) ---------------- */
 
+/* The squares that reach within `r` of a point; walked with `FOR_WHERE`, `i` each thing that stands in them. */
+typedef struct { int i0, i1, j0, j1; } where_span;
+static where_span where_near(const hm_where *w, float x, float z, float r) {
+    if (!w->start) return (where_span){ 0, -1, 0, -1 };
+    float c = 1.0f / HM_WHERE_CELL;
+    int i0 = (int)floorf((x - r - w->x0) * c), i1 = (int)floorf((x + r - w->x0) * c), j0 = (int)floorf((z - r - w->z0) * c), j1 = (int)floorf((z + r - w->z0) * c);
+    return (where_span){ i0 < 0 ? 0 : i0, i1 >= w->nx ? w->nx - 1 : i1, j0 < 0 ? 0 : j0, j1 >= w->nz ? w->nz - 1 : j1 };
+}
+#define FOR_WHERE(w, s, i) \
+    for (int cj_ = (s).j0; cj_ <= (s).j1; cj_++) for (int ci_ = (s).i0; ci_ <= (s).i1; ci_++) \
+        for (int k_ = (w)->start[cj_ * (w)->nx + ci_], i; k_ < (w)->start[cj_ * (w)->nx + ci_ + 1] && ((i = (w)->item[k_]), true); k_++)
+
 hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float body_r) {
     hm_hit_info res = { 0 };
-    for (int i = 0; i < w->total_trees; i++) {
+    where_span near = where_near(&w->trees_where, x, z, 3.5f);
+    FOR_WHERE(&w->trees_where, near, i) {
         const hm_tree_instance *t = &w->all_trees[i];
         float dx = x - t->x;
         if (fabsf(dx) > 3.5f) continue;
@@ -1768,8 +1808,10 @@ hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float bod
 
 int hm_world_trees_about(const hm_world *w, float x, float z, float r, hm_vec3 *out, int most) {
     int n = 0;
-    for (int i = 0; i < w->total_trees && n < most; i++) {
+    where_span near = where_near(&w->trees_where, x, z, r);
+    FOR_WHERE(&w->trees_where, near, i) {
         const hm_tree_instance *t = &w->all_trees[i];
+        if (n >= most) return n;
         float dx = t->x - x, dz = t->z - z;
         if (fabsf(dx) > r || fabsf(dz) > r || dx * dx + dz * dz >= r * r) continue;
         out[n].x = t->x; out[n].z = t->z; out[n].y = hm_clampf(t->scale * 0.048f, 0.28f, 0.75f);
@@ -1780,8 +1822,10 @@ int hm_world_trees_about(const hm_world *w, float x, float z, float r, hm_vec3 *
 
 int hm_world_trees_met(const hm_world *w, float x, float z, float r, hm_give_tree *out, int most) {
     int n = 0;
-    for (int i = 0; i < w->total_trees && n < most; i++) {
+    where_span near = where_near(&w->trees_where, x, z, r);
+    FOR_WHERE(&w->trees_where, near, i) {
         const hm_tree_instance *t = &w->all_trees[i];
+        if (n >= most) return n;
         if (fabsf(t->x - x) > r || fabsf(t->z - z) > r) continue;
         out[n++] = (hm_give_tree){ t->x, t->y + 0.35f, t->z, hm_clampf(0.1f * t->scale, 0.5f, 1.5f), t->scale, hm_give_core(t->scale) };
     }
@@ -1809,7 +1853,8 @@ void hm_world_shake_tree(hm_world *w, const hm_give_tree *t, hm_vec3 going) {
 
 hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float y, float body_r) {
     hm_hit_info res = { 0 };
-    for (int i = 0; i < w->total_boulders; i++) {
+    where_span near = where_near(&w->boulders_where, x, z, w->boulders_reach + body_r);
+    FOR_WHERE(&w->boulders_where, near, i) {
         const hm_boulder_instance *b = &w->all_boulders[i];
         float rad = fmaxf(b->sx, b->sz) * 0.78f;
         float lim = rad + body_r;

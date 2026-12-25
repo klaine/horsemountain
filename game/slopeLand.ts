@@ -299,6 +299,11 @@ const WOODS_UP: Record<string, number> = { g2: 520, lyngen: 380, senja: 380 };
 /** The worlds whose woods are birch to the treeline (`BIRCHES` in `slopeTrees.ts`). */
 const BIRCH_WOODS = new Set(['lyngen', 'senja']);
 /**
+ * Where the wind off the open sea keeps the steep faces bare (`uBlown`), by how much: Senja's, which in every photograph of them in winter are
+ * dark rock streaked with snow, had been white to their tops.
+ */
+export const BLOWN: Record<string, number> = { senja: 1 };
+/**
  * A run left as the snow fell (asked: "can we have a bit deeper snow ungroomed piste here, but still have the jumps/kickers"): how deep
  * the loose snow on its path is to ride, as a share of what lies off a groomed one (`DEEP` in `slope.ts`), and no grooming drawn on it.
  */
@@ -495,11 +500,11 @@ function marksOf(g: RealGround): { map: Texture; at: [number, number, number, nu
 }
 
 /** A land's two materials where it is drawn simply: snow, and bare rock where it is too steep for it to lie (as `gridMesh` has it), told by how each point faces. */
-function plainLook(powderMap: Texture, far: Grid, wide: Grid | null | undefined, birches: boolean): { look: GameLook; fill(cover: Uint8Array, beyond: Uint8Array | null): void; dispose(): void } {
+function plainLook(powderMap: Texture, far: Grid, wide: Grid | null | undefined, birches: boolean, blown: number): { look: GameLook; fill(cover: Uint8Array, beyond: Uint8Array | null): void; dispose(): void } {
   const paint = woodsPaint(powderMap, far, wide, birches);
   const of = (across: number, glints: boolean) => {
-    const m = new MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.95 }), white = vec3(0.871, 0.913, 0.977), rock = vec3(0.34, 0.33, 0.32);
-    m.colorNode = paint.over(texture(powderMap, positionLocal.xz.div(across)).rgb.mul(mix(rock, markedGround(white, positionWorld, length(vec2(length(dFdx(positionWorld.xz)), length(dFdy(positionWorld.xz))))).rgb as unknown as Snowed, smoothstep(0.616, 0.788, normalLocal.y))) as unknown as Snowed);
+    const m = new MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.95 }), white = vec3(0.871, 0.913, 0.977), rock = vec3(0.34, 0.33, 0.32).mul(1 - 0.4 * blown);
+    m.colorNode = paint.over(texture(powderMap, positionLocal.xz.div(across)).rgb.mul(mix(rock, markedGround(white, positionWorld, length(vec2(length(dFdx(positionWorld.xz)), length(dFdy(positionWorld.xz))))).rgb as unknown as Snowed, smoothstep(0.616 + 0.07 * blown, 0.788 + 0.05 * blown, normalLocal.y))) as unknown as Snowed);
     if (glints) glinting(m, snowGlints(float(0.45)));
     return m;
   };
@@ -529,7 +534,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   // (Drawn simply, a land that has finer tiles is the same open mountain, its meshes, tiles and roads as the detailed one's, in two plain
   // materials: asked, of a phone, "i cant find the buggy or helicopter in simple snow mode". Without the rock broken finer, the boulders or
   // the detailed woods, which are what it cost.)
-  const simple = !asked && slice.tiles && files !== undefined ? plainLook(powderMap, far, wide, BIRCH_WOODS.has(slice.world)) : null, game = asked ?? simple?.look;
+  const simple = !asked && slice.tiles && files !== undefined ? plainLook(powderMap, far, wide, BIRCH_WOODS.has(slice.world), BLOWN[slice.world] ?? 0) : null, game = asked ?? simple?.look;
 
   /** The snow at a metre on a smooth curve through the sixteen points about (Catmull and Rom's), where all of them are snow. */
   const catmull = (p0: number, p1: number, p2: number, p3: number, t: number) => p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));

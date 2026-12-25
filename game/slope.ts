@@ -68,7 +68,7 @@ import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
 import { initProcgen } from '../src/procgen/wasm';
 import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, villageCheer, villageClear, villageDusk, villageFile, VillageLook, VILLAGES } from './slopeVillage';
-import { type Branch, DEEPER, type Frame, type GameLook, type Glade, groomedLand, type Land, type LandWay, type RidgeShade, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
+import { BLOWN, type Branch, DEEPER, type Frame, type GameLook, type Glade, groomedLand, type Land, type LandWay, type RidgeShade, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
 import { unpackWoods } from '../src/core/realWoods';
 import { unpackGround, unpackHouses } from '../src/core/realGround';
 import { housesDusk } from './slopeHouses';
@@ -104,7 +104,7 @@ import { CART_DECK, RocketCart } from './slopeCart';
 import { CaveEcho } from './slopeEcho';
 import { makeSea } from './slopeSea';
 import { Bolts, Flames, type Through } from './slopeBlaze';
-import { airThrough, clearSky, clearSkyAt, cloudPicture, cloudsOver, photoTone } from './slopeSky';
+import { airThrough, clearSky, clearSkyAt, cloudDeck, cloudPicture, cloudsOver, photoTone } from './slopeSky';
 import { SnowSound } from './slopeSnow';
 import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT, webTexture } from './slopeDungeon';
 import { PROP_KINDS, Props } from './slopeProps';
@@ -984,6 +984,8 @@ async function start() {
   const uGloom = uniform(0);
   /** The weather's sky (`WEATHER`, `stepWeather`): how far overcast (0 clear, 1 all of it grey), and how far it is night. */
   const uOver = uniform(0), uNight = uniform(0);
+  /** How far the sky is that of broken cloud (`cloudDeck`), in place of an even grey. */
+  const uDeck = uniform(0);
   /** How far the picture is drawn as from under the snow, seen from above on foot in the cave: the sky behind all of it gone dark. */
   const uUnder = uniform(0);
   type SkyN = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -993,7 +995,7 @@ async function start() {
     // (Overcast, grey from the horizon up, the sun's glow and its disc gone behind it; at night nearly black, a little blue, and the
     // disc the moon's, pale. The haze takes its colour from here, so that it is grey in falling snow and dark at night.)
     const clear: SkyN = clearSky(dir, uSun);
-    const grey: SkyN = mix(vec3(0.5, 0.53, 0.58), vec3(0.58, 0.61, 0.65), pow(float(1).sub(h), 3));
+    const grey: SkyN = mix(mix(vec3(0.5, 0.53, 0.58), vec3(0.58, 0.61, 0.65), pow(float(1).sub(h), 3)), vec3(0.36, 0.44, 0.56), uDeck);
     const col: SkyN = mix(clear, grey, uOver).mul(mix(float(1), float(0.04), uNight)).add(vec3(0.003, 0.006, 0.016).mul(uNight));
     return disc ? col.add(vec3(1, 0.93, 0.8).mul(smoothstep(0.99988, 0.99995, toSun).mul(30).add(pow(toSun, 900).mul(1.6))).mul(pow(float(1).sub(uOver), 4)).mul(mix(float(1), float(0.3), uNight))) : col;
   };
@@ -1002,7 +1004,8 @@ async function start() {
     const dir = positionWorldDirection, col = skyAt(dir, true).toVar();
     // (Drifting slowly with the same wind that carries the clouds' shadows over the snow.)
     const drift = vec2(time.mul(CLOUDS.wind[0]), time.mul(CLOUDS.wind[1])).mul(0.00018);
-    const { light, hides } = cloudsOver(dir, uSun, drift, (at: SkyN) => (texture(cloudMap, at) as SkyN).r), cloud = hides.toVar();
+    const { light, hides, thick } = cloudsOver(dir, uSun, drift, (at: SkyN) => (texture(cloudMap, at) as SkyN).r), cloud = hides.toVar();
+    col.assign(mix(col, cloudDeck(dir, uSun, thick), uDeck));
     col.assign(mix(col, light.mul(mix(float(1), float(0.07), uNight)), cloud.mul(float(1).sub(uOver))));
     // (The stars, at night: one to a few hundred of the small squares the sky is cut into, round in its square, the brighter by its
     // own number; none through the high cloud, nor low in the haze.)
@@ -1112,7 +1115,10 @@ async function start() {
     // has it before its bake arrives.)
     // (And deeper than a deep winter's, `DEEPER`: a steeper face holds its snow, by as much near as far.)
     snowUniforms.uSnow.value = 1 + 0.1 * DEEPER;
-    farUniforms.uFarMore.value = 0.075 * DEEPER;
+    // (On an outer coast the wind takes it off the faces instead, `BLOWN`: near by its own rule, far off by holding it on less steep ground.)
+    const blown = Number(query.get('blown') ?? BLOWN[real ?? ''] ?? 0);
+    snowUniforms.uBlown.value = blown;
+    farUniforms.uFarMore.value = 0.075 * DEEPER - 0.15 * blown;
     farUniforms.uFarSnow.value = 1;
     // (A deep one: the low country about the runs, woods and pasture, under snow too, not green with snow in patches.)
     farUniforms.uFarDeep.value = 1;
@@ -1344,8 +1350,8 @@ async function start() {
       if (made.bounds && slice && isReal(slice.world) && query.get('sea') !== '0') {
         const drift = vec2(time.mul(CLOUDS.wind[0]), time.mul(CLOUDS.wind[1])).mul(0.00018);
         const sky = (dir: SkyN): SkyN => {
-          const { light, hides } = cloudsOver(dir, uSun, drift, (at: SkyN) => (texture(cloudMap, at) as SkyN).r);
-          return mix(skyAt(dir, false), light.mul(mix(float(1), float(0.07), uNight)), hides.mul(float(1).sub(uOver))).mul(float(1).sub(uGloom.mul(0.45)));
+          const { light, hides, thick } = cloudsOver(dir, uSun, drift, (at: SkyN) => (texture(cloudMap, at) as SkyN).r);
+          return mix(mix(skyAt(dir, false), cloudDeck(dir, uSun, thick), uDeck), light.mul(mix(float(1), float(0.07), uNight)), hides.mul(float(1).sub(uOver))).mul(float(1).sub(uGloom.mul(0.45)));
         };
         made.group.add(makeSea(made.bounds, made.height, { sky, sun: uSun, sunLight: uSunLight, sunLit: (ridgeLit as SkyN).mul(cloudLit), cloud: cloudMap }, snowLook === 'game'));
       }
@@ -6164,16 +6170,18 @@ async function start() {
    * clear half the time, the first always (`rollWeather`). It changes nothing of the ride: what is seen, not what is done.
    */
   const WEATHER = {
-    clear: { label: 'Clear', sun: 1, sky: 1, over: 0, night: 0, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 1, low: 0 },
-    evening: { label: 'Evening', sun: 1.05, sky: 0.8, over: 0, night: 0, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 1, low: 1 },
-    snow: { label: 'Snowfall', sun: 0.16, sky: 1.6, over: 0.9, night: 0, snow: 0.6, gale: 0.12, near: 30, far: 1300, lit: 0.9, low: 0 },
-    white: { label: 'Whiteout', sun: 0.05, sky: 1.7, over: 1, night: 0, snow: 1, gale: 1, near: 2, far: 85, lit: 0.95, low: 0 },
-    night: { label: 'Night', sun: 0.075, sky: 0.11, over: 0, night: 1, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 0.2, low: 0 },
+    clear: { label: 'Clear', sun: 1, sky: 1, over: 0, night: 0, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 1, low: 0, deck: 0 },
+    cloudy: { label: 'Cloudy', sun: 0.34, sky: 1.2, over: 0.8, night: 0, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 0.95, low: 0, deck: 1 },
+    evening: { label: 'Evening', sun: 1.05, sky: 0.8, over: 0, night: 0, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 1, low: 1, deck: 0 },
+    snow: { label: 'Snowfall', sun: 0.16, sky: 1.6, over: 0.9, night: 0, snow: 0.6, gale: 0.12, near: 30, far: 1300, lit: 0.9, low: 0, deck: 0 },
+    white: { label: 'Whiteout', sun: 0.05, sky: 1.7, over: 1, night: 0, snow: 1, gale: 1, near: 2, far: 85, lit: 0.95, low: 0, deck: 0 },
+    night: { label: 'Night', sun: 0.075, sky: 0.11, over: 0, night: 1, snow: 0, gale: 0, near: 1e6, far: 1e6, lit: 0.2, low: 0, deck: 0 },
   } as const;
   type Weather = keyof typeof WEATHER;
   const isWeather = (w: string | null): w is Weather => !!w && w in WEATHER;
   const WEATHER_SAYS: Record<Weather, [string, string]> = {
     clear: ['A clear day', 'the whole mountain to be seen'],
+    cloudy: ['Cloudy', 'slate-grey light under broken cloud, the far ranges clear'],
     evening: ['Evening', 'the sun low and gold, the shadows long'],
     snow: ['Snow is falling', 'the light flat, the far slopes gone into it'],
     white: ['A whiteout', 'ride by the piste underfoot: little else is to be seen'],
@@ -6187,21 +6195,21 @@ async function start() {
   let weatherAsked: Weather | 'any' = (() => { const q = query.get('weather'); let k: string | null = null; try { k = localStorage.getItem(`slope.${WEATHER_KEPT}`); } catch { /* (nothing kept) */ } return isWeather(q) ? q : q === 'any' ? 'any' : isWeather(k) ? k : real && k !== 'any' ? 'clear' : 'any'; })();
   let weather: Weather = weatherAsked === 'any' ? 'clear' : weatherAsked;
   /** The weather as it is drawn this frame, come round to `weather` over some seconds (`stepWeather`). */
-  const wx = { sun: 1, sky: 1, over: 0, night: 0, low: 0, near: 1e6, far: 1e6, lit: 1, laid: null as Land | null };
+  const wx = { sun: 1, sky: 1, over: 0, night: 0, low: 0, deck: 0, near: 1e6, far: 1e6, lit: 1, laid: null as Land | null };
   const SUN_COLOR = sun.color.clone(), MOON_COLOR = new Color(0.62, 0.74, 1), DUSK_COLOR = new Color(1, 0.56, 0.34), LOW_COLOR = new Color(1, 0.72, 0.46);
   const SKY_COLOR = sky.color.clone(), CLOUD_COLOR = new Color(0.9, 0.92, 0.96);
   const GROUND_COLOR = sky.groundColor.clone(), GROUND_CLOUD = new Color(0.88, 0.91, 0.96).multiplyScalar(Number(query.get('bounce')) || 1.8), GROUND_NIGHT = new Color(0.16, 0.22, 0.34);
-  const LAND_SKY = new Vector3(...SKY_LIGHT), LAND_CLOUD = new Vector3(1.05, 1.08, 1.15);
+  const LAND_SKY = new Vector3(...SKY_LIGHT), LAND_CLOUD = new Vector3(1.05, 1.08, 1.15), LAND_DECK = new Vector3(0.66, 0.78, 1.02);
   let syncWeatherLook: (over: number, night: number, duskAmt: number) => void = () => {};
   const stepWeather = (dt: number) => {
     const w = WEATHER[weather], k = wx.laid === null ? 1 : 1 - Math.exp(-dt / 2.2);
-    wx.sun += (w.sun - wx.sun) * k; wx.sky += (w.sky - wx.sky) * k; wx.over += (w.over - wx.over) * k; wx.night += (w.night - wx.night) * k; wx.lit += (w.lit - wx.lit) * k; wx.low += (w.low - wx.low) * k;
+    wx.sun += (w.sun - wx.sun) * k; wx.sky += (w.sky - wx.sky) * k; wx.over += (w.over - wx.over) * k; wx.night += (w.night - wx.night) * k; wx.lit += (w.lit - wx.lit) * k; wx.low += (w.low - wx.low) * k; wx.deck += (w.deck - wx.deck) * k;
     // (The haze, by how many times nearer: eased as a ratio, a kilometre to a hundred metres as evenly as ten to one; and set at once
     // on a land just come to, whose own haze is another.)
     const near = Math.min(land.fog[0], w.near), far = Math.min(land.fog[1], w.far), at = wx.laid === land ? k : 1;
     wx.near = wx.near * Math.pow(near / wx.near, at); wx.far = wx.far * Math.pow(far / wx.far, at);
     wx.laid = land;
-    uOver.value = wx.over; uNight.value = wx.night; housesDusk.value = Math.max(dusk, wx.night, wx.low * 0.5);
+    uOver.value = wx.over; uDeck.value = wx.deck; uNight.value = wx.night; housesDusk.value = Math.max(dusk, wx.night, wx.low * 0.5);
     uFogNear.value = wx.near; uFogFar.value = wx.far;
     sun.color.copy(SUN_COLOR).lerp(LOW_COLOR, wx.low).lerp(DUSK_COLOR, dusk * 0.8).lerp(MOON_COLOR, wx.night);
     // (The sky's light is the blue of a clear sky, which is what shadows on snow are; under an overcast one it is the cloud's grey.)
@@ -6213,7 +6221,7 @@ async function start() {
     syncWeatherLook(wx.over, wx.night, Math.max(dusk, wx.low * 0.35));
     // (And the light the land's own snow and rock take from the sky, which they keep for themselves (`uFallback` in
     // `siteMaterial.ts`): the same blue by day, grey and stronger under cloud, where it is all the light there is, and little at night.)
-    siteUniforms.uFallback.value.copy(LAND_SKY).lerp(LAND_CLOUD, wx.over).multiplyScalar((1 - 0.72 * wx.night) * (1 - 0.12 * wx.low));
+    siteUniforms.uFallback.value.copy(LAND_SKY).lerp(LAND_CLOUD, wx.over).lerp(LAND_DECK, wx.deck).multiplyScalar((1 - 0.72 * wx.night) * (1 - 0.12 * wx.low));
     // (The tracks are painted the blue a groove is in the sun's shadow under a clear sky: under cloud, or by a torch, where no such
     // blue light is, they are made nearer the snow's own white, or a skid's broad band lay across grey snow as blue as ink.)
     const pale = Math.max(wx.over, wx.night);
@@ -6236,7 +6244,7 @@ async function start() {
     if (weatherAsked !== 'any' || quiet || !playing || mode !== 'ride') return;
     const n = Math.max(0, Math.floor(Number(kept('weatherRuns')) || 0)), r = new Rng('weather').fork(`run ${n}`).next();
     keep('weatherRuns', String(n + 1));
-    const to: Weather = n === 0 || r < 0.33 ? 'clear' : r < 0.5 ? 'evening' : r < 0.71 ? 'snow' : r < 0.88 ? 'night' : 'white';
+    const to: Weather = n === 0 || r < (real ? 0.17 : 0.33) ? 'clear' : r < 0.33 ? 'cloudy' : r < 0.5 ? 'evening' : r < 0.71 ? 'snow' : r < 0.88 ? 'night' : 'white';
     if (to !== weather) { weather = to; tell(...WEATHER_SAYS[to], true, 3.5); showWeather(); }
   };
   /**
@@ -6297,7 +6305,7 @@ async function start() {
     uRidge.value += (want - uRidge.value) * ease(dt, 3);
     if (Math.abs(want - uRidge.value) < 0.002) uRidge.value = want;
     // (The haze in the low ground likewise: on a run's land as it lies.)
-    const hazy = land.length < Infinity && !inside && hazeAsked ? 1 : 0;
+    const hazy = land.length < Infinity && !inside && hazeAsked ? 1 - 0.7 * wx.deck : 0;
     uHaze.value += (hazy - uHaze.value) * ease(dt, 3);
     if (Math.abs(hazy - uHaze.value) < 0.002) uHaze.value = hazy;
   };
@@ -7620,7 +7628,8 @@ async function start() {
   $('dropNote').hidden = $('roamTip').hidden = !real;
   // The weather (`WEATHER`): as it comes, or one of them always.
   {
-    const kinds = ['any', 'clear', 'evening', 'snow', 'white', 'night'] as const;
+    // (Broken cloud over real land only, whose own weather it is.)
+    const kinds = (['any', 'clear', 'cloudy', 'evening', 'snow', 'white', 'night'] as const).filter((k) => real || k !== 'cloudy');
     const buttons = kinds.map((k) => button('weatherSeg', k === 'any' ? 'As it comes' : WEATHER[k].label, () => setWeather(k),
       k === 'any' ? 'Each run its own: clear half the time, some of it at evening, or snow falling, a night run by torchlight, a whiteout' : WEATHER_SAYS[k].join(': ')));
     showWeather = () => {
@@ -8042,7 +8051,7 @@ async function start() {
     if (calls !== heliSaid) { heliSaid = calls; heliButton.hidden = !calls; if (calls) say(heliButton, calls); }
     if (heliButton.classList.contains('on') !== (heliAsked || flies)) heliButton.classList.toggle('on', heliAsked || flies);
     // (And the buggy's: its gas and brake the same two held buttons.)
-    const drives = drivingBuggy(), rolls = none || sledAsked || heliAsked || cat?.by === 'heli' ? '' : drives ? 'Get off' : cat?.by === 'buggy' ? '' : 'Buggy';
+    const drives = drivingBuggy(), rolls = none || sledAsked || heliAsked || cat?.by === 'heli' ? '' : drives ? 'Get off' : cat?.by === 'buggy' ? '' : 'Quad';
     if (rolls !== buggySaid) { buggySaid = rolls; buggyButton.hidden = !rolls; if (rolls) say(buggyButton, rolls); }
     if (buggyButton.classList.contains('on') !== (buggyAsked || drives)) buggyButton.classList.toggle('on', buggyAsked || drives);
     say(skateButton, flies ? 'Up' : drives ? 'Gas' : 'Skate'); say(brakeButton, flies ? 'Down' : 'Brake');
@@ -12893,7 +12902,7 @@ async function start() {
     scene,
     // (Not what is turned to the eye and made anew every frame, the ice in the air; nor the land, but for what of it is shown.)
     () => new Set<Object3D>([land.group, ...(aloft ? [aloft.group] : []), sun, sun.target]), () => [land.group, ...land.group.children], new Set<Object3D>([rideTrackGroup, ...watchTracks]),
-    [uUnder, uRidge, uHaze, uFogNear, uFogFar, uVignette, uShadowTint, uSat, uHighTint, uGlare, uFade, uExposure, uCurve, uGloom, uOver, uNight, uSunLight, siteUniforms.uFallback, snowUniforms.uSnow, snowUniforms.uBounce, heroWindUniforms.uSwing, heroWindUniforms.uSpeed, heroWindUniforms.uSnowDust, villageDusk, envLight,
+    [uUnder, uRidge, uHaze, uFogNear, uFogFar, uVignette, uShadowTint, uSat, uHighTint, uGlare, uFade, uExposure, uCurve, uGloom, uOver, uDeck, uNight, uSunLight, siteUniforms.uFallback, snowUniforms.uSnow, snowUniforms.uBounce, heroWindUniforms.uSwing, heroWindUniforms.uSpeed, heroWindUniforms.uSnowDust, villageDusk, envLight,
       ...moodsOf(blast, ...booms.map((b) => b.blast), whirl, saucer, cart, sun)] as unknown as import('./slopeReplay').Mood[],
     60, coarse ? 20 : 30, coarse ? 32e6 : 110e6,
   );
@@ -13664,7 +13673,8 @@ async function start() {
   let probeAt = 0, probing = false, probeSeen = false, blackFor = 0;
   const probeBlack = (now: number) => {
     if (!probeCtx || probing || fallingBack || now < probeAt || typeof createImageBitmap === 'undefined') return;
-    probeAt = now + 4000;
+    // (Seldom while all is well, and soon again once it has come out black: each look reads the whole picture back from the graphics card, which waits for it.)
+    probeAt = now + (probeSeen && !blackFor ? 12000 : 4000);
     if (document.hidden || drawnFrames >= 0 || foot || caveDark > 0.3 || menuOpen) return;
     probing = true;
     createImageBitmap(canvas, { resizeWidth: 8, resizeHeight: 8 }).then((bmp) => {

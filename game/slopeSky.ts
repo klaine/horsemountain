@@ -109,7 +109,7 @@ export function cloudPicture(): DataTexture {
  * The clouds over the way `dir`, their light and how far they hide the sky (the fourth): high thin cloud drawn out in the wind, and under
  * it broken banks of cloud, lit on the side towards the sun and blue-grey on the other. `read` gives the clouds' picture at a point.
  */
-export const cloudsOver = (dir: N, sun: N, drift: N, read: (at: N) => N): { light: N; hides: N } => {
+export const cloudsOver = (dir: N, sun: N, drift: N, read: (at: N) => N): { light: N; hides: N; thick: N } => {
   // (Over a plane above, nearer the horizon further off: drawn out along it, as cloud is seen.)
   const over: N = dir.xz.div(max(dir.y, 0.03).add(0.1)), to: N = max(dot(dir, sun), 0);
   // (Turned across the wind, long and thin, and torn along its length by the same picture read smaller.)
@@ -128,5 +128,17 @@ export const cloudsOver = (dir: N, sun: N, drift: N, read: (at: N) => N): { ligh
   const evening: N = lowSun(sun), bankTint: N = mix(vec3(1), mix(vec3(0.78, 0.76, 0.86), vec3(1.12, 0.82, 0.58), lit), evening), wispTint: N = mix(vec3(1), vec3(1.14, 0.84, 0.74), evening);
   // (Both gone into the haze low down, where the air hides them.)
   const seen: N = smoothstep(0.015, 0.2, dir.y), b: N = bank.mul(0.9).mul(seen).toVar(), w: N = wisp.mul(seen).mul(float(1).sub(b)).toVar();
-  return { light: bankLight.mul(bankTint).mul(b).add(wispLight.mul(wispTint).mul(w)).div(max(b.add(w), 1e-3)), hides: b.add(w) };
+  return { light: bankLight.mul(bankTint).mul(b).add(wispLight.mul(wispTint).mul(w)).div(max(b.add(w), 1e-3)), hides: b.add(w), thick };
+};
+
+/**
+ * A sky all under cloud, but broken: the light an outer coast has most of its winter days (asked, of photographs of Segla: "see if there is
+ * something that could be tuned to make it look more like it"). Banks of slate and pale grey, `thick` the clouds' own (`cloudsOver`), a glow where
+ * the sun is behind them, and under their edge, along the horizon, a strip of pale clear air, warm toward the sun.
+ */
+export const cloudDeck = (dir: N, sun: N, thick: N): N => {
+  const to: N = max(dot(dir, sun), 0), thin: N = smoothstep(0.66, 0.34, thick), away: N = smoothstep(0.02, 0.3, dir.y);
+  const banks: N = mix(vec3(0.17, 0.22, 0.31), vec3(0.5, 0.57, 0.69), thin.mul(mix(0.45, 1, away))).add(vec3(1, 0.9, 0.76).mul(pow(to, 5).mul(thin.mul(0.5).add(0.08))));
+  const strip: N = smoothstep(0.14, 0.03, dir.y.add(thick.sub(0.5).mul(0.1)));
+  return mix(banks, mix(vec3(0.46, 0.55, 0.68), vec3(0.92, 0.78, 0.6), pow(to, 2)), strip);
 };

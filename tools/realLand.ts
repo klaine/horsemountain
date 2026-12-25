@@ -17,7 +17,7 @@ import { packGround, packHouses } from '../src/core/realGround';
 import { type RoadLine, writeRoads } from '../lyngen/tools/roads';
 import { deg, readTiff, sampler, survey } from '../lyngen/tools/survey';
 
-import { follow, png, terrace } from './bench';
+import { evened, follow, png, terrace } from './bench';
 import { GRADES, type GradeName, planPiste } from './piste';
 import { smoothed, RUN, SLICE, sliceFrom, type SkiRun, type SliceLand } from '../src/core/skiRun';
 import { type Grid, gridAt, halved, packFine, packTile, unpackFine, type SkiSlice, type TileSet, unpackTile, writeSlice } from '../src/core/skiSlice';
@@ -173,7 +173,7 @@ if (!planOnly) {
   const mapRuns: MapRun[] = [];
   for (const { id, run } of runs) {
     const xs = run.points.map((p) => p[0]), zs = run.points.map((p) => p[1]), mid = (v: number[]) => Math.round((Math.min(...v) + Math.max(...v)) / 2);
-    const natural = sliceFrom(land, run, { x: o.middle?.[0] ?? mid(xs), z: o.middle?.[1] ?? mid(zs), far: FAR }, NEAR), slice = terrace(natural, { from: 0, most: 6, half: 14, bank: 16 }, [], graded(natural.run.heights, GRADES[PISTES[id].grade].least));
+    const natural = sliceFrom(land, run, { x: o.middle?.[0] ?? mid(xs), z: o.middle?.[1] ?? mid(zs), far: FAR }, NEAR), slice = evened(terrace(natural, { from: 0, most: 6, half: 14, bank: 16 }, [], graded(natural.run.heights, GRADES[PISTES[id].grade].least)));
     sharpened(slice);
     slice.wide = beyond(slice.far);
     Object.assign(slice, ridden(slice.far, slice.near, slice.snow));

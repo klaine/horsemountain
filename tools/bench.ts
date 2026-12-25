@@ -104,6 +104,40 @@ export function terrace(slice: SkiSlice, o: { from: number; most: number; half: 
   return { ...slice, run: { ...slice.run, piste: broad, ...(profile ? { heights: P.map(([x, z], k) => { const v = gridAt(g, x, z); return Number.isNaN(v) ? Hs[k] : v; }) } : {}) } };
 }
 
+/**
+ * A run's snow evened along its way (told of: "the made run has weird ripples that cause bumpy ride"). A bench is cut square across a line that turns
+ * a little at each of its points, four metres apart, and is as high as the line is there: every such turn went out across the piste as a crease,
+ * the higher the further from the middle, up to thirty centimetres eight metres out, and was ridden as a washboard. So each point within `half` of the
+ * line is the mean of the snow some metres up and down the way from it (`EVEN.along`, and a little to either side), easing back to the snow as it lay
+ * over `bank` metres more. Taken always of two points as far to either side of it, so that a slope is left as steep as it was.
+ */
+const EVEN = { along: 5, across: 1.2, half: 18, bank: 12 };
+export function evened(slice: SkiSlice): SkiSlice {
+  const { points: P, step } = slice.run, g = slice.snow, was = { ...g, data: Float32Array.from(g.data) }, n = P.length, span = Math.round(16 / step), R = EVEN.half + EVEN.bank;
+  // (The way it goes at each point, over sixteen metres either side: not each little turn's.)
+  const way = P.map((_, k) => { const a = P[Math.max(0, k - span)], b = P[Math.min(n - 1, k + span)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; });
+  const best = new Map<number, [number, number]>();
+  P.forEach(([px, pz], k) => {
+    for (let j = Math.max(0, Math.ceil(pz - R - g.z0)); j <= Math.min(g.nz - 1, pz + R - g.z0); j++) for (let i = Math.max(0, Math.ceil(px - R - g.x0)); i <= Math.min(g.nx - 1, px + R - g.x0); i++) {
+      const c = j * g.nx + i, d = Math.hypot(g.x0 + i - px, g.z0 + j - pz), had = best.get(c);
+      if (d <= R && !Number.isNaN(g.data[c]) && (!had || d < had[0])) best.set(c, [d, k]);
+    }
+  });
+  const by: [number, number, number][] = [];
+  for (let a = 0; a <= 3 * EVEN.along; a++) for (let b = -2; b <= 2; b++) if (a > 0 || b > 0) by.push([a, b, Math.exp(-0.5 * ((a / EVEN.along) ** 2 + (b / EVEN.across) ** 2))]);
+  for (const [c, [d, k]] of best) {
+    const x = g.x0 + (c % g.nx), z = g.z0 + Math.floor(c / g.nx), [ux, uz] = way[k], here = was.data[c];
+    let sum = here, all = 1;
+    for (const [a, b, w] of by) {
+      const ox = ux * a - uz * b, oz = uz * a + ux * b, p = gridAt(was, x + ox, z + oz), q = gridAt(was, x - ox, z - oz);
+      if (p === p && q === q) { sum += (p + q) * w; all += 2 * w; }
+    }
+    const t = Math.max(0, Math.min(1, (d - EVEN.half) / EVEN.bank));
+    g.data[c] = here + (sum / all - here) * (1 - t * t * (3 - 2 * t));
+  }
+  return { ...slice, run: { ...slice.run, heights: P.map(([x, z], k) => { const v = gridAt(g, x, z); return Number.isNaN(v) ? slice.run.heights[k] : v; }) } };
+}
+
 /** A PNG of RGB pixels. */
 export function png(w: number, h: number, rgb: Uint8Array): Buffer {
   const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });

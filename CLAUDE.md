@@ -122,6 +122,12 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
   are to come out as they were. Senja's sources are fetched by `senja/tools/fetch.py` into `terrain/senja/` (`senja/README.md`: Kartverket's laser survey, as Lyngen's, WorldCover's
   woods, Overture's roads and buildings), all of them to be named where the land is shown; it has tiles only where the island is (`tiled`), and at two metres only where that says more than four
   (`worth`). Browser only.
+  Its steep faces are blown clear of snow, as photographs show them (`BLOWN` in `game/slopeLand.ts`, `uBlown` in `src/render/siteMaterial.ts`, `?blown=0` without): the snow's rule near (its twin off the
+  graphics card, `snowReckoned`, with it) and far, only from some thirty degrees on, and the rock a coast's, near black and split by clefts with snow in them (`coastAt` in `cragOf`). *Cloudy* (`WEATHER.cloudy`,
+  `cloudDeck` in `game/slopeSky.ts`), slate broken cloud with a pale strip along the horizon, is offered on real land only.
+- A real land's run is evened along its way once it is benched (`evened` in `tools/bench.ts`): the bench, cut square to a line that turns a little every four metres, had creases across it, ridden as a washboard.
+  `npx tsx tools/evenRun.ts <slice>` does it, once only, to a land already written, where the survey is not at hand. After a change to a run's line or bench, measure its heights along smooth lines beside the middle, not along the run's own points,
+  whose turns show as bumps that are not there.
 - Lyngen's forest is the real one, NIBIO's SR16 (`terrain/lyngen/forest/`, NLOD: NIBIO is to be named with Kartverket and Statens vegvesen): what a square of sixteen metres is mostly of, how high and how
   thick, `lyngen/slopes/lyngen-woods.bin` (`src/core/realWoods.ts`, written by `npm run lyngen`, `?forest=0` without), by which every tree stands (`mapped` in `treesIn`). It knows spruce, pine and leaved
   only: which leaved tree (`AMONG`, `BARE` in `game/slopeTrees.ts`; grown by `BARE` in `native/src/procgen/hm_proc_trees.c`) is the game's own guess by the ground. Past the tiles the woods are planted square

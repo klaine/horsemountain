@@ -707,7 +707,11 @@ function makeDeepMaterial(base: TextureSet, moss: TextureSet, o: { normalScale?:
  * Its edges are drawn from noise at two sizes, drifts some tens of metres across and a ragged
  * fringe, so that it never ends along a line.
  */
-export const snowUniforms: { uSnow: { value: number }; uSnowLine: { value: Vector2 }; uBounce: { value: Vector3 } } = { uSnow: uniform(0) as N, uSnowLine: uniform(new Vector2(0, 0)) as N, uBounce: uniform(new Vector3(0, 0, 0)) as N };
+/**
+ * (`uBlown`: how far steep ground is blown and slid clear of the snow that lies on the rest, 0 as it had been, 1 as on an outer coast's
+ * faces, `BLOWN` in `slopeLand.ts`: from some thirty degrees on, more the steeper, so that what is skied on is as it was.)
+ */
+export const snowUniforms: { uBlown: { value: number }; uSnow: { value: number }; uSnowLine: { value: Vector2 }; uBounce: { value: Vector3 } } = { uBlown: uniform(0) as N, uSnow: uniform(0) as N, uSnowLine: uniform(new Vector2(0, 0)) as N, uBounce: uniform(new Vector3(0, 0, 0)) as N };
 /**
  * The light the snow about throws back up onto what faces it (`uBounce`, set by the game from the sun and the sky as they are: none
  * unless set): on a face by how much of what it looks out on lies below it, none on the level, half on a wall, all of it on the
@@ -1299,7 +1303,7 @@ export function makeSnowMaterial(turf: TextureSet, scree: TextureSet, o: { fine?
   })();
   // (And by the land's own gullies, `f.x` below nothing: blown in and slid down from either side, it lies there on ground too steep
   // to hold it elsewhere.)
-  const snowy: N = smoothstep(0, 0.12, mix(-1.15, 0.75, snowUniforms.uSnow as N).add(max(f.x.negate(), 0).mul(0.46)).add(up.sub(0.8).mul(2.4)).add(drift.sub(0.5).mul(mix(1.5, DRIFT_ON_FACE, steepFace))).sub(formed.mul(FORM_SNOW)).add(fringe.sub(0.5).mul(0.35))).mul(step(0.001, snowUniforms.uSnow as N)).toVar();
+  const snowy: N = smoothstep(0, 0.12, mix(-1.15, 0.75, snowUniforms.uSnow as N).add(max(f.x.negate(), 0).mul(0.46)).add(up.sub(0.8).mul(2.4)).sub(max(float(BLOWN_FROM).sub(up), 0).mul(snowUniforms.uBlown as N).mul(BLOWN_BY)).add(drift.sub(0.5).mul(mix(1.5, DRIFT_ON_FACE, steepFace))).sub(formed.mul(FORM_SNOW)).add(fringe.sub(0.5).mul(steepFace.mul(snowUniforms.uBlown as N).mul(0.75).add(0.35)))).mul(step(0.001, snowUniforms.uSnow as N)).toVar();
   // Where it does not lie, the mountain's rock (`cragOf`), as the far land draws it too: bedded, ledged and gullied, on the
   // face's own plane; tinted by the colour the sheet carries, in slow changes of tone from the turf read large; its planes, its
   // cracks and its depth from the rock's own picture (`rock`; the scree's, where none is given). (It had been that picture laid flat from above at two sizes, in level beds: drawn out down every steep face, and
@@ -1582,7 +1586,7 @@ export function snowLiesAt(up: number, x: number, z: number, turf: TextureSet, f
 function snowReckoned(up: number, x: number, z: number, turf: TextureSet, face?: { y: number; nx: number; nz: number }, form = face ? faceAt(x, z, face) : FORM_MEAN): number {
   const macro = alphaAt(turf, x / 41 + 0.37, z / 41 + 0.37), mid = alphaAt(turf, x / 9.7 + 0.11, z / 9.7 + 0.11);
   const drift = macro * 0.65 + mid * 0.35, steep = smooth01((0.82 - up) / 0.2);
-  return -1.15 + 1.9 * snowUniforms.uSnow.value + (up - 0.8) * 2.4 + (drift - 0.5) * (1.5 + (DRIFT_ON_FACE - 1.5) * steep) - (form - FORM_MEAN) * steep * FORM_SNOW;
+  return -1.15 + 1.9 * snowUniforms.uSnow.value + (up - 0.8) * 2.4 - Math.max(BLOWN_FROM - up, 0) * snowUniforms.uBlown.value * BLOWN_BY + (drift - 0.5) * (1.5 + (DRIFT_ON_FACE - 1.5) * steep) - (form - FORM_MEAN) * steep * FORM_SNOW;
 }
 /** `faceForm` on a face so high, looking so (each of the world's two level ways weighed by how nearly the face looks along the other). */
 function faceAt(x: number, z: number, face: { y: number; nx: number; nz: number }): number {
@@ -2135,6 +2139,8 @@ const faceForm = (sx: N, y: N): N => {
 };
 /** `faceForm`'s mean, over a great many points; how much it moves where snow lies, from that; and how much of the drifts' moving is
  * kept on a steep face. */
+/** From how steep on, by the way up a face looks, `uBlown` takes its snow, and how much for each part of the way on to upright. */
+const BLOWN_FROM = 0.86, BLOWN_BY = 2;
 const FORM_MEAN = 0.84, FORM_SNOW = 1.4, DRIFT_ON_FACE = 0.6;
 /** How much the blocks some ten and some thirty metres across stand, in the relief's measure (`facetsBoth`, `cragOf`). */
 const FACETS = [0.9, 1.6];
@@ -2340,6 +2346,24 @@ const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown:
       // ---- What a face has besides, larger than the picture, on its own plane (`sx` along it, `y` up it): its gullies and ribs, its
       // chips; how stained down it. (height, its slope along the world's x, up the face, along the world's z.)
       const face: N = vec4(0).toVar(), stain: N = float(0).toVar(), joint: N = float(0).toVar(), blocked: N = vec4(0).toVar();
+      // (A coast's rock (`uBlown`; asked, of photographs of Segla: "to match the photos, can the rock material be tuned also?"): old hard gneiss
+      // and granite, standing on end: split from top to bottom by steep clefts, close together and a little aslant, black where they are bare
+      // and white where the wind has packed them; its snow a sprinkling of short dabs on what little ledges it has, thick here and none there.
+      // `cleft` how much of a cleft's dark lies at this point, `hoar` how much snow. Each size, too small to draw, is its own mean.)
+      const cleft: N = float(0).toVar(), hoar: N = float(0).toVar(), coast: N = snowUniforms.uBlown as N;
+      const oC0 = fade(6, 16), oC1 = fade(2, 5.5), oC2 = fade(0.7, 2), oC3 = fade(0.45, 1.3);
+      const coastAt = (sx: N, y: N, share: N) => {
+        const lean: N = sx.add(y.mul(0.2)).toVar(), wv: N = farNoise(vec2(sx.div(43), y.div(67)).add(3.1)).toVar();
+        const crack = (q: N, thin: number): N => smoothstep(1 - thin, 1 - thin * 0.4, one(abs(farNoise(q).mul(2).sub(1))));
+        const c0: N = crack(vec2(lean.div(41).add(wv.mul(1.3)), y.div(210)).add(21.7), 0.2).mul(oC0).toVar(), c1: N = crack(vec2(lean.div(15).add(wv.mul(2.6)), y.div(88)).add(9.2), 0.24).mul(oC1).toVar(), c2: N = float(0).toVar(), dabs: N = float(0).toVar();
+        // (What is too small to be drawn, or lies where there is none of it, not worked out.)
+        If(oC2.greaterThan(0.01), () => { c2.assign(crack(vec2(lean.div(4.9).add(wv.mul(6)), y.div(31)).add(4.9), 0.26).mul(oC2)); });
+        // (Where the snow has stayed: over stretches of some tens of metres, and more of it the less upright the rock.)
+        const kept: N = smoothstep(0.42, 0.56, farNoise(vec2(sx.div(33), y.div(52)).add(15.7)).mul(0.55).add(farNoise(vec2(sx.div(8.7), y.div(17)).add(2.7)).mul(0.45)).add(lie.mul(0.16)).sub(0.075)).toVar();
+        If(oC3.mul(kept).greaterThan(0.01), () => { dabs.assign(smoothstep(0.58, 0.68, farNoise(vec2(lean.div(4.3), y.sub(sx.mul(0.35)).div(1.9)).add(11.3)).mul(0.66).add(farNoise(vec2(lean.div(1.3), y.div(0.8)).add(6.1)).mul(0.34))).mul(oC3)); });
+        cleft.addAssign(max(c0, max(c1, c2.mul(0.8))).mul(one(kept)).mul(share));
+        hoar.addAssign(max(max(c0, c1).mul(0.95), max(c2.mul(0.85), dabs)).mul(kept).mul(share));
+      };
       const oF1 = fade(1.2, 3), oF2 = fade(3.5, 9), oJoint = fade(0.2, 0.6);
       // (Less of the gullies and the ribs near the eye, where the rock has its own shape and they are slopes too long to be seen as such.)
       const eased: N = pic ? mix(1, 0.55, fade(0.06, 0.3)).toVar() : float(1);
@@ -2377,6 +2401,10 @@ const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown:
         const shareX: N = side.mul(wx).div(wsum).toVar(), shareZ: N = side.mul(wz).div(wsum).toVar();
         If(shareX.greaterThan(0.02), () => { faceAt(P.x, P.y, 'x', shareX); });
         If(shareZ.greaterThan(0.02), () => { faceAt(P.z, P.y, 'z', shareZ); });
+        If(coast.greaterThan(0), () => {
+          If(shareX.greaterThan(0.06), () => { coastAt(P.x, P.y, shareX); });
+          If(shareZ.greaterThan(0.06), () => { coastAt(P.z, P.y, shareZ); });
+        });
       });
       // And where the rock lies as ground: swells a few metres across, and chips, in their place.
       If(side.lessThan(0.99), () => {
@@ -2435,6 +2463,8 @@ const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown:
       const cavity: N = mix(1, mix(0.7, 1.12, smoothstep(0.05, 1.2, face.x.add(high))), o.weight.mul(0.9)).mul(mix(1, mix(0.42, 1.12, smoothstep(0.1, 0.62, standing)), seen)).toVar();
       colour = colour.mul(mix(1, cavity, 0.3));
       let rough: N = float(0.95);
+      // (And its colour: near black, cold, its beds told apart by little.)
+      colour = mix(colour, mix(colour, vec3(0.92, 0.98, 1.06).mul(dot(colour, vec3(0.3, 0.55, 0.15))), 0.7).mul(0.56).mul(farNoise(vec2(P.x.add(P.z).div(19), P.y.div(43)).add(8.8)).mul(0.55).add(0.72)).mul(one(cleft.mul(0.8))), coast).toVar();
       if (o.dust) {
         // Snow lodged where the rock turns its face up more than the ground itself does, on its ledges and the tops of its blocks,
         // not down in its clefts. (Wherever the rock faced up at all, the snow lay over every swell of a gentle slope in whorls.)
@@ -2443,6 +2473,7 @@ const cragOf = (o: { P: N; n0: N; under: N; base: N; grain: N; weight: N; shown:
           .mul(smoothstep(0.44, 0.62, farNoise(vec2(along.div(5.3), P.y.div(3.1)).add(13.9)).mul(0.5).add(farNoise(vec2(along.div(23), P.y.div(14)).add(27.1)).mul(0.5)))).toVar();
         colour = mix(colour, vec3(...SNOW).mul(0.93), lodged.mul(0.9));
         rough = mix(rough, 0.7, lodged);
+        colour = mix(colour, vec3(...SNOW).mul(0.9), hoar.mul(coast).mul(0.88));
       }
       out.assign(mat4(vec4(colour, cavity), vec4(normal, rough), vec4(broad, lit), vec4(0)));
     });
@@ -2588,6 +2619,8 @@ export function makeFarMaterial(o: { light?: boolean; crag?: boolean; snow?: boo
   // (`crag`: the rock of the heights as the winter ground draws its own (`cragOf`), so that a face is one rock far and near: its beds
   // folded and of all shades in place of the level stripes, its relief with it, worked out only where rock shows.)
   const cragged = o.crag ? cragOf({ P, n0, under: farN, base: vertexColor().rgb.mul(1.12).mul(broad.mul(0.3).add(0.85)).mul(one(max(hollow, 0).mul(0.28))), grain: grainOf(length(positionView), abs(dot(normalize(cameraPosition.sub(P)), n0))), weight: rocky, shown: rocky }) : null;
+  // (Blown clear in winter, what shows of the open ground is stone and withered heath: as painted for summer, it was green on a cliff.)
+  land = mix(land, vec3(0.13, 0.12, 0.11).mul(broad.mul(0.6).add(0.7)), (snowUniforms.uBlown as N).mul(0.92));
   if (cragged) land = mix(land, cragged.colour, rocky);
   const relief = cragged ?? (o.light ? { normal: farN, cavity: float(1) } : rockRelief(P, n0, farN, grain, rocky));
   const faceN: N = relief.normal;
