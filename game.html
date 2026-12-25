@@ -1049,7 +1049,7 @@
     /* (Lightning striking flashes the picture blue-white a moment; a crushing blow taken reddens its edges. Criticals, gilt and larger,
        *critical* under them; a blow taken, its number in red; a foe's roll at you, red in the fight's line.) */
     #flash { position: fixed; inset: 0; z-index: 3; pointer-events: none; opacity: 0; }
-    #flash.zap { background: radial-gradient(ellipse at 50% 45%, rgba(170, 205, 255, .5), rgba(70, 110, 255, .3) 75%); animation: flashZap .28s ease-out forwards; }
+    #flash.zap { background: radial-gradient(ellipse at 50% 45%, rgba(170, 205, 255, .16), rgba(70, 110, 255, .14) 75%); animation: flashZap .28s ease-out forwards; }
     #flash.hurt { background: radial-gradient(ellipse at 50% 50%, transparent 45%, rgba(170, 10, 0, .65)); animation: flashZap .6s ease-out forwards; }
     @keyframes flashZap { 0% { opacity: calc(var(--strength, 1) * .7); } 100% { opacity: 0; } }
     @media (prefers-reduced-motion: reduce) { #flash { display: none; } }

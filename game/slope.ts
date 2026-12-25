@@ -62,7 +62,7 @@ import { Rng } from '../src/core/rng';
 import { readSlice, type SkiSlice } from '../src/core/skiSlice';
 import { readRunMap, type RunMap } from '../src/core/runMap';
 import { RunMapView } from './slopeMap';
-import { type Arm, armAfter, type ArmKind, Bolts, Flames, LADDER, Rockets, Sparks, Sweep } from './slopeArms';
+import { type Arm, armAfter, type ArmKind, LADDER, Rockets, Sparks, Sweep } from './slopeArms';
 import { Drops, type Item, kindOf, linesOf, LootCard, type Maps, type Mods, NO_MODS, Pack, packView, RARITY, rollLoot, type Slot, type Source, WARD_COLOUR, WardRing } from './slopeLoot';
 import { type RoomKind, type Station, Town } from './slopeTown';
 import { nearTrail, planTrail, type Trail, TrailLook } from './slopeTrail';
@@ -102,6 +102,7 @@ import { type Fold, Folding, heightIn } from './slopeInvert';
 import { CART_DECK, RocketCart } from './slopeCart';
 import { CaveEcho } from './slopeEcho';
 import { makeSea } from './slopeSea';
+import { Bolts, Flames, type Through } from './slopeBlaze';
 import { airThrough, clearSky, clearSkyAt, cloudPicture, cloudsOver, photoTone } from './slopeSky';
 import { SnowSound } from './slopeSnow';
 import { CAVE, DROP, ICE_KICKER, type CaveSite, carve, Cave, type CaveEvent, type CaveSpot, clearOfKickers, findSite, paintsOf, sitePoint, sliceGround, STUFF_LOOK, STUFF_PAINT, webTexture } from './slopeDungeon';
@@ -8684,7 +8685,16 @@ async function start() {
   // it is. The orc hunt's rider carries the tommy gun, as it always did. The flamethrower's fire and the lightning's bolts, drawn.
   const arms = new Map<ArmKind, Group>(LADDER.map((a): [ArmKind, Group] => [a.kind, a.kind === 'smg' ? gun : a.make()]));
   for (const [k, g] of arms) if (k !== 'smg') { rimAll(g); g.visible = false; }
-  const flames = new Flames(scene, gunRng.fork('flames'), ground), bolts = new Bolts(scene, gunRng.fork('bolts'));
+  const flames = new Flames(scene, gunRng.fork('flames'), ground), bolts = new Bolts(scene, gunRng.fork('bolts'), ground);
+  // (The mouth of the arm carried and the way its bearer goes, as they are this moment: the fire is thrown on over that way, and a bolt
+  // goes with the gun it came from; both had been left hanging in the air behind a skier going fast.)
+  const mouth = new Vector3(), wayNow = new Vector3();
+  /** The middle of a foe a bolt has struck, asked for from moment to moment, to go with it; where it last was, once it is gone (its place is given to another, elsewhere). */
+  const onFoeNow = (orc: number) => {
+    const at = horde.middle(orc).clone();
+    let gone = false;
+    return () => { const p = horde.middle(orc); if (gone || p.distanceToSquared(at) > 4) gone = true; else at.copy(p); return at; };
+  };
   // (Sparks of gold where a blow strikes hard, a critical; of blue-white where lightning strikes.)
   const sparks = new Sparks(scene, gunRng.fork('sparks'), [3.6, 2.4, 0.7]), zapSparks = new Sparks(scene, gunRng.fork('zap sparks'), [1.4, 2, 3.6]);
   /**
@@ -9060,7 +9070,7 @@ async function start() {
    */
   const pourFire = (arm: Arm, dt: number) => {
     const { from, dir } = muzzleOf(arm);
-    flames.pour(from, dir, Math.max(2, Math.round(dt * 340)));
+    flames.pour(from, dir, Math.max(2, Math.round(dt * 340)), wayNow);
     kick = Math.max(kick, gunRng.range(0.4, 1));
     if ((flameSaid -= dt) <= 0) { flameSaid = 0.12; gunSound.hear('flame'); }
     const inFire = new Set<number>();
@@ -9135,7 +9145,7 @@ async function start() {
   const ZAP = { aim: 7, leap: 11, most: 4 };
   const zap = (arm: Arm) => {
     const { from, dir } = muzzleOf(arm), snowAt = snowAlong(from, dir, 120), reach = Math.min(snowAt, 120);
-    const through = [from.clone()], struck = new Set<number>();
+    const through: Through[] = [mouth.copy(from)], struck = new Set<number>();
     // (The arms aiming themselves: at the foe locked on, rolled; missing, the bolt goes into the snow beside it, and leaps no further.)
     let foe = rolling() ? lockedIn(from, 120) : -1;
     if (foe >= 0 && !onFoe(foe, from)) foe = -1;
@@ -9163,11 +9173,11 @@ async function start() {
     }
     while (met >= 0 && struck.size < ZAP.most) {
       struck.add(met);
-      const at = horde.middle(met);
-      through.push(at);
+      const at = horde.middle(met), body = onFoeNow(met);
+      through.push(body);
       // (Arcs crackling violently over each it strikes a while after, electric sparks thrown off it.)
       const big = horde.kindOf(met)?.titles ? 1.35 : 0.78;
-      bolts.crackle(at, big, 0.95); zapSparks.add(at, 24, 9);
+      bolts.crackle(body, big, 0.95); zapSparks.add(at, 24, 9);
       // (Each leap the weaker, `LEAP`.)
       const b = first && struck.size === 1 ? { dmg: first.dmg, crit: first.crit } : rollBlow(diceRng, 'lightning', LEAP ** (struck.size - 1));
       const hurt = horde.strike(met, new Vector3(0, 3, 0).addScaledVector(dir, 1.5), b.dmg / HP, false);
@@ -9176,7 +9186,7 @@ async function start() {
       if (hurt?.down) {
         gunSound.grunt(); orcDowned(at, 'zapped', hurt.kind);
         const sky = at.clone().add(new Vector3(gunRng.range(-6, 6), gunRng.range(26, 34), gunRng.range(-6, 6))), foot = at.clone(); foot.y = ground(at.x, at.z);
-        bolts.strike([sky, sky.clone().lerp(foot, 0.5).add(new Vector3(gunRng.range(-2, 2), 0, gunRng.range(-2, 2))), foot], 0.5, 2.2);
+        bolts.strike([sky, sky.clone().lerp(foot, 0.5).add(new Vector3(gunRng.range(-2, 2), 0, gunRng.range(-2, 2))), foot], 0.5, 2);
         zapSparks.add(foot, 24, 10); snowBurst(foot, 1.2, 40, 4);
       }
       burst(at, 2, 6);
@@ -9191,7 +9201,7 @@ async function start() {
       bolts.crackle(end, 1.35, 0.55);
       zapSparks.add(end, 20, 9);
     }
-    bolts.crackle(from, 0.32, 0.16);
+    bolts.crackle(mouth, 0.24, 0.2);
     bolts.strike(through);
     flashScreen('zap', Math.min(1, 0.35 + 0.18 * struck.size));
     gunSound.hear('zap');
@@ -10221,6 +10231,7 @@ async function start() {
     // first round as it is pressed; the pistol and the shotgun a round, or a blast, a click; the flamethrower pouring fire while held;
     // the lightning gun a bolt every third of a second while held; the sword a swing a click.
     ready = Math.max(0, ready - going);
+    if (!watching && air) wayNow.copy(air.v); else wayNow.copy(go).multiplyScalar(now.speed);
     if (going > 0 && holding) {
       if (arm.firing === 'auto') { if (firing) for (shotClock += going; shotClock >= arm.every; shotClock -= arm.every) shoot(); }
       else if (arm.firing === 'single') { if (pulls && ready <= 0) { pulls = 0; ready = arm.every; fireOnce(arm); } }
@@ -10237,10 +10248,11 @@ async function start() {
     kick *= Math.exp(-dt * 18);
     gunfire.step(going, camera.quaternion);
     flames.step(going, camera.quaternion);
+    mouth.copy(muzzleOf(arm).from);
     bolts.step(going, camera.quaternion);
     sparks.step(going); zapSparks.step(going);
     // (The lightning gun held firing: small arcs crackling about its mouth between bolts.)
-    if (arm.kind === 'lightning' && holding && firing && going > 0 && gunRng.chance(going * 14)) bolts.crackle(muzzle, 0.13, 0.12);
+    if (arm.kind === 'lightning' && holding && firing && going > 0 && gunRng.chance(going * 14)) bolts.crackle(mouth, 0.13, 0.12);
     sweep.step(going);
     rockets.step(going, camera.quaternion, rocketStrikes, boomAt, (at, v) => flames.trail(at, v));
     boomClock += going;
@@ -12831,7 +12843,7 @@ async function start() {
   const coarse = matchMedia('(pointer: coarse)').matches;
   // (What is turned to the eye as it is drawn, each frame: turned to the replay's own eye.)
   const partsOf = (o: unknown, ...names: string[]) => names.map((n) => (o as Record<string, Object3D>)[n]);
-  for (const m of [puffs, grains, breathMesh, ...partsOf(gunfire, 'flash'), ...partsOf(flames, 'fire', 'smoke'), ...partsOf(bolts, 'halo'), ...partsOf(rockets, 'flame'), ...[blast, ...booms.map((b) => b.blast)].flatMap((b) => partsOf(b, 'fire', 'smoke', 'flashMesh'))]) if (m) m.userData.faces = true;
+  for (const m of [puffs, grains, breathMesh, ...partsOf(gunfire, 'flash'), ...flames.facing, ...bolts.facing, ...partsOf(rockets, 'flame'), ...[blast, ...booms.map((b) => b.blast)].flatMap((b) => partsOf(b, 'fire', 'smoke', 'flashMesh'))]) if (m) m.userData.faces = true;
   const envLight = { get value() { return scene.environmentIntensity; }, set value(v: number) { scene.environmentIntensity = v; } };
   const replay = new Replay<Kept>(
     scene,
