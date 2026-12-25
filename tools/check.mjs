@@ -309,11 +309,14 @@ const finaleOf = async (land) => {
     // (Not until it has moved on: drawn by the processor, a frame takes longer than this comes round, and the steering was let go of
     // between one and the next, so that the rider went off over the open mountain.)
     if (r.time === prev.time) return;
+    // (Come back up past the head of the arena, turned round, as any rider would: always pushing on, it had climbed at a walk past the great one and
+    // away, and on Senja, whose arena is just under the summit, over the top and down the other side, there to stay.)
+    if (a?.pen && dd < 0.02 && r.down < a.pen.lo + 4) { __slope.steer(1, 0); prev = r; return; }
     __slope.steer(a && dd > 0.05 ? Math.max(-1, Math.min(1, 0.15 * (r.left - a.mid) + (3 * (r.left - prev.left)) / dd)) : 0, 1);
     prev = r;
   }, 100);
   const t0 = performance.now(), at = __slope.ride();
-  let f = __slope.finale(), seen = null, part = 0, wolves = 0, storm = false, moved = t0, was = [at.x, at.y, at.z], tLast = at.time, fightSecs = 0;
+  let f = __slope.finale(), seen = null, part = 0, wolves = 0, storm = false, moved = t0, was = [at.x, at.y, at.z], tLast = at.time, fightSecs = 0, gone = 0;
   // (Given up on as soon as the rider has not moved for a minute, or past three minutes of ride time; wall-clock cap is wide because
   // drawing the resort on the processor caps each frame at a tenth of a second, so a minute of ride time takes ten on the wall.)
   while (fightSecs < 180 && performance.now() - t0 < 1200000 && !f.won && performance.now() - moved < 60000) {
@@ -323,6 +326,9 @@ const finaleOf = async (land) => {
     storm ||= f.storm;
     const q = __slope.ride();
     if (q.time > tLast) fightSecs += q.time - tLast;
+    // (Thrown over the pipe's lip aslant and gone on down the mountain, the foe left behind: the run taken again, as a rider would, not waited out.)
+    if (f.fight || !seen || seen.hp <= 0) gone = 0; else if (q.time > tLast) gone += q.time - tLast;
+    if (gone > 5) { gone = 0; __slope.rideTo(land); await wait(1500); __slope.finale(80); __slope.trigger(true); prev = __slope.ride(); tLast = prev.time; continue; }
     tLast = q.time;
     if (Math.hypot(q.x - was[0], q.y - was[1], q.z - was[2]) > 0.5) { moved = performance.now(); was = [q.x, q.y, q.z]; }
   }

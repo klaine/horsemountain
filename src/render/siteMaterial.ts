@@ -1583,10 +1583,10 @@ export function snowLiesAt(up: number, x: number, z: number, turf: TextureSet, f
  * The snow's rule (`makeSnowMaterial`) off the graphics card, but its fringe: over nought, snow. On a steep face by its form, where the
  * face's height and the way it looks are given (`face`); without them, as on its mean.
  */
-function snowReckoned(up: number, x: number, z: number, turf: TextureSet, face?: { y: number; nx: number; nz: number }, form = face ? faceAt(x, z, face) : FORM_MEAN): number {
+function snowReckoned(up: number, x: number, z: number, turf: TextureSet, face?: { y: number; nx: number; nz: number }, form = face ? faceAt(x, z, face) : FORM_MEAN, blown = snowUniforms.uBlown.value): number {
   const macro = alphaAt(turf, x / 41 + 0.37, z / 41 + 0.37), mid = alphaAt(turf, x / 9.7 + 0.11, z / 9.7 + 0.11);
   const drift = macro * 0.65 + mid * 0.35, steep = smooth01((0.82 - up) / 0.2);
-  return -1.15 + 1.9 * snowUniforms.uSnow.value + (up - 0.8) * 2.4 - Math.max(BLOWN_FROM - up, 0) * snowUniforms.uBlown.value * BLOWN_BY + (drift - 0.5) * (1.5 + (DRIFT_ON_FACE - 1.5) * steep) - (form - FORM_MEAN) * steep * FORM_SNOW;
+  return -1.15 + 1.9 * snowUniforms.uSnow.value + (up - 0.8) * 2.4 - Math.max(BLOWN_FROM - up, 0) * blown * BLOWN_BY + (drift - 0.5) * (1.5 + (DRIFT_ON_FACE - 1.5) * steep) - (form - FORM_MEAN) * steep * FORM_SNOW;
 }
 /** `faceForm` on a face so high, looking so (each of the world's two level ways weighed by how nearly the face looks along the other). */
 function faceAt(x: number, z: number, face: { y: number; nx: number; nz: number }): number {
@@ -1597,7 +1597,8 @@ function faceAt(x: number, z: number, face: { y: number; nx: number; nz: number 
  * How far the rock at a point stands out of the snow, in metres (asked: "an extra round of material/shader/displacement design for
  * the rock faces and cliffs realism"): where the snow's rule (`snowReckoned`, without its finest fringe) leaves the rock bare, as deep
  * as the snow would lie, `RISE[0]`, and more on the ribs of the face's form (`faceForm`), whose light and shade the rock is drawn with
- * already; on steep faces only, from some forty-five degrees. For the land about the runs to be laid higher by (`gridBuilder` in
+ * already; on steep faces only, from some forty-five degrees. (Not where it is only blown clear, `uBlown`: that is how it looks, and the ground is as it
+ * was. Raised there too, Senja's stood up beside the arena of the season's last, and riders were held against it at the top of the run.) For the land about the runs to be laid higher by (`gridBuilder` in
  * `slopeLand.ts`), so that a face's ribs stand out of the snow lying in its gullies, in its outline against the sky and as the eye goes
  * past, and not only as paint.
  */
@@ -1605,7 +1606,7 @@ export function rockRiseAt(up: number, x: number, z: number, turf: TextureSet, f
   const steep = smooth01((0.72 - up) / 0.2);
   if (steep <= 0) return 0;
   const form = faceAt(x, z, face);
-  const bare = snowUniforms.uSnow.value < 0.001 ? 1 : 1 - smooth01(snowReckoned(up, x, z, turf, face, form) / 0.12);
+  const bare = snowUniforms.uSnow.value < 0.001 ? 1 : 1 - smooth01(snowReckoned(up, x, z, turf, face, form, 0) / 0.12);
   return bare * steep * (RISE[0] + RISE[1] * Math.max(form - 0.55, 0));
 }
 /** How far the rock stands out of the snow (`rockRiseAt`), in metres: where it shows at all, and more for each of `faceForm`'s over 0.55. */
