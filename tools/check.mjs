@@ -10,7 +10,7 @@
 //   errors   that the page threw nothing and its graphics refused nothing, switching pistes and flying the demos, and did not fall
 //            back to drawing more simply.
 //
-//   npm run check                     (node tools/check.mjs: the built pages, resort.html, light.html, lyngen/ and senja/, served from the repository)
+//   npm run check                     (node tools/check.mjs: the built pages, resort.html, light.html, lyngen/, senja/ and kilpisjarvi/, served from the repository)
 //   npm run check -- --game light     (one of them, or more, by commas)
 //   npm run check -- --only demo      (one or more of demo, medals, gates, finale, by commas)
 //   npm run check -- --heap           (says what holds the memory once a game is open: the largest things held, and by what
@@ -37,9 +37,9 @@ const args = process.argv.slice(2), flag = (name) => args.includes(`--${name}`),
 if (flag('help') || flag('h')) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0); }
 const only = valueOf('only')?.split(',') ?? ['demo', 'medals', 'gates', 'finale'];
 /** The two games as built, and the slopes of each: the resort's pistes and the groomed slope, and the light game's six runs. */
-const GAMES = { resort: ['g2', 'g2-2', 'g2-3', 'g2-4', 'g2-5', 'g2-6', 'groomed'], light: ['w2', 'w2-3', 'w2-10', 'w2-2', 'w2-17', 'w2-41'], lyngen: ['lyngen'], senja: ['senja'] };
+const GAMES = { resort: ['g2', 'g2-2', 'g2-3', 'g2-4', 'g2-5', 'g2-6', 'groomed'], light: ['w2', 'w2-3', 'w2-10', 'w2-2', 'w2-17', 'w2-41'], lyngen: ['lyngen'], senja: ['senja'], kilpisjarvi: ['kilpisjarvi'] };
 /** Those of real land, each in a folder of its own. */
-const REAL = ['lyngen', 'senja'];
+const REAL = ['lyngen', 'senja', 'kilpisjarvi'];
 const LANDS = valueOf('lands')?.split(',') ?? null;
 const SKIERS = flag('quick') ? [['mounted', 'pair']] : [['mounted', 'pair'], ['person', 'pair'], ['horse', 'four'], ['mounted', 'four']];
 

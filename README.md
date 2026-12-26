@@ -58,6 +58,14 @@ Terrain and footpaths: contains data from [Kartverket](https://www.kartverket.no
 [NLOD](https://data.norge.no/nlod/en/2.0) made available by Statens vegvesen. Forest and farmland: contains data under NLOD made available by [NIBIO](https://www.nibio.no). Glaciers: contains data under NLOD made available by [NVE](https://www.nve.no). Buildings: contains data from Kartverket's Matrikkelen, CC BY 4.0
 (SR16). How it is made: [`lyngen/README.md`](lyngen/README.md).
 
+**Kilpisjärvi.** A fifth game, at [/kilpisjarvi/](https://horsemountain.klaine.net/kilpisjarvi/) and in a folder of its own (`kilpisjarvi/`): the fells about Saana, in the far north-west of
+Finland, twenty-five kilometres each way, with what of Norway and Sweden lies in them, to where the three countries meet. One run, of 3.2 km, goes from the summit of Saana along its back and down through the
+birches to the road by the lake, falling 500 m. The lakes are frozen and may be ridden over. All that may be done out on the open mountain in Lyngen may be done here.
+
+Terrain: contains data from [Kartverket](https://www.kartverket.no), the [National Land Survey of Finland](https://www.maanmittauslaitos.fi/en) (elevation model 2 m, 12/2026) and ArcticDEM ([Polar Geospatial Center](https://www.pgc.umn.edu/data/arcticdem/)), all CC BY 4.0,
+joined, smoothed and cut for the piste. Woods: © ESA WorldCover project 2021, contains modified Copernicus Sentinel data, CC BY 4.0. Roads, paths, buildings and lakes: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, Microsoft and
+Overture Maps Foundation, [ODbL](https://opendatacommons.org/licenses/odbl/). How it is made: [`kilpisjarvi/README.md`](kilpisjarvi/README.md).
+
 **Senja.** A fourth game, at [/senja/](https://horsemountain.klaine.net/senja/) and in a folder of its own (`senja/`): Norway's second largest
 island, all of it, from the mountains that stand out of the sea on its outer side to the woods on its inner. One run, of 3.7 km, goes from the summit of
 Keipen to the shore of Øyfjorden, where no road comes, falling 900 m. There is no village to walk in, and the snow is loose, as in Lyngen. All that may be done out on the open mountain in Lyngen may be done here, over the whole island: its roads
@@ -549,7 +557,7 @@ npm run typecheck
 npm run build
 ```
 
-writes the game as it is served: `play.js`, its program with three.js, and four pages that run it, `resort.html`, `light.html`, `lyngen/index.html` and `senja/index.html`,
+writes the game as it is served: `play.js`, its program with three.js, and five pages that run it, `resort.html`, `light.html`, `lyngen/index.html`, `senja/index.html` and `kilpisjarvi/index.html`,
 finding `figures/` and `slopes/` beside them. GitHub Pages serves them from the top of `main` (with `.nojekyll`, and `CNAME` for the
 domain), so rebuild them and commit them with any change to the game. `index.html`, the page the site opens on, is written by hand
 and not built.

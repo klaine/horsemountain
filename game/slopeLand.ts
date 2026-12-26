@@ -295,19 +295,19 @@ const smooth01 = (t: number) => { const c = Math.min(1, Math.max(0, t)); return 
  * is low and gentle there it calls heath, or, being steeper than the world it was grown from, rock. Here the woods stand on the lower
  * slopes about Threewaters and thin out up the mountain. In Lyngen and on Senja, seventy degrees north, they give out lower. (`WOODS_UP` in `native/src/hm_world.c` too.)
  */
-const WOODS_UP: Record<string, number> = { g2: 520, lyngen: 380, senja: 380 };
+const WOODS_UP: Record<string, number> = { g2: 520, lyngen: 380, senja: 380, kilpisjarvi: 620 };
 /** The worlds whose woods are birch to the treeline (`BIRCHES` in `slopeTrees.ts`). */
-const BIRCH_WOODS = new Set(['lyngen', 'senja']);
+const BIRCH_WOODS = new Set(['lyngen', 'senja', 'kilpisjarvi']);
 /**
  * Where the wind off the open sea keeps the steep faces bare (`uBlown`), by how much: Senja's, which in every photograph of them in winter are
- * dark rock streaked with snow, had been white to their tops.
+ * dark rock streaked with snow, had been white to their tops. Saana's cliffs, a dark band round it over the snow, by less.
  */
-export const BLOWN: Record<string, number> = { senja: 1 };
+export const BLOWN: Record<string, number> = { senja: 1, kilpisjarvi: 0.6 };
 /**
  * A run left as the snow fell (asked: "can we have a bit deeper snow ungroomed piste here, but still have the jumps/kickers"): how deep
  * the loose snow on its path is to ride, as a share of what lies off a groomed one (`DEEP` in `slope.ts`), and no grooming drawn on it.
  */
-const LOOSE: Record<string, number> = { lyngen: 0.45, senja: 0.45 };
+const LOOSE: Record<string, number> = { lyngen: 0.45, senja: 0.45, kilpisjarvi: 0.45 };
 /**
  * Trees on the run itself (asked: "the trees can also extend a bit more on the path, so there can be some sense of skiing between the
  * trees"): where its line lies `s` down it (to the left of the land's own), and how far to either side of that none stands. From there

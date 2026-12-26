@@ -3,7 +3,7 @@
 A browser game: a horse and its rider, or a skier, down a winter mountain, watched or ridden. TypeScript, Vite, three.js (its WebGPU
 renderer, which falls back to WebGL 2 by itself; materials in three's shading language, `three/tsl`). No server. See `README.md`.
 
-- The game is built (`npm run build`, `tools/build.mjs`) as `play.js`, its program, and four pages that run it: `lyngen/index.html`, the Lyngen Alps, and `senja/index.html`, Senja (both below), `resort.html`, the
+- The game is built (`npm run build`, `tools/build.mjs`) as `play.js`, its program, and five pages that run it: `lyngen/index.html`, the Lyngen Alps, `senja/index.html`, Senja, and `kilpisjarvi/index.html`, Kilpisjärvi (all three below), `resort.html`, the
   resort, and `light.html`, the light game (`window.__light`, or `?light` on `game.html`: six of the old `w2` runs, `OLD_RUNS` in
   `game/slope.ts`, each fetched as it is chosen, no village, their map `slopes/w2-map.json`). GitHub Pages serves them from the top of
   `main`: rebuild them and commit them in the same commit as any change to `game.html`, `game/` or `src/`. `sw.js`, `manifest.webmanifest` and the icons (`icon.svg`, `icon-*.png`) are written by hand too and served as they are: the service worker keeps what the pages fetch for when there is no network (network first, so nothing stale is run while there is one; `play.js?v=` from what was kept), registered over https only, by `index.html` and by the built pages. `index.html` is not built:
@@ -116,8 +116,8 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
   peninsula is shown as a picture drawn beforehand, `lyngen/slopes/lyngen-map-all.webp` (drawn on a phone, it took more memory than the page may have): after the land, its map or the map's ink is changed, build, then
   `npm run check -- --game lyngen --only map` draws it again. Statens vegvesen is to be named with Kartverket.
 - Senja (a folder of its own, `senja/`, laid out as Lyngen's; `?senja` on `game.html`) is real land too, all of the island, its run from Keipen to the shore of Øyfjorden. What holds of Lyngen in
-  the game holds of it: the game asks `real` (which of `REAL_LANDS` in `game/realLands.ts` this is) and `isReal(slice.world)`, never for Lyngen by name; a third such land is a line there, one
-  in `WOODS_UP`, `BIRCH_WOODS` and `LOOSE` (`game/slopeLand.ts`), its credit in `game.html` (`data-land`), and its page in `tools/build.mjs`, `tools/check.mjs`, `sw.js` where it names them, and `index.html`. Both are cut by
+  the game holds of it: the game asks `real` (which of `REAL_LANDS` in `game/realLands.ts` this is) and `isReal(slice.world)`, never for Lyngen by name; another such land is a line there, one
+  in `WOODS_UP`, `BIRCH_WOODS` and `LOOSE` (`game/slopeLand.ts`), its credit in `game.html` (`data-land`), and its page in `tools/build.mjs`, `tools/check.mjs`, `sw.js` where it names them, and `index.html`. All are cut by
   `tools/realLand.ts` (`cutLand`); `lyngen/tools/lyngen.ts` and `senja/tools/senja.ts` only say what and where each is: after a change to the first, or to `survey.ts`, `roads.ts` or `dressing.ts` in `lyngen/tools/`, both lands
   are to come out as they were. Senja's sources are fetched by `senja/tools/fetch.py` into `terrain/senja/` (`senja/README.md`: Kartverket's laser survey, as Lyngen's, WorldCover's
   woods, Overture's roads and buildings), all of them to be named where the land is shown; it has tiles only where the island is (`tiled`), and at two metres only where that says more than four
@@ -125,6 +125,10 @@ renderer, which falls back to WebGL 2 by itself; materials in three's shading la
   Its steep faces are blown clear of snow, as photographs show them (`BLOWN` in `game/slopeLand.ts`, `uBlown` in `src/render/siteMaterial.ts`, `?blown=0` without): the snow's rule near (its twin off the
   graphics card, `snowReckoned`, with it) and far, only from some thirty degrees on, and the rock a coast's, near black and split by clefts with snow in them (`coastAt` in `cragOf`). *Cloudy* (`WEATHER.cloudy`,
   `cloudDeck` in `game/slopeSky.ts`), slate broken cloud with a pale strip along the horizon, is offered on real land only.
+- Kilpisjärvi (a folder of its own, `kilpisjarvi/`, laid out as Senja's; `?kilpisjarvi` on `game.html`; `npm run kilpisjarvi`) is real land too, 25.6 km each way with Saana in the middle, its run from Saana's summit to just above the E8 by the lake. Its
+  ground is put together from three surveys by `kilpisjarvi/tools/fetch.py` (`ground`): Kartverket's laser where it was flown (what stands on the ground, `DOM`, is there only where it was), the National Land Survey of Finland's two metres, and
+  ArcticDEM over Sweden; look at it in relief for seams after a change there. It is `inland` (`game/realLands.ts`): no sea is laid. Its lakes are frozen, snow on them, flat at their own level, and known to its maps (`lakes` in `tools/realLand.ts`).
+  What it and Senja read of the open sources is read by `tools/openLand.ts`: after a change there both are to come out as they were (`-- --dressing`, a few seconds). The Finnish survey is to be named with the rest. Browser only.
 - A real land's run is evened along its way once it is benched (`evened` in `tools/bench.ts`): the bench, cut square to a line that turns a little every four metres, had creases across it, ridden as a washboard.
   `npx tsx tools/evenRun.ts <slice>` does it, once only, to a land already written, where the survey is not at hand. After a change to a run's line or bench, measure its heights along smooth lines beside the middle, not along the run's own points,
   whose turns show as bumps that are not there.

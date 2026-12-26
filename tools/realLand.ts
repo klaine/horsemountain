@@ -50,6 +50,8 @@ export interface RealLand {
   tiled?: (r: number, c: number) => boolean; worth?: number;
   /** Whether the survey about the run has more at a metre than at two. */
   metre: boolean;
+  /** The level of the lake a point lies on (nought, on none): frozen, and snow on it. For its maps, and so that no stone is set on one. */
+  lakes?: (x: number, z: number) => number;
   forest: RealWoods; fields: () => Field[]; ice?: () => Ice[]; houses: () => Building[];
   roads: (heightAt: (x: number, z: number) => number, within: (x: number, z: number) => boolean) => RoadLine[];
 }
@@ -100,6 +102,7 @@ const forest = o.forest;
 const coverAt = (x: number, z: number, land = country, e = 16): number => {
   const y = land(x, z), steep = deg(Math.atan(Math.hypot(land(x + e, z) - land(x - e, z), land(x, z + e) - land(x, z - e)) / (2 * e)));
   if (isSea(y)) return COVER.sea;
+  if (o.lakes?.(x, z)) return COVER.lake;
   if (y < 2.5) return COVER.shore;
   if (forestShare(forest, x, z, e) >= 0.4) return COVER.forest;
   if (steep > 38) return COVER.rock;
@@ -412,6 +415,15 @@ function lengthOf(r: RoadLine) { return r.points.reduce((n, p, k) => (k ? n + Ma
 function waysOn(a: { x0: number; x1: number; z0: number; z1: number }) { return roads().filter((r) => 'EFK'.includes(r.kind) && lengthOf(r) > 150 && r.points.some(([x, z]) => x > a.x0 && x < a.x1 && z > a.z0 && z < a.z1))
   .map((r) => ({ kind: r.kind === 'K' ? 'track' as const : 'road' as const, points: r.points.map(([x, z]) => [x, z] as [number, number]) })); }
 
+/**
+ * The lakes on a map's lattice, each point the level of the one it lies on, to a metre: a map keeps no more than some two hundred levels.
+ * Up to it, not to the nearest: a shore is drawn where a lake comes above its ground, and one rounded down lay under its own ice, with none.
+ */
+function lakesOn(area: { x0: number; z0: number }, cell: number, nx: number, nz: number): Float32Array {
+  const out = new Float32Array(nx * nz);
+  if (o.lakes) for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) out[j * nx + i] = Math.ceil(o.lakes(area.x0 + i * cell, area.z0 + j * cell));
+  return out;
+}
 function writeMap(mapRuns: MapRun[]) {
   // (Well out past the runs: a point of it is where one may be dropped by parachute, `dropAt` in `game/slope.ts`. Short of the country's own edge.)
   const cell = 16, all = mapRuns.flatMap((r) => r.points), margin = 2900, most = FAR - 160, snap = (v: number) => Math.round(v / cell) * cell;
@@ -425,7 +437,7 @@ function writeMap(mapRuns: MapRun[]) {
   const text = writeRunMap({
     world: ID, worldName: o.name, regions: o.regions, plan: { seed: ID, hx: FAR, hz: FAR }, area,
     peaks: PEAKS.map(([name, x, z]) => ({ name, x, z, y: summit(x, z) })), towns: TOWNS.map(([name, kind, x, z]) => ({ name, kind, x, z, y: country(x, z) })),
-    rivers: [], ways: waysOn(area), field: f, sea, lake: new Float32Array(nx * nz), cover, squash: { above: 300, keep: 1 }, runs: mapRuns,
+    rivers: [], ways: waysOn(area), field: f, sea, lake: lakesOn(area, cell, nx, nz), cover, squash: { above: 300, keep: 1 }, runs: mapRuns,
   });
   writeFileSync(`${OUT}/${ID}-map.json`, text);
   said(`${OUT}/${ID}-map.json: ${(text.length / 1e6).toFixed(2)} MB`);
@@ -446,7 +458,7 @@ function writeWholeMap(mapRuns: MapRun[], file = `${OUT}/${ID}-map-all.json`, ce
   const text = writeRunMap({
     world: ID, worldName: o.name, regions: o.whole.regions, plan: { seed: ID, hx: 30000, hz: 50000 }, area,
     peaks: PEAKS_ALL.map(([name, x, z]) => ({ name, x, z, y: top(x, z) })), towns: TOWNS_ALL.map(([name, kind, x, z]) => ({ name, kind, x, z, y: land(x, z) })),
-    rivers: [], ways: waysOn(area), field: f, sea, lake: new Float32Array(nx * nz), cover, squash: { above: 300, keep: 1 }, runs: mapRuns,
+    rivers: [], ways: waysOn(area), field: f, sea, lake: lakesOn(area, cell, nx, nz), cover, squash: { above: 300, keep: 1 }, runs: mapRuns,
   });
   writeFileSync(file, text);
   said(`${file}: ${nx} by ${nz}, ${(text.length / 1e6).toFixed(2)} MB; ${PEAKS_ALL.map(([n, x, z]) => `${n} ${top(x, z).toFixed(0)}`).join(', ')}`);

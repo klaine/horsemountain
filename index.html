@@ -8,18 +8,18 @@
   <meta name="theme-color" content="#0b0a09" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icon-180.png" />
-  <meta name="description" content="A horse and its rider, or a skier, down a winter mountain, watched or ridden. Choose the resort, the light game, the Lyngen Alps or Senja." />
+  <meta name="description" content="A horse and its rider, or a skier, down a winter mountain, watched or ridden. Choose the resort, the light game, the Lyngen Alps, Senja or Kilpisjärvi." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&family=Cormorant+Garamond:ital,wght@1,600&display=swap" />
   <!-- The page the site opens on (asked: "create a opening page where the user chooses between the light and heavy version before
        loading further"): written by hand, not built, and a few kilobytes, so that nothing of the game is fetched until one of the
-       four is chosen. `resort.html`, `light.html`, `lyngen/` and `senja/` are the game as built (`npm run build`), all running `play.js`. An address that
+       five is chosen. `resort.html`, `light.html`, `lyngen/`, `senja/` and `kilpisjarvi/` are the game as built (`npm run build`), all running `play.js`. An address that
        asks for something, as the game's own did while it was this page (`#g2-3`, `?world=w2-8`), is sent on to the game with it. -->
   <script>
     (() => {
       const q = location.search, h = location.hash;
-      if (q || h) { const a = new URLSearchParams(q); location.replace((a.has('light') ? 'light.html' : a.has('lyngen') || h === '#lyngen' ? 'lyngen/' : a.has('senja') || h === '#senja' ? 'senja/' : 'resort.html') + q + h); }
+      if (q || h) { const a = new URLSearchParams(q); location.replace((a.has('light') ? 'light.html' : a.has('lyngen') || h === '#lyngen' ? 'lyngen/' : a.has('senja') || h === '#senja' ? 'senja/' : a.has('kilpisjarvi') || h === '#kilpisjarvi' ? 'kilpisjarvi/' : 'resort.html') + q + h); }
     })();
   </script>
   <style>
@@ -57,7 +57,7 @@
   <main>
     <h1><span class="horse">GRAND HORSE</span><span class="mountain">Mountain</span></h1>
     <div class="rule" role="presentation"></div>
-    <p class="lead">A horse and its rider, or a skier, down a winter mountain, watched or ridden. There are four of it: choose one, and it is fetched.</p>
+    <p class="lead">A horse and its rider, or a skier, down a winter mountain, watched or ridden. There are five of it: choose one, and it is fetched.</p>
     <div class="two">
       <a class="card" id="resort" href="resort.html">
         <span class="tag" data-tag="suits" hidden>Suits this device</span><span class="tag was" data-tag="last" hidden>Last played</span>
@@ -103,6 +103,17 @@
         </ul>
         <span class="go"><span>about 9 MB to fetch</span><b>Play</b></span>
       </a>
+      <a class="card" id="kilpisjarvi" href="kilpisjarvi/">
+        <span class="tag was" data-tag="last" hidden>Last played</span>
+        <h2>Kilpisjärvi</h2>
+        <span class="kind">real fells</span>
+        <ul>
+          <li>Saana, over a frozen lake in the far north-west of Finland, where three countries meet</li>
+          <li>One run of 3.2 km, falling 500 m, and twenty-five kilometres of open fell each way to roam, by sled, quad, helicopter or parachute; no village yet</li>
+          <li>Terrain: contains data from Kartverket, the National Land Survey of Finland and ArcticDEM (Polar Geospatial Center), CC BY 4.0. Woods: © ESA WorldCover, CC BY 4.0. Roads and buildings: © OpenStreetMap contributors and Overture Maps, ODbL</li>
+        </ul>
+        <span class="go"><span>about 7 MB to fetch</span><b>Play</b></span>
+      </a>
     </div>
     <footer>Each can be changed for another from the game's menu.</footer>
   </main>
@@ -112,12 +123,12 @@
       const tag = (id, what) => { const t = document.querySelector(`#${id} [data-tag="${what}"]`); if (t) t.hidden = false; };
       let last = null;
       try { last = localStorage.getItem('slope.version'); } catch { /* (no storage: nothing kept) */ }
-      if (last === 'resort' || last === 'light' || last === 'lyngen' || last === 'senja') tag(last, 'last');
+      if (last === 'resort' || last === 'light' || last === 'lyngen' || last === 'senja' || last === 'kilpisjarvi') tag(last, 'last');
       const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820, lean = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4;
       const suits = phone || lean ? 'light' : 'resort';
       tag(suits, 'suits');
       document.getElementById(suits).classList.add('first');
-      for (const id of ['resort', 'light', 'lyngen', 'senja']) document.getElementById(id).addEventListener('click', () => { try { localStorage.setItem('slope.version', id); } catch { /* (not kept) */ } });
+      for (const id of ['resort', 'light', 'lyngen', 'senja', 'kilpisjarvi']) document.getElementById(id).addEventListener('click', () => { try { localStorage.setItem('slope.version', id); } catch { /* (not kept) */ } });
       // (Kept for when there is no network, `sw.js`: over https, which is where it is served; not where it is being worked on.)
       if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { /* (not kept: played from the network as ever) */ });
     })();

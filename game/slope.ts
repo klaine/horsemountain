@@ -455,7 +455,7 @@ const loading = (() => {
  * A file the page needs, fetched once and counted as it comes in. (Where the host packs it for the way, its size on arrival is not
  * said; then it is taken as about as large as the file is kept, and grown if it comes larger.)
  */
-const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.26e6, 'g2-map.json': 0.38e6, 'lyngen.json': 7.5e6, 'lyngen-map.json': 0.31e6, 'senja.json': 9.4e6, 'senja-map.json': 0.76e6, 'w2.json': 1.08e6, 'w2-3.json': 1.29e6, 'w2-10.json': 1.2e6, 'w2-2.json': 0.97e6, 'w2-17.json': 1.01e6, 'w2-41.json': 1.41e6, 'w2-map.json': 0.3e6 };
+const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.26e6, 'g2-map.json': 0.38e6, 'lyngen.json': 7.5e6, 'lyngen-map.json': 0.31e6, 'senja.json': 9.4e6, 'senja-map.json': 0.76e6, 'kilpisjarvi.json': 6.87e6, 'kilpisjarvi-map.json': 0.64e6, 'w2.json': 1.08e6, 'w2-3.json': 1.29e6, 'w2-10.json': 1.2e6, 'w2-2.json': 0.97e6, 'w2-17.json': 1.01e6, 'w2-41.json': 1.41e6, 'w2-map.json': 0.3e6 };
 const fetching = new Map<string, Promise<ArrayBuffer>>();
 const fetchCounted = (url: string): Promise<ArrayBuffer> => {
   let made = fetching.get(url);
@@ -533,7 +533,7 @@ async function start() {
   /**
    * The real lands (`realLands.ts`), and the first of them, the Lyngen Alps (asked: "i'd like to have lyngen alps based fork for my horse mountain game"): the same game on real land, the
    * country about Lyngseidet in the far north of Norway, cut from Kartverket's survey of it (`lyngen/tools/lyngen.ts`), on a page of its own,
-   * `lyngen/` (`__lyngen`; `?lyngen` on `game.html`); and Senja, `senja/`, the same way. `real` is which of them this is, if any. As the light game, it has no village yet: what the resort's village gives
+   * `lyngen/` (`__lyngen`; `?lyngen` on `game.html`); and Senja, `senja/`, and Kilpisjärvi, `kilpisjarvi/`, the same way. `real` is which of them this is, if any. As the light game, it has no village yet: what the resort's village gives
    * (bounties, the crown's shards) is not asked for in either, `noVillage`.
    */
   const real = light ? undefined : Object.keys(REAL_LANDS).find((k) => (win as Record<string, unknown>)[`__${k}`] === true) ?? Object.keys(REAL_LANDS).find((k) => query.has(k));
@@ -1347,7 +1347,7 @@ async function start() {
       if (where) Object.assign(made, { name: `${slice.worldName}, ${where}`, short: where });
       // (Where its top lies in the world: each run's land is laid with its own top at the middle of the scene.)
       // (The sea, on real land, which comes down to it: `slopeSea.ts`. On what draws simply, without the mountains in it. `?sea=0` without.)
-      if (made.bounds && slice && isReal(slice.world) && query.get('sea') !== '0') {
+      if (made.bounds && slice && isReal(slice.world) && !REAL_LANDS[slice.world].inland && query.get('sea') !== '0') {
         const drift = vec2(time.mul(CLOUDS.wind[0]), time.mul(CLOUDS.wind[1])).mul(0.00018);
         const sky = (dir: SkyN): SkyN => {
           const { light, hides, thick } = cloudsOver(dir, uSun, drift, (at: SkyN) => (texture(cloudMap, at) as SkyN).r);
@@ -3276,7 +3276,7 @@ async function start() {
    * seven pilots in eight had fallen off its drop 573 metres down, and the one that had not set its gold; with a hard landing there
    * a loss of speed and not a fall (`OFF_DROP`), all eight come down in 233 to 236.5 s.)
    */
-  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.18, 'g2-2': 1.33, 'g2-3': 1.15, 'g2-4': 1.39, 'g2-5': 1.1, 'g2-6': 1.08, lyngen: 1.24, senja: 1.14 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
+  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.18, 'g2-2': 1.33, 'g2-3': 1.15, 'g2-4': 1.39, 'g2-5': 1.1, 'g2-6': 1.08, lyngen: 1.24, senja: 1.14, kilpisjarvi: 1.24 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
   /** The piste begun, on a land that carries several, each with a top of its own (`of`, in the runs); none, the land's own run. */
   const begunWay = (): LandWay | null => (land.ways && runKind !== landKind ? land.ways[startWay()] ?? null : null);
   const wayTall = (w: LandWay, d: number) => { const p = w.at(d, 0); return land.height(p.x, p.z); };
