@@ -26,6 +26,8 @@ export interface InBore { off: number; side: number; y: number; s: number; dx: n
 interface Bore extends Road { closed: boolean; shutStart: boolean }
 
 const CELL = 48;
+/** And those a point is asked about in, metres (`by`); how far off a road's edge its stretches are kept in the squares' lists. */
+const SMALL = 8, BY = 12;
 /** What a strip is, for its material (`aRoad`): packed snow 0, asphalt 1, the same in a tunnel 2; a footpath, the railway, and that in a tunnel. */
 const TROD = -1, RAILS = -3, BORED_RAILS = -4;
 /** A built bridge (`spans`): how far past its road its walls stand, how thick they and its deck are, and from pier to pier. */
@@ -73,7 +75,7 @@ export class Roads {
         }
         continue;
       }
-      const id = this.roads.push({ paved: r.paved, bridge: r.bridge, rail: r.k === 'R', half: r.width / 2, bank: r.bridge ? 0 : r.k === 'R' ? 0.16 : r.k === 'T' ? 0.2 : r.k === 'G' ? 0.18 : r.width > 6.1 ? 0.42 : 0.3, rank: ROAD_RANK[r.k] ?? 0, over: r.over, x, z, y, on, into, onto }) - 1, reach = r.width / 2 + 12;
+      const id = this.roads.push({ paved: r.paved, bridge: r.bridge, rail: r.k === 'R', half: r.width / 2, bank: r.bridge ? 0 : r.k === 'R' ? 0.16 : r.k === 'T' ? 0.2 : r.k === 'G' ? 0.18 : r.width > 6.1 ? 0.42 : 0.3, rank: ROAD_RANK[r.k] ?? 0, over: r.over, x, z, y, on, into, onto }) - 1, reach = r.width / 2 + BY;
       for (let i = 1; i < n; i++) {
         const seg = id * 65536 + i, x0 = Math.floor((Math.min(x[i], x[i - 1]) - reach) / CELL), x1 = Math.floor((Math.max(x[i], x[i - 1]) + reach) / CELL), z0 = Math.floor((Math.min(z[i], z[i - 1]) - reach) / CELL), z1 = Math.floor((Math.max(z[i], z[i - 1]) + reach) / CELL);
         for (let q = z0; q <= z1; q++) for (let p = x0; p <= x1; p++) {
@@ -95,9 +97,24 @@ export class Roads {
     const u = x - ax - dx * t, v = z - az - dz * t;
     return Math.sqrt(u * u + v * v);
   }
+  /**
+   * The stretches of road that may be within `reach` of a point, in the order they were laid. Of a square of `CELL` metres, those by the point's own
+   * small square alone, picked out when first asked for: a tile of the ground asks at each of its points, and again about each for its slopes, nearly
+   * all of them by no road, and going over every stretch of the large square for each was most of what laying a tile took. A minute after
+   * coming down by parachute on the Ahr the ground about was still being laid.
+   */
+  private by(x: number, z: number, reach: number): number[] | null {
+    const p = Math.floor(x / CELL), q = Math.floor(z / CELL), key = this.key(p, q), list = this.cells.get(key);
+    if (!list || reach > BY) return list ?? null;
+    let small = this.small.get(key);
+    if (!small) this.small.set(key, (small = []));
+    const n = CELL / SMALL, a = Math.min(n - 1, Math.floor((x - p * CELL) / SMALL)), b = Math.min(n - 1, Math.floor((z - q * CELL) / SMALL)), k = b * n + a;
+    return (small[k] ??= list.filter((seg) => { const r = this.roads[Math.floor(seg / 65536)]; return this.from(r, seg % 65536, p * CELL + (a + 0.5) * SMALL, q * CELL + (b + 0.5) * SMALL) <= r.half + BY + SMALL * 0.71; }));
+  }
+  private small = new Map<number, number[][]>();
   /** The road a point is on or nearest beside, by its edge, within `reach` of that; the greater where two are ridden over at once. */
   at(x: number, z: number, reach = 0, bridges = true, but?: Road): OnRoad | null {
-    const list = this.cells.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL)));
+    const list = this.by(x, z, reach);
     if (!list) return null;
     let best: Road | null = null, bestAt = 0, bestT = 0, bestOff = 0, least = reach;
     for (const seg of list) {

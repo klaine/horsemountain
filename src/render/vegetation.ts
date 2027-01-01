@@ -6,6 +6,7 @@ import {
 import { MeshStandardNodeMaterial, PhysicalLightingModel } from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { giveWay } from './giving';
+import { firstOfMany } from './wideShade';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Rng } from '../core/rng';
 import { CardSet } from './scene';
@@ -890,10 +891,24 @@ export interface CardOptions {
   /** How far off they are drawn, in metres, shrinking away before it, where not at any distance; and how large the blocks they are drawn in. */
   reach?: number;
   block?: number;
+  /** The corner those blocks are laid out from, x and z; nought, where not given. */
+  from?: readonly [number, number];
 }
 
 /** How far a bare crown seen from afar hides what is behind it, for how much of its picture is wood. */
 const HAZE = 1.9;
+
+/**
+ * How large the blocks of a kind of painted tree are to be: twice as large each way where it stands thinly. (A birch or a fir here and there
+ * among the oaks was in as many blocks as the oaks were, some seventy trees to each, and four in ten of a frame's calls on the Ahr's hills.)
+ */
+function roomier(set: CardSet, block: number, [fromX, fromZ]: readonly [number, number] = [0, 0]): number {
+  const held = new Set<number>(), count = set.matrices.length / 16;
+  for (let i = 0; i < count; i++) held.add(Math.floor((set.matrices[i * 16 + 12] - fromX) / block) * 65536 + Math.floor((set.matrices[i * 16 + 14] - fromZ) / block));
+  return count < held.size * SPARSE ? block * 2 : block;
+}
+/** How few of a kind to a block are few. */
+const SPARSE = 120;
 
 export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, options?: CardOptions): InstancedMesh[] {
   // Whole trees stand far off, are never dropped for distance, and are drawn in large lots.
@@ -902,7 +917,7 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
   // (Each block is a draw call: at twelve metres to a block of grass an island had two and a half thousand of them, and the frame
   // was spent issuing them. Blocks four times the area cost a little more drawing at the edge of the range, where the cards shrink
   // away by themselves, and far fewer calls.)
-  const block = options?.block ? options.block : whole ? 220 : ground ? (set.kind === 'grass' ? 24 : 40) : 48;
+  const block = options?.block ? (whole ? roomier(set, options.block, options.from) : options.block) : whole ? roomier(set, 220) : ground ? (set.kind === 'grass' ? 24 : 40) : 48;
   const flags = vegFlags();
   // Grass is drawn two ways: near the eye as real blades, farther off as painted tufts. Each block
   // gets both, and which is drawn, and where one gives way to the other, is settled in `cullCards`
@@ -1093,18 +1108,20 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
   if (turned) { const one = new PlaneGeometry(1, 1); one.translate(0, 0.5, 0); layers.push({ layer: 'facing', base: one, material: materialFor('facing') }); }
 
   // Which block each card falls in.
-  const count = set.matrices.length / 16;
+  const count = set.matrices.length / 16, [fromX, fromZ] = options?.from ?? [0, 0];
   const blocks = new Map<string, number[]>();
   for (let i = 0; i < count; i++) {
-    const key = `${Math.floor(set.matrices[i * 16 + 12] / block)},${Math.floor(set.matrices[i * 16 + 14] / block)}`;
+    const key = `${Math.floor((set.matrices[i * 16 + 12] - fromX) / block)},${Math.floor((set.matrices[i * 16 + 14] - fromZ) / block)}`;
     let list = blocks.get(key);
     if (!list) blocks.set(key, (list = []));
     list.push(i);
   }
-  const meshes: InstancedMesh[] = [];
+  const meshes: InstancedMesh[] = [], halved = levelled === 'whole' && set.shadow && (set.kind === 'pine' || set.kind === 'needle');
   for (const block of blocks.values()) {
     // (Where cards thin out with distance, each block's in an order of their own, dealt from where each stands: the first are the last to go.)
-    const list = thinned ? block.map((i) => ({ i, key: Math.sin(set.matrices[i * 16 + 12] * 12.9898 + set.matrices[i * 16 + 14] * 78.233 + set.matrices[i * 16 + 13] * 37.719) * 43758.5453 })).map((q) => ({ ...q, key: q.key - Math.floor(q.key) })).sort((a, b) => a.key - b.key).map((q) => q.i) : block;
+    const list = thinned ? block.map((i) => ({ i, key: Math.sin(set.matrices[i * 16 + 12] * 12.9898 + set.matrices[i * 16 + 14] * 78.233 + set.matrices[i * 16 + 13] * 37.719) * 43758.5453 })).map((q) => ({ ...q, key: q.key - Math.floor(q.key) })).sort((a, b) => a.key - b.key).map((q) => q.i)
+      // (A conifer's near by, every other one first: the sun's wide shadow picture is given those alone, `wideShade.ts`.)
+      : halved ? [...block.filter((_, k) => !(k & 1)), ...block.filter((_, k) => k & 1)] : block;
     const n = list.length;
     const matrices = new Float32Array(n * 16), colours = new Float32Array(n * 3), centres = new Float32Array(n * 3), stands = new Float32Array(n * 4);
     const trees = levelled ? new Float32Array(n * 4) : null;
@@ -1151,6 +1168,7 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       mesh.computeBoundingSphere();
       mesh.receiveShadow = true;
       mesh.castShadow = set.shadow;
+      if (halved) firstOfMany(mesh, 0.5);
       mesh.matrixAutoUpdate = false;
       mesh.userData.ground = ground;
       mesh.userData.layer = layer === 'far' ? 'far' : split ? layer : sprigs ? 'sprays' : 'whole';

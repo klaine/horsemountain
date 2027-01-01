@@ -8,6 +8,7 @@
  * seen of them across the valley: the hatching on its slopes. They are to be looked
  * at: a skier goes through them, as through the shrubs.
  */
+import { firstPoints } from '../src/render/wideShade';
 import { BufferGeometry, Float32BufferAttribute, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Vector3 } from 'three';
 import { attribute, distance, mix, positionLocal, step, uniform, vec3 } from 'three/tsl';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
@@ -20,6 +21,8 @@ const NEAR = { square: 96, reach: 130 }, REACH = { square: 288, reach: 420 }, AF
 type RGB = [number, number, number];
 const WOOD: RGB = [0.2, 0.17, 0.14], STEM: RGB = [0.1, 0.075, 0.055], CANE: RGB = [0.24, 0.14, 0.08], WIRE: RGB = [0.3, 0.3, 0.31], /* (A row seen from afar: as much snow and air as wood.) */ HAZE: RGB = [0.31, 0.28, 0.27], SNOWY: RGB = [0.86, 0.9, 0.96];
 
+/** How many of a whole stretch's points are its stake and its five stems: eleven sticks of three sides. */
+const BULK = 11 * 18;
 /** A stretch of a row from one stake to the next, along x from nought: 0 whole, 1 as it is seen from some way off, 2 from across the valley. */
 function stretch(level: number): BufferGeometry {
   const at: number[] = [], to: number[] = [], col: number[] = [];
@@ -40,15 +43,17 @@ function stretch(level: number): BufferGeometry {
   } else stick([0, -0.4, 0], [0, 1.85, 0], 0.055, 0.05, WOOD);
   if (level === 1) { stick([0, 0.82, 0], [STAKES, 0.82, 0], 0.075, 0.075, CANE); stick([0, 1.2, 0], [STAKES, 1.2, 0], 0.03, 0.03, HAZE); stick([STAKES / 2, -0.3, 0], [STAKES / 2, 0.85, 0], 0.05, 0.04, STEM); }
   else if (!level) {
+    // (The stakes and stems first, then what is thin: the sun's wide shadow picture is given the first alone, `BULK`.)
+    for (const thin of [false, true]) for (let k = 0; k < 5; k++) {
+      const x = 0.6 + k * 1.2, s = Math.sin(k * 7.1), lean = 0.12 * s, knee: RGB = [x + lean, 0.42, 0.07 * Math.cos(k * 5.3)], head: RGB = [x - lean * 0.4, 0.78, 0];
+      if (thin) {
+        // (Its cane, up from the head and bent down along the wire; and a spur or two of last year's.)
+        stick(head, [x + 0.4, 1.02 + 0.06 * s, 0.03], 0.014, 0.011, CANE); stick([x + 0.4, 1.02 + 0.06 * s, 0.03], [x + 0.98, 0.8, 0], 0.011, 0.007, CANE);
+        stick(head, [x - 0.12, 1.06, -0.04 * s], 0.012, 0.006, CANE);
+      } else stick([x, -0.3, 0], knee, 0.045, 0.036, STEM), stick(knee, head, 0.036, 0.042, STEM);
+    }
     stick([0, 1.85, 0], [0, 1.92, 0], 0.075, 0.04, SNOWY);
     for (const y of [0.8, 1.25, 1.7]) stick([0, y, 0], [STAKES, y, 0], 0.006, 0.006, WIRE);
-    for (let k = 0; k < 5; k++) {
-      const x = 0.6 + k * 1.2, s = Math.sin(k * 7.1), lean = 0.12 * s, knee: RGB = [x + lean, 0.42, 0.07 * Math.cos(k * 5.3)], head: RGB = [x - lean * 0.4, 0.78, 0];
-      stick([x, -0.3, 0], knee, 0.045, 0.036, STEM); stick(knee, head, 0.036, 0.042, STEM);
-      // (Its cane, up from the head and bent down along the wire; and a spur or two of last year's.)
-      stick(head, [x + 0.4, 1.02 + 0.06 * s, 0.03], 0.014, 0.011, CANE); stick([x + 0.4, 1.02 + 0.06 * s, 0.03], [x + 0.98, 0.8, 0], 0.011, 0.007, CANE);
-      stick(head, [x - 0.12, 1.06, -0.04 * s], 0.012, 0.006, CANE);
-    }
   }
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(at, 3)); g.setAttribute('normal', new Float32BufferAttribute(to, 3)); g.setAttribute('color', new Float32BufferAttribute(col, 3));
@@ -101,7 +106,7 @@ export function makeVines(rows: Int16Array, [ox, oz]: readonly [number, number],
       }
     }
     mesh.computeBoundingSphere();
-    mesh.castShadow = !level; mesh.receiveShadow = level < 2; mesh.matrixAutoUpdate = false; mesh.name = `vines ${level}`;
+    mesh.castShadow = !level; if (!level) firstPoints(mesh, BULK); mesh.receiveShadow = level < 2; mesh.matrixAutoUpdate = false; mesh.name = `vines ${level}`;
     stretches += count;
     return mesh;
   };

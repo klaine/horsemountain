@@ -27,6 +27,7 @@ import type { CardSet } from '../src/render/scene';
 import { makeSiteMaterial } from '../src/render/siteMaterial';
 import { doneGenerating, generateTextureSet, type TextureSet } from '../src/render/textures';
 import { cullCards, makeCards, paintCards, treeGrownMap, treeLevels, type TreeLevel, treeShare, vegetationUniforms } from '../src/render/vegetation';
+import { firstPoints, stoutFirst } from '../src/render/wideShade';
 import { giveWay } from '../src/render/giving';
 
 /** What lies on the world's land (`COVER` in the game's `src/core/world.ts`). */
@@ -393,13 +394,13 @@ function kitOf(texSize: number) {
 
 /** Cards of a planting made into meshes, each kind's painting made once; trees' cards at the level they are drawn at, with the kit's materials. */
 /** (`block`, how large a piece of ground each mesh of them has, metres, if not as its kind has.) */
-function cardsOf(k: NonNullable<typeof kit>, sets: CardSet[], level: TreeLevel, block?: number): InstancedMesh[] {
+function cardsOf(k: NonNullable<typeof kit>, sets: CardSet[], level: TreeLevel, block?: number, from?: readonly [number, number]): InstancedMesh[] {
   const out: InstancedMesh[] = [];
   for (const set of sets) {
     let t = k.painted.get(set.kind);
     if (!t) k.painted.set(set.kind, (t = paintCards(set.kind)));
     // (Sprigs only for trees grown whole, and cached materials reused directly without constructing throwaway TSL graphs per block.)
-    for (const m of makeCards(set, t, level, { sprigs: level === 'whole', materials: k.cards, ...(block ? { block } : {}) })) out.push(m);
+    for (const m of makeCards(set, t, level, { sprigs: level === 'whole', materials: k.cards, ...(block ? { block } : {}), from })) out.push(m);
   }
   return out;
 }
@@ -470,6 +471,8 @@ export function paintNearer(on: boolean): void { paintedNear = on; setLevels(); 
  * How far off, in metres, the soft shadows at the trees' feet are drawn, and in blocks how large; and the shrubs, knee high (they were
  * drawn to the far side of the valley, where none is a point of the picture: four in five of all the woods' draw calls).
  */
+/** How far across a conifer's limb is to be, metres, for the sun's wide shadow picture, whose points are three times that. */
+const STOUT = 0.06;
 const SHADED = 620, SHADE_LOT = 160, SHRUBS = 170;
 
 /** The woods of the land about a run; its textures `texSize` across. */
@@ -501,9 +504,9 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
     return (shade = { disc, mat: shadeMat });
   };
   /** The painted trees of some, the shadows at their feet and the shrubs by them, each given as it is made. */
-  function* stand(all: WorldTree[], afar = false): Generator<InstancedMesh> {
+  function* stand(all: WorldTree[], afar = false, lots?: { block: number; from: readonly [number, number] }): Generator<InstancedMesh> {
   // (Far off, a square's all in one: cut in nine as near by, the far woods were six hundred more calls to draw what one in nine does.)
-  for (const m of cardsOf(k, farTrees(all, footAt), 'painted', afar ? 1e6 : undefined)) { m.castShadow = false; yield m; }
+  for (const m of cardsOf(k, farTrees(all, footAt), 'painted', afar ? 1e6 : lots?.block, lots?.from)) { m.castShadow = false; yield m; }
   if (afar) return;
   // Grounded soft contact-shadow discs under every tree trunk so distant evergreens outside the directional shadow box still read as
   // anchored to the snow instead of floating on white. Tilted to each tree's local slope; in blocks, so that those out of sight are not
@@ -613,6 +616,8 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
     const w = b.made.wood.pop();
     if (w) {
       const [name, builder] = w, m = woodMesh(builder, k.barks[`${name}:${level}`], g.sky);
+      // (A conifer's thin limbs are hidden in its needles, and left out of the sun's wide shadow picture; a bare crown's are its shadow.)
+      if (!b.simply && (name === 'barkPine' || name === 'barkFir')) firstPoints(m, stoutFirst(m.geometry, STOUT));
       // (Each point of wood says which tree it is, for the level it is drawn at: `aTree`.)
       m.geometry.setAttribute('aTree', new BufferAttribute(b.made.owners.get(name)!, 4));
       b.out.push(m);
@@ -710,7 +715,9 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
       try {
         // (Those of the land about the run stand there already.)
         for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) { for (const t of treesIn(px + i * QUARTER, pz + j * QUARTER, QUARTER, some, depthAt)) if (t.x < ax || t.x > bx || t.z < az || t.z > bz) trees.push(share < 1 ? { ...t, tall: t.tall * larger } : t); yield; }
-        for (const m of stand(trees, afar !== false)) { m.visible = false; mine.push(m); group.add(m); yield; }
+        // (A tile's painted trees in four, by its own corner: by a grid of their own, two hundred and twenty metres to a tile's five hundred, they
+        // were in up to sixteen, most of them slivers, and each a call for every kind of tree: half of a frame's calls on a wooded hillside.)
+        for (const m of stand(trees, afar !== false, { block: size / 2, from: [px, pz] })) { m.visible = false; mine.push(m); group.add(m); yield; }
         done = true;
       } finally { if (!done) letGoOf(); }
       return { trees, show: (on) => { for (const m of mine) { m.visible = on; if (on) standing.push(m); } }, dispose: letGoOf };
