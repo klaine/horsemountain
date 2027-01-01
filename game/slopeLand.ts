@@ -125,7 +125,9 @@ export interface Land {
   kickable(s: number, left: number, length: number, least?: number): boolean;
   /** What is seen of it, and keeping that about a point as it moves (the groomed slope's goes on with the skier). */
   group: Group;
-  keepAbout(x: number, z: number, high?: number): void;
+  keepAbout(x: number, z: number, high?: number, room?: number): void;
+  /** Whether its finer ground is being laid now. */
+  laying?(): boolean;
   /**
    * Whether it may be gone about in, away from its run as far as its land goes (`slopeTiles.ts`), and not only out past the poles for a
    * moment: `roam` then says no more than whether the ground there has come. And how that ground comes and goes, for scripts.
@@ -2020,12 +2022,13 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     drawnAt,
     ...(roads ? { onRoad: (x: number, z: number) => !Number.isNaN(roads.floor(x, z)) || !!roads.at(x, z, 0.4), trodden: (x: number, z: number) => (roads.at(x, z, 0.4)?.road.rank ?? 0) < 0, nearRoad: (x: number, z: number, reach: number, paved?: boolean) => roads.nearest(x, z, reach, paved), roadAhead: (x: number, z: number, y: number, dx: number, dz: number, look: number) => roads.ahead(x, z, y, dx, dz, look), goIn: (x: number, z: number, y: number) => roads.goIn(x, z, y), eyeIn: (p: { x: number; y: number; z: number }) => roads.eyeIn(p) } : {}),
     ...(wide ? { bounds: [wide.x0, wide.z0, wide.x0 + (wide.nx - 1) * wide.cell, wide.z0 + (wide.nz - 1) * wide.cell] as [number, number, number, number] } : {}),
-    keepAbout: (x, z, high = 0) => {
+    keepAbout: (x, z, high = 0, room = 0) => {
       const now = performance.now(), share = lastLod.within < TERRAIN_LOD.normal.within ? 0.6 : 1;
-      under16?.update(x, z, now, share); tiles?.update(x, z, now, share, Math.max(0, high)); outWoods?.update(x, z, share);
+      under16?.update(x, z, now, share); tiles?.update(x, z, now, share, Math.max(0, high), room); outWoods?.update(x, z, share);
       trains?.settle(x, z, besideRoads, come);
     },
     ...(vines ? { standing: () => ({ woods: outWoods?.stats(), houses: houses?.stats(), vines: vines.stats() }) } : {}),
+    ...(tiles ? { laying: () => tiles!.busy() } : {}),
     open: !!tiles, tileStats: tiles ? () => ({ ...tiles!.stats(), ...(under16 ? { blocks: under16.stats() } : {}), ...(outWoods ? { woods: outWoods.stats() } : {}), ...(houses ? { houses: houses.stats() } : {}) }) : undefined, lod, lodStats, fog: wide ? [5000, 24000] : [3000, 11000], sun: SUN, sky: 1.0, shade, evening: { sun: EVENING_SUN, shade: () => (eveningShade ??= ridgeShade(far, near, EVENING_SUN)) },
     // (None painted on a land whose finer tiles have trees of their own: seen from afar the painted woods were a grey band along every
     // shore, with the snow ending above it (asked: "because it is winter in this game, the snow line can go all the way down to coast

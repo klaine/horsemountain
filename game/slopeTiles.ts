@@ -13,8 +13,14 @@ import { type TileSet, unpackFine, unpackTile } from '../src/core/skiSlice';
 const REACH = { near: 1400, far: 3200, more: 250 };
 /** How many are fetched at once; how long until one that did not come is asked for again, at first and at most (seconds). */
 const FETCHES = 6, AGAIN = [2, 30];
-/** How much of a frame making them may take, milliseconds (a step begun is finished); how far ahead of the eye they are wanted, seconds. */
-const BUDGET = 3, AHEAD = 8;
+/**
+ * How much of a frame making them may take, milliseconds (a step begun is finished): at least, and, where the frame has the time to spare
+ * (`room`), up to so much of that and no more than the most; and at least, while any of the ground to be ridden on about here is not there yet, as after a leap (`bare`). At a
+ * steady three, a minute and more went by after coming down by parachute before the ground about was all there. How far ahead of the eye they are wanted, seconds.
+ */
+const BUDGET = { least: 3, most: 12, share: 0.7, bare: 6 }, AHEAD = 8;
+/** How long a tile's finer heights are waited for before it is made without them, where there is another to make meanwhile, ms. */
+const PATIENCE = 2500;
 
 /**
  * And finer still, close about the eye, where the land has them (`TileSet.fine`; asked: "Fine terrain could be streamed for the vicinity?",
@@ -38,11 +44,12 @@ export interface Tile {
   /** How it is drawn now. */
   kind: TileKind | null;
 }
-interface Kept extends Tile { has: boolean; fetching: AbortController | null; finer: AbortController | null; tries: number; after: number; /** When it may be made again, having failed to be. */ remake: number; made: TileMade | null }
+interface Kept extends Tile { has: boolean; /** When its heights came. */ since: number; fetching: AbortController | null; finer: AbortController | null; tries: number; after: number; /** When it may be made again, having failed to be. */ remake: number; made: TileMade | null }
 
 export interface Tiles {
   /** A frame of it, the eye at a point, so `high` over the ground: `share` of its reach, less on a device that is spared. */
-  update(x: number, z: number, now: number, share: number, high?: number): void;
+  /** `room`: what the last frame left unused of its time, in milliseconds, this among what it used. */
+  update(x: number, z: number, now: number, share: number, high?: number, room?: number): void;
   /** The ground's height at a point, as its tile has it; `NaN` where none has come. */
   height(x: number, z: number): number;
   /** Whether a tile lies at a point, made as the ground that is ridden. */
@@ -51,7 +58,9 @@ export interface Tiles {
   drawn(x: number, z: number): boolean;
   /** Whether there is a tile there at all, come or not. */
   has(x: number, z: number): boolean;
-  stats(): { fetched: number; near: number; close: number; here: number; far: number; fetching: number; waiting: number; failed: number; bytes: number; longest: number };
+  /** Whether any is being made, or was in the last frame: between two of them none is for a moment. */
+  busy(): boolean;
+  stats(): { fetched: number; near: number; close: number; here: number; far: number; fetching: number; waiting: number; failed: number; bytes: number; longest: number; /** How many have been made, and how long that took in all, ms. */ made: number; spent: number };
   dispose(): void;
 }
 
@@ -70,9 +79,9 @@ export function streamTiles(set: TileSet, o: {
   const { across, squares, margin, cell } = set, down = set.down ?? across, west = set.west ?? 0, north = set.north ?? 0, REACHES = o.reach ?? REACH, size = squares * cell, n = squares + 1 + 2 * margin, bits = atob(set.has), half = o.fine && set.fine ? atob(set.fine.has) : '', metre = half ? atob(set.fine!.metre) : '';
   const tiles: Kept[] = Array.from({ length: across * down }, (_, k) => ({
     row: Math.floor(k / across), column: k % across, x0: o.x0 + ((k % across) - west) * size, z0: o.z0 + (Math.floor(k / across) - north) * size,
-    data: null, fine: null, by: 1, came: null, half: null, quarter: null, finer: null, has: ((bits.charCodeAt(k >> 3) >> (k & 7)) & 1) === 1, fetching: null, tries: 0, after: 0, remake: 0, kind: null, made: null,
+    data: null, fine: null, by: 1, came: null, half: null, quarter: null, finer: null, has: ((bits.charCodeAt(k >> 3) >> (k & 7)) & 1) === 1, since: 0, fetching: null, tries: 0, after: 0, remake: 0, kind: null, made: null,
   }));
-  let making: { t: Kept; kind: TileKind; steps: Generator<void, TileMade> } | null = null, gone = false, bytes = 0, longest = 0;
+  let making: { t: Kept; kind: TileKind; steps: Generator<void, TileMade> } | null = null, gone = false, bytes = 0, longest = 0, count = 0, spent = 0, lately = 0;
   let last: { x: number; z: number; now: number } | null = null, vx = 0, vz = 0;
   const from = (t: Kept, x: number, z: number) => Math.hypot(Math.max(t.x0 - x, 0, x - t.x0 - size), Math.max(t.z0 - z, 0, z - t.z0 - size));
   const at = (x: number, z: number): Kept | null => {
@@ -90,6 +99,7 @@ export function streamTiles(set: TileSet, o: {
       t.came = new Uint8Array(whole);
       t.data = unpackTile(t.came, n);
       t.data = o.lay(t);
+      t.since = performance.now();
       t.tries = 0; bytes += packed.size;
     } catch {
       // (Not come: asked for again, each time after twice as long; one let go of as it was fetched, whenever it is next wanted.)
@@ -123,7 +133,7 @@ export function streamTiles(set: TileSet, o: {
   const giveUp = () => { making?.steps.return(undefined as never); making = null; };
 
   return {
-    update(x, z, now, share, high = 0) {
+    update(x, z, now, share, high = 0, room = 0) {
       // (Wanted from a little ahead of where the eye is, the way it goes; not after a leap, as onto another piste's top.)
       if (last && now > last.now) {
         const dt = (now - last.now) / 1000, k = Math.min(1, dt), dx = (x - last.x) / dt, dz = (z - last.z) / dt;
@@ -143,13 +153,16 @@ export function streamTiles(set: TileSet, o: {
         if (d < far || t.data) wanted.push({ t, d });
       }
       wanted.sort((a, b) => a.d - b.d);
+      // (Some of the fetches left for those close by, once they have come: with all of them taken, the ground underfoot had waited for its finer
+      // heights until the last tile three kilometres off was there.)
+      const close = FINE.close * share, here = FINE.here * share, finerWanted = ({ t, d }: { t: Kept; d: number }) => !!half && !!t.data && told(half, t) && Math.hypot(d, high) < close && (!t.half || (!t.quarter && told(metre, t) && Math.hypot(d, high) < here));
+      const some = wanted.some((w) => finerWanted(w) && !w.t.finer) ? FETCHES / 2 : FETCHES;
       for (const { t } of wanted) {
-        if (fetching >= FETCHES) break;
+        if (fetching >= some) break;
         if (t.data || t.fetching || now < t.after) continue;
         fetching++; void get(t, now);
       }
       // (Those close by asked for finer, once they have come, the nearest first.)
-      const close = FINE.close * share, here = FINE.here * share;
       if (half) for (const { t, d } of wanted) {
         if (!told(half, t)) continue;
         const from = Math.hypot(d, high);
@@ -164,10 +177,14 @@ export function streamTiles(set: TileSet, o: {
         if (t.half && from < close + (is > 1 ? FINE.more : 0)) return 'close';
         return d < near + (is > 0 ? REACHES.more : 0) ? 'near' : 'far';
       };
-      const until = performance.now() + BUDGET;
+      // (One whose finer heights are on their way left until they are here, if there is another to make: each had been made two and three times over,
+      // as the one came and then the other.)
+      const soon = (w: { t: Kept; d: number }) => finerWanted(w) && w.t.tries === 0 && now - w.t.since < PATIENCE;
+      const begun = performance.now(), bare = wanted.some((w) => w.d < near && !!w.t.data && RANK[w.t.kind ?? 'far'] < 1);
+      const until = begun + Math.min(BUDGET.most, Math.max(bare ? BUDGET.bare : BUDGET.least, BUDGET.share * (room + lately)));
       do {
         if (!making) {
-          const next = wanted.find((w) => w.t.data && w.t.kind !== kindOf(w) && now >= w.t.remake);
+          const due = (w: { t: Kept; d: number }) => !!w.t.data && w.t.kind !== kindOf(w) && now >= w.t.remake, next = wanted.find((w) => due(w) && !soon(w)) ?? wanted.find(due);
           if (!next) break;
           const kind = kindOf(next);
           making = { t: next.t, kind, steps: o.make(next.t, kind) };
@@ -179,12 +196,13 @@ export function streamTiles(set: TileSet, o: {
         try { step = making.steps.next(); } catch (e) { console.warn('a piece of the land could not be made', e); making = null; t.remake = now + 5000; break; }
         longest = Math.max(longest, performance.now() - t0);
         if (step.done) {
-          making = null;
+          making = null; count++;
           t.made?.dispose();
           t.made = step.value; t.kind = kind;
           t.made.show(true); o.covered(t, true);
         }
       } while (performance.now() < until);
+      spent += lately = performance.now() - begun;
     },
     height(x, z) {
       const t = at(x, z);
@@ -195,9 +213,10 @@ export function streamTiles(set: TileSet, o: {
     ready: (x, z) => RANK[at(x, z)?.kind ?? 'far'] > 0,
     drawn: (x, z) => !!at(x, z)?.kind,
     has: (x, z) => !!at(x, z)?.has,
+    busy: () => !!making || lately > 0.5,
     stats: () => ({
       fetched: tiles.filter((t) => t.data).length, near: tiles.filter((t) => t.kind && t.kind !== 'far').length, close: tiles.filter((t) => t.kind === 'close').length, here: tiles.filter((t) => t.kind === 'here').length, far: tiles.filter((t) => t.kind === 'far').length,
-      fetching: tiles.filter((t) => t.fetching || t.finer).length, waiting: tiles.filter((t) => t.data && !t.kind).length, failed: tiles.filter((t) => t.tries > 0).length, bytes, longest: Math.round(longest),
+      fetching: tiles.filter((t) => t.fetching || t.finer).length, waiting: tiles.filter((t) => t.data && !t.kind).length, failed: tiles.filter((t) => t.tries > 0).length, bytes, longest: Math.round(longest), made: count, spent: Math.round(spent),
     }),
     dispose() { gone = true; for (const t of tiles) letGo(t); giveUp(); },
   };

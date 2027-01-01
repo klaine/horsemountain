@@ -26,8 +26,10 @@ export interface InBore { off: number; side: number; y: number; s: number; dx: n
 interface Bore extends Road { closed: boolean; shutStart: boolean }
 
 const CELL = 48;
-/** And those a point is asked about in, metres (`by`); how far off a road's edge its stretches are kept in the squares' lists. */
-const SMALL = 8, BY = 12;
+/** And those a point is asked about in, metres (`by`); how far off a road's edge its stretches are kept in the squares' lists, and in those for what is asked close by one only. */
+const SMALL = 8, BY = 12, BESIDE = 3.5;
+/** A stretch of a road as a point is asked of it: its first end, how far it goes on and that squared, and whether it is the road's last either way. */
+interface Stretch { road: Road; i: number; ax: number; az: number; dx: number; dz: number; long: number; ends: boolean }
 /** What a strip is, for its material (`aRoad`): packed snow 0, asphalt 1, the same in a tunnel 2; a footpath, the railway, and that in a tunnel. */
 const TROD = -1, RAILS = -3, BORED_RAILS = -4;
 /** A built bridge (`spans`): how far past its road its walls stand, how thick they and its deck are, and from pier to pier. */
@@ -88,7 +90,8 @@ export class Roads {
       }
     }
   }
-  private key(p: number, q: number) { return (q + 32768) * 65536 + p + 32768; }
+  /** (Within thirty bits, which a browser keeps as a whole number: larger, each was looked up as a fraction is, several times as slowly.) */
+  private key(p: number, q: number) { return (q + 16384) * 32768 + p + 16384; }
   private t = 0;
   /** How far a point is from a road's `i`th stretch; `t`, how far along that is, left behind. */
   private from(r: Road, i: number, x: number, z: number) {
@@ -103,28 +106,47 @@ export class Roads {
    * all of them by no road, and going over every stretch of the large square for each was most of what laying a tile took. A minute after
    * coming down by parachute on the Ahr the ground about was still being laid.
    */
-  private by(x: number, z: number, reach: number): number[] | null {
-    const p = Math.floor(x / CELL), q = Math.floor(z / CELL), key = this.key(p, q), list = this.cells.get(key);
-    if (!list || reach > BY) return list ?? null;
-    let small = this.small.get(key);
-    if (!small) this.small.set(key, (small = []));
-    const n = CELL / SMALL, a = Math.min(n - 1, Math.floor((x - p * CELL) / SMALL)), b = Math.min(n - 1, Math.floor((z - q * CELL) / SMALL)), k = b * n + a;
-    return (small[k] ??= list.filter((seg) => { const r = this.roads[Math.floor(seg / 65536)]; return this.from(r, seg % 65536, p * CELL + (a + 0.5) * SMALL, q * CELL + (b + 0.5) * SMALL) <= r.half + BY + SMALL * 0.71; }));
+  private by(x: number, z: number, reach: number): Stretch[] | null {
+    const p = Math.floor(x / CELL), q = Math.floor(z / CELL);
+    // (Asked point after point, nearly always of the square last asked of.)
+    if (p !== this.lastP || q !== this.lastQ) {
+      const key = this.key(p, q), list = this.cells.get(key);
+      let here = list ? this.squares.get(key) : null;
+      if (list && !here) this.squares.set(key, (here = { all: list.map((seg) => this.stretch(seg)), beside: [], about: [] }));
+      this.lastP = p; this.lastQ = q; this.lastSquare = here ?? null;
+    }
+    const here = this.lastSquare;
+    if (!here || reach > BY) return here && here.all;
+    const n = CELL / SMALL, a = Math.min(n - 1, Math.floor((x - p * CELL) / SMALL)), b = Math.min(n - 1, Math.floor((z - q * CELL) / SMALL)), k = b * n + a, far = reach > BESIDE ? BY : BESIDE, lists = reach > BESIDE ? here.about : here.beside;
+    return (lists[k] ??= here.all.filter(({ road, i }) => this.from(road, i, p * CELL + (a + 0.5) * SMALL, q * CELL + (b + 0.5) * SMALL) <= road.half + far + SMALL * 0.71));
   }
-  private small = new Map<number, number[][]>();
+  private readonly squares = new Map<number, { all: Stretch[]; beside: Stretch[][]; about: Stretch[][] }>();
+  private lastP = NaN; private lastQ = NaN; private lastSquare: { all: Stretch[]; beside: Stretch[][]; about: Stretch[][] } | null = null;
+  private readonly stretches = new Map<number, Stretch>();
+  private stretch(seg: number): Stretch {
+    let s = this.stretches.get(seg);
+    if (!s) {
+      const road = this.roads[Math.floor(seg / 65536)], i = seg % 65536, ax = road.x[i - 1], az = road.z[i - 1], dx = road.x[i] - ax, dz = road.z[i] - az;
+      this.stretches.set(seg, (s = { road, i, ax, az, dx, dz, long: dx * dx + dz * dz || 1, ends: i === 1 || i === road.x.length - 1 }));
+    }
+    return s;
+  }
   /** The road a point is on or nearest beside, by its edge, within `reach` of that; the greater where two are ridden over at once. */
   at(x: number, z: number, reach = 0, bridges = true, but?: Road): OnRoad | null {
     const list = this.by(x, z, reach);
     if (!list) return null;
     let best: Road | null = null, bestAt = 0, bestT = 0, bestOff = 0, least = reach;
-    for (const seg of list) {
-      const road = this.roads[Math.floor(seg / 65536)], i = seg % 65536;
+    for (let k = 0; k < list.length; k++) {
+      const { road, i, ax, az, dx, dz, long, ends } = list[k];
       if (road === but || (!bridges && road.bridge)) continue;
-      const off = this.from(road, i, x, z), t = this.t;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / long)), u = x - ax - dx * t, v = z - az - dz * t, far = u * u + v * v, most = road.half + least;
+      // (Further off than the best so far can be bettered from: most are.)
+      if (far > most * most * 1.000001 + 1e-9) continue;
+      const off = Math.sqrt(far);
       // (Under it by more than a wheel's height: not there for the one riding. Over it, or nobody near, before whatever it crosses.)
       if (road.bridge && Math.abs(this.rider.x - x) < 60 && Math.abs(this.rider.z - z) < 60 && this.rider.y < road.y[i - 1] + (road.y[i] - road.y[i - 1]) * t - 2) continue;
       // (Past a road's end, only where there is no other: about where a side road ends, on the middle of a road going uphill, all had been level with that end, and a step to be driven over.)
-      const past = Math.max(-0.01 * (road.bridge ? road.over + 6 : road.over), off - road.half) + ((t === 0 && i === 1) || (t === 1 && i === road.x.length - 1) ? 0.1 : 0);
+      const past = Math.max(-0.01 * (road.bridge ? road.over + 6 : road.over), off - road.half) + (ends && ((t === 0 && i === 1) || (t === 1 && i === road.x.length - 1)) ? 0.1 : 0);
       // (Of two that are as good, the nearer: on a road all its stretches near by are. Taking the first, the road had stayed level some way past
       // each of its points going uphill, and then stepped up by as much as forty centimetres, where it was drawn even.)
       if (past < least || (best && past === least && off < bestOff)) { least = past; best = road; bestAt = i; bestT = t; bestOff = off; }

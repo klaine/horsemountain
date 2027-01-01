@@ -4086,7 +4086,7 @@ async function start() {
       frame: (x, z, hint) => base.frame(x - ox, z - oz, hint),
       at: (s_, left) => { const a = base.at(s_, left); return { ...a, x: a.x + ox, z: a.z + oz }; },
       onRoad: base.onRoad && ((x, z) => base.onRoad!(x - ox, z - oz)), wet: base.wet && ((x, z) => base.wet!(x - ox, z - oz)),
-      keepAbout: (x, z, high) => base.keepAbout(x - ox, z - oz, high),
+      keepAbout: (x, z, high, room) => base.keepAbout(x - ox, z - oz, high, room),
       lod: base.lod && ((x, z, detail) => base.lod!(x - ox, z - oz, detail)),
       lodStats: base.lodStats && (() => base.lodStats!()),
       trees: base.trees && ((eye, seconds) => base.trees!(out(eye), seconds)),
@@ -12790,6 +12790,12 @@ async function start() {
   const applyTreeDetail = (d: TreeDetail) => { setTreeDetail(d); treeDetailButtons.forEach((b, i) => b.classList.toggle('on', treeChoices[i][1] === d)); };
   applyTreeDetail(asDetail(query.get('treedetail')) ?? asDetail(kept('treeDetail')) ?? 'normal');
   /** Watches a frame's length, in milliseconds, and draws at fewer points or more as frames keep coming slowly or with room to spare. */
+  /**
+   * How long the land has been laid at a stretch, ms; and how long that puts off leaving out an effect. Coming to new ground, frames are slow for as long as it
+   * is laid, which no effect is to blame for, and leaving one out has shaders made: the picture had stood still three seconds on the way down by parachute.
+   */
+  let laidFor = 0;
+  const LAYING = 40000;
   const adapt = (interval: number) => {
     // (A gap of more than a second is the page put aside, not a slow frame. And a single long frame, as when shaders are made, is not
     // slowness: it takes three in a row.)
@@ -12799,8 +12805,9 @@ async function start() {
     const floorMs = auto.best > 25 ? 1000 / 32 : 1000 / 62;
     const target = Math.max(auto.best, floorMs);
     auto.hold -= interval;
+    laidFor = land.laying?.() ? laidFor + interval : 0;
     if (interval > target * 1.3) { auto.slow += interval; auto.slowFrames++; auto.fast = 0; } else { auto.slow = Math.max(0, auto.slow - interval * 0.5); auto.slowFrames = 0; auto.fast = interval < target * 1.12 ? auto.fast + interval : 0; }
-    if (auto.slow > 500 && auto.slowFrames >= 3 && auto.hold <= 0 && (autoScale > 0.5 || autoDrop < 3)) {
+    if (auto.slow > 500 && auto.slowFrames >= 3 && auto.hold <= 0 && (autoScale > 0.5 || (autoDrop < 3 && (!laidFor || laidFor > LAYING)))) {
       // (A step left over half the points each way; else the next of what else costs most, held longer, for its shaders to be made.)
       Object.assign(auto, { slow: 0, slowFrames: 0, fast: 0, hold: autoScale > 0.5 ? 1200 : 3000 });
       if (autoScale > 0.5) autoTo(Math.max(0.5, autoScale * 0.85)); else dropTo(autoDrop + 1);
@@ -13161,8 +13168,17 @@ async function start() {
    * went wrong said over the picture, the first time, so that it can be told of.
    */
   let frameFailed = false;
+  /**
+   * What the last frame left unused of the time the screen gives one, milliseconds, for the land to be laid in (`keepAbout`). That time is the least
+   * there has been between two frames of late, a sixtieth of a second at the most: by what there was last, frames that came too slowly would have been
+   * given the more to do, and stayed slow.
+   */
+  let roomLeft = 0, lastShown = 0, quickest = 1000 / 60;
   const frame = async (shown: number) => {
-    try { await frameOnce(shown); framesGone = 0; } catch (e) {
+    const begun = performance.now(), apart = shown - lastShown;
+    lastShown = shown;
+    if (apart > 4) quickest = Math.min(1000 / 60, apart, quickest + 0.02);
+    try { await frameOnce(shown); framesGone = 0; roomLeft = quickest - (performance.now() - begun); } catch (e) {
       console.error(e);
       frameGone(e);
       if (!frameFailed) { frameFailed = true; tell('Something went wrong', String((e as Error)?.message ?? e).slice(0, 140), true, 8); }
@@ -13561,7 +13577,7 @@ async function start() {
     stepRunEnd();
     // (Where the skier is: on its skis, lain in the snow, or in the arm's hands or thrown.)
     const where = cat ? cat.at.clone() : focus();
-    land.keepAbout(where.x, where.z, where.y - ground(where.x, where.z));
+    land.keepAbout(where.x, where.z, where.y - ground(where.x, where.z), roomLeft);
     stepTrains((mode === 'watch' ? playing && !scrubbing : playing && !menuOpen) ? dt : 0, where);
     stepCave(dt, now / 1000);
     // (In a tunnel, the eye kept inside it, and the day dimmed as in a cave.)
