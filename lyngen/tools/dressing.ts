@@ -1,5 +1,6 @@
 /**
- * A surveyed land's glaciers, fields and buildings (`src/core/realGround.ts`), from open sources, as fetched into `terrain/<land>/`:
+ * A surveyed land's glaciers, fields and buildings (`src/core/realGround.ts`), from open sources (Senja's are its own, `senja/tools/senja.ts`);
+ * Lyngen's, as fetched into `terrain/lyngen/` (`readIce`, `readFields`, `readHouses`):
  *  - `ice/bre-9.json`, the glaciers' outlines: NVE's glacier atlas (NLOD), taken from satellite in 2018 and 2019;
  *  - `fields/ar50.json`, the farmed land: NIBIO's AR50 (NLOD), drawn for 1:20 000 and coarser, tilled (24) apart from grazed (25);
  *  - `houses/bygning.gml`, the buildings: Kartverket's Matrikkelen Bygningspunkt (CC BY 4.0), each a point and what it is used for.
@@ -25,10 +26,19 @@ const off = (x: number, z: number, [a, b]: [number, number], [p, q]: [number, nu
 const smooth = (a: number, b: number, v: number) => { const t = Math.max(0, Math.min(1, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
 const areaOf = (r: Ring) => Math.abs(r.reduce((n, [a, b], k) => { const [p, q] = r[(k + 1) % r.length]; return n + a * q - p * b; }, 0)) / 2;
 
-export function groundOf(folder: string, [east, north]: [number, number], box: { x0: number; z0: number; cell: number; nx: number; nz: number }, height: Height): { ground: RealGround; glaciers: number; ice: number; broken: number; fields: number; farmed: number; field: (x: number, z: number) => boolean } {
-  const here = (p: number[]): [number, number] => [p[0] - east, north - p[1]];
-  const ice = (JSON.parse(readFileSync(`${folder}/ice/bre-9.json`, 'utf8')).features as { geometry: { rings: number[][][] } }[]).map((f) => shapeOf(f.geometry.rings.map((r) => r.map(here))));
-  const farm = (JSON.parse(readFileSync(`${folder}/fields/ar50.json`, 'utf8')) as { id: number; farm: number; rings: number[][] }[]).map((f) => ({ ...shapeOf(f.rings.map((r) => Array.from({ length: r.length / 2 }, (_, k) => here([r[2 * k], r[2 * k + 1]])))), id: f.id, tilled: f.farm !== 25 }));
+/** A glacier's outline and a field's, in metres from the land's middle; a field tilled or grazed. */
+export type Ice = Ring[];
+export interface Field { id: string | number; tilled: boolean; rings: Ring[] }
+export function readIce(folder: string, [east, north]: [number, number]): Ice[] {
+  return (JSON.parse(readFileSync(`${folder}/ice/bre-9.json`, 'utf8')).features as { geometry: { rings: number[][][] } }[]).map((f) => f.geometry.rings.map((r) => r.map((p) => [p[0] - east, north - p[1]] as [number, number])));
+}
+export function readFields(file: string, [east, north]: [number, number]): Field[] {
+  return (JSON.parse(readFileSync(file, 'utf8')) as { id: string | number; farm: number; rings: number[][] }[]).map((f) => ({ id: f.id, tilled: f.farm !== 25, rings: f.rings.map((r) => Array.from({ length: r.length / 2 }, (_, k) => [r[2 * k] - east, north - r[2 * k + 1]] as [number, number])) }));
+}
+
+export function groundOf(fields: Field[], glaciers: Ice[], box: { x0: number; z0: number; cell: number; nx: number; nz: number }, height: Height): { ground: RealGround; glaciers: number; ice: number; broken: number; fields: number; farmed: number; field: (x: number, z: number) => boolean } {
+  const ice = glaciers.map(shapeOf);
+  const farm = fields.map((f) => ({ ...shapeOf(f.rings), id: f.id, tilled: f.tilled }));
   const { x0, z0, cell, nx, nz } = box, n = nx * nz, sd = new Float32Array(n).fill(-1e9), kind = new Uint8Array(n), REACH = 63;
   let whole = 0, brokenUp = 0;
   /** A shape laid onto the lattice, each point as far inside its edge, or outside, as it is; `told` where it is further in than any before. */
@@ -72,7 +82,7 @@ export function groundOf(folder: string, [east, north]: [number, number], box: {
   }
   const edge = new Uint8Array(n);
   for (let k = 0; k < n; k++) { if (sd[k] > -REACH) edge[k] = Math.max(1, Math.min(255, Math.round(128 + 2 * sd[k]))); else kind[k] = 0; }
-  return { ground: { x0, z0, cell, nx, nz, edge, kind }, glaciers: ice.length, ice: (whole * cell * cell) / 1e6, broken: brokenUp / whole, fields: farm.length, farmed, field: (x, z) => farm.some((s) => within(s, x, z)) };
+  return { ground: { x0, z0, cell, nx, nz, edge, kind }, glaciers: ice.length, ice: (whole * cell * cell) / 1e6, broken: whole ? brokenUp / whole : 0, fields: farm.length, farmed, field: (x, z) => farm.some((s) => within(s, x, z)) };
 }
 
 /** By what a building is used for (the register's three figures): how it is drawn, and its length, breadth and height to the eaves, metres. */
@@ -99,9 +109,22 @@ function madeAs(use: string): [number, number, number, number] {
 /** Paints (`PAINTS` in `slopeHouses.ts`): white, red, ochre, grey blue, dark stain, weathered grey, grey green. */
 const PAINTED: Record<number, number[]> = { [HOUSE.home]: [0, 0, 0, 0, 1, 1, 2, 2, 3, 4, 6], [HOUSE.shed]: [1, 1, 1, 5, 5, 0, 4], [HOUSE.cabin]: [4, 4, 4, 5, 1, 6], [HOUSE.barn]: [1, 1, 1, 1, 0, 5], [HOUSE.hall]: [0, 0, 3, 5, 6, 2], [HOUSE.church]: [0], [HOUSE.bales]: [0] };
 
-export function housesOf(folder: string, [east, north]: [number, number], height: Height, roads: RoadLine[], keepOff: (x: number, z: number, r: number) => boolean, field: (x: number, z: number) => boolean): { houses: House[]; read: number; left: Record<string, number> } {
-  const text = readFileSync(`${folder}/houses/bygning.gml`, 'utf8').split('<wfs:member>').slice(1), left: Record<string, number> = {}, gone = (why: string) => { left[why] = (left[why] ?? 0) + 1; };
-  const asked = text.map((m) => ({ id: /bygningsnummer>(\d+)/.exec(m)?.[1] ?? '0', at: /<gml:pos>([\d.]+) ([\d.]+)/.exec(m), use: /bygningstype>(\d+)/.exec(m)?.[1] ?? '999', status: /bygningsstatus>(\w+)/.exec(m)?.[1] ?? '' }));
+/**
+ * A building as its source has it, in metres from the land's middle: what it is used for, by the register's figures (`use`), or as it is drawn
+ * (`kind`), and where the source has its outline, how long and broad it is and which way it lies; a boathouse lies end on to the water.
+ */
+export interface Building { id: string; x: number; z: number; use?: string; kind?: number; boat?: boolean; long?: number; broad?: number; way?: number; /** Allowed, and not built yet; or with no place told. */ status?: string }
+export function readHouses(folder: string, [east, north]: [number, number]): Building[] {
+  return readFileSync(`${folder}/houses/bygning.gml`, 'utf8').split('<wfs:member>').slice(1).map((m) => {
+    const at = /<gml:pos>([\d.]+) ([\d.]+)/.exec(m), use = /bygningstype>(\d+)/.exec(m)?.[1] ?? '999';
+    return { id: /bygningsnummer>(\d+)/.exec(m)?.[1] ?? '0', x: at ? Number(at[1]) - east : NaN, z: at ? north - Number(at[2]) : NaN, use, boat: use === '183', status: /bygningsstatus>(\w+)/.exec(m)?.[1] ?? '' };
+  });
+}
+/** The usual measures of each kind, where its use is not told: its height to the eaves is always made up. */
+const USUAL: Record<number, [number, number, number]> = { [HOUSE.home]: [11, 8, 4.4], [HOUSE.shed]: [7, 5.5, 2.5], [HOUSE.cabin]: [8.5, 6.5, 2.6], [HOUSE.barn]: [23, 10.5, 5], [HOUSE.hall]: [24, 13, 5.5], [HOUSE.church]: [21, 9.5, 6] };
+
+export function housesOf(asked: Building[], height: Height, roads: RoadLine[], keepOff: (x: number, z: number, r: number) => boolean, field: (x: number, z: number) => boolean): { houses: House[]; read: number; left: Record<string, number> } {
+  const left: Record<string, number> = {}, gone = (why: string) => { left[why] = (left[why] ?? 0) + 1; };
   const CELL = 64, key = (x: number, z: number) => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
   // The roads by squares, each piece of each, for the nearest to a house.
   const by = new Map<string, { a: [number, number]; b: [number, number]; half: number }[]>();
@@ -120,19 +143,21 @@ export function housesOf(folder: string, [east, north]: [number, number], height
   };
   const put = (h: House) => { houses.push(h); const k = key(h.x, h.z); placed.set(k, [...(placed.get(k) ?? []), h]); };
   const stands = (h: House) => !about(placed, h.x, h.z, 45).some((q) => clash(h, q)) && !about(by, h.x, h.z, 40).some((p) => [[h.x, h.z] as [number, number], ...corners(h)].some(([x, z]) => off(x, z, p.a, p.b) < p.half + 1));
-  const jobs: { use: string; h: House; rng: Rng }[] = [];
+  const jobs: { h: House; rng: Rng }[] = [];
   for (const o of asked) {
     // (Allowed to be begun, `IG`, is not yet built.)
-    if (!o.at || o.status === 'IG') { gone(o.at ? 'not built yet' : 'no place'); continue; }
-    const rng = new Rng('houses').fork(o.id), x = Number(o.at[1]) - east, z = north - Number(o.at[2]), y = height(x, z);
+    if (o.x !== o.x || o.status === 'IG') { gone(o.x === o.x ? 'not built yet' : 'no place'); continue; }
+    const rng = new Rng('houses').fork(o.id), { x, z } = o, y = height(x, z);
     if (!(y > 0.8)) { gone('off the land or in the sea'); continue; }
     if (keepOff(x, z, 22)) { gone('on the piste'); continue; }
-    const [kind, long, broad, tall] = madeAs(o.use), size = rng.range(0.86, 1.16);
+    const [kind, long, broad, tall] = o.kind === undefined ? madeAs(o.use ?? '999') : [o.kind, ...USUAL[o.kind]], told = o.long !== undefined && o.broad !== undefined, size = rng.range(0.86, 1.16);
     // Which way: along the road it stands by, or now and then end on to it; else along the hillside; a boathouse end on to the water.
     const near = about(by, x, z, 90).map((p) => ({ p, d: off(x, z, p.a, p.b) })).sort((a, b) => a.d - b.d)[0], gx = height(x + 10, z) - height(x - 10, z), gz = height(x, z + 10) - height(x, z - 10);
-    const level = Math.atan2(gx, -gz), way = o.use === '183' && y < 12 ? level + Math.PI / 2 : near && near.d < 90 ? Math.atan2(near.p.b[1] - near.p.a[1], near.p.b[0] - near.p.a[0]) + (rng.next() < 0.24 ? Math.PI / 2 : 0) : level + rng.range(-0.15, 0.15);
+    const level = Math.atan2(gx, -gz), way = o.way !== undefined ? o.way : o.boat && y < 12 ? level + Math.PI / 2 : near && near.d < 90 ? Math.atan2(near.p.b[1] - near.p.a[1], near.p.b[0] - near.p.a[0]) + (rng.next() < 0.24 ? Math.PI / 2 : 0) : level + rng.range(-0.15, 0.15);
     const paints = PAINTED[kind];
-    jobs.push({ use: o.use, rng, h: { x, z, y, way, long: long * size, broad: broad * rng.range(0.92, 1.08) * Math.sqrt(size), tall: tall * rng.range(0.92, 1.1), kind, paint: paints[Math.floor(rng.next() * paints.length)] } });
+    // (Told: as it is, but no longer nor broader than the file has room for, and its ridge along it.)
+    const stout = rng.range(0.92, 1.08);
+    jobs.push({ rng, h: { x, z, y, way, long: told ? Math.min(60, Math.max(3, o.long!)) : long * size, broad: told ? Math.min(30, Math.max(2.4, o.broad!)) : broad * stout * Math.sqrt(size), tall: tall * rng.range(0.92, 1.1), kind, paint: paints[Math.floor(rng.next() * paints.length)] } });
   }
   // The largest first, each where the register has it: turned as its neighbours are or made smaller until it stands clear of them, moved aside a little; else left out.
   jobs.sort((a, b) => b.h.long * b.h.broad - a.h.long * a.h.broad || a.h.x - b.h.x || a.h.z - b.h.z);

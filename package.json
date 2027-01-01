@@ -11,6 +11,8 @@
     "skirun": "tsx tools/skiRun.ts",
     "lyngen": "tsx lyngen/tools/lyngen.ts",
     "ahr": "tsx ahr/tools/ahr.ts",
+    "senja": "tsx senja/tools/senja.ts",
+    "kilpisjarvi": "tsx kilpisjarvi/tools/kilpisjarvi.ts",
     "village": "tsx tools/village.ts",
     "sculpt": "tsx tools/sculpt.ts",
     "report": "node tools/report.mjs"

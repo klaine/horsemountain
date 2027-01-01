@@ -46,6 +46,8 @@ struct FrameUniforms {
     float4 foldWave;       // x = center_x, y = center_z, z = front_radius, w = width
     float4 foldFx;         // x = seam_glow, y = invert_tinge, z = active(0/1), w = pad
     float4 dungeonLights[16]; // xyz = world pos, w = power (>0 warm firelight, <0 cool cyan glow)
+    float4 giveA[8];       // trees bent aside (`giveWay`): xyz = foot or where its boughs are pushed, w = reach (<0 boughs, 0 none)
+    float4 giveB[8];       // xy = lean (rad) or push (m) along x and z; whole: z = its height; boughs: zw = its foot
 };
 
 struct SkierUniforms {

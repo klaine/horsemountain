@@ -9,6 +9,7 @@
  * metres and the country round about at sixteen, in winter: snow on all of it but where the ground is too steep for snow to lie, the
  * lakes frozen, and trees where the world has woods. Scene coordinates are the world's, less the run's top.
  */
+import { coreOf, type Met, stoutOf } from './slopeGive';
 import { Roads } from './slopeRoads';
 import { River } from './slopeRiver';
 import { Trains } from './slopeTrain';
@@ -106,11 +107,12 @@ export interface Land {
   /**
    * The tree nearest a body `r` metres across its middle at (`x`, `z`) that it is into, if one is: where its trunk stands, how far out
    * from it its trunk and the dense lower boughs about it reach, and how tall it is. (Only off the piste: none stands on the run.)
+   * `firm`: what stops one, a stout tree's trunk alone, its boughs giving way, and none of those thin enough to give (`slopeGive.ts`).
    */
   /** The nearest tree, or house's wall, within `r` metres; `of`, the house itself, one and the same all along its walls. */
-  treeNear?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number; house?: boolean; of?: { x: number; z: number } } | null;
+  treeNear?(x: number, z: number, r: number, firm?: boolean): { x: number; z: number; r: number; tall: number; house?: boolean; of?: { x: number; z: number } } | null;
   /** The trees standing within `r` metres of a point, for steering between them. */
-  treesAbout?(x: number, z: number, r: number): { x: number; z: number; r: number; tall: number }[];
+  treesAbout?(x: number, z: number, r: number): Met[];
   /** Where this land's own scene begins in the world it is cut from, metres east and south (for saying where in the world a place is). */
   origin?: [number, number];
   /** Whether a point can be ridden, off the piste: on the land drawn about the run (none given, anywhere). */
@@ -138,6 +140,8 @@ export interface Land {
   /** Whether the road at a point is no more than a footpath; and the nearest road (no footpath) to a point: where on it, and which way it goes. */
   trodden?(x: number, z: number): boolean;
   nearRoad?(x: number, z: number, reach: number, paved?: boolean): { x: number; z: number; way: number; paved: boolean } | null;
+  /** Where the road at a point goes, for a buggy to follow (`Roads.ahead`). */
+  roadAhead?(x: number, z: number, y: number, dx: number, dz: number, look: number): { x: number; z: number } | null;
   /** Whether a point is on a road: ploughed, so no loose snow to sink into. */
   onRoad?(x: number, z: number): boolean;
   /** Its river, on a land that has one laid; and whether a point is in its water, and not on a bridge over it. */
@@ -301,18 +305,23 @@ const smooth01 = (t: number) => { const c = Math.min(1, Math.max(0, t)); return 
  * the world each land is cut from (asked: "there used to be more forests"). The resort's world was grown, its mountains made twice as
  * large, and the world's cover keeps its woods below some 300 metres, under nearly all of the land about the pistes; the rest of what
  * is low and gentle there it calls heath, or, being steeper than the world it was grown from, rock. Here the woods stand on the lower
- * slopes about Threewaters and thin out up the mountain. In Lyngen, seventy degrees north, they give out lower. (`WOODS_UP` in `native/src/hm_world.c` too.)
+ * slopes about Threewaters and thin out up the mountain. In Lyngen and on Senja, seventy degrees north, they give out lower. (`WOODS_UP` in `native/src/hm_world.c` too.)
  */
-const WOODS_UP: Record<string, number> = { g2: 520, lyngen: 380 };
+const WOODS_UP: Record<string, number> = { g2: 520, lyngen: 380, senja: 380, kilpisjarvi: 620 };
 /** The worlds whose woods are birch to the treeline (`BIRCHES` in `slopeTrees.ts`). */
-const BIRCH_WOODS = new Set(['lyngen', 'ahr']);
+const BIRCH_WOODS = new Set(['lyngen', 'senja', 'kilpisjarvi', 'ahr']);
 /** And those where what is bare among them is oak and beech instead (`OAKS` there). */
 const OAK_WOODS = new Set(['ahr']);
+/**
+ * Where the wind off the open sea keeps the steep faces bare (`uBlown`), by how much: Senja's, which in every photograph of them in winter are
+ * dark rock streaked with snow, had been white to their tops. Saana's cliffs, a dark band round it over the snow, by less.
+ */
+export const BLOWN: Record<string, number> = { senja: 1, kilpisjarvi: 0.6 };
 /**
  * A run left as the snow fell (asked: "can we have a bit deeper snow ungroomed piste here, but still have the jumps/kickers"): how deep
  * the loose snow on its path is to ride, as a share of what lies off a groomed one (`DEEP` in `slope.ts`), and no grooming drawn on it.
  */
-const LOOSE: Record<string, number> = { lyngen: 0.45 };
+const LOOSE: Record<string, number> = { lyngen: 0.45, senja: 0.45, kilpisjarvi: 0.45 };
 /**
  * Trees on the run itself (asked: "the trees can also extend a bit more on the path, so there can be some sense of skiing between the
  * trees"): where its line lies `s` down it (to the left of the land's own), and how far to either side of that none stands. From there
@@ -505,11 +514,11 @@ function marksOf(g: RealGround): { map: Texture; at: [number, number, number, nu
 }
 
 /** A land's two materials where it is drawn simply: snow, and bare rock where it is too steep for it to lie (as `gridMesh` has it), told by how each point faces. */
-function plainLook(powderMap: Texture, far: Grid, wide: Grid | null | undefined, birches: boolean): { look: GameLook; fill(cover: Uint8Array, beyond: Uint8Array | null): void; dispose(): void } {
+function plainLook(powderMap: Texture, far: Grid, wide: Grid | null | undefined, birches: boolean, blown: number): { look: GameLook; fill(cover: Uint8Array, beyond: Uint8Array | null): void; dispose(): void } {
   const paint = woodsPaint(powderMap, far, wide, birches);
   const of = (across: number, glints: boolean) => {
-    const m = new MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.95 }), white = vec3(0.871, 0.913, 0.977), rock = vec3(0.34, 0.33, 0.32);
-    m.colorNode = paint.over(texture(powderMap, positionLocal.xz.div(across)).rgb.mul(mix(rock, markedGround(white, positionWorld, length(vec2(length(dFdx(positionWorld.xz)), length(dFdy(positionWorld.xz))))).rgb as unknown as Snowed, smoothstep(0.616, 0.788, normalLocal.y))) as unknown as Snowed);
+    const m = new MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.95 }), white = vec3(0.871, 0.913, 0.977), rock = vec3(0.34, 0.33, 0.32).mul(1 - 0.4 * blown);
+    m.colorNode = paint.over(texture(powderMap, positionLocal.xz.div(across)).rgb.mul(mix(rock, markedGround(white, positionWorld, length(vec2(length(dFdx(positionWorld.xz)), length(dFdy(positionWorld.xz))))).rgb as unknown as Snowed, smoothstep(0.616 + 0.07 * blown, 0.788 + 0.05 * blown, normalLocal.y))) as unknown as Snowed);
     if (glints) glinting(m, snowGlints(float(0.45)));
     return m;
   };
@@ -534,13 +543,12 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   /** Its real glaciers and fields, a picture for the snow to read (`markedGround`), and its real buildings (`slopeHouses.ts`), where it has them. */
   const laidOut = dress?.ground ? { ...dress.ground, x0: dress.ground.x0 - ox, z0: dress.ground.z0 - oz } : null, marksMap = laidOut && files !== undefined && slice.tiles ? marksOf(laidOut) : null;
   setGroundMarks(marksMap);
-  const houses: Houses | null = dress?.models && files !== undefined ? makeModels(dress.models, [ox, oz], !asked) : dress?.houses && files !== undefined && (slice.tiles || OAK_WOODS.has(slice.world)) ? makeHouses(dress.houses, [ox, oz], !asked) : null;
   const inField = (x: number, z: number) => { if (!laidOut) return false; const i = Math.round((x - laidOut.x0) / laidOut.cell), j = Math.round((z - laidOut.z0) / laidOut.cell); return i >= 0 && j >= 0 && i < laidOut.nx && j < laidOut.nz && laidOut.edge[j * laidOut.nx + i] > 132 && height(x, z) < ICE_ABOVE; };
   const snow = shift(slice.snow), near = shift(slice.near), far = shift(slice.far), wide = slice.wide && shift(slice.wide);
   // (Drawn simply, a land that has finer tiles is the same open mountain, its meshes, tiles and roads as the detailed one's, in two plain
   // materials: asked, of a phone, "i cant find the buggy or helicopter in simple snow mode". Without the rock broken finer, the boulders or
   // the detailed woods, which are what it cost.)
-  const simple = !asked && slice.tiles && files !== undefined ? plainLook(powderMap, far, wide, BIRCH_WOODS.has(slice.world)) : null, game = asked ?? simple?.look;
+  const simple = !asked && slice.tiles && files !== undefined ? plainLook(powderMap, far, wide, BIRCH_WOODS.has(slice.world), BLOWN[slice.world] ?? 0) : null, game = asked ?? simple?.look;
 
   /** The snow at a metre on a smooth curve through the sixteen points about (Catmull and Rom's), where all of them are snow. */
   const catmull = (p0: number, p1: number, p2: number, p3: number, t: number) => p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
@@ -598,6 +606,9 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   /** And its river, its bed in the land's own heights. */
   const river = roadFile?.rivers?.length ? new River(roadFile.rivers, ox, oz) : null, inRiver = (x: number, z: number) => !!river?.wet(x, z) && !roads?.at(x, z, 0.4);
   const trains = roads && roadFile?.trains ? new Trains(roadFile.trains, ox, oz, (x, z) => roads.railBored(x, z)) : null;
+  // (Its buildings, stood clear of its roads.)
+  const stood = dress?.houses?.flatMap((h) => { if (!roads) return [h]; const q = roads.clearOf({ ...h, x: h.x - ox, z: h.z - oz }); return q ? [{ ...q, x: q.x + ox, z: q.z + oz }] : []; });
+  const houses: Houses | null = dress?.models && files !== undefined ? makeModels(dress.models, [ox, oz], !asked) : stood && files !== undefined && slice.tiles ? makeHouses(stood, [ox, oz], !asked) : null;
   /** The height of the ground; and as it is for the one riding, who may be in a tunnel under it, on its floor (`goIn`). */
   const heightHere = (x: number, z: number): number => { const y = roads ? roads.floor(x, z) : NaN; return y === y ? y : height(x, z); };
   const height = (x: number, z: number): number => {
@@ -1484,6 +1495,12 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     // The country: the game's far sheet. How high each point stands in its range (0 at its foot, 1 about where rock takes over, from the
     // world's own heights) and how much of a hollow it is; water where the sea is (a lake is frozen, and snow lies on it).
     const fH = (i: number, j: number) => far.data[Math.max(0, Math.min(far.nz - 1, j)) * far.nx + Math.max(0, Math.min(far.nx - 1, i))];
+    /**
+     * A height as the coarse land's triangles are fitted to it, where they may stand `within` metres off: the sea far under the shore, not level
+     * with it. Level with it, a triangle was let run from a low shore half a kilometre out over a fjord, a hand above the water, and lay there
+     * as a tongue of snow or a dark sheet until finer land came; so, it is cut at the shore. (Only how they are cut: they are laid where they were.)
+     */
+    const cutAtShore = (y: number, within: number) => (slice.tiles && y < 0.05 ? y - 6 * within : y);
     // (With the near ground let go of at its edge, `look.snowEdge`: the country under its band, just under it, `farSunk`; else, as below.)
     const sunk = look.snowEdge ? farSunk() : null;
     const farY = (i: number, j: number) => fH(i, j) + (sunk ? -sunk[j * far.nx + i] : underNear(far.x0 + i * far.cell, far.z0 + j * far.cell));
@@ -1507,7 +1524,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     const countryPieces = (): Object3D => {
       const all = new Group(), per = slice.tiles ? Math.round((slice.tiles.squares * slice.tiles.cell) / far.cell) : FIT_SMALL;
       // (Past its edge, where it is no whole number of pieces across, as high as at it.)
-      const high = (i: number, j: number) => farY(Math.min(i, far.nx - 1), Math.min(j, far.nz - 1));
+      const high = (i: number, j: number) => { const a = Math.min(i, far.nx - 1), b = Math.min(j, far.nz - 1); return farY(a, b) + cutAtShore(fH(a, b), COUNTRY_WITHIN) - fH(a, b); };
       if (per !== FIT_SMALL) throw new Error('the tiles are not as large as the pieces of the country under them');
       const across = Math.ceil((far.nx - 1) / per), heaps = new Map<number, Heap>();
       for (let j0 = 0; j0 < far.nz - 1; j0 += per) for (let i0 = 0; i0 < far.nx - 1; i0 += per) {
@@ -1566,7 +1583,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
         };
         const vertex = (i: number, j: number) => { const k = j * w.nx + i; let v = ids.get(k); if (v === undefined) ids.set(k, (v = point(i, j, H(i, j)))); return v; };
         const wall = (a: number, b: number, c: number, d: number) => { B.addTriangle(a, b, c); B.addTriangle(b, d, c); B.addTriangle(a, c, b); B.addTriangle(b, c, d); };
-        const any = (small ? fitSmall : fitTile)(i0, j0, BEYOND_WITHIN, H, drawn, (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
+        const any = (small ? fitSmall : fitTile)(i0, j0, BEYOND_WITHIN, (i, j) => cutAtShore(H(i, j), BEYOND_WITHIN), drawn, (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
           // (Between two tiles a skirt, as deep as the two may stand apart. Along the country's edge what lies between that edge, with
           // its point every sixteen metres, and the straight side of a square here is filled: no crack, whichever is the higher.)
           const mi = (ai + bi) / 2, mj = (aj + bj) / 2, across = ai === bi, inner = across ? drawn(Math.floor(mi) - 1, Math.floor(mj)) !== drawn(Math.floor(mi), Math.floor(mj)) : drawn(Math.floor(mi), Math.floor(mj) - 1) !== drawn(Math.floor(mi), Math.floor(mj));
@@ -1678,7 +1695,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       return any ? lit(B, look.far) : null;
     };
     const tileHangs = (x: number, z: number) => 3 + 12 * steepOf(x, z);
-    type TileWoods = { woods: { trees: { x: number; z: number; tall: number }[]; show(on: boolean): void; dispose(): void }; held: number; shown: boolean };
+    type TileWoods = { woods: { trees: { x: number; z: number; tall: number; kind?: string }[]; show(on: boolean): void; dispose(): void }; held: number; shown: boolean };
     const tileWoods = new Map<Tile, TileWoods>(), heightNow = height;
     const tile = function* (t: Tile, kind: TileKind): Generator<void, TileMade> {
       const g = tileGrid(t), size = slice.tiles!.squares * slice.tiles!.cell, made: Mesh[] = [];
@@ -1744,7 +1761,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
           if (on && ground) { t.fine = ground.data; t.by = Math.round(slice.tiles!.cell / ground.cell); ground = null; }
           if (trees && trees.shown !== on) {
             trees.shown = on; trees.woods.show(on);
-            if (on) for (const w of trees.woods.trees) keepTree(w.x, w.z, trunkOf(w.tall), w.tall);
+            if (on) for (const w of trees.woods.trees) keepTree(w.x, w.z, trunkOf(w.tall), w.tall, w.kind);
           }
         },
         dispose: letGo,
@@ -1774,7 +1791,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
             const B = heap.builder, ids = new Map<number, number>();
             const vertex = (i: number, j: number) => { const k = j * n + i; let v = ids.get(k); if (v === undefined) ids.set(k, (v = point(B, i, j))); return v; };
             const hung = (i: number, j: number) => point(B, i, j, 6 + (18 * Math.hypot(H(i + 1, j) - H(i - 1, j), H(i, j + 1) - H(i, j - 1))) / (2 * e));
-            fitSmall(p * per, q * per, COUNTRY_WITHIN, H, () => true, (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
+            fitSmall(p * per, q * per, COUNTRY_WITHIN, (i, j) => cutAtShore(H(i, j), COUNTRY_WITHIN), () => true, (ai, aj, bi, bj, ci, cj) => B.addTriangle(vertex(ai, aj), vertex(bi, bj), vertex(ci, cj)), (ai, aj, bi, bj) => {
               const a = vertex(ai, aj), b = vertex(bi, bj), c = hung(ai, aj), d = hung(bi, bj);
               B.addTriangle(a, b, c); B.addTriangle(b, d, c); B.addTriangle(a, c, b); B.addTriangle(b, c, d);
             });
@@ -1903,13 +1920,14 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   // Where the trees drawn stand, for what goes into them (`Land.treeNear`): the game's own, or those drawn simply; kept in squares of
   // eight metres. How far out each one's trunk and lower boughs reach, from how tall it is.
   // Pack cell coordinates into a single integer key (supports +-32767 cells = +-262 km) to avoid 9 string allocations per `treeNear` call.
-  const TREE_CELL = 8, treeCells = new Map<number, { x: number; z: number; r: number; tall: number }[]>();
+  const TREE_CELL = 8, treeCells = new Map<number, Met[]>();
   const treeKey = (i: number, j: number) => Math.imul(i + 32768, 65536) + (j + 32768);
-  const keepTree = (x: number, z: number, r: number, tall: number) => {
+  const keepTree = (x: number, z: number, r: number, tall: number, kind = 'spruce') => {
     const key = treeKey(Math.floor(x / TREE_CELL), Math.floor(z / TREE_CELL));
     let cell = treeCells.get(key);
     if (!cell) treeCells.set(key, (cell = []));
-    cell.push({ x, z, r, tall });
+    const stout = stoutOf(tall, kind !== 'spruce' && kind !== 'pine');
+    cell.push({ x, z, r, tall, stout, core: coreOf(tall, stout) });
   };
   /** (And one let go of, with the tile it stood on.) */
   const dropTree = (x: number, z: number) => {
@@ -1918,22 +1936,23 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     if (cell && !cell.length) treeCells.delete(key);
   };
   const trunkOf = (tall: number) => Math.min(1.5, Math.max(0.5, 0.1 * tall));
-  if (woodsGrown) for (const t of woodsGrown.group.userData.trees as { x: number; z: number; tall: number }[]) keepTree(t.x, t.z, trunkOf(t.tall), t.tall);
+  if (woodsGrown) for (const t of woodsGrown.group.userData.trees as { x: number; z: number; tall: number; kind?: string }[]) keepTree(t.x, t.z, trunkOf(t.tall), t.tall, t.kind);
   /** Every tree whose foot is within `r` metres. */
   const treesAbout = (x: number, z: number, r: number) => {
-    const out: { x: number; z: number; r: number; tall: number }[] = [];
+    const out: Met[] = [];
     for (let j = Math.floor((z - r) / TREE_CELL); j <= Math.floor((z + r) / TREE_CELL); j++) for (let i = Math.floor((x - r) / TREE_CELL); i <= Math.floor((x + r) / TREE_CELL); i++) {
       for (const t of treeCells.get(treeKey(i, j)) ?? []) if ((t.x - x) ** 2 + (t.z - z) ** 2 < r * r) out.push(t);
     }
     if (houses) out.push(...houses.about(x, z, r));
     return out;
   };
-  const treeNear = (x: number, z: number, r: number) => {
+  const treeNear = (x: number, z: number, r: number, firm = false) => {
     const i0 = Math.floor(x / TREE_CELL), j0 = Math.floor(z / TREE_CELL);
     let best: { x: number; z: number; r: number; tall: number } | null = null, most = Infinity;
     for (let j = j0 - 1; j <= j0 + 1; j++) for (let i = i0 - 1; i <= i0 + 1; i++) for (const t of treeCells.get(treeKey(i, j)) ?? []) {
-      const d = Math.hypot(x - t.x, z - t.z) - t.r - r;
-      if (d < 0 && d < most) { most = d; best = t; }
+      if (firm && !t.core) continue;
+      const d = Math.hypot(x - t.x, z - t.z) - (firm ? t.core! : t.r) - r;
+      if (d < 0 && d < most) { most = d; best = firm ? { x: t.x, z: t.z, r: t.core!, tall: t.tall } : t; }
     }
     // (And a house's wall, as a trunk that would keep one as far out of it.)
     return best ?? houses?.near(x, z, r) ?? null;
@@ -1999,7 +2018,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     ...(trains ? { trains } : {}),
     ...(tiles ? { lands: (x: number, z: number) => about(x, z, (a, b) => tiles!.has(a, b)), tilesCome: come } : {}),
     drawnAt,
-    ...(roads ? { onRoad: (x: number, z: number) => !Number.isNaN(roads.floor(x, z)) || !!roads.at(x, z, 0.4), trodden: (x: number, z: number) => (roads.at(x, z, 0.4)?.road.rank ?? 0) < 0, nearRoad: (x: number, z: number, reach: number, paved?: boolean) => roads.nearest(x, z, reach, paved), goIn: (x: number, z: number, y: number) => roads.goIn(x, z, y), eyeIn: (p: { x: number; y: number; z: number }) => roads.eyeIn(p) } : {}),
+    ...(roads ? { onRoad: (x: number, z: number) => !Number.isNaN(roads.floor(x, z)) || !!roads.at(x, z, 0.4), trodden: (x: number, z: number) => (roads.at(x, z, 0.4)?.road.rank ?? 0) < 0, nearRoad: (x: number, z: number, reach: number, paved?: boolean) => roads.nearest(x, z, reach, paved), roadAhead: (x: number, z: number, y: number, dx: number, dz: number, look: number) => roads.ahead(x, z, y, dx, dz, look), goIn: (x: number, z: number, y: number) => roads.goIn(x, z, y), eyeIn: (p: { x: number; y: number; z: number }) => roads.eyeIn(p) } : {}),
     ...(wide ? { bounds: [wide.x0, wide.z0, wide.x0 + (wide.nx - 1) * wide.cell, wide.z0 + (wide.nz - 1) * wide.cell] as [number, number, number, number] } : {}),
     keepAbout: (x, z, high = 0) => {
       const now = performance.now(), share = lastLod.within < TERRAIN_LOD.normal.within ? 0.6 : 1;

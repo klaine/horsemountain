@@ -156,7 +156,7 @@ export function makeHouses(list: House[], [ox, oz]: readonly [number, number], s
     mesh.computeBoundingSphere();
     const s = mesh.boundingSphere!;
     mesh.castShadow = near; mesh.receiveShadow = true; mesh.visible = false; mesh.matrixAutoUpdate = false; mesh.name = near ? 'houses near' : 'houses far';
-    group.add(mesh); squares.push({ mesh, x: s.center.x, z: s.center.z, round: s.radius, within });
+    squares.push({ mesh, x: s.center.x, z: s.center.z, round: s.radius, within });
   };
   const by = <K,>(items: House[], key: (h: House) => K) => { const out = new Map<K, House[]>(); for (const h of items) { const k = key(h), l = out.get(k); if (l) l.push(h); else out.set(k, [h]); } return out; };
   const cell = (size: number) => (h: House) => `${Math.floor(h.x / size)},${Math.floor(h.z / size)}`;
@@ -168,9 +168,23 @@ export function makeHouses(list: House[], [ox, oz]: readonly [number, number], s
   for (const h of houses) { const k = key(Math.floor(h.x / CELL), Math.floor(h.z / CELL)), l = cells.get(k); if (l) l.push(h); else cells.set(k, [h]); }
   const round = function* (x: number, z: number, r: number) { for (let j = Math.floor((z - r) / CELL); j <= Math.floor((z + r) / CELL); j++) for (let i = Math.floor((x - r) / CELL); i <= Math.floor((x + r) / CELL); i++) yield* cells.get(key(i, j)) ?? []; };
   let shown = 0;
+  // (One of each kind there always, seen or not, for its shaders to be made as the page opens.)
+  const kept = new Set([true, false].flatMap((near) => squares.find((s) => s.mesh.castShadow === near)?.mesh ?? []));
+  for (const m of kept) group.add(m);
   return {
     group,
-    update(from) { eye.value.copy(from); shown = 0; for (const s of squares) if ((s.mesh.visible = Math.hypot(s.x - from.x, s.z - from.z) - s.round < s.within)) shown++; },
+    // (Only those in reach are in the scene at all: Senja has some three thousand squares, a dozen or two of them in sight, and the rest, hidden, were
+    // gone through all the same by every frame, for whether any of them had moved.)
+    update(from) {
+      eye.value.copy(from); shown = 0;
+      for (const s of squares) {
+        const seen = Math.hypot(s.x - from.x, s.z - from.z) - s.round < s.within;
+        if (seen) shown++;
+        s.mesh.visible = seen;
+        if (kept.has(s.mesh) || seen === (s.mesh.parent === group)) continue;
+        if (seen) { group.add(s.mesh); s.mesh.matrixWorldNeedsUpdate = true; } else group.remove(s.mesh);
+      }
+    },
     near(x, z, r) {
       let best: ReturnType<Houses['near']> = null, least = r;
       for (const h of round(x, z, r + 24)) {

@@ -45,8 +45,8 @@ kicker, and mountain birches, low and crooked toward the treeline, stand out ont
 The whole Lyngen peninsula about the run may be ridden, from its northern tip to south of Jiehkkevárri, its highest mountain, and down
 to the sea: its ground comes in tiles at four metres as you near it. Out there deep snow, trees, stones and landings are more forgiving
 than by the run, and a fall only holds you up a moment: you get up where you fell. *Sled* (`G`) calls a rocket sled down to you, to
-drive anywhere, up as well as down, and hop off again; *Fly* (`V`) a helicopter, to fly over all of it (the pointer steers it, the mouse's left button climbs, the right sinks, the wheel sets the throttle; or *Up* and *Down*, `W` and `S`) and step off or jump out of; *Buggy* (`J`) a snow buggy, made for the roads: 160 horsepower from a turbo, an
-automatic with five gears, near 150 km/h on asphalt, 110 on packed snow, some 40 in deep snow, its horse left behind meanwhile (the left button or the up arrow is its gas, the right or the down arrow its brake, `Space`
+drive anywhere, up as well as down, and hop off again; *Fly* (`V`) a helicopter, to fly over all of it (the pointer steers it, the mouse's left button climbs, the right sinks, the wheel sets the throttle; or *Up* and *Down*, `W` and `S`) and step off or jump out of; *Quad* (`J`) a quad, made for the roads: 160 horsepower from a turbo, an
+automatic with five gears, near 150 km/h on asphalt, 110 on packed snow, some 40 in deep snow, following the road by itself while you are not steering (*Road help* in the menu), its horse left behind meanwhile (the left button or the up arrow is its gas, the right or the down arrow its brake, `Space`
 its handbrake, for sliding); and a
 click anywhere on the map drops you there by parachute. A run left for more than half a minute, or begun or helped in any of those
 ways, is not timed. The real roads are there, asphalt or packed snow, with their tunnels, and the marked footpaths trodden in the snow. Its forest stands where
@@ -58,14 +58,31 @@ Terrain and footpaths: contains data from [Kartverket](https://www.kartverket.no
 [NLOD](https://data.norge.no/nlod/en/2.0) made available by Statens vegvesen. Forest and farmland: contains data under NLOD made available by [NIBIO](https://www.nibio.no). Glaciers: contains data under NLOD made available by [NVE](https://www.nve.no). Buildings: contains data from Kartverket's Matrikkelen, CC BY 4.0
 (SR16). How it is made: [`lyngen/README.md`](lyngen/README.md).
 
-**The Ahr valley.** A fourth game, at [/ahr/](https://horsemountain.klaine.net/ahr/) and in a folder of its own (`ahr/`), has real land too: eight kilometres of the
+**The Ahr valley.** A sixth game, at [/ahr/](https://horsemountain.klaine.net/ahr/) and in a folder of its own (`ahr/`), has real land too: eight kilometres of the
 Ahr's hills about Mayschoß, Rech and Kesseling, in the west of Germany, with two ways down the Steinerberg, 2.3 km to Rech and 1.4 km to Kesseling. Its woods, vineyards
 and buildings stand where they do; which kind of tree stands where is a guess by the ground. The Ahr runs
 through it, with the valley's roads, tracks and railway, their bridges and tunnels; two trains go up and down the line and stop at its seven stations. All of it is open, as Lyngen's mountain is: ridden off the poles, by rocket sled,
-helicopter or buggy, or dropped into by parachute from the map; the river is not gone into. `npm run ahr` writes the land.
+helicopter or quad, or dropped into by parachute from the map; the river is not gone into. `npm run ahr` writes the land.
 Terrain: ©GeoBasis-DE / LVermGeoRP 2026, [dl-de/by-2-0](https://www.govdata.de/dl-de/by-2-0), smoothed and cut for the pistes; 3D building models, changed. River, roads, railway, woods, vineyards and ruins: ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL. The hills beyond: [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/), from EU-DEM,
 produced using Copernicus data, and SRTM, courtesy of the U.S. Geological Survey.
+
+**Kilpisjärvi.** A fifth game, at [/kilpisjarvi/](https://horsemountain.klaine.net/kilpisjarvi/) and in a folder of its own (`kilpisjarvi/`): the fells about Saana, in the far north-west of
+Finland, twenty-five kilometres each way, with what of Norway and Sweden lies in them, to where the three countries meet. One run, of 3.2 km, goes from the summit of Saana along its back and down through the
+birches to the road by the lake, falling 500 m. The lakes are frozen and may be ridden over. All that may be done out on the open mountain in Lyngen may be done here.
+
+Terrain: contains data from [Kartverket](https://www.kartverket.no), the [National Land Survey of Finland](https://www.maanmittauslaitos.fi/en) (elevation model 2 m, 12/2026) and ArcticDEM ([Polar Geospatial Center](https://www.pgc.umn.edu/data/arcticdem/)), all CC BY 4.0,
+joined, smoothed and cut for the piste. Woods: © ESA WorldCover project 2021, contains modified Copernicus Sentinel data, CC BY 4.0. Roads, paths, buildings and lakes: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, Microsoft and
+Overture Maps Foundation, [ODbL](https://opendatacommons.org/licenses/odbl/). How it is made: [`kilpisjarvi/README.md`](kilpisjarvi/README.md).
+
+**Senja.** A fourth game, at [/senja/](https://horsemountain.klaine.net/senja/) and in a folder of its own (`senja/`): Norway's second largest
+island, all of it, from the mountains that stand out of the sea on its outer side to the woods on its inner. One run, of 3.7 km, goes from the summit of
+Keipen to the shore of Øyfjorden, where no road comes, falling 900 m. There is no village to walk in, and the snow is loose, as in Lyngen. All that may be done out on the open mountain in Lyngen may be done here, over the whole island: its roads
+and their tunnels are the real ones, and so are its villages, each building as long and as broad as it is.
+
+Terrain: contains data from [Kartverket](https://www.kartverket.no), CC BY 4.0, joined, smoothed and cut for the
+piste. Woods: © ESA WorldCover project 2021, contains modified Copernicus Sentinel data, CC BY 4.0. Roads, paths, buildings and fields: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, Microsoft and Overture Maps
+Foundation, [ODbL](https://opendatacommons.org/licenses/odbl/). How it is made, and what it lacks beside Lyngen: [`senja/README.md`](senja/README.md).
 
 The last minute ridden can be seen again at any time (`L`, or *Replay* in the menu): from the cinematic view, as it was played, from
 behind, beside or freely about it, slowed down or not. Pull the handles at the ends of the bar to cut it, and save what is between them as
@@ -549,7 +566,7 @@ npm run typecheck
 npm run build
 ```
 
-writes the game as it is served: `play.js`, its program with three.js, and four pages that run it, `resort.html`, `light.html`, `lyngen/index.html` and `ahr/index.html`,
+writes the game as it is served: `play.js`, its program with three.js, and six pages that run it, `resort.html`, `light.html`, `lyngen/index.html`, `senja/index.html`, `kilpisjarvi/index.html` and `ahr/index.html`,
 finding `figures/` and `slopes/` beside them. GitHub Pages serves them from the top of `main` (with `.nojekyll`, and `CNAME` for the
 domain), so rebuild them and commit them with any change to the game. `index.html`, the page the site opens on, is written by hand
 and not built.

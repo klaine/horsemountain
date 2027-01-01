@@ -1459,6 +1459,8 @@ void hm_render_frame(hm_renderer *r, ID3D11RenderTargetView *final_rtv, float vw
     bool inDungeon  = (g->dungeon.mode != HM_CAVE_NONE);
     float torchStr  = inDungeon ? 0.72f : (g->night_amt * 1.15f);
     u.wx_params     = (hm_vec4){ g->night_amt, g->whiteout_amt, torchStr, inDungeon ? 1.0f : 0.0f };
+    memcpy(u.give_a, g->giving.a, sizeof(u.give_a));
+    memcpy(u.give_b, g->giving.b, sizeof(u.give_b));
     memset(u.dungeon_lights, 0, sizeof(u.dungeon_lights));
     if (inDungeon) {
         u.torch_pos = (hm_vec4){

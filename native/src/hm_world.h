@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "hm_give.h"
 #include "hm_math.h"
 #include "hm_slice.h"
 
@@ -204,9 +205,15 @@ typedef struct {
     float x, y, z, yaw, wing_phase;
 } hm_bird;
 
+/* Which of many things stand where, by squares of `HM_WHERE_CELL` metres, so that those near a point are found without asking all of them:
+ * `item` has them square by square, in their own order within one, and `start` where each square's begin (one more than there are squares). */
+#define HM_WHERE_CELL 16.0f
+typedef struct { float x0, z0; int nx, nz; int *start, *item; } hm_where;
+
 typedef struct {
     hm_tree_instance *all_trees;
     int total_trees;
+    hm_where trees_where, boulders_where;
     /* The land's cover as its trees go by, aligned with `far_grid`: the world's, with woods laid on below `WOODS_UP` (`woodsReaching`
      * in `game/slopeLand.ts`); the hosts paint the far woods from it */
     uint8_t *woods_cover;
@@ -222,6 +229,7 @@ typedef struct {
 
     hm_boulder_instance *all_boulders;
     int total_boulders;
+    float boulders_reach; /* How far out the broadest of them is run into, metres */
     hm_boulder_instance visible_boulders[HM_MAX_VISIBLE_BOULDERS];
     int visible_boulder_count;
     hm_boulder_instance shadow_boulders[HM_MAX_SHADOW_BOULDERS];
@@ -324,6 +332,9 @@ float hm_world_kicker_lift(const hm_world *w, float x, float z, float *out_share
 hm_hit_info hm_world_collide_tree(const hm_world *w, float x, float z, float body_r);
 /* The trees whose feet are within `r` metres, for steering between them (`treesAbout`): x, z and reach of each; how many. */
 int hm_world_trees_about(const hm_world *w, float x, float z, float r, hm_vec3 *out, int most);
+/* The same, for going through them (`hm_give.h`); and the snow shaken off one gone into, going so fast. */
+int hm_world_trees_met(const hm_world *w, float x, float z, float r, hm_give_tree *out, int most);
+void hm_world_shake_tree(hm_world *w, const hm_give_tree *t, hm_vec3 going);
 hm_hit_info hm_world_collide_boulder(const hm_world *w, float x, float z, float y, float body_r);
 hm_hit_info hm_world_collide_house(const hm_world *w, float x, float z, float y, float body_r, bool on_foot);
 

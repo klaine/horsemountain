@@ -59,7 +59,7 @@ export function makeSea(box: readonly [number, number, number, number], height: 
     land = new DataTexture(h, nx, nz, RedFormat, HalfFloatType);
     land.wrapS = land.wrapT = ClampToEdgeWrapping; land.magFilter = land.minFilter = LinearFilter; land.needsUpdate = true;
   }
-  const geometry = new PlaneGeometry(x1 - x0, z1 - z0).rotateX(-Math.PI / 2), m = new MeshBasicNodeMaterial(), mesh = new Mesh(geometry, m), slopes = rippleSlopes();
+  const geometry = new PlaneGeometry(x1 - x0, z1 - z0).rotateX(-Math.PI / 2), m = new MeshBasicNodeMaterial({ polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -60 }), mesh = new Mesh(geometry, m), slopes = rippleSlopes();
   // (Its picture of the land's heights let go of with it: a material's pictures are not, by itself.)
   m.addEventListener('dispose', () => land?.dispose());
   // (A hand over the level the land's own flat water is drawn at, which it takes the place of.)

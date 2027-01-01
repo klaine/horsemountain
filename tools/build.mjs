@@ -1,11 +1,13 @@
 // The game as built, at the top of the repository, which GitHub Pages serves from `main`: `game.html` built with its program and
-// three.js as one script, `play.js`, and four pages that run it, finding their figures (`figures/`) and their slices of the world
+// three.js as one script, `play.js`, and six pages that run it, finding their figures (`figures/`) and their slices of the world
 // (`slopes/`) beside them, wherever they are served from:
 //
 //   resort.html   the resort: one land of six pistes down to Threewaters;
 //   light.html    the light game (`__light`): six of the runs there were before it, each fetched as it is chosen, no village;
 //   lyngen/       the Lyngen Alps (`__lyngen`), `lyngen/index.html`: real land, cut from Kartverket's survey, its slices and tiles in
 //                 a folder of its own (`lyngen/slopes/`), its program, figures and icons those of the others, a folder up;
+//   senja/        Senja (`__senja`), `senja/index.html`: real land too, in the same way.
+//   kilpisjarvi/  Kilpisjärvi (`__kilpisjarvi`), `kilpisjarvi/index.html`: and this.
 //   ahr/          the Ahr valley (`__ahr`), `ahr/index.html`: real land too, cut from the state's survey, in a folder of its own as Lyngen is.
 //
 // `index.html`, the page the site opens on, is not built: it is written by hand, a few kilobytes, and only offers them. (Asked:
@@ -67,7 +69,7 @@ try {
   writeFileSync(join(out, 'play.js'), code);
   console.log(`${join(out, 'play.js')}: ${(code.length / 1e6).toFixed(2)} MB`);
   // (Its figures and slices beside it: so it finds them wherever it is served from, at the top of a domain or in a folder of one.)
-  for (const [file, says, title, up = ''] of [['resort.html', '', 'Grand Horse Mountain'], ['light.html', ' window.__light = true;', 'Grand Horse Mountain: the old runs'], ['lyngen/index.html', ' window.__lyngen = true;', 'Grand Horse Mountain: the Lyngen Alps', '../'], ['ahr/index.html', ' window.__ahr = true;', 'Grand Horse Mountain: the Ahr valley', '../']]) {
+  for (const [file, says, title, up = ''] of [['resort.html', '', 'Grand Horse Mountain'], ['light.html', ' window.__light = true;', 'Grand Horse Mountain: the old runs'], ['lyngen/index.html', ' window.__lyngen = true;', 'Grand Horse Mountain: the Lyngen Alps', '../'], ['senja/index.html', ' window.__senja = true;', 'Grand Horse Mountain: Senja', '../'], ['kilpisjarvi/index.html', ' window.__kilpisjarvi = true;', 'Grand Horse Mountain: Kilpisjärvi', '../'], ['ahr/index.html', ' window.__ahr = true;', 'Grand Horse Mountain: the Ahr valley', '../']]) {
     // (And the page kept for when there is no network, `sw.js`: over https, where it is served, not where it is being worked on.)
     const carried = `window.__figureBase = '${up}figures/'; window.__slopeBase = 'slopes/';${says} if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('${up}sw.js').catch(() => {});`;
     const page = html.replace(/(href=")(manifest\.webmanifest|icon-180\.png|icon\.svg)"/g, (_, a, b) => `${a}${up}${b}"`).replace(/<title>[^<]*<\/title>/, () => `<title>${title}</title>`).replace('</body>', () => `<script>${carried}</script>\n<script type="module" src="${up}play.js?v=${mark}"></script>\n</body>`);

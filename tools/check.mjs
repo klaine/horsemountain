@@ -10,8 +10,8 @@
 //   errors   that the page threw nothing and its graphics refused nothing, switching pistes and flying the demos, and did not fall
 //            back to drawing more simply.
 //
-//   npm run check                     (node tools/check.mjs: the built pages, resort.html, light.html, lyngen/ and ahr/, served from the repository)
-//   npm run check -- --game light     (one of the two)
+//   npm run check                     (node tools/check.mjs: the built pages, resort.html, light.html, lyngen/, senja/, kilpisjarvi/ and ahr/, served from the repository)
+//   npm run check -- --game light     (one of them, or more, by commas)
 //   npm run check -- --only demo      (one or more of demo, medals, gates, finale, by commas)
 //   npm run check -- --heap           (says what holds the memory once a game is open: the largest things held, and by what
 //                                      they are held, from the browser's own picture of its heap; with `--url
@@ -37,7 +37,9 @@ const args = process.argv.slice(2), flag = (name) => args.includes(`--${name}`),
 if (flag('help') || flag('h')) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0); }
 const only = valueOf('only')?.split(',') ?? ['demo', 'medals', 'gates', 'finale'];
 /** The two games as built, and the slopes of each: the resort's pistes and the groomed slope, and the light game's six runs. */
-const GAMES = { resort: ['g2', 'g2-2', 'g2-3', 'g2-4', 'g2-5', 'g2-6', 'groomed'], light: ['w2', 'w2-3', 'w2-10', 'w2-2', 'w2-17', 'w2-41'], lyngen: ['lyngen'], ahr: ['ahr', 'ahr-2'] };
+const GAMES = { resort: ['g2', 'g2-2', 'g2-3', 'g2-4', 'g2-5', 'g2-6', 'groomed'], light: ['w2', 'w2-3', 'w2-10', 'w2-2', 'w2-17', 'w2-41'], lyngen: ['lyngen'], senja: ['senja'], kilpisjarvi: ['kilpisjarvi'], ahr: ['ahr', 'ahr-2'] };
+/** Those of real land, each in a folder of its own. */
+const REAL = ['lyngen', 'senja', 'kilpisjarvi', 'ahr'];
 const LANDS = valueOf('lands')?.split(',') ?? null;
 const SKIERS = flag('quick') ? [['mounted', 'pair']] : [['mounted', 'pair'], ['person', 'pair'], ['horse', 'four'], ['mounted', 'four']];
 
@@ -307,11 +309,14 @@ const finaleOf = async (land) => {
     // (Not until it has moved on: drawn by the processor, a frame takes longer than this comes round, and the steering was let go of
     // between one and the next, so that the rider went off over the open mountain.)
     if (r.time === prev.time) return;
+    // (Come back up past the head of the arena, turned round, as any rider would: always pushing on, it had climbed at a walk past the great one and
+    // away, and on Senja, whose arena is just under the summit, over the top and down the other side, there to stay.)
+    if (a?.pen && dd < 0.02 && r.down < a.pen.lo + 4) { __slope.steer(1, 0); prev = r; return; }
     __slope.steer(a && dd > 0.05 ? Math.max(-1, Math.min(1, 0.15 * (r.left - a.mid) + (3 * (r.left - prev.left)) / dd)) : 0, 1);
     prev = r;
   }, 100);
   const t0 = performance.now(), at = __slope.ride();
-  let f = __slope.finale(), seen = null, part = 0, wolves = 0, storm = false, moved = t0, was = [at.x, at.y, at.z], tLast = at.time, fightSecs = 0;
+  let f = __slope.finale(), seen = null, part = 0, wolves = 0, storm = false, moved = t0, was = [at.x, at.y, at.z], tLast = at.time, fightSecs = 0, gone = 0;
   // (Given up on as soon as the rider has not moved for a minute, or past three minutes of ride time; wall-clock cap is wide because
   // drawing the resort on the processor caps each frame at a tenth of a second, so a minute of ride time takes ten on the wall.)
   while (fightSecs < 180 && performance.now() - t0 < 1200000 && !f.won && performance.now() - moved < 60000) {
@@ -321,6 +326,9 @@ const finaleOf = async (land) => {
     storm ||= f.storm;
     const q = __slope.ride();
     if (q.time > tLast) fightSecs += q.time - tLast;
+    // (Thrown over the pipe's lip aslant and gone on down the mountain, the foe left behind: the run taken again, as a rider would, not waited out.)
+    if (f.fight || !seen || seen.hp <= 0) gone = 0; else if (q.time > tLast) gone += q.time - tLast;
+    if (gone > 5) { gone = 0; __slope.rideTo(land); await wait(1500); __slope.finale(80); __slope.trigger(true); prev = __slope.ride(); tLast = prev.time; continue; }
     tLast = q.time;
     if (Math.hypot(q.x - was[0], q.y - was[1], q.z - was[2]) > 0.5) { moved = performance.now(); was = [q.x, q.y, q.z]; }
   }
@@ -412,11 +420,11 @@ const checkGame = async (name, url, lands) => {
         else console.log(`  ${land}: ${best.passed} of ${met} taken${best.missed ? `, ${best.missed} missed` : ''}`);
       }
     }
-    // (Not a check: the picture of the map of all the peninsula, drawn and kept beside it; after the land or the map's ink is changed.)
-    if (only.includes('map') && name === 'lyngen') {
+    // (Not a check: the picture of the map of all of a real land, drawn and kept beside it; after the land or the map's ink is changed.)
+    if (only.includes('map') && REAL.includes(name)) {
       const { writeFileSync } = await import('node:fs'), url64 = await page.evaluate(`(async () => await __slope.mapPicture())()`), bytes = Buffer.from(url64.split(',')[1], 'base64');
-      writeFileSync(new URL('../lyngen/slopes/lyngen-map-all.webp', import.meta.url), bytes);
-      console.log(`  the map of the peninsula drawn: ${bytes.length} bytes`);
+      writeFileSync(new URL(`../${name}/slopes/${name}-map-all.webp`, import.meta.url), bytes);
+      console.log(`  the map of all of it drawn: ${bytes.length} bytes`);
     }
     if (only.includes('finale')) {
       console.log("the season's last: fought through to the season won");
@@ -447,10 +455,10 @@ const checkGame = async (name, url, lands) => {
 const began = Date.now(), server = valueOf('url') ? null : await serve();
 try {
   if (valueOf('url')) await checkGame('the page', valueOf('url'), LANDS ?? GAMES.resort);
-  else for (const game of valueOf('game')?.split(',') ?? ['resort', 'light', 'lyngen', 'ahr']) {
-    if (!GAMES[game]) { fail(`no game ${game}: resort, light, lyngen or ahr`); continue; }
+  else for (const game of valueOf('game')?.split(',') ?? Object.keys(GAMES)) {
+    if (!GAMES[game]) { fail(`no game ${game}: ${Object.keys(GAMES).join(', ')}`); continue; }
     const lands = LANDS ? GAMES[game].filter((l) => LANDS.includes(l)) : GAMES[game];
-    if (lands.length) await checkGame(game, `http://127.0.0.1:${server.address().port}/${game === 'lyngen' || game === 'ahr' ? `${game}/` : `${game}.html`}`, lands);
+    if (lands.length) await checkGame(game, `http://127.0.0.1:${server.address().port}/${REAL.includes(game) ? `${game}/` : `${game}.html`}`, lands);
   }
 } finally {
   server?.close();

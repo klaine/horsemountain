@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "hm_blaze.h"
 #include "hm_ghost.h"
 #include "hm_math.h"
 #include "hm_slice.h"
@@ -17,12 +18,11 @@
 #define HM_MAX_FOES       96
 #define HM_MAX_PROJS     512
 #define HM_MAX_LOOT       48
-#define HM_MAX_BOLTS     160
 #define HM_MAX_POOLS      36
 #define HM_MAX_SPARKS    256
 #define HM_MAX_CALLOUTS   24
 #define HM_MAX_COMBAT_FX 1600
-#define HM_MAX_GPU_ORBS (HM_MAX_PROJS + HM_MAX_LOOT + 768)
+#define HM_MAX_GPU_ORBS (HM_MAX_PROJS + HM_MAX_LOOT + 3072)
 #define HM_PACK_MAX       24
 
 typedef enum {
@@ -130,21 +130,6 @@ typedef struct {
 } hm_callout;
 
 typedef struct {
-    float x, y, z;
-    float size;
-    float r, g, b;
-    float emissive;
-} hm_gpu_orb;
-
-typedef struct {
-    bool  active;
-    float x0, y0, z0;
-    float x1, y1, z1;
-    float life;
-    float max_life;
-} hm_bolt_seg;
-
-typedef struct {
     bool  active;
     float x, y, z;
     float radius;
@@ -207,7 +192,7 @@ typedef struct {
     hm_foe foes[HM_MAX_FOES];
     hm_proj projs[HM_MAX_PROJS];
     hm_loot_drop loot[HM_MAX_LOOT];
-    hm_bolt_seg bolts[HM_MAX_BOLTS];
+    hm_blaze blaze; /* fire and lightning, as they are seen (`game/slopeBlaze.ts`) */
     hm_fire_pool pools[HM_MAX_POOLS];
     hm_spark sparks[HM_MAX_SPARKS];
     hm_callout callouts[HM_MAX_CALLOUTS];
@@ -216,7 +201,7 @@ typedef struct {
     int gpu_foe_count;
     hm_gpu_orb gpu_orbs[HM_MAX_GPU_ORBS];
     int gpu_orb_count;
-    /* Oriented 3D weapon FX: golden tracer streaks, forked lightning beams, sword sweep arcs,
+    /* Oriented 3D weapon FX: golden tracer streaks, sword sweep arcs,
        3D finned rockets, gold crit sparks & 3D glowing target-lock reticle! */
     hm_dyn_prop fx_props[HM_MAX_COMBAT_FX];
     int fx_prop_count;

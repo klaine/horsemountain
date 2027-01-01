@@ -3,7 +3,7 @@
  * which is all their service writes; or in strips, each number told as what it is over the one before it (LVermGeoRP's, `ahr/tools/ahr.ts`).
  * Only what those files need of the format; anything else is refused by name, not misread.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import type { Grid } from '../../src/core/skiSlice';
 
 /** Heights on a lattice, x east and z south of an origin: the first point's place, the spacing, how many each way, by rows from the north-west. */
@@ -73,6 +73,8 @@ export function survey(folder: string, [east, north]: [number, number]): { near:
   }
   for (const d of [near.data, wide.data, widest.data]) for (const y of d) if (!(y > -50 && y < 2500)) throw new Error(`a height of ${y} m in the survey`);
   const about = (t: ReturnType<typeof readTiff>): Heights => ({ x0: t.east - east, z0: north - t.north, cell: t.cell, nx: t.nx, nz: t.ny, data: t.data });
+  // (At four, all of it as one sheet, where it was written so.)
+  if (existsSync(`${folder}/dtm4.tif`)) { const all = about(readTiff(`${folder}/dtm4.tif`)); for (const y of all.data) if (!(y > -50 && y < 2500)) throw new Error(`a height of ${y} m in the survey`); return { near, far: about(wide), wide: about(widest), four: all, north: all, south: all }; }
   // (At four, in four tiles from the north-west.)
   let four: Heights | null = null;
   for (const [name, c, r] of [['nw', 0, 0], ['ne', 1, 0], ['sw', 0, 1], ['se', 1, 1]] as const) {

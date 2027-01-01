@@ -27,7 +27,31 @@ struct OrbOut {
     float2 uv       : TEXCOORD1;
     float3 color    : TEXCOORD2;
     float  emissive : TEXCOORD3;
+    nointerpolation float4 look : TEXCOORD4;
+    nointerpolation float  kind : TEXCOORD5;
 };
+
+/* What the flamethrower and the lightning gun throw (`hm_blaze.h` says how it is told from the rest), as `game/slopeBlaze.ts` draws it. */
+#define BLAZE_LINE  1.0f
+#define BLAZE_WIDE  2.0f
+#define BLAZE_FIRE  3.0f
+#define BLAZE_SMOKE 4.0f
+#define BLAZE_SHINE 5.0f
+#define BLAZE_FLARE 6.0f
+
+/* Noise in four sizes, drawn apart about its middle: billows, or creases. */
+static float blazeNoise(float2 p, bool creases) {
+    float sum = 0.0f, a = 0.5f, cells = 4.0f;
+    for (int i = 0; i < 3; i++) {
+        float n = farNoise(p * cells + float2(17.3f, 41.7f) * float(i));
+        sum += a * (creases ? 1.0f - abs(2.0f * n - 1.0f) : n);
+        a *= 0.55f; cells *= 2.0f;
+    }
+    return clamp((sum / 0.926f - (creases ? 0.62f : 0.5f)) * 1.9f + 0.5f, 0.0f, 1.0f);
+}
+
+/* Whether a bolt's piece is told by this instance. */
+static bool blazePiece(OrbInstance o) { return o.emissive < -19.5f && o.emissive > -36.0f; }
 
 OrbOut orb_vertex(uint vid : SV_VertexID,
                   uint iid : SV_InstanceID) {
@@ -48,11 +72,124 @@ OrbOut orb_vertex(uint vid : SV_VertexID,
     OUT.uv = q;
     OUT.color = float3(o.r, o.g, o.b);
     OUT.emissive = o.emissive;
+
+    /* Fire and lightning. (Everything handed on is the same over the whole sheet but `uv`, and is not blended between its corners.) */
+    OUT.look = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    OUT.kind = 0.0f;
+    float3 at = float3(o.x, o.y, o.z), given = float3(o.r, o.g, o.b);
+    if (blazePiece(o)) {
+        /* Between two of a bolt's points, turned to the eye, meeting the pieces before and after it edge to edge, where they are of the same line. */
+        bool wide = o.emissive < -29.5f;
+        float e = q.y * 0.5f + 0.5f, w1 = o.size * (wide ? 1.0f : 0.6f);
+        float3 on = normalize(given), before = on, after = on;
+        if (iid > 0u) {
+            OrbInstance a = orbs[instBase + iid - 1u];
+            float3 d = float3(a.r, a.g, a.b);
+            if (blazePiece(a) && length(float3(a.x, a.y, a.z) + d - at) < 0.002f) before = normalize(d);
+        }
+        OrbInstance z = orbs[instBase + iid + 1u];
+        if (blazePiece(z) && length(at + given - float3(z.x, z.y, z.z)) < 0.002f) { after = normalize(float3(z.r, z.g, z.b)); w1 = z.size; }
+        float3 p = at + given * e, way = normalize(on * 1.01f + (e < 0.5f ? before : after)), seen = u.camPosTime.xyz - p;
+        float3 aside = normalize(cross(way, seen) + float3(1e-5f, 0.0f, 0.0f)), flat_ = normalize(cross(on, seen) + float3(1e-5f, 0.0f, 0.0f));
+        float w = max(lerp(o.size, w1, e), length(seen) * 0.0009f) * 6.0f / max(dot(aside, flat_), 0.55f);
+        OUT.worldPos = p + aside * (w * q.x);
+        OUT.look = float4(-o.emissive - (wide ? 30.0f : 20.0f), 0.0f, 0.0f, 0.0f);
+        OUT.kind = wide ? BLAZE_WIDE : BLAZE_LINE;
+    } else if (o.emissive < -699.0f && o.emissive > -703.0f) {
+        /* Laid along the snow, and drawn a little nearer the eye than it is, along the line it is seen on. */
+        float strong = length(given);
+        float3 n = given / max(strong, 1e-4f), side = normalize(cross(n, float3(0.0f, 0.0f, 1.0f))), on = cross(n, side);
+        float3 p = at + (side * q.x + on * q.y) * o.size;
+        OUT.worldPos = u.camPosTime.xyz + (p - u.camPosTime.xyz) * 0.965f;
+        OUT.look = float4(strong, -o.emissive - 700.0f, 0.0f, 0.0f);
+        OUT.kind = BLAZE_SHINE;
+    } else if (o.emissive < -99.0f) {
+        float code = -o.emissive, size = abs(o.size), tall = 1.0f, turn = 0.0f;
+        if (code < 399.0f) {
+            /* A tongue of fire, along its way as it is seen, drawn out the more the younger, if it is the jet's. */
+            bool jet = o.size < 0.0f;
+            float seed = floor(code - 100.0f), k = code - 100.0f - seed, x = dot(given, right), y = dot(given, up), side = length(float2(x, y)) / max(length(given), 1e-3f);
+            tall = 1.0f + (jet ? 3.4f * (1.0f - k) * (1.0f - k) : 0.45f) * side;
+            turn = (side > 0.05f ? atan2(x, y) : 0.0f) + (frac(seed * 0.618f) - 0.5f) * 0.7f;
+            OUT.look = float4(k, (0.85f + 0.3f * frac(seed * 0.377f)) * (jet ? 1.3f - 0.75f * k : 1.12f - 0.5f * k), seed * 0.173f, 0.0f);
+            OUT.kind = BLAZE_FIRE;
+        } else if (code < 699.0f) {
+            float seed = floor(code - 400.0f);
+            turn = o.b;
+            OUT.look = float4(code - 400.0f - seed, o.r, seed * 0.173f, o.g);
+            OUT.kind = BLAZE_SMOKE;
+        } else {
+            OUT.look = float4(o.r, (code - 800.0f) * 0.17f, 0.0f, 0.0f);
+            OUT.kind = BLAZE_FLARE;
+        }
+        float cs = cos(turn), sn = sin(turn);
+        float2 d = float2(q.x, q.y * tall) * size;
+        float3 p = at + right * (d.x * cs + d.y * sn) + up * (d.y * cs - d.x * sn);
+        /* (A little nearer the eye than it is, as above, or the snow would cut a line through it.) */
+        float3 off = p - u.camPosTime.xyz;
+        OUT.worldPos = OUT.kind == BLAZE_FLARE ? p : u.camPosTime.xyz + off * (1.0f - min(0.4f / max(length(off), 0.4f), 0.15f));
+    }
+    if (OUT.kind > 0.5f) OUT.position = mul(float4(OUT.worldPos, 1.0f), u.viewProj);
     return OUT;
+}
+
+/* Light given off over what is behind it, hidden by as much as `hides`: neither is the other's share, as the blending would have it, so the light is given back what that takes. */
+static float4 blazeOver(float3 light, float hides, FrameUniforms fu) {
+    float a = clamp(hides, 0.004f, 1.0f);
+    return float4(maybeToneMap(light / a, fu), a);
+}
+
+static float4 blazeColour(float kind, float4 l, float2 p, float3 P, FrameUniforms fu) {
+    float r = length(p);
+    if (kind < 2.5f) {
+        /* A bolt: a white core, a close blue sheath; or the wide glow under it. */
+        float a = abs(p.x), d = a * 6.0f;
+        if (kind > 1.5f) { float wide = pow(max(1.0f - a, 0.0f), 2.2f); return blazeOver(float3(0.1f, 0.2f, 1.1f) * (wide * l.x), wide * 0.42f * l.x, fu); }
+        float core = exp(-0.9f * d * d), sheath = exp(-0.75f * d) * (1.0f - a);
+        return blazeOver((float3(5.5f, 7.0f, 9.5f) * core + float3(0.3f, 0.62f, 3.4f) * sheath) * l.x, (core + sheath * 0.95f) * l.x, fu);
+    }
+    if (kind < 3.5f) {
+        /* Fire: noise run down it as it burns, itself bent by a slower one; eaten away from its edge in, the more the older; and let go of close to the eye, or it would fill the picture. */
+        float2 own = float2(l.z, l.z * 1.7f), b0 = p * float2(0.2f, 0.14f) + own - float2(0.0f, l.x * 0.5f);
+        float2 bend = float2(blazeNoise(b0, false), blazeNoise(b0 + float2(5.2f, 1.3f), false)) - 0.5f;
+        float2 f0 = p * float2(0.36f, 0.22f) + own * 2.3f + bend * 0.3f - float2(0.0f, l.x * 1.1f);
+        float fine = blazeNoise(f0, false), crease = blazeNoise(f0, true);
+        float far = length(float2((p.x + bend.x * 0.5f) * (p.y * 0.4f + 1.2f), p.y + bend.y * 0.3f));
+        float body = (1.0f - far) * 1.35f + (fine - 0.5f) * 1.25f - l.x * l.x * 1.05f;
+        float thick = smoothstep(0.02f, 0.42f, body) * (1.0f - smoothstep(0.75f, 1.0f, max(abs(p.x), abs(p.y)))) * (1.0f - smoothstep(0.9f, 1.0f, l.x)) * smoothstep(1.5f, 5.0f, length(P - fu.camPosTime.xyz));
+        float heat = clamp((body * 0.62f + crease * 0.6f - 0.14f) * l.y, 0.0f, 1.0f);
+        float3 glow = lerp(float3(0.5f, 0.045f, 0.002f), float3(1.7f, 0.33f, 0.02f), smoothstep(0.1f, 0.42f, heat));
+        glow = lerp(glow, float3(2.9f, 1.35f, 0.17f), smoothstep(0.4f, 0.74f, heat));
+        glow = lerp(glow, float3(4.4f, 3.3f, 1.7f), smoothstep(0.78f, 1.0f, heat));
+        return blazeOver(glow * (thick * 0.5f), thick * 0.84f, fu);
+    }
+    if (kind < 4.5f) {
+        /* Smoke: lighter above, darker in its folds, and lit from under by the fire while it is young. */
+        float2 own = float2(l.z, l.z * 1.7f), b0 = p * 0.16f + own - float2(0.0f, l.x * 0.22f);
+        float2 bend = float2(blazeNoise(b0, false), blazeNoise(b0 + float2(5.2f, 1.3f), false)) - 0.5f;
+        float n = blazeNoise(p * 0.24f + own * 2.3f + bend * 0.22f, false), body = (1.0f - r) * 1.5f + (n - 0.5f) * 1.15f - l.x * 0.35f;
+        float thick = smoothstep(0.05f, 0.75f, body) * (1.0f - smoothstep(0.8f, 1.0f, r)) * (l.w * 0.1f + 1.0f) * l.y * smoothstep(1.5f, 5.0f, length(P - fu.camPosTime.xyz));
+        float lit = (p.y * 0.25f + 0.75f) * (n * 0.7f + 0.5f), under = (1.0f - smoothstep(0.0f, 0.45f, l.x)) * (1.0f - smoothstep(-0.8f, 0.5f, p.y)) * (1.0f - l.w);
+        float3 black = lerp(float3(0.035f, 0.03f, 0.028f), float3(0.2f, 0.19f, 0.185f), l.x), pale = lerp(float3(0.55f, 0.55f, 0.57f), float3(0.76f, 0.76f, 0.78f), l.x);
+        return blazeOver((lerp(black, pale, l.w) * lit + float3(0.9f, 0.2f, 0.025f) * under) * thick, thick, fu);
+    }
+    if (kind < 5.5f) {
+        /* On the snow: firelight, a bolt's light, or the dark a fire leaves. */
+        float f = clamp(1.0f - r * (1.0f + (blazeNoise(P.xz * 0.21f, false) - 0.5f) * 0.16f), 0.0f, 1.0f), soft = f * f * (3.0f - 2.0f * f) * l.x;
+        if (l.y < 0.5f) return blazeOver(float3(1.25f, 0.42f, 0.07f) * soft, soft * 0.45f, fu);
+        if (l.y < 1.5f) return blazeOver(float3(0.16f, 0.36f, 1.15f) * soft, min(soft * 0.5f, 0.5f), fu);
+        return blazeOver(float3(0.075f, 0.07f, 0.075f) * soft, soft, fu);
+    }
+    /* The flare where a bolt strikes: a white middle, a soft glow, a few uneven rays. */
+    float2 way = p / max(r, 0.001f);
+    float f = clamp(1.0f - r, 0.0f, 1.0f), rays = smoothstep(0.55f, 0.95f, blazeNoise(way * 0.19f + float2(l.y, l.y * 1.7f), false));
+    float middle = exp(-170.0f * r * r), glow = f * f * f * 0.5f + pow(f, 2.2f) * rays * 0.6f;
+    return blazeOver((float3(5.0f, 6.5f, 9.0f) * middle + float3(0.3f, 0.6f, 2.9f) * glow) * l.x, (middle + glow * 0.8f) * l.x, fu);
 }
 
 float4 orb_fragment(OrbOut IN) : SV_Target {
     float2 p = IN.uv;
+    if (IN.kind > 0.5f) return blazeColour(IN.kind, IN.look, p, IN.worldPos, u);
     float r2 = dot(p, p);
     if (r2 > 1.0f) discard;
     float t = u.camPosTime.w;
