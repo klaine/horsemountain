@@ -31,7 +31,7 @@ import { gridAt, type Grid, readSlice, writeSlice, type SkiSlice } from '../src/
 import { landOfWorld } from '../src/core/worldLand';
 import { HeightField, leastPath, smoothLine } from '../src/core/terrain';
 import { GRADES, type GradeName, planPiste } from './piste';
-import { follow, offLine, png, terrace } from './bench';
+import { follow, grown, offLine, png, terrace } from './bench';
 import { type MapRun, writeRunMap } from '../src/core/runMap';
 import { offTarn, VILLAGES, type Lakeside } from '../game/slopeVillage';
 import type { River, WorldWay } from '../src/core/world';
@@ -393,25 +393,6 @@ const FORKS: Record<string, [number, number][]> = { w2: [[8, 25], [14, 40]] };
  * its branch's, each from its own top. The others' slices are written alone, for looking at; the game reads only the first.
  */
 const forksOf = (pick: number) => (planned ? (pick === 1 ? Object.keys(planned).map(Number).filter((n) => n !== 1) : []) : (FORKS[seed] ?? []).flatMap(([a, b]) => (a === pick ? [b] : b === pick ? [a] : [])));
-/**
- * A grid of `a` grown to reach as far as `b` does, on `a`'s own lattice: where only one has land, that one's; where both do, the one
- * whose run's line is nearer (`b`'s where `nearerB`). (The snow at a metre lies on the world's own lattice in every slice; the land
- * about the run, at four metres, on one begun where the slice begins, so `b`'s is read between its points.)
- */
-function grown(a: Grid, b: Grid, nearerB: (x: number, z: number) => boolean | number): Grid {
-  const c = a.cell, ax1 = a.x0 + (a.nx - 1) * c, az1 = a.z0 + (a.nz - 1) * c, bx1 = b.x0 + (b.nx - 1) * b.cell, bz1 = b.z0 + (b.nz - 1) * b.cell;
-  const x0 = a.x0 - Math.ceil(Math.max(0, a.x0 - b.x0) / c) * c, z0 = a.z0 - Math.ceil(Math.max(0, a.z0 - b.z0) / c) * c;
-  const nx = Math.round((ax1 + Math.ceil(Math.max(0, bx1 - ax1) / c) * c - x0) / c) + 1, nz = Math.round((az1 + Math.ceil(Math.max(0, bz1 - az1) / c) * c - z0) / c) + 1;
-  const data = new Float32Array(nx * nz).fill(NaN);
-  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-    const x = x0 + i * c, z = z0 + j * c, ai = Math.round((x - a.x0) / c), aj = Math.round((z - a.z0) / c);
-    const va = ai < 0 || aj < 0 || ai >= a.nx || aj >= a.nz ? NaN : a.data[aj * a.nx + ai], vb = gridAt(b, x, z);
-    // (`nearerB` may say how much of `b`'s, 0 to 1, where the two are brought over into one another.)
-    const how = Number.isNaN(va) || Number.isNaN(vb) ? 0 : Number(nearerB(x, z));
-    data[j * nx + i] = Number.isNaN(va) ? vb : Number.isNaN(vb) ? va : va + (vb - va) * how;
-  }
-  return { x0, z0, cell: c, nx, nz, data };
-}
 /** A run's slice with the land of the runs that part from it, and their lines as its branches. */
 function forked(main: SkiSlice, others: { id: string; slice: SkiSlice }[]) {
   let { snow, near } = main;

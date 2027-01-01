@@ -4,7 +4,7 @@
  */
 import { deflateSync } from 'node:zlib';
 import { RUN } from '../src/core/skiRun';
-import { gridAt, type SkiSlice } from '../src/core/skiSlice';
+import { type Grid, gridAt, type SkiSlice } from '../src/core/skiSlice';
 
 /**
  * A way followed a step at a time, as a line of the search's goes: setting off the way given, turning toward a point some way along
@@ -102,6 +102,34 @@ export function terrace(slice: SkiSlice, o: { from: number; most: number; half: 
   const broad = piste.map(([r, l], k) => [Math.min(r, -o.half * on(k)), Math.max(l, o.half * on(k))] as [number, number]);
   // (Graded, the line's heights are the bench's along it.)
   return { ...slice, run: { ...slice.run, piste: broad, ...(profile ? { heights: P.map(([x, z], k) => { const v = gridAt(g, x, z); return Number.isNaN(v) ? Hs[k] : v; }) } : {}) } };
+}
+
+/** A line's heights as a piste's are graded (`graded` in `tools/skiRun.ts`): falling all the way, `least` degrees at the least, half cut and half filled. */
+export function graded(natural: number[], least: number): number[] {
+  const fall = RUN.step * Math.tan((least * Math.PI) / 180), cut = natural.slice(), out = natural.slice();
+  for (let k = 1; k < cut.length; k++) cut[k] = Math.min(natural[k], cut[k - 1] - fall);
+  for (let k = out.length - 2; k >= 0; k--) out[k] = Math.max((cut[k] + natural[k]) / 2, out[k + 1] + fall);
+  return out;
+}
+
+/**
+ * A grid of `a` grown to reach as far as `b` does, on `a`'s own lattice: where only one has land, that one's; where both do, the one
+ * whose run's line is nearer (`b`'s where `nearerB`). (The snow at a metre lies on the world's own lattice in every slice; the land
+ * about the run, at four metres, on one begun where the slice begins, so `b`'s is read between its points.)
+ */
+export function grown(a: Grid, b: Grid, nearerB: (x: number, z: number) => boolean | number): Grid {
+  const c = a.cell, ax1 = a.x0 + (a.nx - 1) * c, az1 = a.z0 + (a.nz - 1) * c, bx1 = b.x0 + (b.nx - 1) * b.cell, bz1 = b.z0 + (b.nz - 1) * b.cell;
+  const x0 = a.x0 - Math.ceil(Math.max(0, a.x0 - b.x0) / c) * c, z0 = a.z0 - Math.ceil(Math.max(0, a.z0 - b.z0) / c) * c;
+  const nx = Math.round((ax1 + Math.ceil(Math.max(0, bx1 - ax1) / c) * c - x0) / c) + 1, nz = Math.round((az1 + Math.ceil(Math.max(0, bz1 - az1) / c) * c - z0) / c) + 1;
+  const data = new Float32Array(nx * nz).fill(NaN);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const x = x0 + i * c, z = z0 + j * c, ai = Math.round((x - a.x0) / c), aj = Math.round((z - a.z0) / c);
+    const va = ai < 0 || aj < 0 || ai >= a.nx || aj >= a.nz ? NaN : a.data[aj * a.nx + ai], vb = gridAt(b, x, z);
+    // (`nearerB` may say how much of `b`'s, 0 to 1, where the two are brought over into one another.)
+    const how = Number.isNaN(va) || Number.isNaN(vb) ? 0 : Number(nearerB(x, z));
+    data[j * nx + i] = Number.isNaN(va) ? vb : Number.isNaN(vb) ? va : va + (vb - va) * how;
+  }
+  return { x0, z0, cell: c, nx, nz, data };
 }
 
 /** A PNG of RGB pixels. */

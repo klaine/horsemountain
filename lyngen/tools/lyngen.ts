@@ -21,11 +21,11 @@ import { readLayer } from './forest';
 import { groundOf, housesOf } from './dressing';
 import { packGround, packHouses } from '../../src/core/realGround';
 import { type RoadLine, readRoads, readTrails, writeRoads } from './roads';
-import { deg, readTiff, sampler, survey } from './survey';
+import { deg, readTiff, sampler, sharper, survey } from './survey';
 
 /** The roads once read (`roads`). */
 const keptRoads: { read?: RoadLine[] } = {};
-import { follow, png, terrace } from '../../tools/bench';
+import { follow, graded, png, terrace } from '../../tools/bench';
 import { GRADES, type GradeName, planPiste } from '../../tools/piste';
 import { smoothed, RUN, SLICE, sliceFrom, type SkiRun, type SliceLand } from '../../src/core/skiRun';
 import { type Grid, gridAt, halved, packFine, packTile, unpackFine, type SkiSlice, type TileSet, unpackTile, writeSlice } from '../../src/core/skiSlice';
@@ -234,24 +234,7 @@ function snowOn(x: number, z: number): number {
   const r = 2 * SLICE.blur, w = (d: number) => r + 1 - Math.abs(d), i = Math.round(x - s.near.x0), j = Math.round(z - s.near.z0);
   let sum = 0;
   for (let b = -r; b <= r; b++) for (let a = -r; a <= r; a++) sum += w(a) * w(b) * s.near.data[(j + b) * s.near.nx + i + a];
-  return wide + (sum / (r + 1) ** 4 - wide + sharper(x, z, sum / (r + 1) ** 4)) * Math.min(1, into / 100) + SLICE.depth;
-}
-
-/**
- * What the ground as it was measured has over the ground smoothed, `soft`, where it is a face or a crest (asked: "bring back some more
- * lifelikeness then to the 4m area with the smoothed peaks"): smoothing is for snow, which lies on neither, and it took a metre and a
- * half off half the crests, and thirteen off one. A crest at its highest within two metres, or a lattice of four metres steps over it.
- */
-function sharper(x: number, z: number, soft: number): number {
-  const g = s.near, i = Math.round(x - g.x0), j = Math.round(z - g.z0);
-  if (i < 12 || j < 12 || i >= g.nx - 12 || j >= g.nz - 12) return 0;
-  const H = (a: number, b: number) => g.data[(j + b) * g.nx + i + a], ease = (t: number) => { const u = Math.max(0, Math.min(1, t)); return u * u * (3 - 2 * u); }, y = H(0, 0);
-  const face = ease((Math.hypot(H(4, 0) - H(-4, 0), H(0, 4) - H(0, -4)) / 8 - 0.75) / 0.35);
-  const proud = Math.max(...[[10, 0], [0, 10], [7, 7], [7, -7]].map(([a, b]) => y - Math.max(H(a, b), H(-a, -b)))), crest = ease((proud - 1.5) / 2.5);
-  if (!face && !crest) return 0;
-  let top = y;
-  if (crest) for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) top = Math.max(top, H(a, b));
-  return Math.max(face, crest) * (y + (top - y) * crest - soft);
+  return wide + (sum / (r + 1) ** 4 - wide + sharper(s.near, x, z, sum / (r + 1) ** 4)) * Math.min(1, into / 100) + SLICE.depth;
 }
 
 /** The land about a run given its sharp ground too, but by the run's own snow (within twelve metres of it none, forty off all) and by its own edge. */
@@ -265,7 +248,7 @@ function sharpened(slice: SkiSlice): void {
     const a0 = Math.round(x - n.x0), b0 = Math.round(z - n.z0);
     if (a0 < 12 || b0 < 12 || a0 >= n.nx - 12 || b0 >= n.nz - 12) continue;
     for (let b = -r; b <= r; b++) for (let a = -r; a <= r; a++) sum += w(a) * w(b) * n.data[(b0 + b) * n.nx + a0 + a];
-    const add = sharper(x, z, sum / (r + 1) ** 4);
+    const add = sharper(s.near, x, z, sum / (r + 1) ** 4);
     if (!add) continue;
     let away = far + 1;
     for (let b = -far; b <= far; b++) for (let a = -far; a <= far; a++) { const d = Math.hypot(a, b); if (d < away && (snowed(i + a, j + b) || Number.isNaN(g.data[(j + b) * g.nx + i + a]))) away = d; }
@@ -412,14 +395,6 @@ function beyond(far: Grid): Grid {
     g.data[j * nx + i] = inside ? NaN : edge ? gridAt(far, x, z) : isSea(y) ? Math.max(0, y) : y;
   }
   return g;
-}
-
-/** A line's heights as a piste's are graded (`graded` in `tools/skiRun.ts`): falling all the way, `least` degrees at the least, half cut and half filled. */
-function graded(natural: number[], least: number): number[] {
-  const fall = RUN.step * Math.tan((least * Math.PI) / 180), cut = natural.slice(), out = natural.slice();
-  for (let k = 1; k < cut.length; k++) cut[k] = Math.min(natural[k], cut[k - 1] - fall);
-  for (let k = out.length - 2; k >= 0; k--) out[k] = Math.max((cut[k] + natural[k]) / 2, out[k + 1] + fall);
-  return out;
 }
 
 /** The real roads, on all of the land that is ridden (`roads.ts`). */

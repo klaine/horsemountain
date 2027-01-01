@@ -164,7 +164,7 @@ export class RunMapView {
     const world: WorldMap = {
       plan: { seed: m.plan.seed, hx: m.plan.hx, hz: m.plan.hz } as WorldPlan, name: m.worldName, regions: m.regions,
       peakNames: this.whole ? [] : m.peaks.map((q) => q.name), peaks: this.whole ? [] : m.peaks.map(({ x, z, y }) => ({ x, z, y })),
-      field: m.field, sea: m.sea, lake: m.lake, cover: m.cover, rivers: m.rivers, places: [], towns: this.whole ? [] : m.towns, ways: this.o.more ? [] : m.ways,
+      field: m.field, sea: m.sea, lake: m.lake, cover: m.cover, rivers: m.rivers, places: [], towns: this.whole ? [] : m.towns, ways: this.o.more && m.world !== 'ahr' ? [] : m.ways,
     };
     // (Its picture not come, it is drawn here after all, but smaller.)
     if (this.whole && this.o.more?.picture && !this.inFull) pixels = 900;

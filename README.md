@@ -58,6 +58,15 @@ Terrain and footpaths: contains data from [Kartverket](https://www.kartverket.no
 [NLOD](https://data.norge.no/nlod/en/2.0) made available by Statens vegvesen. Forest and farmland: contains data under NLOD made available by [NIBIO](https://www.nibio.no). Glaciers: contains data under NLOD made available by [NVE](https://www.nve.no). Buildings: contains data from Kartverket's Matrikkelen, CC BY 4.0
 (SR16). How it is made: [`lyngen/README.md`](lyngen/README.md).
 
+**The Ahr valley.** A fourth game, at [/ahr/](https://horsemountain.klaine.net/ahr/) and in a folder of its own (`ahr/`), has real land too: eight kilometres of the
+Ahr's hills about Mayschoß, Rech and Kesseling, in the west of Germany, with two ways down the Steinerberg, 2.3 km to Rech and 1.4 km to Kesseling. Its woods, vineyards
+and buildings stand where they do; which kind of tree stands where is a guess by the ground. The Ahr runs
+through it, with the valley's roads, tracks and railway, their bridges and tunnels; two trains go up and down the line and stop at its seven stations. All of it is open, as Lyngen's mountain is: ridden off the poles, by rocket sled,
+helicopter or buggy, or dropped into by parachute from the map; the river is not gone into. `npm run ahr` writes the land.
+Terrain: ©GeoBasis-DE / LVermGeoRP 2026, [dl-de/by-2-0](https://www.govdata.de/dl-de/by-2-0), smoothed and cut for the pistes; 3D building models, changed. River, roads, railway, woods, vineyards and ruins: ©
+[OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL. The hills beyond: [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/), from EU-DEM,
+produced using Copernicus data, and SRTM, courtesy of the U.S. Geological Survey.
+
 The last minute ridden can be seen again at any time (`L`, or *Replay* in the menu): from the cinematic view, as it was played, from
 behind, beside or freely about it, slowed down or not. Pull the handles at the ends of the bar to cut it, and save what is between them as
 a video, 720p (4 Mbit/s) or 1080p (20 Mbit/s), without sound. *Report a problem* copies where you were and what happened in that stretch, with
@@ -540,7 +549,7 @@ npm run typecheck
 npm run build
 ```
 
-writes the game as it is served: `play.js`, its program with three.js, and three pages that run it, `resort.html`, `light.html` and `lyngen/index.html`,
+writes the game as it is served: `play.js`, its program with three.js, and four pages that run it, `resort.html`, `light.html`, `lyngen/index.html` and `ahr/index.html`,
 finding `figures/` and `slopes/` beside them. GitHub Pages serves them from the top of `main` (with `.nojekyll`, and `CNAME` for the
 domain), so rebuild them and commit them with any change to the game. `index.html`, the page the site opens on, is written by hand
 and not built.

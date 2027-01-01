@@ -109,6 +109,9 @@ function canvasOf(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
 
 const grey = (v: number, a = 1) => `rgba(${Math.round(v * 255)},${Math.round(v * 255)},${Math.round(v * 255)},${a})`;
 
+/** Whether a kind of card is a whole tree with no leaves on it. */
+const bareWhole = (kind: CardSet['kind']): boolean => kind === 'birch' || kind === 'oak';
+
 /** Paints the texture for one kind of card. Light and dark only: colour comes from the card. */
 export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
   // Leaves are looked at closely and are worth four times the paint; conifer boughs (`needle`, `pine`) at 512 px with relief normals.
@@ -479,12 +482,12 @@ export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
         }
       }
     }
-  } else if (kind === 'twig' || kind === 'birch') {
+  } else if (kind === 'twig' || bareWhole(kind)) {
     // Bare winter wood, in its own colours (the card's only setting one apart from another): a spray of a birch's twigs, forking from the
     // foot of the card and drooping at their ends; or a whole birch, as one stands across a valley, its pale stems and the brown haze of
     // its crown. Hoar frost and snow lie along the upper side of the wood. The strokes are thick for what they are, and the crown has a
     // body behind them: thinner, they were gone from a few metres off, as the picture is drawn smaller.
-    const whole = kind === 'birch', px = size / 512;
+    const whole = bareWhole(kind), px = size / 512;
     const wood = (a: number) => { const t = rng.range(0.75, 1.2); return `rgba(${Math.round(134 * t)},${Math.round(108 * t)},${Math.round(90 * t)},${a})`; };
     const frost = () => { const t = Math.round(rng.range(196, 236)); return `rgb(${t - 6},${t},${Math.min(255, t + 9)})`; };
     const twig = (x: number, y: number, a: number, len: number, wide: number, level: number) => {
@@ -501,7 +504,29 @@ export function paintCards(kind: CardSet['kind'], seed = 1): Texture {
         px0 = x1; py0 = y1;
       }
     };
-    if (whole) {
+    if (kind === 'oak') {
+      // An oak or a beech, the Ahr valley's: one trunk, bare a third of the way up, parting into heavy limbs that part again, and about
+      // their ends the haze of a broad round crown, the sky through it. The trunk is dark, not a birch's white, frost only on its limbs.
+      for (let k = 0; k < 230; k++) {
+        const a = rng.range(0, Math.PI * 2), d = Math.pow(rng.next(), 0.42), x = 0.5 + 0.41 * d * Math.cos(a), y = 0.37 + 0.31 * d * Math.sin(a), out = Math.atan2(x - 0.5, 0.62 - y);
+        if (Math.sin(x * 37 + y * 13) + Math.sin(y * 31 - x * 17) > 1) continue;
+        const l = size * rng.range(0.025, 0.06), t = out + rng.range(-0.6, 0.6);
+        ctx.strokeStyle = rng.next() < 0.3 ? frost() : wood(0.95); ctx.lineWidth = size * rng.range(0.004, 0.009);
+        ctx.beginPath(); ctx.moveTo(size * x, size * y); ctx.lineTo(size * x + Math.sin(t) * l, size * y - Math.cos(t) * l); ctx.stroke();
+      }
+      const limb = (x: number, y: number, dir: number, len: number, wide: number, level: number) => {
+        for (let k = 0; k < 4; k++) {
+          const x1 = x + (Math.sin(dir) * len) / 4, y1 = y - (Math.cos(dir) * len) / 4, w = wide * (1 - 0.13 * k), t = rng.range(0.8, 1.05);
+          ctx.strokeStyle = `rgb(${Math.round(104 * t)},${Math.round(94 * t)},${Math.round(86 * t)})`; ctx.lineWidth = size * w;
+          ctx.beginPath(); ctx.moveTo(size * x, size * y); ctx.lineTo(size * x1, size * y1); ctx.stroke();
+          if (level < 3 && Math.abs(dir) > 0.4) { ctx.strokeStyle = frost(); ctx.lineWidth = size * w * 0.4; ctx.beginPath(); ctx.moveTo(size * x, size * (y - w * 0.4)); ctx.lineTo(size * x1, size * (y1 - w * 0.4)); ctx.stroke(); }
+          x = x1; y = y1; dir += rng.range(-0.16, 0.16);
+          if (level > 0 && level < 3 && k > 0) limb(x, y, dir + (k % 2 ? 1 : -1) * rng.range(0.4, 0.75), len * rng.range(0.45, 0.65), w * 0.55, level - 1);
+        }
+        if (level === 3) for (const a of [-0.95, -0.42, 0.08, 0.5, 1]) limb(x, y, a + rng.range(-0.1, 0.1), rng.range(0.32, 0.4) * (1 - 0.12 * Math.abs(a)), wide * 0.5, 2);
+      };
+      limb(0.5, 1, 0, 0.36, 0.038, 3);
+    } else if (whole) {
       // (Fanned out from the stems and broken by the sky between, a birch's crown being a broom and not a ball; small strokes, most
       // of them upright, a good part of them white.)
       for (let k = 0; k < 190; k++) {
@@ -871,7 +896,7 @@ const HAZE = 1.9;
 
 export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, options?: CardOptions): InstancedMesh[] {
   // Whole trees stand far off, are never dropped for distance, and are drawn in large lots.
-  const whole = set.kind === 'fir' || set.kind === 'tree' || set.kind === 'birch';
+  const whole = set.kind === 'fir' || set.kind === 'tree' || bareWhole(set.kind);
   const ground = set.kind !== 'leaf' && set.kind !== 'needle' && set.kind !== 'pine' && set.kind !== 'twig' && !whole;
   // (Each block is a draw call: at twelve metres to a block of grass an island had two and a half thousand of them, and the frame
   // was spent issuing them. Blocks four times the area cost a little more drawing at the edge of the range, where the cards shrink
@@ -925,8 +950,8 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
     // trees are laid over what is behind them by as much as they cover, the haze they are; from the furthest
     // block to the nearest (`cullCards`).)
     const hazy = !!level && !sprig, isEvergreen = set.kind === 'needle' || set.kind === 'pine' || set.kind === 'fir';
-    if (hazy && (set.kind === 'twig' || set.kind === 'birch')) {
-      const card: N = tex(texture, uv()), shrunk: N = smoothstep(0.8, 2.2, fwidth(uv().y).mul(set.kind === 'birch' ? 256 : 512)).toVar();
+    if (hazy && (set.kind === 'twig' || bareWhole(set.kind))) {
+      const card: N = tex(texture, uv()), shrunk: N = smoothstep(0.8, 2.2, fwidth(uv().y).mul(bareWhole(set.kind) ? 256 : 512)).toVar();
       // (Its colour the wood's alone: drawn small, the picture's is mixed with the nothing between the twigs, which is black.)
       // (And darker than the hoar on it alone: seen through one another its twigs shade one another, and it was a pale mist on the snow.)
       material.colorNode = vec4(card.rgb.div(mix(float(1), max(card.a, 0.12), shrunk)).min(1).mul(mix(float(1), float(0.42), shrunk)), 1);
@@ -937,10 +962,10 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       material.forceSinglePass = true;
       material.userData.hazy = true;
       material.color.setRGB(1.42, 1.24, 0.98);
-    } else if (set.kind === 'twig' || set.kind === 'birch') {
-      const cells: N = floor(uv().mul(set.kind === 'birch' ? vec2(46, 20) : vec2(44, 9))), deal: N = sin(dot(cells, vec2(127.1, 311.7)).add(attribute('aAt', 'vec4').x.mul(3.1))).mul(43758.5453).fract();
-      const shrunk: N = smoothstep(1.2, 3.5, fwidth(uv().y).mul(set.kind === 'birch' ? 256 : 512));
-      material.alphaTestNode = mix(float(0.42), set.kind === 'birch' ? mix(float(0.26), float(0.96), deal) : mix(float(0.12), float(0.7), deal), shrunk);
+    } else if (set.kind === 'twig' || bareWhole(set.kind)) {
+      const cells: N = floor(uv().mul(bareWhole(set.kind) ? vec2(46, 20) : vec2(44, 9))), deal: N = sin(dot(cells, vec2(127.1, 311.7)).add(attribute('aAt', 'vec4').x.mul(3.1))).mul(43758.5453).fract();
+      const shrunk: N = smoothstep(1.2, 3.5, fwidth(uv().y).mul(bareWhole(set.kind) ? 256 : 512));
+      material.alphaTestNode = mix(float(0.42), bareWhole(set.kind) ? mix(float(0.26), float(0.96), deal) : mix(float(0.12), float(0.7), deal), shrunk);
       // (And warmer than it is painted: lit by a blue sky, brown twigs came out violet.)
       material.color.setRGB(1.42, 1.24, 0.98);
     }
@@ -1046,7 +1071,7 @@ export function makeCards(set: CardSet, texture: Texture, level?: TreeLevel, opt
       snowPillow = smoothstep(0.26, 0.64, snowCard.mul(0.85).add(upMask.mul(0.36)).add(lump.mul(0.24)).sub(0.2)).mul(smoothstep(0.05, 0.2, snowCard));
       material.roughnessNode = mix(float(0.84), float(0.6), snowPillow);
     }
-    (material as N).setupLightingModel = () => new LeafLighting(set.kind === 'twig' || set.kind === 'birch' ? 0 : whole ? 0.25 : 1, leafRelief ? 0.55 : 0.2, snowPillow);
+    (material as N).setupLightingModel = () => new LeafLighting(set.kind === 'twig' || bareWhole(set.kind) ? 0 : whole ? 0.25 : 1, leafRelief ? 0.55 : 0.2, snowPillow);
     if (cacheKey) { material.userData.shared = true; options!.materials!.set(cacheKey, material); }
     return material;
   };

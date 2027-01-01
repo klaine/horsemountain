@@ -1,8 +1,10 @@
 /**
  * A height survey read from the GeoTIFFs Kartverket serves (hoydedata.no): one band of 32-bit floats in tiles, plain or packed by LZW,
- * which is all their service writes. Only what those files need of the format; anything else is refused by name, not misread.
+ * which is all their service writes; or in strips, each number told as what it is over the one before it (LVermGeoRP's, `ahr/tools/ahr.ts`).
+ * Only what those files need of the format; anything else is refused by name, not misread.
  */
 import { readFileSync } from 'node:fs';
+import type { Grid } from '../../src/core/skiSlice';
 
 /** Heights on a lattice, x east and z south of an origin: the first point's place, the spacing, how many each way, by rows from the north-west. */
 export interface Heights { x0: number; z0: number; cell: number; nx: number; nz: number; data: Float32Array }
@@ -46,13 +48,14 @@ export function readTiff(file: string): { east: number; north: number; cell: num
     tags.set(v.getUint16(e, little), Array.from({ length: count }, (_, i) => (type === 12 ? v.getFloat64(at + 8 * i, little) : type === 4 ? v.getUint32(at + 4 * i, little) : type === 3 ? v.getUint16(at + 2 * i, little) : v.getUint8(at + i))));
   }
   const one = (tag: number, or?: number) => { const g = tags.get(tag)?.[0] ?? or; if (g === undefined) throw new Error(`${file}: no tag ${tag}`); return g; };
-  const nx = one(256), ny = one(257), pack = one(259, 1), tw = one(322), th = one(323), offs = tags.get(324)!, counts = tags.get(325)!, scale = tags.get(33550), tie = tags.get(33922);
-  if (one(258) !== 32 || one(339, 1) !== 3 || one(277, 1) !== 1 || one(317, 1) !== 1 || (pack !== 1 && pack !== 5) || !scale || !tie) throw new Error(`${file}: not heights as Kartverket's service writes them`);
+  const nx = one(256), ny = one(257), pack = one(259, 1), strips = tags.has(273), over = one(317, 1), tw = strips ? nx : one(322), th = strips ? one(278) : one(323), offs = tags.get(strips ? 273 : 324)!, counts = tags.get(strips ? 279 : 325)!, scale = tags.get(33550), tie = tags.get(33922);
+  if (one(258) !== 32 || one(339, 1) !== 3 || one(277, 1) !== 1 || (over !== 1 && over !== 2) || (pack !== 1 && pack !== 5) || !scale || !tie) throw new Error(`${file}: not heights as the surveys read here are written`);
   const data = new Float32Array(nx * ny), across = Math.ceil(nx / tw);
   offs.forEach((off, k) => {
     // (A square of it that is all sea is left out of the file: nought.)
     if (!counts[k]) return;
     const packed = b.subarray(off, off + counts[k]), raw = pack === 5 ? unLzw(packed, tw * th * 4) : packed, r = new DataView(raw.buffer, raw.byteOffset, raw.length), x = (k % across) * tw, y = Math.floor(k / across) * th;
+    if (over === 2) for (let j = 0; j < th; j++) for (let i = 1; i < tw; i++) { const o = (j * tw + i) * 4; r.setUint32(o, (r.getUint32(o, little) + r.getUint32(o - 4, little)) >>> 0, little); }
     for (let j = 0; j < th && y + j < ny; j++) for (let i = 0; i < tw && x + i < nx; i++) data[(y + j) * nx + x + i] = r.getFloat32((j * tw + i) * 4, little);
   });
   return { east: tie[3] + scale[0] / 2, north: tie[4] - scale[1] / 2, cell: scale[0], nx, ny, data };
@@ -97,4 +100,24 @@ export function survey(folder: string, [east, north]: [number, number]): { near:
 export function sampler(g: Heights, x: number, z: number): number {
   const fx = Math.max(0, Math.min(g.nx - 1.001, (x - g.x0) / g.cell)), fz = Math.max(0, Math.min(g.nz - 1.001, (z - g.z0) / g.cell)), i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, k = j * g.nx + i, d = g.data;
   return (d[k] * (1 - u) + d[k + 1] * u) * (1 - v) + (d[k + g.nx] * (1 - u) + d[k + g.nx + 1] * u) * v;
+}
+
+const eased = (t: number) => { const u = Math.max(0, Math.min(1, t)); return u * u * (3 - 2 * u); };
+
+/**
+ * What the ground as it was measured has over the ground smoothed, `soft`, where it is a face or a crest (asked: "bring back some more
+ * lifelikeness then to the 4m area with the smoothed peaks"): smoothing is for snow, which lies on neither, and it took a metre and a
+ * half off half the crests, and thirteen off one. A crest at its highest within two metres, or a lattice of four metres steps over it.
+ */
+export function sharper(g: Grid, x: number, z: number, soft: number): number {
+  const i = Math.round(x - g.x0), j = Math.round(z - g.z0);
+  if (i < 12 || j < 12 || i >= g.nx - 12 || j >= g.nz - 12) return 0;
+  // (Asked at every metre of a land: nothing made for it on the way.)
+  const d = g.data, n = g.nx, k = j * n + i, y = d[k];
+  const face = eased((Math.hypot(d[k + 4] - d[k - 4], d[k + 4 * n] - d[k - 4 * n]) / 8 - 0.75) / 0.35);
+  const proud = y - Math.min(Math.max(d[k + 10], d[k - 10]), Math.max(d[k + 10 * n], d[k - 10 * n]), Math.max(d[k + 7 * n + 7], d[k - 7 * n - 7]), Math.max(d[k - 7 * n + 7], d[k + 7 * n - 7])), crest = eased((proud - 1.5) / 2.5);
+  if (!face && !crest) return 0;
+  let top = y;
+  if (crest) for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) top = Math.max(top, d[k + b * n + a]);
+  return Math.max(face, crest) * (y + (top - y) * crest - soft);
 }

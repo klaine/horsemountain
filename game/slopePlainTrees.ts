@@ -109,14 +109,15 @@ const GROWN: { kind: WorldTree['kind']; tall: number; seed: number }[] = [
   { kind: 'birch', tall: 7, seed: 11 }, { kind: 'birch', tall: 8, seed: 23 }, { kind: 'birch', tall: 6, seed: 37 },
   { kind: 'alder', tall: 8, seed: 41 }, { kind: 'spruce', tall: 11, seed: 53 }, { kind: 'spruce', tall: 12, seed: 67 }, { kind: 'pine', tall: 12, seed: 71 },
   { kind: 'aspen', tall: 12, seed: 83 }, { kind: 'rowan', tall: 7, seed: 97 }, { kind: 'willow', tall: 4, seed: 101 },
+  { kind: 'oak', tall: 12, seed: 113 }, { kind: 'beech', tall: 16, seed: 127 },
 ];
-const grownAs = (t: WorldTree) => (t.kind === 'birch' ? Math.floor(t.own * 2.999) : t.kind === 'alder' ? 3 : t.kind === 'spruce' ? 4 + Math.floor(t.own * 1.999) : t.kind === 'pine' ? 6 : t.kind === 'aspen' ? 7 : t.kind === 'rowan' ? 8 : 9);
+const grownAs = (t: WorldTree) => (t.kind === 'birch' ? Math.floor(t.own * 2.999) : t.kind === 'alder' ? 3 : t.kind === 'spruce' ? 4 + Math.floor(t.own * 1.999) : t.kind === 'pine' ? 6 : t.kind === 'aspen' ? 7 : t.kind === 'rowan' ? 8 : t.kind === 'oak' ? 10 : t.kind === 'beech' ? 11 : 9);
 /** How light one tree is beside the next, by its own number: the same grown and pictured. */
 function tone(own: number): number;
 function tone(own: N): N;
 function tone(own: N): N { return typeof own === 'number' ? own * 0.25 + 0.85 : own.mul(0.25).add(0.85); }
 /** The bark of those that are not birch, white in the light. */
-const BARKS: Partial<Record<WorldTree['kind'], number[]>> = { alder: [0.2, 0.18, 0.17], aspen: [0.3, 0.33, 0.26], rowan: [0.24, 0.21, 0.19], willow: [0.24, 0.21, 0.16] };
+const BARKS: Partial<Record<WorldTree['kind'], number[]>> = { alder: [0.2, 0.18, 0.17], aspen: [0.3, 0.33, 0.26], rowan: [0.24, 0.21, 0.19], willow: [0.24, 0.21, 0.16], oak: [0.19, 0.165, 0.14], beech: [0.29, 0.29, 0.28] };
 let shapes: BufferGeometry[] | null = null;
 function shapesOf(): BufferGeometry[] {
   return (shapes ??= GROWN.map((g) => {

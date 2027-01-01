@@ -261,8 +261,11 @@ static void grow_pine_limb(hm_proc_tree_out *out, hm_prng *rng,
  * their upper two thirds, and at the limbs' ends and along them sprays of fine twigs, a card each (`kind` 3). There are few of
  * those, a bare crown being mostly air: a birch is a third of a spruce's work to draw. `detail` over a half grows it whole; under, with
  * fewer limbs, each of three sides, and fewer, broader sprays. The bark is one picture for both, white; an alder's is tinted grey by its points.
+ * (An oak's and a beech's are pictures of their own, in the browser: `slopeTrees.ts`.)
  * And the others that stand among them there (asked: "If we miss tree species, create such"): aspen, one straight grey-green stem, bare far
  * up; rowan, a stem or three with limbs swept steeply up, its twigs reddish; and willow, low and broad, many stems leaning out, its twigs yellow.
+ * And the Ahr valley's (asked: "you can create needed new plants"): oak, broad and crooked, its limbs heavy and near level; and beech, one smooth
+ * grey stem, its many limbs swept up into a tall crown.
  */
 typedef struct {
     float bark[3], twig[3];
@@ -277,6 +280,8 @@ static const bare_habit BARE[] = {
     /* aspen  */ { { 0.66f, 0.72f, 0.58f }, { 0.86f, 0.88f, 0.78f }, { 1, 1 }, { 0.02f, 0.10f }, 0.72f, 0.05f, { 0.45f, 0.85f }, 0.10f, 0.78f, 0.52f, 1.15f, 0.82f },
     /* rowan  */ { { 0.56f, 0.52f, 0.48f }, { 0.98f, 0.76f, 0.70f }, { 1, 3 }, { 0.05f, 0.20f }, 0.55f, 0.07f, { 0.85f, 1.2f }, 0.14f, 0.75f, 0.30f, 0.9f, 1.05f },
     /* willow */ { { 0.52f, 0.48f, 0.40f }, { 1.08f, 0.92f, 0.62f }, { 4, 6 }, { 0.40f, 0.80f }, 0.42f, 0.16f, { 0.6f, 1.1f }, 0.05f, 0.85f, 0.22f, 0.6f, 1.15f },
+    /* oak    */ { { 0.86f, 0.84f, 0.80f }, { 0.74f, 0.68f, 0.62f }, { 1, 2 }, { 0.06f, 0.22f }, 0.95f, 0.12f, { 0.20f, 0.75f }, 0.12f, 0.82f, 0.26f, 1.45f, 1.55f },
+    /* beech  */ { { 0.92f, 0.94f, 0.92f }, { 0.80f, 0.72f, 0.67f }, { 1, 1 }, { 0.0f, 0.08f }, 0.82f, 0.04f, { 0.55f, 1.05f }, 0.10f, 0.9f, 0.32f, 1.6f, 1.2f },
 };
 static void grow_bare_tree(uint32_t seed, const bare_habit *is, float ox, float oy, float oz, float H, float girth, float own,
                            bool whole, float inv_s, bool apply_winter_snow, hm_proc_tree_out *out) {
@@ -383,7 +388,7 @@ void hm_proc_grow_tree(uint32_t seed,
      * drew fewer numbers, so that from its first limb on it was another tree.)
      */
     const float built = whole ? detail : 0.75f;
-    if (is_pine >= HM_TREE_BIRCH && is_pine <= HM_TREE_WILLOW) {
+    if (is_pine >= HM_TREE_BIRCH && is_pine <= HM_TREE_BEECH) {
         grow_bare_tree(seed, &BARE[is_pine - HM_TREE_BIRCH], ox, oy, oz, H, girth, own, whole, inv_s, apply_winter_snow, out);
         return;
     }

@@ -23,7 +23,7 @@ const HEIGHTS = 80, STEPS = 12;
 
 let ripples: DataTexture | null = null;
 /** The slopes of rippled water, repeating: across x and z, and the sum of their squares. */
-function rippleSlopes(): DataTexture {
+export function rippleSlopes(): DataTexture {
   if (ripples) return ripples;
   const S = 256, rng = new Rng('sea'), sx = new Float32Array(S * S), sz = new Float32Array(S * S);
   // (Waves of whole numbers to the picture's side, so that it repeats, most of them going with the wind, the shorter the lower.)

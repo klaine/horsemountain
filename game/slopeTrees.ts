@@ -63,6 +63,8 @@ export interface WoodsGround {
    * top: said for Lyngen alone. None, the woods as they were.
    */
   birches?: boolean;
+  /** Whether what the map calls only "leaved" is oak and beech, as it is about the Ahr (`OAKS`), and not the north's birch and alder. */
+  oaks?: boolean;
   /**
    * What the real forest is about a point, where the land's is mapped (`src/core/realWoods.ts`): what it is mostly of, how high its tallest
    * stand and how much their crowns cover, 0 to 1; null, no forest. Given, the trees stand by it and by nothing else.
@@ -107,6 +109,7 @@ export interface WorldTree { x: number; z: number; kind: 'spruce' | 'pine' | key
 export const BARE = {
   birch: { twigs: [1, 1, 1], broad: 0.76 }, alder: { twigs: [0.72, 0.72, 0.72], broad: 0.76 }, aspen: { twigs: [0.84, 0.88, 0.76], broad: 0.5 },
   rowan: { twigs: [0.92, 0.74, 0.7], broad: 0.66 }, willow: { twigs: [1.04, 0.9, 0.64], broad: 1.15 },
+  oak: { twigs: [0.92, 0.88, 0.82], broad: 1 }, beech: { twigs: [1.02, 0.98, 0.96], broad: 0.76 },
 } as const;
 export const bareOf = (kind: WorldTree['kind']) => (kind === 'spruce' || kind === 'pine' ? null : BARE[kind]);
 /**
@@ -115,6 +118,12 @@ export const bareOf = (kind: WorldTree['kind']) => (kind === 'spruce' || kind ==
  * rowan one by one, willow where they are low and by the water.
  */
 const AMONG = { aspen: { share: 0.55, stands: [0.56, 0.64], over: 8, up: 260 }, rowan: { share: 0.05, up: 330 }, willow: { share: 0.05, low: 0.16, under: 6, up: 420 } } as const;
+
+/**
+ * The Ahr valley's leaved woods (asked: "you can create needed new plants"): oak on the dry slopes that face the sun and low down, beech on the
+ * shaded ones and up on the backs of the hills, in stands; and among them this share of birch and rowan. A guess by the ground: the map says only "leaved".
+ */
+const OAKS = { others: 0.1 } as const;
 
 /**
  * How far a point lies inside the world's woods, in metres: more than nothing in a wood (how far in from its edge), less than nothing
@@ -176,6 +185,15 @@ export function treesIn(x0: number, z0: number, size: number, g: WoodsGround, de
         if (!(y >= 1.5) || g.steepAt(x, z) > 1.3) continue;
         // (What a square is mostly of is most of what is in it; birch comes in everywhere here. Alder low down by the sea.)
         const s = hash(i, j, 6 + o), other = hash(i, j, 8 + o), leaved = m.of === 'leaved' || other < (m.of === 'pine' ? 0.25 : 0.06);
+        if (g.oaks && leaved) {
+          const facing = (g.heightAt(x, z - 12) - g.heightAt(x, z + 12)) / 24, dry = smooth((facing + 0.35) / 0.7), up = smooth((y - 180) / 300);
+          const r = hash(i, j, 13 + o), oaks = OAKS.others + (1 - OAKS.others) * Math.min(1, Math.max(0, 0.5 + 0.55 * (dry - 0.5) - 0.7 * (up - 0.5) + 1.6 * (fbm2(x * 0.009 + 17, z * 0.009 + seed * 0.01, 3) - 0.5)));
+          const own = r < OAKS.others * 0.7 ? 'birch' : r < OAKS.others ? 'rowan' : r < oaks ? 'oak' : 'beech';
+          // (Coppiced for the tanners and the vines' stakes for centuries, the oaks of the steep slopes are low; beeches stand as high as the map says.)
+          const high = own === 'oak' ? Math.min(16, m.tall * 0.8) : own === 'rowan' ? 7 : own === 'birch' ? 13 : Math.min(24, m.tall);
+          out.push({ x, z, kind: own, tall: Math.max(3, high * (0.66 + 0.36 * s)), girth: (own === 'birch' || own === 'rowan' ? 0.14 : 0.2) + 0.1 * s, own: hash(i, j, 7 + o) });
+          continue;
+        }
         const kind: WorldTree['kind'] = !leaved ? (m.of as 'spruce' | 'pine') : hash(i, j, 9 + o) < BIRCHES.alders * (1 - smooth((y - BIRCHES.alder[0]) / (BIRCHES.alder[1] - BIRCHES.alder[0]))) ? 'alder' : 'birch';
         let tree: WorldTree['kind'] = kind;
         if (kind === 'birch') {
@@ -270,7 +288,7 @@ function treeGrower(heightAt: (x: number, z: number) => number, light: boolean) 
       const seed = procSeed(`tree/${t.x.toFixed(1)},${t.z.toFixed(1)}`);
       tag.begin();
       const res = growTreeWasm(seed, t.kind, t.x, y, t.z, t.tall, t.girth, t.own, detail, true);
-      const wb = mesh(t.kind === 'pine' ? 'barkPine' : t.kind === 'spruce' ? 'barkFir' : 'barkBirch');
+      const wb = mesh(t.kind === 'pine' ? 'barkPine' : t.kind === 'spruce' ? 'barkFir' : t.kind === 'oak' ? 'bark' : t.kind === 'beech' ? 'barkAsh' : 'barkBirch');
       const wv = res.wood;
       // (A limb's points each come from the generator as often as there are triangles about them, six times over. Laid once, and shared:
       // told by their places and where they lie on the bark, bit for bit, as the generator gives the same point the same numbers each
@@ -323,7 +341,7 @@ function farTrees(trees: WorldTree[], heightAt: (x: number, z: number) => number
     const c: Colour = [c0[0] * k, c0[1] * k, c0[2] * k];
     tag.begin();
     const bare = bareOf(t.kind);
-    if (bare) planting.farBirch(t.x, y - 0.3, t.z, t.tall * bare.broad, t.tall * 1.06, t.own * 6.283, [bare.twigs[0] * k, bare.twigs[1] * k, bare.twigs[2] * k]);
+    if (bare) planting.farBare(t.kind !== 'oak' && t.kind !== 'beech', t.x, y - 0.3, t.z, t.tall * bare.broad, t.tall * 1.06, t.own * 6.283, [bare.twigs[0] * k, bare.twigs[1] * k, bare.twigs[2] * k]);
     else planting.farTree(true, t.x, y - 0.5, t.z, t.tall * 0.42, t.tall, t.own * 6.283, c);
     tag.end(t.x, y, t.z, t.own);
   }
@@ -353,6 +371,13 @@ function addBark(barks: Record<string, Material>, name: string, bark: TextureSet
 function birchBark(k: NonNullable<typeof kit>, texSize: number): void {
   if (k.barks['barkBirch:whole']) return;
   addBark(k.barks, 'barkBirch', generateTextureSet('barkBirch', texSize, 71), k.moss, { deep: 0.01, hollow: 0.2 });
+  doneGenerating();
+}
+/** An oak's furrowed bark and a beech's smooth grey, only for a land whose woods are of them. */
+function oakBark(k: NonNullable<typeof kit>, texSize: number): void {
+  if (k.barks['bark:whole']) return;
+  addBark(k.barks, 'bark', generateTextureSet('bark', texSize, 73), k.moss, { deep: 0.04, hollow: 0.5 });
+  addBark(k.barks, 'barkAsh', generateTextureSet('barkAsh', texSize, 79), k.moss, { deep: 0.01, hollow: 0.2 });
   doneGenerating();
 }
 function kitOf(texSize: number) {
@@ -450,6 +475,7 @@ const SHADED = 620, SHADE_LOT = 160, SHRUBS = 170;
 export function sliceWoods(g: WoodsGround, texSize: number): Woods {
   const k = kitOf(texSize), group = new Group();
   if (g.birches) birchBark(k, texSize);
+  if (g.oaks) oakBark(k, texSize);
   group.name = 'woods';
   const cv = g.cover, far = g.coverPast, depthIn = woodDepth(cv.data, cv.nx, cv.nz, cv.x0, cv.z0, cv.cell), depthPast = far && woodDepth(far.data, far.nx, far.nz, far.x0, far.z0, far.cell);
   const depthAt = (x: number, z: number) => (depthPast && (x < cv.x0 || z < cv.z0 || x > cv.x0 + (cv.nx - 1) * cv.cell || z > cv.z0 + (cv.nz - 1) * cv.cell) ? depthPast : depthIn)(x, z);
@@ -545,7 +571,7 @@ export function sliceWoods(g: WoodsGround, texSize: number): Woods {
   const samples: Object3D[] = [];
   for (const simply of [false, true]) {
     const level = simply ? 'simple' : 'whole', grower = treeGrower(footAt, simply);
-    for (const kind of g.birches ? ['pine', 'spruce', 'birch'] as const : ['pine', 'spruce'] as const) grower.grow({ x: x0 + 3, z: z0 + 3, kind, tall: 10, girth: 0.2, own: 0.5 });
+    for (const kind of g.oaks ? ['pine', 'spruce', 'birch', 'oak', 'beech'] as const : g.birches ? ['pine', 'spruce', 'birch'] as const : ['pine', 'spruce'] as const) grower.grow({ x: x0 + 3, z: z0 + 3, kind, tall: 10, girth: 0.2, own: 0.5 });
     const d = grower.done(), made: Object3D[] = [];
     for (const [name, builder] of d.wood) {
       if (builder.triangleCount <= 0) continue;

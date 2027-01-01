@@ -10,6 +10,8 @@
  * lakes frozen, and trees where the world has woods. Scene coordinates are the world's, less the run's top.
  */
 import { Roads } from './slopeRoads';
+import { River } from './slopeRiver';
+import { Trains } from './slopeTrain';
 import {
   BufferAttribute, BufferGeometry, Color, ConeGeometry, CylinderGeometry, DataTexture, Group, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, LinearFilter, type Material, Matrix4, Mesh,
   MeshStandardMaterial, Object3D, PlaneGeometry, Quaternion, RedFormat, RGFormat, type Texture, UnsignedByteType, Vector3,
@@ -20,6 +22,9 @@ import { abs, cameraPosition, dFdx, dFdy, distance, length, float, mix, normalLo
 import { clearFarWoods, clearGroundMarks, FAR_WOODS, glinting, markedGround, setFarWoods, setGroundMarks, snowGlints } from '../src/render/siteMaterial';
 import { type House, ICE_ABOVE, type RealGround } from '../src/core/realGround';
 import { type Houses, makeHouses } from './slopeHouses';
+import { makeModels } from './slopeModels';
+import type { Model } from '../src/core/realModels';
+import { makeVines, type Vines } from './slopeVines';
 import { MeshBuilder } from '../src/render/geom/meshBuilder';
 import { fbm2, Rng } from '../src/core/rng';
 import { type Grid, gridAt, gridGet, gridHasBox, halved, type SkiSlice, unpackFine } from '../src/core/skiSlice';
@@ -125,6 +130,8 @@ export interface Land {
    */
   open?: boolean;
   tileStats?(): ReturnType<Tiles['stats']>;
+  /** What stands on a land that has none: its country's woods, its houses and its vines, for scripts. */
+  standing?(): Record<string, unknown>;
   /** On open land: whether there is, or will be, ground to go about on at a point; and whether it has come. */
   lands?(x: number, z: number): boolean;
   tilesCome?(x: number, z: number): boolean;
@@ -133,6 +140,11 @@ export interface Land {
   nearRoad?(x: number, z: number, reach: number, paved?: boolean): { x: number; z: number; way: number; paved: boolean } | null;
   /** Whether a point is on a road: ploughed, so no loose snow to sink into. */
   onRoad?(x: number, z: number): boolean;
+  /** Its river, on a land that has one laid; and whether a point is in its water, and not on a bridge over it. */
+  river?: River;
+  /** The trains on its railway, and its stations (`slopeTrain.ts`), on a land that has them. */
+  trains?: Trains;
+  wet?(x: number, z: number): boolean;
   /** How high the snow is drawn at a point off the run's own snow (its triangles stand off the land by up to `FIT_WITHIN`); nothing where that is not known. */
   drawnAt?(x: number, z: number): number;
   /** The one riding, at a point and a height, held between the walls of the tunnel it is in, if it is in one; `null`, not. And the eye held in it: how dark it is there. */
@@ -293,7 +305,9 @@ const smooth01 = (t: number) => { const c = Math.min(1, Math.max(0, t)); return 
  */
 const WOODS_UP: Record<string, number> = { g2: 520, lyngen: 380 };
 /** The worlds whose woods are birch to the treeline (`BIRCHES` in `slopeTrees.ts`). */
-const BIRCH_WOODS = new Set(['lyngen']);
+const BIRCH_WOODS = new Set(['lyngen', 'ahr']);
+/** And those where what is bare among them is oak and beech instead (`OAKS` there). */
+const OAK_WOODS = new Set(['ahr']);
 /**
  * A run left as the snow fell (asked: "can we have a bit deeper snow ungroomed piste here, but still have the jumps/kickers"): how deep
  * the loose snow on its path is to ride, as a share of what lies off a groomed one (`DEEP` in `slope.ts`), and no grooming drawn on it.
@@ -451,7 +465,7 @@ type Snowed = ReturnType<typeof vec3>;
  */
 /** Where they come in on a land drawn in detail, metres off: under the last of its trees, which stand further out (`slopeFarWoods.ts`). */
 const WOODS_PAINTED_FINE = [2600, 5000] as const;
-function woodsPaint(powderMap: Texture, far: Grid, wide: Grid | null | undefined, birches: boolean) {
+function woodsPaint(powderMap: Texture, far: Grid, wide: Grid | null | undefined, birches: boolean, from: readonly [number, number] = WOODS_PAINTED_FINE, thick = 0) {
   const mapOf = (g: Grid) => {
     const t = new DataTexture(new Uint8Array(g.nx * g.nz), g.nx, g.nz, RedFormat);
     t.magFilter = t.minFilter = LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true;
@@ -468,7 +482,7 @@ function woodsPaint(powderMap: Texture, far: Grid, wide: Grid | null | undefined
     /** The same, given to the far land's own material, where that draws it. */
     give: () => {
       const of = (map: Texture, g: Grid) => { const sx = 1 / (g.nx * g.cell), sz = 1 / (g.nz * g.cell); return { map, at: [sx, sz, 0.5 / g.nx - g.x0 * sx, 0.5 / g.nz - g.z0 * sz] as [number, number, number, number] }; };
-      setFarWoods({ spots, across: SPOTS, near: of(near, far), past: past && wide ? of(past, wide) : null, from: WOODS_PAINTED_FINE, tint: birches ? [0.36, 0.35, 0.36] : [0.2, 0.26, 0.25] });
+      setFarWoods({ spots, across: SPOTS, near: of(near, far), past: past && wide ? of(past, wide) : null, from, thick, tint: birches ? [0.36, 0.35, 0.36] : [0.2, 0.26, 0.25] });
     },
     over: (snowed: Snowed) => {
       // (Each tree a spot, and the woods thicker and thinner over a kilometre or so: as one tone laid over all of it, they were grey snow.)
@@ -512,7 +526,7 @@ function plainLook(powderMap: Texture, far: Grid, wide: Grid | null | undefined,
  * between its parts, a loading screen's bar moved on, rather than held for the whole of it: asked, "can we have loading that doesn't
  * fully freeze the app and that shows more granular progress indication to the user?")
  */
-export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Texture, asked?: GameLook, woods?: number, pause?: (k: number) => Promise<void>, keepOff?: (x: number, z: number) => boolean, glade?: Glade, files?: string, roadFile?: ConstructorParameters<typeof Roads>[0] | null, forest?: RealWoods | null, dress?: { ground: RealGround | null; houses: House[] | null }): Promise<Land> {
+export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Texture, asked?: GameLook, woods?: number, pause?: (k: number) => Promise<void>, keepOff?: (x: number, z: number) => boolean, glade?: Glade, files?: string, roadFile?: ConstructorParameters<typeof Roads>[0] | null, forest?: RealWoods | null, dress?: { ground: RealGround | null; houses: House[] | null; models?: Model[] | null; vines?: Int16Array | null }): Promise<Land> {
   const [ox, oz] = slice.run.points[0], step = slice.run.step;
   const shift = (g: Grid): Grid => ({ ...g, x0: g.x0 - ox, z0: g.z0 - oz });
   /** The real forest, about the land's own middle as its grids are. */
@@ -520,7 +534,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   /** Its real glaciers and fields, a picture for the snow to read (`markedGround`), and its real buildings (`slopeHouses.ts`), where it has them. */
   const laidOut = dress?.ground ? { ...dress.ground, x0: dress.ground.x0 - ox, z0: dress.ground.z0 - oz } : null, marksMap = laidOut && files !== undefined && slice.tiles ? marksOf(laidOut) : null;
   setGroundMarks(marksMap);
-  const houses: Houses | null = dress?.houses && files !== undefined && slice.tiles ? makeHouses(dress.houses, [ox, oz], !asked) : null;
+  const houses: Houses | null = dress?.models && files !== undefined ? makeModels(dress.models, [ox, oz], !asked) : dress?.houses && files !== undefined && (slice.tiles || OAK_WOODS.has(slice.world)) ? makeHouses(dress.houses, [ox, oz], !asked) : null;
   const inField = (x: number, z: number) => { if (!laidOut) return false; const i = Math.round((x - laidOut.x0) / laidOut.cell), j = Math.round((z - laidOut.z0) / laidOut.cell); return i >= 0 && j >= 0 && i < laidOut.nx && j < laidOut.nz && laidOut.edge[j * laidOut.nx + i] > 132 && height(x, z) < ICE_ABOVE; };
   const snow = shift(slice.snow), near = shift(slice.near), far = shift(slice.far), wide = slice.wide && shift(slice.wide);
   // (Drawn simply, a land that has finer tiles is the same open mountain, its meshes, tiles and roads as the detailed one's, in two plain
@@ -569,6 +583,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   /** And past the far land, the country under them, in its blocks. */
   let under16: Tiles | null = null;
   /** And the woods past the tiles. */
+  /** All of the land at sixteen metres. */
+  const farBox: [number, number, number, number] = [far.x0, far.z0, far.x0 + (far.nx - 1) * far.cell, far.z0 + (far.nz - 1) * far.cell];
   let outWoods: FarWoods | null = null;
   /** The country's height at a point: the far land's; past it, its block's, where that has come, or the mountains' beyond. */
   const countryAt = (x: number, z: number): number => {
@@ -579,10 +595,14 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   };
   /** The real roads, on a land that has them (`slopeRoads.ts`): none over the run's own snow, nor just beside it. */
   const roads = roadFile && game ? new Roads(roadFile, ox, oz, (x, z) => [[0, 0], [9, 0], [-9, 0], [0, 9], [0, -9]].every(([a, b]) => Number.isNaN(gridAt(snow, x + a, z + b)))) : null;
+  /** And its river, its bed in the land's own heights. */
+  const river = roadFile?.rivers?.length ? new River(roadFile.rivers, ox, oz) : null, inRiver = (x: number, z: number) => !!river?.wet(x, z) && !roads?.at(x, z, 0.4);
+  const trains = roads && roadFile?.trains ? new Trains(roadFile.trains, ox, oz, (x, z) => roads.railBored(x, z)) : null;
   /** The height of the ground; and as it is for the one riding, who may be in a tunnel under it, on its floor (`goIn`). */
   const heightHere = (x: number, z: number): number => { const y = roads ? roads.floor(x, z) : NaN; return y === y ? y : height(x, z); };
   const height = (x: number, z: number): number => {
     const h = smoothSnow(x, z);
+    if (trains) { const on = trains.platform(x, z, besideRoads); if (on === on) return on; }
     if (roads && Number.isNaN(h)) { const on = roads.surface(x, z, besideRoads); if (on === on) return on; }
     return besideRoads(x, z, h);
   };
@@ -741,7 +761,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
    * What the land past the far land is covered with, on the lattice of the mountains beyond it: its slice does not say, so it is told by how
    * high and how steep it is, as the far land's was (`coverAt` in `lyngen/tools/lyngen.ts`).
    */
-  const wideCover = !slice.blocks || !wide ? null : (() => {
+  const wideCover = !(slice.blocks || real) || !wide ? null : (() => {
     const w = wide, out = new Uint8Array(w.nx * w.nz), H = (i: number, j: number) => { const v = w.data[Math.max(0, Math.min(w.nz - 1, j)) * w.nx + Math.max(0, Math.min(w.nx - 1, i))]; return v === v ? v : gridAt(far, w.x0 + i * w.cell, w.z0 + j * w.cell) || 0; };
     for (let j = 0, k = 0; j < w.nz; j++) for (let i = 0; i < w.nx; i++, k++) {
       const y = H(i, j);
@@ -1174,7 +1194,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   const woodsCover = woodsUp && !real ? woodsReaching(far, slice.cover, woodsUp, worldHeight, worldSlope) : slice.cover;
   simple?.fill(woodsCover, wideCover);
   // (On a land whose woods its slice tells all the way out; another's far land has its own, `uFarTrees`.)
-  const paintedFar = asked && slice.tiles ? woodsPaint(powderMap, far, wide, BIRCH_WOODS.has(slice.world)) : null;
+  const paintedFar = asked && (slice.tiles || real) ? woodsPaint(powderMap, far, wide, BIRCH_WOODS.has(slice.world), slice.tiles ? undefined : [2000, 3600], OAK_WOODS.has(slice.world) ? 0.55 : 0) : null;
   if (paintedFar) { paintedFar.fill(woodsCover, wideCover); paintedFar.give(); } else if (asked) setFarWoods(null);
   let runOf: (g: Grid) => Mesh, pisteMap: Texture | null = null, painted: ReturnType<typeof woodsPaint> | null = null;
   if (game?.riseAt) nearGround = risenUp(game.riseAt);
@@ -1213,7 +1233,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     ];
     runOf = (g) => { const m = new Mesh(gridMesh(g, () => 0, pisteUv, 1.5, true, offPiste), pisteMats); m.receiveShadow = true; return m; };
     const paint = (painted = woodsPaint(powderMap, far, wide, BIRCH_WOODS.has(slice.world)));
-    paint.fill(woodsCover, null);
+    paint.fill(woodsCover, wideCover);
     const powder = (offset: number) => {
       const m = new MeshStandardNodeMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: offset, polygonOffsetUnits: offset });
       m.colorNode = paint.over(texture(powderMap, uv()).rgb as unknown as Snowed);
@@ -1705,10 +1725,12 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
           return afar ? S.addVertex(x, y, z, -gx / n, 1 / n, -gz / n, x * 0.012, z * 0.012, 0.3, 0.3, 0.31, 0, 0, 0, Math.min(1.3, Math.max(0, (worldHeight(y) - 60) / 600)))
             : S.addVertex(x, y, z, -gx / n, 1 / n, -gz / n, x * 2.3, z * 2.3, tint.r, tint.g, tint.b, 0, 0, 0, 1);
         };
-        const road = roads?.mesh(t.x0, t.z0, size, afar ? 1.2 : 0, height, bank, (a, b, c) => S.addTriangle(a, b, c));
+        const road = roads && (yield* roads.mesh(t.x0, t.z0, size, afar ? 1.2 : 0, height, bank, (a, b, c) => S.addTriangle(a, b, c)));
         if (road) made.push(road, lit(S, afar ? look.far : look.snow));
         const bore = kind !== 'far' ? roads?.bored(t.x0, t.z0, size) : null;
         if (bore) made.push(...(bore.children as Mesh[]).slice());
+        const span = kind !== 'far' ? roads?.spans(t.x0, t.z0, size, bare) : null;
+        if (span) made.push(span);
         yield;
         // (The woods on both: they had stopped where the ground ridden on does, along its tiles' edges, bare snow past them.)
         const stood = finer ? tileWoods.get(t) : undefined;
@@ -1826,7 +1848,7 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       coverPast: wideCover && wide ? { data: wideCover, nx: wide.nx, nz: wide.nz, x0: wide.x0, z0: wide.z0, cell: wide.cell } : undefined,
       lift: woodsUp ? woodsUp - FAR_WOODS_AT : 0,
       // (Nor where the land about the run does not lie, inside its box or not: the country there has its woods painted on it.)
-      birches: BIRCH_WOODS.has(slice.world), thin,
+      birches: BIRCH_WOODS.has(slice.world), oaks: OAK_WOODS.has(slice.world), thin,
       mapped: real ? (x, z) => {
         const k = squareOf(real, x, z), t = k < 0 ? 0 : real.trees[k];
         return t ? { of: (['spruce', 'pine', 'leaved'] as const)[(t >> 6) - 1], tall: (t & 63) / 2, crowns: real.crowns[k] / 15 } : null;
@@ -1834,14 +1856,20 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
       roams: slice.tiles && files !== undefined ? {
         box: landBox(),
         ready: (x, z, size) => groundAt(x, z) && groundAt(x + size, z) && groundAt(x, z + size) && groundAt(x + size, z + size),
-      } : undefined,
-      keepOff: (x, z) => !!roads?.at(x, z, 2.2) || !!houses?.near(x, z, 2.5) || inField(x, z) || !tiles && intoNear(x, z) <= 0 || !thin && (onSnow(x, z) || onSnow(x + 3, z) || onSnow(x - 3, z) || onSnow(x, z + 3) || onSnow(x, z - 3)),
+      } : real && asked && woods ? { box: farBox, ready: (x, z, size) => intoNear(x + size / 2, z + size / 2) > 0 } : undefined,
+      keepOff: (x, z) => !!roads?.at(x, z, 2.2) || !!trains?.by(x, z, 1.5) || !!river?.wet(x, z, 1.5) || !!houses?.near(x, z, 2.5) || inField(x, z) || !tiles && !real && intoNear(x, z) <= 0 || !thin && (onSnow(x, z) || onSnow(x + 3, z) || onSnow(x - 3, z) || onSnow(x, z + 3) || onSnow(x, z - 3)),
       seed: [...slice.world].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) % 99991, sky: game?.sky ?? [0.5, 0.6, 0.75],
     };
     // (Or drawn simply, the same trees in the same places: `slopePlainTrees.ts`.)
     woodsGrown = woods && game ? sliceWoods(ground, woods) : plainWoods(ground, !asked);
     group.add(woodsGrown.group);
     // (And past the tiles: those of the country at sixteen metres, once it is there. Drawn simply, only on land with no tile.)
+    // (On a real land with no tiles at all, the Ahr's: all of its country past the run's own box so, thinner sooner, half of it being wood.)
+    if (!slice.tiles && real && asked && woods) outWoods = farWoods({
+      size: 512, x0: far.x0, z0: far.z0, box: farBox, from: 1200, reach: 3600, tiled: () => false, ready: () => true,
+      wooded: (x0, z0, s) => { for (let z = z0; z <= z0 + s; z += real.cell) for (let x = x0; x <= x0 + s; x += real.cell) { const k = squareOf(real, x, z); if (k >= 0 && real.trees[k]) return true; } return false; },
+      plant: (...a) => woodsGrown.plant(...a),
+    });
     if (slice.tiles && tiles) {
       const size = slice.tiles.squares * slice.tiles.cell, inFar = (x: number, z: number) => x > far.x0 && z > far.z0 && x < far.x0 + (far.nx - 1) * far.cell && z < far.z0 + (far.nz - 1) * far.cell;
       outWoods = farWoods({
@@ -1869,6 +1897,8 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
   }
 
   if (houses) group.add(houses.group);
+  const vines: Vines | null = dress?.vines ? makeVines(dress.vines, [ox, oz], (x, z) => height(x, z), (x, z) => !tiles?.has(x, z) || intoNear(x, z) > 0 || !Number.isNaN(tiles.height(x, z))) : null;
+  if (vines) group.add(vines.group);
   await pause?.(0.92);
   // Where the trees drawn stand, for what goes into them (`Land.treeNear`): the game's own, or those drawn simply; kept in squares of
   // eight metres. How far out each one's trunk and lower boughs reach, from how tall it is.
@@ -1964,7 +1994,9 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     } : {}),
     // (Off the piste, as far out over the land about the run as it is drawn, short of its edge by thirty metres.)
     // (And over the country, where its finer ground has come, some way past there too, and it is not the sea.)
-    roam: (x, z) => intoNear(x, z) > 30 || come(x, z) && height(x, z) > 0.6,
+    roam: (x, z) => (intoNear(x, z) > 30 || come(x, z) && height(x, z) > 0.6) && !inRiver(x, z),
+    ...(river ? { river, wet: inRiver } : {}),
+    ...(trains ? { trains } : {}),
     ...(tiles ? { lands: (x: number, z: number) => about(x, z, (a, b) => tiles!.has(a, b)), tilesCome: come } : {}),
     drawnAt,
     ...(roads ? { onRoad: (x: number, z: number) => !Number.isNaN(roads.floor(x, z)) || !!roads.at(x, z, 0.4), trodden: (x: number, z: number) => (roads.at(x, z, 0.4)?.road.rank ?? 0) < 0, nearRoad: (x: number, z: number, reach: number, paved?: boolean) => roads.nearest(x, z, reach, paved), goIn: (x: number, z: number, y: number) => roads.goIn(x, z, y), eyeIn: (p: { x: number; y: number; z: number }) => roads.eyeIn(p) } : {}),
@@ -1972,21 +2004,23 @@ export async function sliceLand(slice: SkiSlice, snowMap: Texture, powderMap: Te
     keepAbout: (x, z, high = 0) => {
       const now = performance.now(), share = lastLod.within < TERRAIN_LOD.normal.within ? 0.6 : 1;
       under16?.update(x, z, now, share); tiles?.update(x, z, now, share, Math.max(0, high)); outWoods?.update(x, z, share);
+      trains?.settle(x, z, besideRoads, come);
     },
+    ...(vines ? { standing: () => ({ woods: outWoods?.stats(), houses: houses?.stats(), vines: vines.stats() }) } : {}),
     open: !!tiles, tileStats: tiles ? () => ({ ...tiles!.stats(), ...(under16 ? { blocks: under16.stats() } : {}), ...(outWoods ? { woods: outWoods.stats() } : {}), ...(houses ? { houses: houses.stats() } : {}) }) : undefined, lod, lodStats, fog: wide ? [5000, 24000] : [3000, 11000], sun: SUN, sky: 1.0, shade, evening: { sun: EVENING_SUN, shade: () => (eveningShade ??= ridgeShade(far, near, EVENING_SUN)) },
     // (None painted on a land whose finer tiles have trees of their own: seen from afar the painted woods were a grey band along every
     // shore, with the snow ending above it (asked: "because it is winter in this game, the snow line can go all the way down to coast
     // all over the map"). Snow then, down to the sea.)
-    farWoods: slice.tiles ? -1 : woodsUp ? (woodsUp - 60) / 600 : undefined,
-    trees: woodsGrown || houses || boulders ? (eye, seconds) => { woodsGrown?.update(eye, seconds); houses?.update(eye); boulders?.update(eye); } : undefined,
+    farWoods: slice.tiles || real ? -1 : woodsUp ? (woodsUp - 60) / 600 : undefined,
+    trees: woodsGrown || houses || boulders || vines ? (eye, seconds) => { woodsGrown?.update(eye, seconds); houses?.update(eye); vines?.update(eye); boulders?.update(eye); } : undefined,
     dispose: () => {
       // (Every shape it made, and the materials of its own; not those every land shares, the game's snow and far land and the poles'
       // paint, nor the pictures of snow, but its own copy of one. The poles' shape is shared too, but let go of with the rest, as
       // the woods' cards are: it is made again on the graphics card when next drawn.)
-      tiles?.dispose(); outWoods?.dispose(); houses?.dispose();
+      tiles?.dispose(); outWoods?.dispose(); houses?.dispose(); vines?.dispose();
       if (marksMap) { clearGroundMarks(marksMap.map); marksMap.map.dispose(); }
       if (paintedFar) { paintedFar.take(); paintedFar.dispose(); }
-      under16?.dispose(); roads?.dispose(); simple?.dispose();
+      under16?.dispose(); roads?.dispose(); trains?.dispose(); simple?.dispose();
       woodsGrown?.dispose();
       const shared = new Set<Material>([POLE_PAINT, boulderMaterial(), ...(asked ? [asked.snow, asked.far, ...(asked.snowEdge ? [asked.snowEdge] : [])] : [])]);
       const disposedMats = new Set<Material>();

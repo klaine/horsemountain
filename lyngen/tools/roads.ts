@@ -70,7 +70,7 @@ export function readRoads(folder: string, [east, north]: [number, number], heigh
 }
 
 /** Pieces that go on from one another and are alike, as one: where just two such meet. */
-function joined(pieces: RoadLine[]): RoadLine[] {
+export function joined(pieces: RoadLine[]): RoadLine[] {
   const key = (p: [number, number, number]) => `${Math.round(p[0] * 2)},${Math.round(p[1] * 2)}`, alike = (p: RoadLine) => p.tunnel ? `${p.kind}bored` : `${p.kind}${p.paved}${p.bridge}${Math.round(p.width)}`;
   const ends = new Map<string, number[]>(), used = new Uint8Array(pieces.length);
   pieces.forEach((p, i) => { for (const q of [p.points[0], p.points[p.points.length - 1]]) ends.set(key(q), [...(ends.get(key(q)) ?? []), i]); });
@@ -95,7 +95,7 @@ function joined(pieces: RoadLine[]): RoadLine[] {
 }
 
 /** The road laid on the land as the survey has it, a point every six metres at the most, its heights evened along it: what the database has of them is of many ages. */
-function grounded(points: [number, number, number][], heightAt: (x: number, z: number) => number, REACH = 22, STEP = 6): [number, number, number][] {
+export function grounded(points: [number, number, number][], heightAt: (x: number, z: number) => number, REACH = 22, STEP = 6): [number, number, number][] {
   const fine: [number, number, number][] = [];
   points.forEach((p, k) => {
     if (k) { const a = points[k - 1], n = Math.ceil(Math.hypot(p[0] - a[0], p[1] - a[1]) / STEP); for (let i = 1; i < n; i++) { const t = i / n; fine.push([a[0] + (p[0] - a[0]) * t, a[1] + (p[1] - a[1]) * t, 0]); } }
@@ -138,7 +138,7 @@ export function readTrails(file: string, [east, north]: [number, number], height
 }
 
 /** With no more points than keep it within so much of where it is, its height counted. */
-function thinned(p: [number, number, number][], most: number): [number, number, number][] {
+export function thinned(p: [number, number, number][], most: number): [number, number, number][] {
   const keep = new Uint8Array(p.length), todo: [number, number][] = [[0, p.length - 1]];
   keep[0] = keep[p.length - 1] = 1;
   while (todo.length) {

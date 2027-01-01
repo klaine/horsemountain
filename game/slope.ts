@@ -70,6 +70,7 @@ import { levelVillage, narrowPistes, readVillage, seeThrough, type Village, vill
 import { type Branch, DEEPER, type Frame, type GameLook, type Glade, groomedLand, type Land, type LandWay, type RidgeShade, sliceLand, TERRAIN_LOD, type TerrainLod } from './slopeLand';
 import { unpackWoods } from '../src/core/realWoods';
 import { unpackGround, unpackHouses } from '../src/core/realGround';
+import { unpackModels } from '../src/core/realModels';
 import { housesDusk } from './slopeHouses';
 import { paintNearer, setTreeDetail, type TreeDetail } from './slopeTrees';
 import { paintTreesWith } from './slopePlainTrees';
@@ -452,7 +453,7 @@ const loading = (() => {
  * A file the page needs, fetched once and counted as it comes in. (Where the host packs it for the way, its size on arrival is not
  * said; then it is taken as about as large as the file is kept, and grown if it comes larger.)
  */
-const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.26e6, 'g2-map.json': 0.38e6, 'lyngen.json': 7.5e6, 'lyngen-map.json': 0.31e6, 'w2.json': 1.08e6, 'w2-3.json': 1.29e6, 'w2-10.json': 1.2e6, 'w2-2.json': 0.97e6, 'w2-17.json': 1.01e6, 'w2-41.json': 1.41e6, 'w2-map.json': 0.3e6 };
+const ABOUT: Record<string, number> = { 'clips.glb': 0.78e6, 'superhero-male.glb': 1.38e6, 'superhero-female.glb': 1.47e6, 'g2.json': 7.26e6, 'g2-map.json': 0.38e6, 'lyngen.json': 7.5e6, 'ahr.json': 4.34e6, 'ahr-map.json': 0.3e6, 'ahr-roads.json': 0.39e6, 'lyngen-map.json': 0.31e6, 'w2.json': 1.08e6, 'w2-3.json': 1.29e6, 'w2-10.json': 1.2e6, 'w2-2.json': 0.97e6, 'w2-17.json': 1.01e6, 'w2-41.json': 1.41e6, 'w2-map.json': 0.3e6 };
 const fetching = new Map<string, Promise<ArrayBuffer>>();
 const fetchCounted = (url: string): Promise<ArrayBuffer> => {
   let made = fetching.get(url);
@@ -500,7 +501,7 @@ async function start() {
   // The files the run is made of, all asked for at once from the first, and counted as they come in: the slice of the world's land (when
   // the run is to be on it), the figures' clips and the skier's body. (Not where the page carries them in itself.)
   const win = window as unknown as { __figureBase?: string; __figureFiles?: object; __slopeBase?: string; __slopeFiles?: Record<string, string> };
-  const base = win.__figureBase ?? new URL('../figures/', location.href).href, slices = win.__slopeBase ?? new URL(new URLSearchParams(location.search).has('lyngen') ? '../lyngen/slopes/' : '../slopes/', location.href).href;
+  const base = win.__figureBase ?? new URL('../figures/', location.href).href, slices = win.__slopeBase ?? new URL(((q) => (q.has('lyngen') ? '../lyngen/slopes/' : q.has('ahr') ? '../ahr/slopes/' : '../slopes/'))(new URLSearchParams(location.search)), location.href).href;
   // The runs to choose from, each a slice beside the page (`npm run skirun -- w2 3` for the third run kept in a world, and so on),
   // named for the peak it comes down below, or the village or town at its foot (`where`, said of it as its snow is laid and over the
   // picture); `?world=` another slice to open on (`#w2-3` too, as the address keeps the choice). (Asked: "can we try to find two more
@@ -534,7 +535,14 @@ async function start() {
    * (bounties, the crown's shards) is not asked for in either, `noVillage`.
    */
   const lyngen = !light && ((win as { __lyngen?: boolean }).__lyngen === true || query.has('lyngen'));
-  const noVillage = light || lyngen;
+  /**
+   * The Ahr valley (asked: "can you find an suitable 10x10 km or less are in Ahr valley, maybe around Mayschoß or so", then "Build it with Rech
+   * and Kesseling, two ways down from one summit"): real land too, the wooded hills and vineyards of the Eifel's edge, cut from the state's
+   * survey of them (`ahr/tools/ahr.ts`), on a page of its own, `ahr/` (`__ahr`; `?ahr` on `game.html`). One land with its two runs as its
+   * ways, as the resort's are; ridden between its poles, as the resort is: no finer tiles are fetched, so its mountain is not open.
+   */
+  const ahr = !light && !lyngen && ((win as { __ahr?: boolean }).__ahr === true || query.has('ahr'));
+  const noVillage = light || lyngen || ahr;
   const RESORT: { id: string; of?: string; label: string; where?: string; title: string; detail: string; cave?: boolean; trail?: boolean; area?: string }[] = [
     // (The resort (asked: "lets reimplement then afterwards our game with a hub village town into the new grown world with larger
     // pistes"; then, of the ten runs there had been, "we can replace the old world"; and then, "lets make this one world, no seams,
@@ -560,7 +568,11 @@ async function start() {
   const LYNGEN: typeof RESORT = [
     { id: 'lyngen', label: 'Rørnestinden', where: 'above Lyngseidet', title: 'From the summit of Rørnestinden along its ridge, down into the bowl under it and out through the birch woods to Lyngseidet, by the fjord', detail: '4.6 km from the summit to the fjord, falling 1,000 m' },
   ];
-  const runs: typeof RESORT = (light ? OLD_RUNS : lyngen ? LYNGEN : RESORT).map((r) => ({ ...r, cave: true, title: r.title.includes('cave') ? r.title : `${r.title}; halfway down, a cave beside the piste, a camp before it and a dungeon under the mountain`, detail: r.detail.includes('cave') ? r.detail : `${r.detail}; a cave halfway down` }));
+  const AHR: typeof RESORT = [
+    { id: 'ahr', label: 'Rech', where: 'above Rech', title: 'From the Steinerberg north along its back, steeply off it and down through the oak woods to the fields by the Ahr at Rech', detail: '2.3 km from the summit to the Ahr, falling 390 m' },
+    { id: 'ahr-2', of: 'ahr', label: 'Kesseling', where: 'above Kesseling', title: 'From the Steinerberg south, evenly down the spur through the beeches to the valley below Kesseling', detail: '1.4 km from the summit to the valley below Kesseling, falling 290 m' },
+  ];
+  const runs: typeof RESORT = (light ? OLD_RUNS : lyngen ? LYNGEN : ahr ? AHR : RESORT).map((r) => ({ ...r, cave: true, title: r.title.includes('cave') ? r.title : `${r.title}; halfway down, a cave beside the piste, a camp before it and a dungeon under the mountain`, detail: r.detail.includes('cave') ? r.detail : `${r.detail}; a cave halfway down` }));
   const asked = query.get('world'), bodyId = query.get('body') ?? 'adventurer';
   if (asked && !runs.some((r) => r.id === asked)) runs.unshift({ id: asked, label: asked, title: `A run down the world ${asked}`, detail: `A run found in the world, ${asked}` });
   // (A land is a run, by its slice's name, or the groomed slope.)
@@ -605,7 +617,7 @@ async function start() {
   if (landKind !== 'groomed' && !win.__slopeFiles?.[`${landKind}.json`]) void fetchCounted(`${slices}${landKind}.json`).catch(() => {});
   const whereOf = (kind: LandKind) => runs.find((r) => r.id === kind)?.where ?? `on ${kind}`;
   // (And the map of the runs, `slopeMap.ts`, which the run finder wrote for them: `npm run skirun -- w2 --map 1,3,8,10,2,14,17,25`.)
-  const MAP_FILE = light ? 'w2-map.json' : lyngen ? 'lyngen-map.json' : 'g2-map.json', mapText = win.__slopeFiles?.[MAP_FILE] ? Promise.resolve(win.__slopeFiles[MAP_FILE])
+  const MAP_FILE = light ? 'w2-map.json' : lyngen ? 'lyngen-map.json' : ahr ? 'ahr-map.json' : 'g2-map.json', mapText = win.__slopeFiles?.[MAP_FILE] ? Promise.resolve(win.__slopeFiles[MAP_FILE])
     : fetchCounted(`${slices}${MAP_FILE}`).then((b) => new TextDecoder().decode(b)).catch(() => null);
   if (!win.__figureFiles) for (const file of new Set(['clips.glb', (BODIES.find((b) => b.id === bodyId) ?? BODIES[0]).file])) void figureBytes(base, file, fetchCounted).catch(() => {});
   // Drawn more simply where the graphics cannot draw it all (asked: "my friend with oneplus 13 ... says that the ground doesn't draw
@@ -1329,26 +1341,31 @@ async function start() {
           || (!!trail && nearTrail(trail.path, x, z).off < 14)
         : undefined;
       // (The real roads, where the land has them; not come, the land without them.)
-      const roadFile = slice.world === 'lyngen' && query.get('roads') !== '0' ? await fetch(`${slices}${kind}-roads.json`).then((q) => (q.ok ? q.json() : null)).catch(() => null) : null;
+      const roadFile = (slice.world === 'lyngen' || slice.world === 'ahr') && query.get('roads') !== '0' ? await fetch(`${slices}${kind}-roads.json`).then((q) => (q.ok ? q.json() : null)).catch(() => null) : null;
       // (And the real forest, by which its trees stand; not come, by how high and how steep the ground is. `?forest=0` without.)
-      const forest = slice.world === 'lyngen' && query.get('forest') !== '0' ? await fetch(`${slices}${kind}-woods.bin`).then(async (q) => (q.ok && q.body ? unpackWoods(new Uint8Array(await new Response(q.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())) : null)).catch(() => null) : null;
+      const dressed = slice.dressed ? `?v=${slice.dressed}` : '', forest = (slice.world === 'lyngen' || slice.world === 'ahr') && query.get('forest') !== '0' ? await fetch(`${slices}${kind}-woods.bin${dressed}`).then(async (q) => (q.ok && q.body ? unpackWoods(new Uint8Array(await new Response(q.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())) : null)).catch(() => null) : null;
       // (Its real glaciers and fields, and its real buildings. Not come, snow as elsewhere, and none. `?ground=0`, `?houses=0` without.)
-      const packed = (what: string) => (slice!.world === 'lyngen' && query.get(what) !== '0' ? fetch(`${slices}${kind}-${what}.bin`).then(async (q) => (q.ok && q.body ? new Uint8Array(await new Response(q.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) : null)).catch(() => null) : null);
-      const [groundFile, houseFile] = await Promise.all([packed('ground'), packed('houses')]), dress = { ground: groundFile && unpackGround(groundFile), houses: houseFile && unpackHouses(houseFile) };
+      const packed = (what: string, on = 'lyngen') => (on.split(' ').includes(slice!.world) && query.get(what) !== '0' ? fetch(`${slices}${kind}-${what}.bin${dressed}`).then(async (q) => (q.ok && q.body ? new Uint8Array(await new Response(q.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) : null)).catch(() => null) : null);
+      const [groundFile, houseFile, vineFile, modelFile] = await Promise.all([packed('ground'), packed('houses', 'lyngen'), packed('vines', 'ahr'), query.get('houses') === '0' ? null : packed('models', 'ahr')]), dress = { models: modelFile && unpackModels(modelFile), ground: groundFile && unpackGround(groundFile), houses: houseFile && unpackHouses(houseFile), vines: vineFile && new Int16Array(vineFile.buffer, vineFile.byteOffset, vineFile.length >> 1) };
       made = await sliceLand(slice, snowMap, powderMap, snowLook === 'game' ? gameLookOf() : undefined, snowLook === 'game' && gameTrees ? Number(query.get('tex')) || 512 : undefined, (k) => loading.part(0.42 + 0.36 * k), rockKeepOff, slice.world === 'lyngen' ? gladeOf(ownZones) : undefined, query.get('tiles') === '0' ? undefined : slices, roadFile, forest, dress);
       // (Called as the menu calls it: the slice names it for the nearest of the world's great peaks, which two runs far from any share.)
       took('land');
       if (where) Object.assign(made, { name: `${slice.worldName}, ${where}`, short: where });
       // (Where its top lies in the world: each run's land is laid with its own top at the middle of the scene.)
       // (The sea, on real land, which comes down to it: `slopeSea.ts`. On what draws simply, without the mountains in it. `?sea=0` without.)
-      if (made.bounds && slice?.world === 'lyngen' && query.get('sea') !== '0') {
+      // (Or a river, in its valley: `slopeRiver.ts`. `?river=0` leaves its bed dry.)
+      const sea = made.bounds && slice?.world === 'lyngen' && query.get('sea') !== '0' ? made.bounds : null, flows = query.get('river') !== '0' ? made.river : undefined;
+      if (sea || flows) {
         const drift = vec2(time.mul(CLOUDS.wind[0]), time.mul(CLOUDS.wind[1])).mul(0.00018);
         const sky = (dir: SkyN): SkyN => {
           const { light, hides } = cloudsOver(dir, uSun, drift, (at: SkyN) => (texture(cloudMap, at) as SkyN).r);
           return mix(skyAt(dir, false), light.mul(mix(float(1), float(0.07), uNight)), hides.mul(float(1).sub(uOver))).mul(float(1).sub(uGloom.mul(0.45)));
         };
-        made.group.add(makeSea(made.bounds, made.height, { sky, sun: uSun, sunLight: uSunLight, sunLit: (ridgeLit as SkyN).mul(cloudLit), cloud: cloudMap }, snowLook === 'game'));
+        const lights = { sky, sun: uSun, sunLight: uSunLight, sunLit: (ridgeLit as SkyN).mul(cloudLit), cloud: cloudMap };
+        if (sea) made.group.add(makeSea(sea, made.height, lights, snowLook === 'game'));
+        if (flows) made.group.add(flows.mesh(lights));
       }
+      if (made.trains) made.group.add(made.trains.group);
       if (slice) topOf.set(made, new Vector3(slice.run.points[0][0], 0, slice.run.points[0][1]));
       const tags = (query.get('tags') ?? '').split(',').map((t) => t.trim());
       // (On a run that parts, each cave given a way out to the deeps toward the others', the middle of their mouths: two, three, more.)
@@ -3238,7 +3255,7 @@ async function start() {
    * seven pilots in eight had fallen off its drop 573 metres down, and the one that had not set its gold; with a hard landing there
    * a loss of speed and not a fall (`OFF_DROP`), all eight come down in 233 to 236.5 s.)
    */
-  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.18, 'g2-2': 1.33, 'g2-3': 1.15, 'g2-4': 1.39, 'g2-5': 1.1, 'g2-6': 1.08, lyngen: 1.24 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
+  const MEDAL = { pace: [16.2, 8.6], slow: { 'w2-17': 1.08, g2: 1.18, 'g2-2': 1.33, 'g2-3': 1.15, 'g2-4': 1.39, 'g2-5': 1.1, 'g2-6': 1.08, lyngen: 1.24, ahr: 1.26 } as Record<string, number>, within: [1.1, 1.28, 1.55], names: ['gold', 'silver', 'bronze'] };
   /** The piste begun, on a land that carries several, each with a top of its own (`of`, in the runs); none, the land's own run. */
   const begunWay = (): LandWay | null => (land.ways && runKind !== landKind ? land.ways[startWay()] ?? null : null);
   const wayTall = (w: LandWay, d: number) => { const p = w.at(d, 0); return land.height(p.x, p.z); };
@@ -4041,7 +4058,7 @@ async function start() {
       tilesCome: base.tilesCome && ((x, z) => base.tilesCome!(x - ox, z - oz)),
       frame: (x, z, hint) => base.frame(x - ox, z - oz, hint),
       at: (s_, left) => { const a = base.at(s_, left); return { ...a, x: a.x + ox, z: a.z + oz }; },
-      onRoad: base.onRoad && ((x, z) => base.onRoad!(x - ox, z - oz)),
+      onRoad: base.onRoad && ((x, z) => base.onRoad!(x - ox, z - oz)), wet: base.wet && ((x, z) => base.wet!(x - ox, z - oz)),
       keepAbout: (x, z, high) => base.keepAbout(x - ox, z - oz, high),
       lod: base.lod && ((x, z, detail) => base.lod!(x - ox, z - oz, detail)),
       lodStats: base.lodStats && (() => base.lodStats!()),
@@ -4402,7 +4419,7 @@ async function start() {
     if (need > 22) { const slow = Math.exp(-Math.min(3, (need - 22) / 10) * dt); v.x *= slow; v.z *= slow; }
     v.y += (vy - v.y) * (1 - Math.exp(-(need > 0 ? 6 : 2.4) * dt));
     h.at.addScaledVector(v, dt);
-    const least = heliFloor(h.at.x, h.at.z) + (ground(h.at.x, h.at.z) < 0.6 ? 6 : 0);
+    const least = heliFloor(h.at.x, h.at.z) + (ground(h.at.x, h.at.z) < 0.6 || land.wet?.(h.at.x, h.at.z) ? 6 : 0);
     if (h.at.y < least) { h.at.y = least; v.y = Math.max(0, v.y); }
     h.low = h.at.y - least < F.low;
     // (Nose down going on, up as it slows; leaned into its turns.)
@@ -4549,7 +4566,7 @@ async function start() {
   const buggyWorld = { height: (x: number, z: number) => ground(x, z), under: roadUnder };
   const beginBuggy = () => {
     const { on, begun, side } = takenFor(), up = along(ride.way, here).setY(0).normalize(), across = up.clone().cross(UP), frame = FRAME;
-    const by = (o: number) => on.clone().addScaledVector(across, o), clear = (p: Vector3) => !land.treeNear?.(p.x, p.z, frame.base + 0.3) && (!land.lands || land.lands(p.x, p.z)) && ground(p.x, p.z) > 0.6;
+    const by = (o: number) => on.clone().addScaledVector(across, o), clear = (p: Vector3) => !land.treeNear?.(p.x, p.z, frame.base + 0.3) && (!land.lands || land.lands(p.x, p.z)) && ground(p.x, p.z) > 0.6 && !land.wet?.(p.x, p.z);
     const kept = buggyLeft && buggyLeft.at.distanceTo(on) < 14 ? buggyLeft : null, spot = [2.6, 4, 6.5].flatMap((o) => [by(side * o), by(-side * o)]).find(clear) ?? by(side * 2.6);
     const drive = kept ?? new Drive(frame);
     // (On a road, or just beside one, on the road, headed along it the way the skier faces the more.)
@@ -4611,8 +4628,8 @@ async function start() {
         const hard = d.bump(t.x - dir.x * d.frame.base * 0.8 * k, t.z - dir.z * d.frame.base * 0.8 * k, Math.min(t.r, 0.7));
         if (hard > 3) { b.jolt = Math.min(1, hard / 12); gunSound.hear('chop'); snowBurst(new Vector3(t.x, d.at.y + 1.2, t.z), 1, 24, 3); }
       }
-      // The sea: no going in. Back where it was last dry.
-      if (ground(d.at.x, d.at.z) < 0.35 && !land.onRoad?.(d.at.x, d.at.z)) {
+      // The sea, or a river: no going in. Back where it was last dry.
+      if ((ground(d.at.x, d.at.z) < 0.35 || land.wet?.(d.at.x, d.at.z)) && !land.onRoad?.(d.at.x, d.at.z)) {
         const back = b.dry.clone().sub(d.at).setY(0).normalize();
         d.at.x += back.x * 0.6; d.at.z += back.z * 0.6; d.v.set(back.x * 2.5, 0, back.z * 2.5);
         if (c.t > b.told) { b.told = c.t + 4; tell('Too deep', 'it does not swim', false, 2); }
@@ -4694,6 +4711,43 @@ async function start() {
     return { down: ride.down, left: ride.left, speed: ride.speed, way: ride.way, ski: ride.way, skid: 0, tuck: 0, brake: 0 };
   };
   /** Every frame: heard as it is driven; and, left, standing on its springs until it is far behind. */
+  /**
+   * The trains (`slopeTrain.ts`): gone on along their line, heard, a little snow whirled up behind them; whistling at whoever is on the
+   * track before them; and whoever is run into by one thrown clear of it, or off a standing one, only kept out of it.
+   */
+  const stepTrains = (dt: number, where: Vector3) => {
+    const trains = land.trains;
+    if (!trains) return;
+    const off = land.group.position, eye = camera.position.clone().sub(off);
+    trains.step(dt);
+    const near = trains.from(eye), loud = dt > 0 && soundHeard() ? near.loud : 0;
+    trains.hear(loud, near.speed);
+    if (dt <= 0) return;
+    for (const t of trains.now) if (t.speed > 8 && sprayRng.chance(Math.min(1, dt * 26))) {
+      const s = t.s - (t.east ? 1 : -1) * sprayRng.range(0, 30), p = trains.line.point(t.way, Math.max(0, s));
+      if (Math.hypot(p.x - eye.x, p.z - eye.z) < 160) throwPuff(new Vector3(p.x + off.x + sprayRng.range(-1.6, 1.6), p.y + off.y + 0.25, p.z + off.z + sprayRng.range(-1.6, 1.6)), new Vector3(sprayRng.range(-1.2, 1.2), sprayRng.range(0.3, 1.4), sprayRng.range(-1.2, 1.2)), 1.6, 1.2);
+    }
+    if (mode !== 'ride' || flyingDemo || inside || crash) return;
+    const driven = drivingBuggy() ? cat!.buggy! : null;
+    if (cat && !driven || foot) return;
+    const at = driven ? driven.drive.at : where, x = at.x - off.x, y = at.y - off.y, z = at.z - off.z;
+    if (trains.ahead(x, y, z)) trains.blow(loud);
+    const hit = trains.hit(x, y, z, driven ? 1.3 : treeBody());
+    if (!hit) return;
+    // (How fast the two came together, square to the train's side or along it.)
+    const v = driven ? driven.drive.v : along(ride.way, here).clone().multiplyScalar(ride.speed), hard = Math.hypot(v.x - hit.vx, v.z - hit.vz), train = Math.hypot(hit.vx, hit.vz);
+    if (driven) {
+      const d = driven.drive, into = -(d.v.x * hit.nx + d.v.z * hit.nz);
+      d.at.x += hit.nx * (hit.out + 0.05); d.at.z += hit.nz * (hit.out + 0.05);
+      if (into > 0) { d.v.x += hit.nx * into * 1.3; d.v.z += hit.nz * into * 1.3; }
+      // (Struck by a moving one: thrown aside, and a little on with it, and turned about.)
+      if (train > 2) { d.v.x += hit.nx * train * 0.45 + hit.vx * 0.25; d.v.z += hit.nz * train * 0.45 + hit.vz * 0.25; d.v.y += Math.min(4, train * 0.2); d.w.y += sprayRng.range(-1.5, 1.5); }
+      if (hard > 3) { driven.jolt = Math.min(1, hard / 12); gunSound.hear('chop'); snowBurst(at.clone(), 1.4, 30, 3); }
+      return;
+    }
+    ride.x += hit.nx * (hit.out + 0.05); ride.z += hit.nz * (hit.out + 0.05);
+    if (train > 3 || hard > OPEN.tree) { ride.x += hit.nx * 2.4; ride.z += hit.nz * 2.4; snowBurst(at.clone(), 1.4, 40, 4); gunSound.hear('chop'); fall(train > 3 ? 'was hit by a train' : 'ran into a train'); } else ride.speed *= 1 - Math.min(0.9, 3 * dt);
+  };
   const stepBuggy = (dt: number) => {
     const b = cat?.by === 'buggy' ? cat.buggy! : null;
     if (atWheel && !inBuggy()) atWheelNow(false);
@@ -4741,7 +4795,7 @@ async function start() {
   const noDrop = (x: number, z: number): string => {
     if (!land.open || !land.lands) return 'only on the open mountain';
     if (!land.lands(x, z)) return 'nothing to land on there';
-    return ground(x, z) < 1.5 ? 'that is the sea' : '';
+    return ground(x, z) < 1.5 ? 'that is the sea' : land.wet?.(x, z) ? 'that is the river' : '';
   };
   const dropAt = (x: number, z: number) => {
     // (A map just found lays the land anew as the run next begins from its top, not now: the drop had been lost to it.)
@@ -7542,7 +7596,7 @@ async function start() {
   // it was made as the first shot was fired.)
   // Off the piste allowed, or kept between the poles as the runs were (asked: "in menu there could be an option to toggle between out of
   // piste allowed or not"): kept in this browser; `?offpiste=0` or `1`.
-  const pisteButtons = (['Allowed', 'Not allowed'] as const).map((label, k) => button('pisteSeg', label, () => setOffPiste(k === 0), k ? 'Kept between the poles, turned back at them' : lyngen ? 'Out past the poles, anywhere on the mountain' : `Out past the poles, as far as the run's snow goes: back between them within ${OFF_PISTE.most} seconds, or thrown back onto the piste`));
+  const pisteButtons = (['Allowed', 'Not allowed'] as const).map((label, k) => button('pisteSeg', label, () => setOffPiste(k === 0), k ? 'Kept between the poles, turned back at them' : lyngen || ahr ? 'Out past the poles, anywhere on the mountain' : `Out past the poles, as far as the run's snow goes: back between them within ${OFF_PISTE.most} seconds, or thrown back onto the piste`));
   const treeButtons = [0, 1, 2, 3, 4, 5].map((n) => button('treesSeg', String(n), () => setTreeHelp(n), n ? `The skier steers clear of trees by itself, ${['', 'a little', 'some', 'well', 'strongly', 'as much as it can'][n]}` : 'Only you steer'));
   const setTreeHelp = (n: number) => {
     treeHelp = clamp(Math.round(n), 0, 5);
@@ -7554,28 +7608,29 @@ async function start() {
     keep('offpiste', on ? '1' : '0');
     pisteButtons.forEach((b, k) => b.classList.toggle('on', (k === 0) === on));
   };
-  // Which of the games this is, the resort, the light one (`light`) or the Lyngen Alps (`lyngen`), and the way to the others: each its
-  // page, where the game is as built (`resort.html`, `light.html` and, in a folder of its own, `lyngen/`, beside the page the site opens on, which offers
+  // Which of the games this is, the resort, the light one (`light`), the Lyngen Alps (`lyngen`) or the Ahr valley (`ahr`), and the way to the others: each its
+  // page, where the game is as built (`resort.html`, `light.html` and, in folders of their own, `lyngen/` and `ahr/`, beside the page the site opens on, which offers
   // them), or this page asked another way, where it is being worked on. Kept as the opening page keeps it, so that it says which was
   // played last.
-  const version = light ? 'light' : lyngen ? 'lyngen' : 'resort';
+  const version = light ? 'light' : lyngen ? 'lyngen' : ahr ? 'ahr' : 'resort';
   ([['resort', 'The resort', 'The whole mountain, loaded once: six pistes down to the village of Threewaters'],
     ['light', 'The old runs', 'The light game: six of the runs there were before the resort, each fetched as it is chosen, no village; quicker to open, and easier on a phone'],
-    ['lyngen', 'Lyngen Alps', 'Real land: from the summit of Rørnestinden to Lyngseidet, by the fjord, in the far north of Norway']] as const).forEach(([id, label, title]) => {
+    ['lyngen', 'Lyngen Alps', 'Real land: from the summit of Rørnestinden to Lyngseidet, by the fjord, in the far north of Norway'],
+    ['ahr', 'Ahr valley', 'Real land: two runs down the Steinerberg, to Rech by the Ahr and to Kesseling, among oak woods and vineyards in the west of Germany']] as const).forEach(([id, label, title]) => {
     const b = button('versionSeg', label, () => {
       if (id === version) return;
       try { localStorage.setItem('slope.version', id); } catch { /* (not kept) */ }
-      const inFolder = /\/lyngen\/(index\.html)?$/.test(location.pathname), built = inFolder || /(resort|light)\.html$/.test(location.pathname), q = new URLSearchParams(location.search);
-      q.delete('light'); q.delete('lyngen'); q.delete('world');
+      const inFolder = /\/(lyngen|ahr)\/(index\.html)?$/.test(location.pathname), built = inFolder || /(resort|light)\.html$/.test(location.pathname), q = new URLSearchParams(location.search);
+      q.delete('light'); q.delete('lyngen'); q.delete('ahr'); q.delete('world');
       if (!built && id !== 'resort') q.set(id, '1');
-      location.href = `${built ? `${inFolder ? '../' : ''}${id === 'lyngen' ? 'lyngen/' : `${id}.html`}` : location.pathname}${q.size ? `?${q}` : ''}`;
+      location.href = `${built ? `${inFolder ? '../' : ''}${id === 'lyngen' || id === 'ahr' ? `${id}/` : `${id}.html`}` : location.pathname}${q.size ? `?${q}` : ''}`;
     }, title);
     b.classList.toggle('on', id === version);
   });
   // (The survey the land is cut from asks to be named wherever it is shown: CC BY 4.0.)
-  for (const el of document.querySelectorAll<HTMLElement>('.land-credit')) el.hidden = !lyngen;
+  for (const el of document.querySelectorAll<HTMLElement>('.land-credit')) el.hidden = el.classList.contains('of-ahr') ? !ahr : !lyngen;
   // (Only where the mountain is open: drawn simply, as on a phone, its fine ground is not fetched, and there is nowhere to be dropped.)
-  $('dropNote').hidden = $('roamTip').hidden = !lyngen;
+  $('dropNote').hidden = $('roamTip').hidden = !lyngen && !ahr;
   // The weather (`WEATHER`): as it comes, or one of them always.
   {
     const kinds = ['any', 'clear', 'evening', 'snow', 'white', 'night'] as const;
@@ -12732,7 +12787,7 @@ async function start() {
       go: (x, z) => { const [a, b] = mapToScene(x, z); heldRide = false; playing = true; if (!offPisteOn) setOffPiste(true); chosen(); setMode('ride'); dropAt(a, b); },
     } : null),
     // (And all of the peninsula, asked: "can we include in our lyngen world the whole peninsula north of lynseidet".)
-    ...(lyngen ? { more: { names: ['The runs', 'The whole peninsula'] as [string, string], read: async () => { const r = await fetch(`${slices}lyngen-map-all.json`); return r.ok ? readRunMap(await r.text()) : null; }, picture: `${slices}lyngen-map-all.webp` } } : {}),
+    ...(lyngen ? { more: { names: ['The runs', 'The whole peninsula'] as [string, string], read: async () => { const r = await fetch(`${slices}lyngen-map-all.json`); return r.ok ? readRunMap(await r.text()) : null; }, picture: `${slices}lyngen-map-all.webp` } } : ahr ? { more: { names: ['The runs', 'The whole valley'] as [string, string], read: async () => { const r = await fetch(`${slices}ahr-map-all.json`); return r.ok ? readRunMap(await r.text()) : null; } } } : {}),
     ride: (id) => rideOn(id),
     best: (id) => keptOf('best', id),
     // (The best time kept there and the medal it won, and the times to beat.)
@@ -13015,7 +13070,7 @@ async function start() {
       },
       place: {
         land: land.name, run: runKind, words: `${at.down.toFixed(0)} m down the run, ${Math.abs(at.left).toFixed(0)} m ${at.left >= 0 ? 'left' : 'right'} of its middle, ${at.doing}`,
-        at: r2(replayBar.t - replayBar.a), scene: at.p.map((v) => r2(v)), down: r2(at.down), left: r2(at.left), world: [r2(x), r2(z)], ...(land.open ? { utm33: { east: r2(700896 + x, 1), north: r2(7726696 - z, 1) } } : {}),
+        at: r2(replayBar.t - replayBar.a), scene: at.p.map((v) => r2(v)), down: r2(at.down), left: r2(at.left), world: [r2(x), r2(z)], ...(ahr ? { utm32: { east: r2(360000 + x, 1), north: r2(5597000 - z, 1) } } : land.open ? { utm33: { east: r2(700896 + x, 1), north: r2(7726696 - z, 1) } } : {}),
         groundThere: r2(ground(at.p[0], at.p[2])), seenFrom: [r2(eye.x), r2(eye.y), r2(eye.z)], looking: [r2(look.x, 3), r2(look.y, 3), r2(look.z, 3)], seenThen: [r2(playedEye.p.x), r2(playedEye.p.y), r2(playedEye.p.z)],
       },
       fields: ['seconds', 'x', 'y', 'z', 'down m', 'left m', 'km/h', 'heading deg', 'in the air', 'doing', 'view'], track,
@@ -13455,6 +13510,7 @@ async function start() {
     // (Where the skier is: on its skis, lain in the snow, or in the arm's hands or thrown.)
     const where = cat ? cat.at.clone() : focus();
     land.keepAbout(where.x, where.z, where.y - ground(where.x, where.z));
+    stepTrains((mode === 'watch' ? playing && !scrubbing : playing && !menuOpen) ? dt : 0, where);
     stepCave(dt, now / 1000);
     // (In a tunnel, the eye kept inside it, and the day dimmed as in a cave.)
     if (land.eyeIn) caveDark = Math.max(caveDark, 0.88 * land.eyeIn(camera.position));
@@ -13743,7 +13799,7 @@ async function start() {
       return { here: +(land.snowAt?.(ride.x, ride.z) ?? 1).toFixed(3), stones: +ride.stones.toFixed(2), over: +ride.overStones.toFixed(1), piste: +(onBare / Math.max(1, on)).toFixed(4), beyond: +(offBare / Math.max(1, off)).toFixed(4) };
     },
     // (Off the piste: whether it is allowed and may be now, how long the skier has been out past the poles, and where they are.)
-    tiles: () => land.tileStats?.() ?? null,
+    tiles: () => land.tileStats?.() ?? land.standing?.() ?? null,
     // (How many of the finishes', caves' and village's pieces are too small to be drawn from here, and of how many.)
     smalls: () => smallsOf.get(land)?.told ?? null,
     offPiste: () => ({ allowed: offPisteOn, now: offPisteOk(), for: +offPisteFor.toFixed(2), edges: land.edges(ride.down), reach: reachAt(ride.down), left: +ride.left.toFixed(1), village: inVillage() }),
@@ -13990,6 +14046,8 @@ async function start() {
     backBy: (w?: BackBy) => { if (w) setBackBy(w); return backBy; }, asking: () => asking, takeWay: (w: Dealt | 'random', remember = false) => { rememberWay.checked = remember; takeWay(w); },
     carting: () => !!carting,
     // (The sled called, or hopped off; and a drop to a point of the scene, or why not.)
+    // (The trains: where each is, in the scene; `trains(seconds)` puts the clock of their timetable on to then.)
+    trains: (clock?: number) => { const t = land.trains; if (!t) return null; if (clock !== undefined) { t.clock = clock; t.step(0); } return { clock: +t.clock.toFixed(1), round: +t.line.round.toFixed(1), stops: t.line.stops.map((q) => ({ name: q.name, s: q.s })), trains: t.now.map((q) => ({ ...q, at: q.at, cars: t.line.cars(q).map((c) => [c.x, c.y, c.z].map((v) => +v.toFixed(1))) })) }; },
     heli: () => { callHeli(); return heliNow(); }, heliNow: () => heliNow(), lift: (up: number) => { heliLift.up = up > 0; heliLift.down = up < 0; },
     // (A buggy of its own set down at a point, headed so, and driven straight on with the gas down, reckoned at once: when it has come so far, how
     // slow it got once under way, and how high it was thrown. For trying a road's bank from the snow beside it.)

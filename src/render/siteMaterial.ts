@@ -1934,11 +1934,11 @@ export const farUniforms: { uFarWood: { value: Vector3 }; uFarGrass: { value: Ve
  */
 export interface FarWoodsMap { map: Texture; at: [number, number, number, number] }
 const noWoods = (() => { const t = new DataTexture(new Uint8Array(4), 1, 1); t.needsUpdate = true; return t; })();
-const woodsOn = { spots: texture(noWoods) as N, near: texture(noWoods) as N, past: texture(noWoods) as N, nearAt: uniform(new Vector4()) as N, pastAt: uniform(new Vector4()) as N, across: uniform(1) as N, from: uniform(new Vector2(1e6, 2e6)) as N, tint: uniform(new Vector3()) as N };
-export function setFarWoods(w: { spots: Texture; across: number; near: FarWoodsMap; past: FarWoodsMap | null; from: readonly [number, number]; tint: [number, number, number] } | null): void {
+const woodsOn = { spots: texture(noWoods) as N, near: texture(noWoods) as N, past: texture(noWoods) as N, nearAt: uniform(new Vector4()) as N, pastAt: uniform(new Vector4()) as N, across: uniform(1) as N, /* How far its woods close over the snow between the trees, 0 to 1. */ thick: uniform(0) as N, from: uniform(new Vector2(1e6, 2e6)) as N, tint: uniform(new Vector3()) as N };
+export function setFarWoods(w: { spots: Texture; across: number; near: FarWoodsMap; past: FarWoodsMap | null; from: readonly [number, number]; tint: [number, number, number]; thick?: number } | null): void {
   woodsOn.spots.value = w?.spots ?? noWoods; woodsOn.near.value = w?.near.map ?? noWoods; woodsOn.past.value = w?.past?.map ?? noWoods;
   woodsOn.nearAt.value.set(...(w?.near.at ?? [0, 0, 0, 0])); woodsOn.pastAt.value.set(...(w?.past?.at ?? [0, 0, 0, 0]));
-  woodsOn.across.value = w?.across ?? 1; woodsOn.from.value.set(...(w?.from ?? [1e6, 2e6])); woodsOn.tint.value.set(...(w?.tint ?? [0, 0, 0]));
+  woodsOn.across.value = w?.across ?? 1; woodsOn.thick.value = w?.thick ?? 0; woodsOn.from.value.set(...(w?.from ?? [1e6, 2e6])); woodsOn.tint.value.set(...(w?.tint ?? [0, 0, 0]));
 }
 /** Those of one land no longer painted, if they are still the ones that are. */
 export function clearFarWoods(near: Texture): void { if (woodsOn.near.value === near) setFarWoods(null); }
@@ -1991,7 +1991,7 @@ const farTreed = (P: N, up: N): N => {
   const p: N = P.xz, q: N = p.mul(woodsOn.nearAt.xy).add(woodsOn.nearAt.zw).toVar(), inside: N = step(0, q.x).mul(step(q.x, 1)).mul(step(0, q.y)).mul(step(q.y, 1));
   const wood: N = mix(woodsOn.past.sample(p.mul(woodsOn.pastAt.xy).add(woodsOn.pastAt.zw)).r, woodsOn.near.sample(q).r, inside), s: N = p.div(woodsOn.across);
   // (Thicker and thinner over a kilometre or so, too: as one tone, a wood far off was grey snow.)
-  const trees: N = woodsOn.spots.sample(s).r.mul(woodsOn.spots.sample(s.div(9.7)).r.mul(0.5).add(0.75));
+  const trees: N = mix(woodsOn.spots.sample(s).r.mul(woodsOn.spots.sample(s.div(9.7)).r.mul(0.5).add(0.75)), float(1), woodsOn.thick);
   return smoothstep(0.3, 0.7, wood).mul(smoothstep(0.74, 0.86, up)).mul(smoothstep(woodsOn.from.x, woodsOn.from.y, length(P.sub(cameraPosition)))).mul(trees).mul(0.85);
 };
 

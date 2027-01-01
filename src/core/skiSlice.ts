@@ -62,6 +62,8 @@ export function gridHasBox(g: Grid, i0: number, j0: number, i1: number, j1: numb
 export interface SkiSlice {
   /** The world's seed and name; the peak the run comes down from, and how far from it. */
   world: string; worldName: string; peak: string;
+  /** What lies beside the slice, its woods, houses and vines, named by what is in them (`?v=`): the service worker keeps such a file for good by its name. */
+  dressed?: string;
   /**
    * The line (a point every `step` metres from its top, in the world's coordinates), the snow's height along it, and what it is like;
    * at each point of it, how far to its right (less than nothing) and its left the skiable path reaches (`piste`); and how the land
